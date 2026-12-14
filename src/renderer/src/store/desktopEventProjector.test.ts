@@ -1088,4 +1088,50 @@ describe('desktopEventProjector batch coalescing & sequence continuity', () => {
     expect((st.ui[s2]?.messages[0] as { text: string }).text).toBe('B24');
     expect(st.ui[s3]?.planProgress).toEqual({ done: 1, total: 2 });
   });
+
+  it('usage.update(origin=compaction-reset) 在单帧、合批与无 runtimePatch 回落路径下均清空 ui.usage 与超窗关闭记忆', () => {
+    // 1. 合批路径（带 runtimePatch）
+    useChatStore.setState((s) => ({
+      ...s,
+      dismissedContextOverflow: { [SID]: '2806979:1000000' },
+    }));
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 1,
+      event: { type: 'usage.update', used: 2_806_979, size: 1_000_000 },
+      runtimePatch: { usage: { used: 2_806_979, size: 1_000_000 } },
+    });
+    expect(useChatStore.getState().ui[SID]?.usage).toEqual({ used: 2_806_979, size: 1_000_000 });
+
+    applyEnvelopeBatch((fn) => useChatStore.setState(fn), useChatStore.getState, [
+      {
+        sessionId: SID,
+        ts: 2,
+        event: { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' },
+        runtimePatch: { usage: null },
+      },
+    ]);
+    expect(useChatStore.getState().ui[SID]?.usage).toBeUndefined();
+    expect(useChatStore.getState().dismissedContextOverflow[SID]).toBeUndefined();
+
+    // 2. 单帧 + 无 runtimePatch 回落路径（resync 等直通 applyDesktopEnvelope）
+    useChatStore.setState((s) => ({
+      ...s,
+      dismissedContextOverflow: { [SID]: '2806979:1000000' },
+    }));
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 3,
+      event: { type: 'usage.update', used: 2_806_979, size: 1_000_000 },
+    });
+    expect(useChatStore.getState().ui[SID]?.usage).toEqual({ used: 2_806_979, size: 1_000_000 });
+
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 4,
+      event: { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' },
+    });
+    expect(useChatStore.getState().ui[SID]?.usage).toBeUndefined();
+    expect(useChatStore.getState().dismissedContextOverflow[SID]).toBeUndefined();
+  });
 });

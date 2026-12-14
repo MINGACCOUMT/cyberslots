@@ -196,6 +196,9 @@ export function foldSessionRuntime(
       });
 
     case 'usage.update':
+      if (event.origin === 'compaction-reset') {
+        return state.usage === undefined ? { state, changed: false } : withPatch(state, { usage: undefined });
+      }
       return withPatch(state, {
         usage: { used: event.used, size: event.size, ...(event.costUsd !== undefined ? { costUsd: event.costUsd } : {}) },
       });

@@ -1,4 +1,4 @@
-import { usageSeedFromMessages } from '@shared/usageSeed';
+import { isUsageSeedScanCandidate, usageSeedFromMessages } from '@shared/usageSeed';
 import type { UnifiedMessage } from '@shared/types';
 
 interface UsageSeedStartInput {
@@ -18,7 +18,7 @@ export async function runUsageSeedOnStart(input: UsageSeedStartInput): Promise<v
   let seed = usageSeedFromMessages([], input.getContextWindow(), input.getBranchSeedTokens());
   if (!seed) {
     const message = await input.findLastMessage(
-      (candidate) => usageSeedFromMessages([candidate], input.getContextWindow()) !== null,
+      (candidate) => isUsageSeedScanCandidate(candidate, input.getContextWindow()),
     );
     latest = input.getSnapshot();
     if ((latest && latest.size > 0) || !input.isCurrent() || (input.getRuntimeGen() ?? 0) !== runtimeGen) return;

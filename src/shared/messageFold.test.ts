@@ -1773,4 +1773,14 @@ describe('★ text.continued —— 已 stop 正文在 todo_reminder 续跑时�
     expect(card.content?.progress?.transcriptRef).toBeUndefined();
     expect(card.content?.progress?.transcriptCount).toBeUndefined();
   });
+
+  it('usage.update(origin=compaction-reset) 不得向尾部无 contextUsed 的 turn_end 回填 0', () => {
+    let msgs = fold([], { type: 'turn.started', turnId: 1 }, ctx);
+    msgs = fold(msgs, { type: 'text.delta', turnId: 1, text: 'ok' }, ctx);
+    msgs = fold(msgs, { type: 'turn.ended', turnId: 1, stopReason: 'end_turn', durationMs: 10 }, ctx);
+    const afterReset = fold(msgs, { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' }, ctx);
+    expect(afterReset).toBe(msgs);
+    const te = afterReset.find((m) => m.kind === 'turn_end') as Extract<UnifiedMessage, { kind: 'turn_end' }>;
+    expect(te.usage?.contextUsed).toBeUndefined();
+  });
 });

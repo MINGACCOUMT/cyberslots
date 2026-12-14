@@ -2,6 +2,8 @@
  * compaction — 上下文压缩格式化、解析与识别纯函数（双端与主进程单一真源）。
  */
 
+import type { UnifiedMessage } from './types';
+
 export interface CompactionParsed {
   isCompaction: boolean;
   isAuto: boolean;
@@ -309,4 +311,29 @@ const GENERIC_COMPACTION_LABELS: readonly string[] = [
 export function isGenericCompactionLabel(text: string | undefined): boolean {
   const s = (text ?? '').trim();
   return s !== '' && GENERIC_COMPACTION_LABELS.includes(s);
+}
+
+/** 判定一条 IR 消息是否为**已成功完成**的上下文压缩边界卡（排除失败/取消/noop 卡，契约 349）。 */
+export function isCompletedCompactionMessage(m: UnifiedMessage): boolean {
+  if (m.kind === 'tool_call' && m.toolKind === 'compact') {
+    return m.status === 'completed' && !isCompactionFailureText(m.title) && !isGenericCompactionLabel(m.title);
+  }
+  if (m.kind === 'text' && isCompactionNotice(m.text)) {
+    return !isCompactionFailureText(m.text) && !isGenericCompactionLabel(m.text);
+  }
+  return false;
+}
+
+/** 判定 `tool.upsert` 流式事件是否为**已成功完成**的上下文压缩边界卡。 */
+export function isCompletedCompactionToolEvent(event: {
+  toolKind?: string;
+  status?: string;
+  title?: string;
+}): boolean {
+  return (
+    event.toolKind === 'compact' &&
+    event.status === 'completed' &&
+    !isCompactionFailureText(event.title) &&
+    !isGenericCompactionLabel(event.title)
+  );
 }

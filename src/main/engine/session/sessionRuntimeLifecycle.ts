@@ -14,7 +14,7 @@ import {
   type AntigravityAccountSlotId,
 } from '@shared/antigravity';
 import { isKnownEngineId, type AppSettings, type EngineEvent, type EngineId, type GoalInfo, type SessionMeta, type SessionWorktree, type UnifiedMessage } from '@shared/types';
-import { usageSeedFromMessages } from '@shared/usageSeed';
+import { isUsageSeedScanCandidate } from '@shared/usageSeed';
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import type { UsageLedger } from '../../usage/usageLedger';
@@ -441,7 +441,7 @@ export class SessionRuntimeLifecycle {
       }
       const startupFacts = await this.host.messageStore.readStartupFactsAsync(
         s.meta.id,
-        (candidate) => usageSeedFromMessages([candidate], s.meta.contextWindow) !== null,
+        (candidate) => isUsageSeedScanCandidate(candidate, s.meta.contextWindow),
       );
       const prevAgySlot = s.meta.antigravityAccountSlot;
       const prevEffort = s.meta.effort;

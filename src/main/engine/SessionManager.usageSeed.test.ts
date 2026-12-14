@@ -331,4 +331,113 @@ describe('SessionManager 恢复会话用量种子', () => {
     expect(branch.branchSeedTokens).toBe(estimateSeedTokens(branch.contextSeed!.length));
     expect(branch.branchSeedTokens!).toBeLessThanOrEqual(200000 * 0.75);
   });
+
+  it('★ 压缩完成但无新实时 usage.update（opencode 等）：清除陈旧占用/branchSeed/缓存并下发 compaction-reset', async () => {
+    const sm = makeSM();
+    const seam = sessionManagerSeam(sm);
+    injectSession(sm, 'cmp-opencode', 'opencode', { contextWindow: 1_000_000, branchSeedTokens: 2_806_979 });
+    await sm.saveMessages('cmp-opencode', [turnEnd(950_000, 1)]);
+    const forward = installMethodSpy(sm, 'forward', (orig) =>
+      vi.fn((...args: Parameters<typeof orig>) => orig.apply(sm, args)),
+    );
+
+    seam.onEngineEvent('cmp-opencode', { type: 'usage.update', used: 2_806_979, size: 1_000_000, origin: 'resume-seed' });
+    expect(sm.usageSnapshotFor('cmp-opencode')).toEqual({ used: 2_806_979, size: 1_000_000 });
+
+    seam.onEngineEvent('cmp-opencode', {
+      type: 'tool.upsert',
+      turnId: 2,
+      toolCallId: 'compact-1',
+      toolKind: 'compact',
+      status: 'in_progress',
+      title: '正在压缩上下文',
+    });
+    seam.onEngineEvent('cmp-opencode', {
+      type: 'tool.upsert',
+      turnId: 2,
+      toolCallId: 'compact-1',
+      toolKind: 'compact',
+      status: 'completed',
+      title: '已压缩上下文',
+    });
+
+    expect(seam.lastUsageSnapshot.get('cmp-opencode')).toBeUndefined();
+    expect(seam.sessions.get('cmp-opencode')!.meta.branchSeedTokens).toBeUndefined();
+    expect(sm.usageSnapshotFor('cmp-opencode')).toBeUndefined();
+    expect(forward).toHaveBeenCalledWith('cmp-opencode', { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' });
+
+    // 冷重启读盘时已完成压缩卡必须截断压缩前 950k turn_end（不再复活）
+    await seam.messageStore.flush('cmp-opencode');
+    await seam.messageStore.evict('cmp-opencode');
+    forward.mockClear();
+    await seam.seedUsageOnStart(seam.sessions.get('cmp-opencode')!);
+    expect(forward).not.toHaveBeenCalled();
+
+    if (seam.persistMetasTimer) {
+      clearTimeout(seam.persistMetasTimer);
+      seam.persistMetasTimer = null;
+    }
+  });
+
+  it('★ 压缩进行中已收到新实时 usage.update（如 OMP/DSH 无 before token）：保留新水位，不得误清', () => {
+    const sm = makeSM();
+    const seam = sessionManagerSeam(sm);
+    injectSession(sm, 'cmp-omp', 'omp', { contextWindow: 200_000 });
+    const forward = installMethodSpy(sm, 'forward', (orig) =>
+      vi.fn((...args: Parameters<typeof orig>) => orig.apply(sm, args)),
+    );
+
+    seam.onEngineEvent('cmp-omp', {
+      type: 'tool.upsert',
+      turnId: 2,
+      toolCallId: 'compact-omp',
+      toolKind: 'compact',
+      status: 'in_progress',
+      title: '正在压缩上下文',
+    });
+    seam.onEngineEvent('cmp-omp', { type: 'usage.update', used: 18_000, size: 200_000 });
+    seam.onEngineEvent('cmp-omp', {
+      type: 'tool.upsert',
+      turnId: 2,
+      toolCallId: 'compact-omp',
+      toolKind: 'compact',
+      status: 'completed',
+      title: '已压缩上下文',
+    });
+
+    expect(seam.lastUsageSnapshot.get('cmp-omp')).toEqual({ used: 18_000, size: 200_000 });
+    expect(sm.usageSnapshotFor('cmp-omp')).toEqual({ used: 18_000, size: 200_000 });
+    expect(forward).not.toHaveBeenCalledWith('cmp-omp', expect.objectContaining({ origin: 'compaction-reset' }));
+    if (seam.persistMetasTimer) {
+      clearTimeout(seam.persistMetasTimer);
+      seam.persistMetasTimer = null;
+    }
+  });
+
+  it('★ 压缩失败/中止时保留原水位与 branchSeedTokens', () => {
+    const sm = makeSM();
+    const seam = sessionManagerSeam(sm);
+    injectSession(sm, 'cmp-fail', 'opencode', { contextWindow: 1_000_000, branchSeedTokens: 900_000 });
+    const forward = installMethodSpy(sm, 'forward', (orig) =>
+      vi.fn((...args: Parameters<typeof orig>) => orig.apply(sm, args)),
+    );
+
+    seam.onEngineEvent('cmp-fail', { type: 'usage.update', used: 900_000, size: 1_000_000, origin: 'resume-seed' });
+    seam.onEngineEvent('cmp-fail', {
+      type: 'tool.upsert',
+      turnId: 2,
+      toolCallId: 'compact-fail',
+      toolKind: 'compact',
+      status: 'failed',
+      title: '上下文压缩失败',
+    });
+
+    expect(seam.lastUsageSnapshot.get('cmp-fail')).toEqual({ used: 900_000, size: 1_000_000 });
+    expect(seam.sessions.get('cmp-fail')!.meta.branchSeedTokens).toBe(900_000);
+    expect(forward).not.toHaveBeenCalledWith('cmp-fail', expect.objectContaining({ origin: 'compaction-reset' }));
+    if (seam.persistMetasTimer) {
+      clearTimeout(seam.persistMetasTimer);
+      seam.persistMetasTimer = null;
+    }
+  });
 });

@@ -695,9 +695,12 @@ function clearCtxOverflowDismissIfResolved(
   get: () => RemoteStore,
   sessionId: string,
   usage: { used: number; size: number } | undefined,
+  forceClear = false,
 ): void {
-  if (!usage || !(usage.size > 0)) return;
-  if (isContextOverflow(usage.used, usage.size)) return;
+  if (!forceClear) {
+    if (!usage || !(usage.size > 0)) return;
+    if (isContextOverflow(usage.used, usage.size)) return;
+  }
   if (get().ctxOverflowDismissed[sessionId] === undefined) return;
   const next = { ...get().ctxOverflowDismissed, [sessionId]: undefined };
   persistDismissedMap(CTX_OVERFLOW_DISMISS_KEY, next);
@@ -1942,8 +1945,9 @@ export const useRemoteStore = create<RemoteStore>()(
       /** 显式写入某会话的 runtime 视图（getRuntime 拉取结果；事件推送同此入口）。 */
       setRuntime: (sessionId, view, opts) => {
         if (!acceptRuntimeSnapshot(sessionId, view, opts)) return;
+        const prevUsage = get().runtimeBySession[sessionId]?.usage;
         set({ runtimeBySession: { ...get().runtimeBySession, [sessionId]: view } });
-        clearCtxOverflowDismissIfResolved(set, get, sessionId, view.usage);
+        clearCtxOverflowDismissIfResolved(set, get, sessionId, view.usage, prevUsage !== undefined && view.usage === undefined);
       },
 
       handleEvent: (method, paramsRaw, sync) => {
@@ -1958,7 +1962,7 @@ export const useRemoteStore = create<RemoteStore>()(
             scheduleListRefresh,
             scheduleDigestRefresh,
             isSessionBuried,
-            clearCtxOverflow: (sid, usage) => clearCtxOverflowDismissIfResolved(set, get, sid, usage),
+            clearCtxOverflow: (sid, usage, forceClear) => clearCtxOverflowDismissIfResolved(set, get, sid, usage, forceClear),
             foldRuntimePush: foldMobileRuntimePush,
             foldUsagePush: foldMobileUsagePush,
           },

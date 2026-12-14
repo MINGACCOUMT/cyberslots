@@ -213,6 +213,7 @@ function processBatchableEnvelopes(
     planEntries?: Extract<EngineEvent, { type: 'plan.update' }>['entries'];
     lastTextDeltaTurnId?: number;
     lastUsage?: { used: number; size: number };
+    resetOverflowDismiss?: boolean;
     lastActivityEvent?: EngineEvent;
   }
 
@@ -237,7 +238,12 @@ function processBatchableEnvelopes(
       } else if (event.type === 'text.delta') {
         plan.lastTextDeltaTurnId = event.turnId;
       } else if (event.type === 'usage.update') {
-        plan.lastUsage = { used: event.used, size: event.size };
+        if (event.origin === 'compaction-reset') {
+          plan.lastUsage = undefined;
+          plan.resetOverflowDismiss = true;
+        } else {
+          plan.lastUsage = { used: event.used, size: event.size };
+        }
       }
       if (isActivitySideEffectEvent(event)) {
         plan.lastActivityEvent = event;
@@ -313,6 +319,9 @@ function processBatchableEnvelopes(
           }
         }
       }
+    }
+    if (plan.resetOverflowDismiss) {
+      clearOverflowDismissIfResolved(set, get, sessionId, undefined, true);
     }
     if (plan.lastUsage) {
       clearOverflowDismissIfResolved(set, get, sessionId, plan.lastUsage);
@@ -1115,7 +1124,13 @@ function processDesktopEnvelope(
       }
       return;
     case 'usage.update':
-      clearOverflowDismissIfResolved(set, get, sessionId, { used: event.used, size: event.size });
+      clearOverflowDismissIfResolved(
+        set,
+        get,
+        sessionId,
+        event.origin === 'compaction-reset' ? undefined : { used: event.used, size: event.size },
+        event.origin === 'compaction-reset',
+      );
       return;
     case 'goal.update':
       handleGoalEvent(set, get, sessionId, event);

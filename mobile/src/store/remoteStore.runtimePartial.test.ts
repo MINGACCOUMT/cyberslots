@@ -113,4 +113,37 @@ describe('手机端 session.runtime 半帧合并', () => {
     expect(view.models).toEqual({ current: 'k3', available: ['k3'] });
     expect(view.usage).toEqual({ used: 120, size: 1000 });
   });
+
+  it('压缩后完整 session.runtime 清掉 usage（到 undefined）时同时清掉超窗关闭记忆，而 partial 缺 usage 不误清', () => {
+    useRemoteStore.setState({
+      runtimeBySession: {
+        s1: runtime({
+          models: { current: 'k3', available: ['k3'] },
+          usage: { used: 2_806_979, size: 1_000_000 },
+        }),
+      },
+      ctxOverflowDismissed: { s1: '2806979:1000000' },
+    });
+
+    // partial: true 仅更新无关字段时，既保留 usage 也保留关闭记忆
+    useRemoteStore.getState().handleEvent('session.runtime', {
+      sessionId: 's1',
+      producerEpoch: 10,
+      runtimeSeq: 5,
+      runtime: { retry: null },
+      partial: true,
+    });
+    expect(useRemoteStore.getState().runtimeBySession.s1.usage).toEqual({ used: 2_806_979, size: 1_000_000 });
+    expect(useRemoteStore.getState().ctxOverflowDismissed.s1).toBe('2806979:1000000');
+
+    // 完整投影不再带 usage（如 compaction-reset 后 pushRuntime）：清掉 usage 且复位关闭记忆
+    useRemoteStore.getState().handleEvent('session.runtime', {
+      sessionId: 's1',
+      producerEpoch: 10,
+      runtimeSeq: 6,
+      runtime: { models: { current: 'k3', available: ['k3'] } },
+    });
+    expect(useRemoteStore.getState().runtimeBySession.s1.usage).toBeUndefined();
+    expect(useRemoteStore.getState().ctxOverflowDismissed.s1).toBeUndefined();
+  });
 });

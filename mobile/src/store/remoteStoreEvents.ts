@@ -342,7 +342,7 @@ export interface RemoteEventDeps {
   scheduleListRefresh: () => void;
   scheduleDigestRefresh: () => void;
   isSessionBuried: (sessionId: string) => boolean;
-  clearCtxOverflow: (sessionId: string, usage: { used: number; size: number } | undefined) => void;
+  clearCtxOverflow: (sessionId: string, usage: { used: number; size: number } | undefined, forceClear?: boolean) => void;
   foldRuntimePush: (p: Record<string, unknown>, cur: RemoteStore['runtimeBySession'][string]) => { sessionId: string; merged: RemoteStore['runtimeBySession'][string]; usage?: { used: number; size: number } } | undefined;
   foldUsagePush: (p: Record<string, unknown>, cur: RemoteStore['runtimeBySession'][string]) => { sessionId: string; merged: RemoteStore['runtimeBySession'][string] } | undefined;
 }
@@ -539,13 +539,14 @@ export function applyRemoteStoreEvent(
       break;
     }
     case 'session.runtime': {
+      const prevUsage = get().runtimeBySession[String(p.sessionId)]?.usage;
       const next = deps.foldRuntimePush(p, get().runtimeBySession[String(p.sessionId)]);
       if (!next) break;
       set({ runtimeBySession: { ...get().runtimeBySession, [next.sessionId]: next.merged } });
       if (shouldClearSwarmDismiss(next.merged, get().swarmDismissed, next.sessionId)) {
         get().dismissSwarm(next.sessionId, '');
       }
-      deps.clearCtxOverflow(next.sessionId, next.usage);
+      deps.clearCtxOverflow(next.sessionId, next.merged.usage, prevUsage !== undefined && next.merged.usage === undefined);
       break;
     }
     case 'usage.update': {

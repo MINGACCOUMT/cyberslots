@@ -271,12 +271,30 @@ function applyModelsUpdateEvent(
   return nextEvent;
 }
 
+/** 压缩完成但无新实时用量上报时，清空宿主的陈旧占用快照、分支初始种子与缓存。 */
+export function clearSessionUsageForCompaction(
+  host: EventRouterHost,
+  sessionId: string,
+  s: LiveSession,
+): void {
+  host.lastUsageSnapshot.delete(sessionId);
+  host.usageSeedCache.delete(sessionId);
+  if (s.meta.branchSeedTokens !== undefined) {
+    s.meta.branchSeedTokens = undefined;
+    host.persistMetas();
+  }
+}
+
 function applyUsageUpdateEvent(
   host: EventRouterHost,
   sessionId: string,
   s: LiveSession,
   event: Extract<EngineStreamEvent, { type: 'usage.update' }>,
 ): { stop: true } | { stop: false; event: Extract<EngineStreamEvent, { type: 'usage.update' }> } {
+  if (event.origin === 'compaction-reset') {
+    clearSessionUsageForCompaction(host, sessionId, s);
+    return { stop: false, event };
+  }
   let nextEvent = event;
   const knownUsage = host.lastUsageSnapshot.get(sessionId);
   if (nextEvent.size <= 0 && knownUsage && knownUsage.size > 0) {

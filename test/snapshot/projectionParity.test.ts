@@ -216,6 +216,26 @@ describe('P1.6 三端运行时投影 JSON 往返一致性（主进程 ≡ 桌面
       expect(res.mobileRuntime?.thinking).toBeUndefined();
     }
   });
+
+  it('压缩清零帧（usage.update origin=compaction-reset）经 JSON 往返与回落两路均使三端 usage 同步归空', () => {
+    const events: EngineEvent[] = [
+      { type: 'session.status', status: 'running' },
+      { type: 'turn.started', turnId: 1 },
+      { type: 'usage.update', used: 2_806_979, size: 1_000_000 },
+      { type: 'turn.ended', turnId: 1, stopReason: 'end_turn', usage: { contextUsed: 2_806_979, contextMax: 1_000_000 } },
+      { type: 'turn.started', turnId: 2 },
+      { type: 'tool.upsert', turnId: 2, toolCallId: 'c1', toolKind: 'compact', status: 'completed', title: '已压缩上下文' },
+      { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' },
+      { type: 'turn.ended', turnId: 2, stopReason: 'background', backgroundKind: 'compact' },
+      { type: 'session.status', status: 'idle' },
+    ];
+    for (const omitRuntimePatch of [false, true]) {
+      const res = assertThreeEndProjectionParity('opencode', 'compaction-reset', events, { omitRuntimePatch });
+      expect(res.mainUsage).toBeUndefined();
+      expect(res.desktopUsage).toBeUndefined();
+      expect(res.mobileUsage).toBeUndefined();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

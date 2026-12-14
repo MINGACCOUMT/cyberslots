@@ -424,11 +424,11 @@ export function ingestRemoteEnvelopeImpl(remote: RemoteEnvelopeHost, env: Engine
       break;
     case 'usage.update':
       // 上下文占用（手机端 ContextRing 数据源）：已在 foldSessionRuntime 更新 fold.usage，
-      // 这里推送 runtime 视图及独立 usage.update 出口。
+      // 这里推送 runtime 视图及独立 usage.update 出口（compaction-reset 仅刷 runtime 清空，不推 0/0）。
       if (meta) {
         remote.pushRuntime(meta);
         // 手机端 case 'usage.update' 的独立出口（rpc-wire 门禁曾判「桌面从不 push」）。
-        if (isRemoteEventVisible(meta)) {
+        if (ev.origin !== 'compaction-reset' && isRemoteEventVisible(meta)) {
           remote.push('usage.update', { sessionId: meta.id, used: ev.used, size: ev.size, ...remote.nextRuntimeSeq(meta.id) });
         }
       }

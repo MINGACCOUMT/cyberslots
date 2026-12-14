@@ -4,6 +4,7 @@ import type { UnifiedMessage } from './types';
 import {
   CONTEXT_USED_ABS_MAX,
   isImplausibleContextUsed,
+  isUsageSeedScanCandidate,
   usageSeedFromMessages,
 } from './usageSeed';
 
@@ -75,6 +76,44 @@ describe('usageSeedFromMessages', () => {
   it('★ 尾扫全是坏值 → null（宁缺勿谎报）', () => {
     const msgs = [turnEnd(16_966_773, 1, 1_048_576), turnEnd(45_154_230, 2, 1_048_576)];
     expect(usageSeedFromMessages(msgs, 1_048_576)).toBeNull();
+  });
+
+  it('已完成压缩卡截断其之前的旧 turn_end（压缩后冷启动绝不复活超窗前用量）', () => {
+    const compactCard: UnifiedMessage = {
+      kind: 'tool_call',
+      id: 'cmp-1',
+      turnId: 2,
+      toolCallId: 'compact-1',
+      toolKind: 'compact',
+      title: '已压缩上下文',
+      status: 'completed',
+      createdAt: 2,
+    };
+    expect(usageSeedFromMessages([turnEnd(2_806_979, 1), compactCard], 1_000_000)).toBeNull();
+    // 压缩通知文本卡同样阻断其前旧读数
+    const compactNotice: UnifiedMessage = {
+      kind: 'text',
+      id: 'txt-cmp',
+      turnId: 2,
+      text: '已压缩上下文：900k → 12k tokens',
+      streaming: false,
+      createdAt: 2,
+    };
+    expect(usageSeedFromMessages([turnEnd(900_000, 1), compactNotice], 1_000_000)).toBeNull();
+    // 失败 / 进行中压缩卡不得阻断，仍回落到压缩前最近有效读数
+    const failedCompact: UnifiedMessage = { ...compactCard, id: 'cmp-fail', status: 'failed', title: '上下文压缩失败' };
+    expect(usageSeedFromMessages([turnEnd(900_000, 1), failedCompact], 1_000_000)).toEqual({
+      used: 900_000,
+      size: 1_000_000,
+    });
+    // 压缩之后有新回合 turn_end 时，只采纳压缩之后的新读数
+    expect(usageSeedFromMessages([turnEnd(2_806_979, 1), compactCard, turnEnd(121_368, 3)], 1_000_000)).toEqual({
+      used: 121_368,
+      size: 1_000_000,
+    });
+    expect(isUsageSeedScanCandidate(compactCard, 1_000_000)).toBe(true);
+    expect(isUsageSeedScanCandidate(failedCompact, 1_000_000)).toBe(false);
+    expect(isUsageSeedScanCandidate(turnEnd(121_368, 3), 1_000_000)).toBe(true);
   });
 });
 

@@ -457,6 +457,8 @@ export function foldMessages(messages: UnifiedMessage[], event: EngineEvent, ctx
     // 包裹层里「会改消息」的分支，并入折叠保证单一入口。
 
     case 'usage.update': {
+      // 压缩清零信号只清除运行时占用环，绝不得把 used:0 回填到前面的 turn_end 统计行。
+      if (event.origin === 'compaction-reset') return messages;
       // kimi 的 usage_update 可能晚于 turn.ended 到达 — 回填到刚结束回合的统计行，
       // 避免统计行只剩用时一段（e2e 实测）。
       const last = messages[messages.length - 1];

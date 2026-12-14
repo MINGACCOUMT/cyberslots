@@ -99,9 +99,12 @@ export function clearOverflowDismissIfResolved(
   get: GetFn,
   sessionId: string,
   usage: { used: number; size: number } | undefined,
+  forceClear = false,
 ): void {
-  if (!usage || !(usage.size > 0)) return;
-  if (isContextOverflow(usage.used, usage.size)) return;
+  if (!forceClear) {
+    if (!usage || !(usage.size > 0)) return;
+    if (isContextOverflow(usage.used, usage.size)) return;
+  }
   if (get().dismissedContextOverflow[sessionId] === undefined) return;
   const next = { ...get().dismissedContextOverflow, [sessionId]: undefined };
   persistDismissMap(CTX_OVERFLOW_DISMISS_KEY, next);

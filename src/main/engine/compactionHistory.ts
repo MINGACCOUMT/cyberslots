@@ -21,7 +21,7 @@
  * 交付给目标引擎的上下文（`NativeCodec` / `contextSeed`）。
  */
 
-import { isCompactionFailureText, isCompactionNotice } from '@shared/compaction';
+import { isCompactionNotice, isCompletedCompactionMessage } from '@shared/compaction';
 import { isContextOverflow } from '@shared/contextWindowNotice';
 import { engineManifest, engineSupportsOverflowCompact } from '@shared/engines';
 import type { EngineId, EngineSwitchPlan, SessionMeta, UnifiedMessage } from '@shared/types';
@@ -53,7 +53,13 @@ import {
 import { enginePlugin } from './plugins';
 
 export type { FileLevelForkResult, NativeCompactionExtract };
-export { extractEmbeddedCompactionSummary, findClaudeTranscript, forkClaudeTranscript, forkOmpTranscript };
+export {
+  extractEmbeddedCompactionSummary,
+  findClaudeTranscript,
+  forkClaudeTranscript,
+  forkOmpTranscript,
+  isCompletedCompactionMessage,
+};
 
 const SUMMARY_ID_PREFIX = 'compact-summary-';
 /** 压缩摘要里文档正文附录的独立预算（每份 / 合计）。
@@ -82,17 +88,6 @@ export interface CompactedHistoryResult {
 }
 
 export type SessionMetaLookup = (sessionId: string) => SessionMeta | undefined;
-
-/** 判定一条 IR 消息是否为**已成功完成**的上下文压缩边界卡（排除失败/取消卡，契约 349）。 */
-export function isCompletedCompactionMessage(m: UnifiedMessage): boolean {
-  if (m.kind === 'tool_call' && m.toolKind === 'compact') {
-    return m.status === 'completed' && !isCompactionFailureText(m.title);
-  }
-  if (m.kind === 'text' && isCompactionNotice(m.text)) {
-    return !isCompactionFailureText(m.text);
-  }
-  return false;
-}
 
 /** 从源会话的引擎原生存储读取最近一次压缩摘要（不存在或不支持时返回 undefined，不抛错）。 */
 export function readNativeCompactionSummary(

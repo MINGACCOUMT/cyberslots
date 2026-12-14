@@ -1,3 +1,4 @@
+import { isCompletedCompactionToolEvent } from '@shared/compaction';
 import { MainEnvelopeSequencer, type EngineEventLane } from '@shared/envelopeSequence';
 import { SessionScopedRegistry } from '@shared/sessionScopedRegistry';
 import {
@@ -34,6 +35,7 @@ import { markEventProducerEpoch } from './commandCausality';
 import { createDomainEventPort, type SessionDomainEventPort } from './domainEventPort';
 import { canClaimDispatchOwnerOnTurnStart } from './steerLifecycleCoordinator';
 import {
+  clearSessionUsageForCompaction,
   handleEngineStreamEvent as dispatchEngineStreamEvent,
   resetTurnTextState,
   trackTurnTextEvent,
@@ -76,6 +78,10 @@ export class SessionEventRouter {
   private readonly engineRetryExhaustedThisTurn = this.sessionResources.createSet<string>();
   private readonly notifiedTerminalErrorTurn = this.sessionResources.createMap<string, number>();
   private readonly lastSeenTurnId = this.sessionResources.createMap<string, number>();
+  private readonly compactionUsageTracker = this.sessionResources.createMap<
+    string,
+    { toolCallId: string; sawFreshUsage: boolean }
+  >();
   private readonly localListeners = new Map<string, Set<(event: EngineEvent) => void>>();
   private readonly metaListeners = new Set<() => void>();
   private readonly retryRouter: SessionRetryRouter;
@@ -307,8 +313,40 @@ export class SessionEventRouter {
       event.type === 'session.status' && (event.status === 'error' || event.status === 'closed')
         ? this.host.turnError.get(sessionId)
         : undefined;
+    let resetUsageAfterCompact = false;
     if (s) {
       if (s.adapter) this.host.noteAdapterUse(s);
+      if (event.type === 'usage.update') {
+        const activeCompact = this.compactionUsageTracker.get(sessionId);
+        if (
+          activeCompact &&
+          event.origin !== 'resume-seed' &&
+          event.origin !== 'model-switch' &&
+          event.origin !== 'compaction-reset' &&
+          event.used > 0
+        ) {
+          activeCompact.sawFreshUsage = true;
+        }
+      } else if (event.type === 'tool.upsert' && event.toolKind === 'compact') {
+        if (event.status === 'in_progress' || event.status === 'pending') {
+          const prev = this.compactionUsageTracker.get(sessionId);
+          this.compactionUsageTracker.set(sessionId, {
+            toolCallId: event.toolCallId,
+            sawFreshUsage: prev?.toolCallId === event.toolCallId ? prev.sawFreshUsage : false,
+          });
+        } else if (isCompletedCompactionToolEvent(event)) {
+          const prev = this.compactionUsageTracker.get(sessionId);
+          this.compactionUsageTracker.delete(sessionId);
+          resetUsageAfterCompact = prev?.sawFreshUsage !== true;
+        } else {
+          this.compactionUsageTracker.delete(sessionId);
+        }
+      } else if (
+        event.type === 'session.status' &&
+        (event.status === 'idle' || event.status === 'error' || event.status === 'closed')
+      ) {
+        this.compactionUsageTracker.delete(sessionId);
+      }
       if (isEngineStreamEvent(event)) {
         const res = this.handleEngineStreamEvent(sessionId, s, event, eventEpoch);
         if (res.stop) {
@@ -400,6 +438,13 @@ export class SessionEventRouter {
     markEventProducerEpoch(event, eventEpoch);
     this.host.emitLocal(sessionId, event);
     const envelope = this.host.forward(sessionId, event);
+    if (s && resetUsageAfterCompact) {
+      clearSessionUsageForCompaction(this.host, sessionId, s);
+      const resetEvent: EngineEvent = { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' };
+      markEventProducerEpoch(resetEvent, eventEpoch);
+      this.host.emitLocal(sessionId, resetEvent);
+      this.host.forward(sessionId, resetEvent);
+    }
     if (event.type === 'turn.ended') {
       this.host.turnOrdering.afterEngineEvent?.(sessionId, event);
       this.host.messageStore.flush(sessionId);

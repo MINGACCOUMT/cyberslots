@@ -1,3 +1,4 @@
+import { isCompletedCompactionMessage } from './compaction';
 import type { UnifiedMessage } from './types';
 
 /**
@@ -58,7 +59,10 @@ export function usageSeedFromMessages(
   let used = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m: UnifiedMessage | undefined = messages[i];
-    if (m && m.kind === 'turn_end' && m.usage?.contextUsed && m.usage.contextUsed > 0) {
+    if (!m) continue;
+    // 已完成的压缩边界之前的 turn_end 只反映压缩前的陈旧上下文水位，不得跨越补种。
+    if (isCompletedCompactionMessage(m)) break;
+    if (m.kind === 'turn_end' && m.usage?.contextUsed && m.usage.contextUsed > 0) {
       // 防御性跳过回归期落盘的坏值（加载期收敛已清，但搜索面/未收敛路径仍可能读到）——
       // 宁可返回 null（环暂缺），也不把 45M 贴回环上。
       if (isImplausibleContextUsed(m.usage.contextUsed, m.usage.contextMax)) continue;
@@ -68,4 +72,12 @@ export function usageSeedFromMessages(
   }
   if (used <= 0) return null;
   return { used, size };
+}
+
+/** 启动/种子流式尾查候选判据：同时识别可播种 `turn_end` 与阻断旧种子的已完成压缩卡。 */
+export function isUsageSeedScanCandidate(
+  message: UnifiedMessage,
+  contextWindow: number | undefined,
+): boolean {
+  return isCompletedCompactionMessage(message) || usageSeedFromMessages([message], contextWindow) !== null;
 }

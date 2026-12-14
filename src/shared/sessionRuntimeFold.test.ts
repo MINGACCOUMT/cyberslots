@@ -397,4 +397,19 @@ describe('sessionRuntimeFold + sessionRuntimeSelect', () => {
     });
     expect(view.models.providerNames).toEqual({ wb: 'WorkBuddy' });
   });
+
+  it('usage.update(origin=compaction-reset) 显式清空 fold.usage 并在已为空时保持无变更', () => {
+    const filled = foldSessionRuntime({}, { type: 'usage.update', used: 2_806_979, size: 1_000_000 }).state;
+    expect(filled.usage).toEqual({ used: 2_806_979, size: 1_000_000 });
+
+    const reset = foldSessionRuntime(filled, { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' });
+    expect(reset.changed).toBe(true);
+    expect(reset.state.usage).toBeUndefined();
+    const wire = JSON.parse(JSON.stringify(encodeRuntimeFoldWirePatch(reset.patch!)));
+    expect(applyRuntimeFoldPatch(filled, decodeRuntimeFoldWirePatch(wire)).usage).toBeUndefined();
+
+    const noop = foldSessionRuntime(reset.state, { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' });
+    expect(noop.changed).toBe(false);
+    expect(noop.state).toBe(reset.state);
+  });
 });

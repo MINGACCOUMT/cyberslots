@@ -171,9 +171,9 @@ export type EngineStreamEvent =
    *  界面档位与下发值停留在上一个模型。 */
   | { type: 'thinking.update'; current: string; available: string[]; model?: string }
   /** origin 语义：'model-switch' = 切模型后的窗口桥接帧；'resume-seed' = 恢复会话
-   *  时从本地消息库推导的种子帧（最后一条 turn_end 的 contextUsed）。两者都是
-   *  非实时读数，只用于刷新占比，不代表引擎在本回合的真实上报。 */
-  | { type: 'usage.update'; used: number; size: number; costUsd?: number; origin?: 'model-switch' | 'resume-seed' }
+   *  时从本地消息库推导的种子帧（最后一条 turn_end 的 contextUsed）；'compaction-reset'
+   *  = 压缩完成且未收到新的实时用量时发出的陈旧占用清零帧（清空至 unknown，待后续步骤重报）。 */
+  | { type: 'usage.update'; used: number; size: number; costUsd?: number; origin?: 'model-switch' | 'resume-seed' | 'compaction-reset' }
   /** Engine-side goal state changed (null = cleared/none). */
   | { type: 'goal.update'; goal: GoalInfo | null }
   /** 引擎后台任务计数快照（kimi KAP 精确事件 / kimi ACP 嗅探降级）：计数每次
