@@ -14,21 +14,21 @@ description: 仅斜线命令触发（纯文档动作，不含 commit，可手动
 
 - **严禁修改任何代码文件**：禁止以任何理由修改业务代码、配置文件、构建脚本、测试代码（如 `src/**`、`mobile/src/**`、`scripts/**` 等）。所有源码与配置文件在此阶段一律**只读**。
 - **严禁借口加注释改代码**：严禁借由“加代码注释防缺陷复发”、“重构优化”、“补类型”等任何借口动代码！代码必须在触发本 skill 之前就已经定型，此阶段碰代码直接违规。
-- **允许修改的文件白名单**：**仅限** `docs/features/**`（`index.md`、`00-changelog.md`、`04-features/**` 等文档）、`docs/bug-patterns/**`（纯代码 bug 避坑模式库）以及确需沉淀规范时的 `docs/agents/*.md`（含 `agents-md sync` 生成的 `docs/agents/INDEX.md`）。根目录 `AGENTS.md` 只剩核心规则 + 脚本生成的领域路由，**本 skill 禁止修改**。唯一例外 `scripts/contract-verify.json`：只许为本次新增的契约编号登记绑定条目（见下文「新契约必须带可执行绑定」），不得改动其他条目。除此以外的任何文件一律禁止修改！
+- **允许修改的文件白名单**：**仅限** `docs/features/**`（当周 `changelog/YYYY-Www.md`、`00-changelog.md`、`04-features/04-XX-*.md`、`04-features/README.md` 等；`index.md` 仅顶层章节导航变动时才改）、`docs/bug-patterns/**`（`index.md`、`archive*.md`、`BP-*.md`）以及确需沉淀规范时的 `docs/agents/*.md`（含 `agents-md sync` 生成的 `docs/agents/INDEX.md`）。根目录 `AGENTS.md` 只剩核心规则 + 脚本生成的领域路由，**本 skill 禁止修改**；`scripts/doc-budget-baseline.json` 亦**禁止修改**（不得借调大基线绕过体积预算）。唯一例外 `scripts/contract-verify.json`：只许为本次新增的契约编号登记绑定条目（见下文「新契约必须带可执行绑定」），不得改动其他条目。除此以外的任何文件一律禁止修改！
 - **严禁包含任何敏感凭据与 IP 地址（绝对安全红线）**：文档、示例代码、配置说明、命令、测试记录及沉淀规范中**绝对严禁出现任何真实的或形式上的 API Key、password、token、Secret、真实 IP 地址（公网/内网/局域网真实 IP）、密钥、密码等敏感信息**！凡需展示接口调用、环境变量、网络配置或测试示例，一律使用标准占位符（如 `<API_KEY>`、`<PASSWORD>`、`<SERVER_IP>`、`your-token`，或保留示例 IP/本地回环如 `127.0.0.1`、`localhost`）严格脱敏，绝不泄漏真实网络资产。
 
 ## 工作区与目标文档（先读这些）
 
-- 功能总指引（纯导航入口，≤32 KB，**禁写 `> 🆕` 流水**）：`docs/features/index.md`
-- 变更记录周索引（纯目录表，≤32 KB，**禁写 `> 🆕` 正文**）：`docs/features/00-changelog.md`
-- 按周变更正文分片（每次只写当周文件，历史周封存只读，单周 ≤512 KB）：`docs/features/changelog/YYYY-Www.md`
-- 分模块功能详解：`docs/features/04-features/04-XX-*.md`（按模块拆，360+ 个，单文件 ≤200 KB；模块总表见同目录 `README.md`）
-- 项目总览：`docs/features/01-overview.md`
-- 纯代码 bug 避坑模式库（活跃摘要 ≤30 行、≤24 KB；历史归档独立放 `docs/bug-patterns/archive.md`）：`docs/bug-patterns/index.md`
+- 功能总指引（纯导航入口，≤32 KB，**禁写 `> 🆕` 流水**；平时不改）：`docs/features/index.md`
+- 变更记录周索引（纯目录表，≤32 KB，**禁写 `> 🆕` 正文**，与周分片双向链接闭环）：`docs/features/00-changelog.md`
+- 按周变更正文分片（每次只写当周 ISO 周文件，历史周封存只读，单周 ≤512 KB，顶部最多 1 行 `> 最后更新：`）：`docs/features/changelog/YYYY-Www.md`
+- 分模块功能详解：`docs/features/04-features/04-XX-*.md`（单模块 ≤200 KB；存量棘轮大模块 0 增长余量；总表见 `04-features/README.md`）
+- 项目总览与其余 `docs/**/*.md`（单文件 ≤256 KB）：`docs/features/01-overview.md` 等
+- 纯代码 bug 避坑模式库（活跃表 ≤30 行、≤24 KB；Top 5 与活跃表严格同步；独立归档 `docs/bug-patterns/archive.md` ≤256 KB；单详情 `BP-*.md` ≤32 KB）：`docs/bug-patterns/index.md`
 - 避坑模式登记/合并/归档规则：`docs/bug-patterns/README.md`
 - 仓库状态：`git status` / `git diff` / `git log --oneline -10`（了解本回合改动 + 提交风格）
 
-`docs/features/index.md` 与 `docs/features/00-changelog.md` 均只做目录导航；真实变更条目只写入当周分片 `docs/features/changelog/YYYY-Www.md`（顶部维护唯一一行 `> 最后更新：YYYY-MM-DD（本周 N 条…）`，严禁每条下面再重复写 `> 最后更新：` 总结段落），每个功能点归属一个 `04-XX` 模块文档（单模块已接近/触及 200 KB 上限时，新建独立子模块 `04-XXX-<slug>.md` 并在主模块留一行链接）。所有文档体量与结构红线由 `node scripts/doc-budget-guard.mjs` 强制守卫（契约 815）。
+`docs/features/index.md` 与 `docs/features/00-changelog.md` 均只做目录导航；真实变更条目只写入当周分片 `docs/features/changelog/YYYY-Www.md`（顶部维护唯一一行 `> 最后更新：YYYY-MM-DD（本周 N 条…）`，严禁每条下面再重复写 `> 最后更新：` 总结段落），每个功能点归属一个 `04-XX` 模块文档。全仓文档体量、周分片闭环与避坑库结构红线由 `node scripts/doc-budget-guard.mjs` 强制守卫（契约 815，挂入 `typecheck:web` 与 `ci-static`）。
 
 ## 第一步：梳理本对话干了什么
 
@@ -48,7 +48,7 @@ description: 仅斜线命令触发（纯文档动作，不含 commit，可手动
   - 系统设计时**漏掉了某个功能设计**，现在补上了（如：只规划了 A 入口、漏了 B 入口；只按字面/单引擎规划、漏了跨引擎/大小写/历史数据；长耗时操作没规划在途状态+防重复提交；cron/queue 交汇点没对齐等）。
   - 两处行为**设计不一致**，收口对齐（同一交互多条入口只规划了其中一条）。
   - 此时即使以"用户反馈 bug"的形式出现，也算作**功能点补充**进文档，正文里明确写"属功能设计遗漏/补齐/收口"。
-- **纯代码 bug（不写功能文档）**：实现与既定设计不符、纯逻辑/时序/边界错。以修复 commit 或改 changelog 形式记录，并按下方 Bug Pattern Registry 登记代表性模式，**不要把纯 bug 硬写进功能列表**。
+- **纯代码 bug（不写功能文档）**：实现与既定设计不符、纯逻辑/时序/边界错。以修复 commit 记录，并按下方 Bug Pattern Registry 登记代表性模式，**不要把纯 bug 硬写进功能列表与周变更流水**。
 - **严禁修改代码与添加代码注释**：
   本 skill 处于文档同步阶段，**严格禁止修改代码，亦禁止在代码中追加注释**。所有代码改动必须在进入本 skill 前已就绪，此阶段代码绝对只读！
 - **研发与设计规范沉淀（写进 `docs/agents/<域>.md`）**：
@@ -62,7 +62,11 @@ description: 仅斜线命令触发（纯文档动作，不含 commit，可手动
 - **只记代表性模式**（四条同时满足）：①至少 2 次同类现象，或单次但造成数据丢失/安全越权/整树黑屏/进程崩溃等高危后果；②有代码级根因；③有可复用修复模式；④不是功能设计遗漏。一次性 typo、环境问题、纯文案不记。
 - **同类合并计次**：同症状 + 同根因 = 同一 `BP-<域缩写>-<3位>`（域缩写大写，如 `BP-ENG-001`），不新增行，只把「次数」+1 并更新「最后出现」；根因不同才新建 ID，并在「相关」列引用旧 ID。
 - **默认只读摘要**：动手修 bug 前只读 `docs/bug-patterns/index.md` 的命中行（≤5 行），按「修复模式」执行并核对「守卫/回归锚点」；需要更多上下文才打开同目录 `<ID>.md`，禁止把详情全文塞回上下文。
-- **修完即更新**：已有模式 → 次数 +1 / 更新日期（同步更新 Top 5 若入榜）；新模式 → 先核对 `index.md` 与 `archive.md` 确保 ID 全局唯一再按模板新增一行（症状 ≤40 字、修复模式 ≤60 字、状态 ✅/⚠️/🧊）。活跃行严守 **≤30**（新增将超 30 时，先把最老已稳定 `✅` 条目迁入同目录 `archive.md`）；禁止在 `index.md` 末尾内嵌归档大表。
+- **修完即更新（门禁 D4 强制）**：
+  - **已有模式复发**：在 `docs/bug-patterns/index.md` 活跃表将「次数」+1、更新「最后出现」；若原条目已归档在 `archive*.md` 但再次复发，迁回 `index.md` 并从 `archive*.md` 移除（保全局唯一）。
+  - **新模式登记**：先搜 `index.md` 与全部 `archive*.md` 确认 `BP-<域>-<3位>` **全局唯一不撞号**，按模板新增一行（症状 ≤40 字、修复模式 ≤60 字、状态 `✅`/`⚠️`/`🧊`）。可选详情文件 `docs/bug-patterns/<ID>.md` 须 **≤32 KB**。
+  - **活跃行上限 ≤30 与独立归档**：新增后若超过 30 行（或 `index.md` 逼近 24 KB），必须先把最老的已稳定 `✅` 条目迁入同目录 `docs/bug-patterns/archive.md`（若 `archive.md` 逼近 256 KB 则按年拆 `archive-YYYY.md`），并同步更新 `index.md` 底部 `## 历史归档入口` 条数；**严禁在 `index.md` 末尾内嵌 `## 归档` 表格行**。
+  - **`## Top 5 高频` 严格投影同步**：Top 5 必须是 `## 活跃模式` 按次数降序的前 5 条，且所有 ID 都在活跃表中存在、次数完全相等——每当次数 +1 或有 Top 5 条目被归档迁出时，必须同步重算 Top 5（否则 `doc-budget-guard` 直接失败）。
 - **禁止**把纯 bug 硬写进 `docs/features/**`；也禁止在 bug registry 里写敏感信息/真实 IP。
 
 ## 第二步：核对最新代码（防本对话的代码已过期）
@@ -78,24 +82,29 @@ description: 仅斜线命令触发（纯文档动作，不含 commit，可手动
 
 按以下顺序落地，缺一不可：
 
-1. **当周变更分片 `docs/features/changelog/YYYY-Www.md`**（按 ISO 周计算，如 `2026-W51.md`；历史周封存只读严禁回改）：
-   - 若当周文件尚不存在 → 新建并写入 `# 更新记录 · YYYY-Www（YYYY-MM-DD ~ YYYY-MM-DD）` 标题与唯一一行 `> 最后更新：YYYY-MM-DD（本周 1 条 · …）` 头部，同时在 `docs/features/00-changelog.md` 目录表顶部新增该周一行链接；
+1. **当周变更分片 `docs/features/changelog/YYYY-Www.md`**（严格按 ISO 周命名，防跨年手算错周次：先跑 `date +%G-W%V` 确认周次；**历史周封存只读严禁回改**）：
+   - 若当周文件尚不存在 → 新建并写入以下骨架，同时在 `docs/features/00-changelog.md` 目录表顶部新增该周一行链接：
+     ```markdown
+     # 更新记录 · YYYY-Www（YYYY-MM-DD ~ YYYY-MM-DD）
+
+     > 最后更新：YYYY-MM-DD（本周 1 条 · <短标题>）· 返回 [按周索引](../00-changelog.md) / [功能总指引](../index.md)
+     ```
    - 在顶部 `> 最后更新：` 行之后、现有最新条目之上追加一条：
      `> 🆕 **<YYYY-MM-DD> 追加（<短标题>）**：<正文>`
-     正文保持精炼（建议 ≤2–3 KB）：背景 → 判据结论 → 关键落地与行为口诀 → 验证结果；链接相对路径用 `../04-features/04-XX-*.md`。
-   - 更新文件顶部的那唯一一行 `> 最后更新：`（日期与条目数）；**严禁在每条 `> 🆕` 下方再附重复的 `> 最后更新：` 段落**，也**严禁向 `docs/features/index.md` 或 `docs/features/00-changelog.md` 写入 `> 🆕` 正文**。
-2. **`docs/features/00-changelog.md`（周索引表）**：
-   - 更新顶部 `> 最后更新：` 日期/累计条数，以及表格里当周那一行的「条目数 / 体积」（开新周时顶部加 1 行链接）；不写正文。
-3. **`docs/features/04-features/04-XX-*.md` 模块文档**：
+     正文保持精炼（建议 ≤2–3 KB，避免单周触碰 512 KB 上限）：背景 → 判据结论 → 关键落地与行为口诀 → 验证结果；链接相对路径用 `../04-features/04-XX-*.md`。
+   - 更新文件顶部的那唯一一行 `> 最后更新：`（日期与条目数）；**严禁在每条 `> 🆕` 下方再附重复的 `> 最后更新：` 段落**（门禁 D3 硬检 `≤1` 行），也**严禁向 `docs/features/index.md` 或 `docs/features/00-changelog.md` 写入 `> 🆕` 正文**。
+2. **`docs/features/00-changelog.md`（周索引表，双向链接闭环）**：
+   - 更新顶部 `> 最后更新：` 日期/累计条数，以及表格里当周那一行的「条目数 / 体积」（开新周时顶部插入一行：`| \`YYYY-Www\` | YYYY-MM-DD ~ YYYY-MM-DD | 1 | XX KB | [YYYY-Www.md](changelog/YYYY-Www.md) |`）；严禁漏登记或留死链，严禁写正文。
+3. **`docs/features/04-features/04-XX-*.md` 模块文档（单文件 ≤200 KB）**：
    - 若本功能归属已有模块且该模块仍在 200 KB 预算内 → 在对应 `04-XX` 文档补小节或更新相关小节（含实现、关键文件、测试）；
-   - 若原模块已触及 200 KB（或在 `scripts/doc-budget-baseline.json` 存量棘轮中）→ **必须新建独立子模块 `04-XXX-<slug>.md`**（编号接 `04-features/README.md` 当前最大号 +1），仅在旧主模块留 1 行索引链接，绝不把大文件继续撑胖；
-   - 新建模块时同步更新 `04-features/README.md` 模块总表（`docs/features/index.md` 已统一指向 `04-features/README.md`，平时无需改 `index.md`）。
+   - **⚠️ 存量棘轮大模块零增长红线**：若原模块已在 `scripts/doc-budget-baseline.json` 存量棘轮中（如 `04-12-engine-layer.md`、`04-16-usage-stats.md`、`04-20-model-racing.md`、`04-40-builtin-browser-panel.md`、`04-53-mobile-pwa-remote-control.md`，按当前字节锁死、**增量余量为 0 字节**）或写完将超过 200 KB → **严禁向旧文件追加哪怕 1 行内容或链接**！必须新建独立子模块 `docs/features/04-features/04-XXX-<slug>.md`（编号接 `04-features/README.md` 当前最大号 +1），在 `04-features/README.md` 模块总表登记一行，并在当周 `changelog/YYYY-Www.md` 条目中直接链接该新子模块（若普通旧模块仍有充足 200 KB 余量，才可在旧模块顺手补 1 行索引链接）。
+   - 新建模块时同步更新 `04-features/README.md` 模块总表（`docs/features/index.md` 已统一指向 `04-features/README.md`，平时无需改 `index.md`）；其余 `docs/**/*.md`（含 `04-features/README.md`、`01-overview.md` 等）单文件上限均为 **256 KB**。
 4. **文档与现状不符同步（仅限本对话改动所涉范围）**（承接第二步发现）：凡**本对话改动所涉**的文档表述与最新代码不符（含本对话改动已被后续对话演化、或已被回退/删除），一并改到与最新代码一致，不保留已不存在的行为描述；范围外的历史文档漂移不动、不顺手修。
-5. **落笔后必跑体积门禁**：运行 `node scripts/doc-budget-guard.mjs` 确认 0 违规。
+5. **落笔后必跑全仓文档体积门禁**：运行 `node scripts/doc-budget-guard.mjs` 确认 0 违规（D1–D5 全绿）；若本次沉淀了新契约，还须跑 `node scripts/agents-md.mjs sync && node scripts/agents-md.mjs check && node scripts/contract-verify.mjs`。严禁为过门禁编辑 `scripts/doc-budget-baseline.json`。
 
 ### 写作规范
 
-- 中文正文；`> 🆕 **…**：` 条目与总文件体例完全一致（含引用链接、`**加粗**` 关键项）。
+- 中文正文；`> 🆕 **…**：` 条目与当周 `changelog/YYYY-Www.md` 既有条目体例一致（含 `../04-features/04-XX-*.md` 相对引用链接、`**加粗**` 关键项）。
 - 只写事实与设计决策，不写推测；改动文件用反引号路径引用；验证写实测命令与结果（如 `npm run typecheck` 双配置通过、`npm test` 若干例）。
 - **范围**：只写本对话范围内的功能与改动（本对话的内容 + 本对话做出的修改）；范围外（其他对话的功能、与本对话无关的文档漂移）不写、不补、不顺手修。
 - 现行 **8 引擎**（`claude` / `codex` / `kimi` / `opencode` / `omp` / `pi` / `dsh` / `antigravity`）一律按最新代码写功能文档；Antigravity（agy）已于 2026-11-09 重新接入、2026-12-01 认证至 `1.5.20`，属现行 T1 引擎，**不得再按「已退役」跳过**。只有真正下线且已删除的引擎（如 `qoder`）才只维护下线/兼容说明，历史条目按最新代码清理。
@@ -112,15 +121,15 @@ description: 仅斜线命令触发（纯文档动作，不含 commit，可手动
 
 ## 收尾自检清单
 
-- [ ] 本对话新增/优化功能 → 已在当周 `docs/features/changelog/YYYY-Www.md`、`00-changelog.md`（周索引表）及对应 `04-XX` 模块文档同步（未往 `index.md` 双写流水）
-- [ ] 修 bug 已按黄金判据归类：设计遗漏 → 已补为功能点；纯 bug → 未硬写
+- [ ] 本对话新增/优化功能 → 已在当周 `docs/features/changelog/YYYY-Www.md`（ISO 周，未回改历史周）、`00-changelog.md`（周索引表双向闭环）及对应 `04-XX` 模块文档同步（超限/存量棘轮模块已拆新 `04-XXX-<slug>.md` 并登记 `04-features/README.md`，未往 `index.md` 双写流水）
+- [ ] 修 bug 已按黄金判据归类：设计遗漏 → 已补为功能点；纯 bug → 未硬写功能列表与周变更流水
 - [ ] 纯代码 bug 已按 Bug Pattern Registry 处理：命中旧模式已 +1、新模式已登记、未硬写功能文档
-- [ ] `docs/bug-patterns/index.md` 活跃行 ≤30、无内嵌归档、跨 `archive.md` ID 唯一、Top 5 次数同步、无敏感信息
-- [ ] 已运行 `node scripts/doc-budget-guard.mjs` 确认文档体量、周分片链接与避坑库门禁全通过
+- [ ] `docs/bug-patterns/index.md` 活跃行 ≤30（≤24 KB）、无内嵌归档、跨 `archive*.md` ID 全局唯一、Top 5 与活跃表次数严格同步、详情 `BP-*.md` ≤32 KB、无敏感信息
+- [ ] 已运行 `node scripts/doc-budget-guard.mjs` 确认 D1–D5 全部通过（且未触碰 `scripts/doc-budget-baseline.json`）
 - [ ] 文档范围未越界：只写了本对话的内容与本对话做出的修改（未替其他对话补写/重写、未顺手校正范围外文档）
 - [ ] 已核对最新代码：本对话所改功能未被后续对话更新就按本对话现状写；已被更新则以**最新代码**描述；已被回退/删除（干掉）则不写该功能并按最新代码清掉失效描述（勿按过时改动写）
 - [ ] 【核心禁令】全程未修改任何代码文件（含源码、脚本、配置，未在代码中添加注释），只编辑了 `docs/` 下的文档（及新契约在 `scripts/contract-verify.json` 的绑定条目），根 `AGENTS.md` 未改动
 - [ ] 若涉及研发/设计规范或全局共性约定，已用精练准确语言沉淀进 `docs/agents/<域>.md` 并跑 `agents-md.mjs sync` + `agents-md.mjs check` + `contract-verify.mjs`（INDEX.md 无漂移、契约未回流 AGENTS.md、新契约已绑定真实测试；保持简洁精练、严禁冗长废话）
-- [ ] `> 最后更新：` 行日期与摘要已更新
+- [ ] 当周 `changelog/YYYY-Www.md` 顶部唯一一行 `> 最后更新：` 与 `00-changelog.md` 顶部及当周行（条目数/体积）已同步更新（且周分片内无重复 `> 最后更新：` 行）
 - [ ] 未执行任何 `git add` / `git commit` / `git stash` / `git checkout`——本 skill 只动文档文件，commit 由 `doc-and-commit` 或用户后续处理
-- [ ] 【安全红线】已核对新写文档与 AGENTS.md，确认**绝对没有任何 key、password、token、真实 IP 地址、密钥、密码等敏感信息**（示例已全量占位符脱敏）
+- [ ] 【安全红线】已核对新写文档，确认**绝对没有任何 key、password、token、真实 IP 地址、密钥、密码等敏感信息**（示例已全量占位符脱敏）
