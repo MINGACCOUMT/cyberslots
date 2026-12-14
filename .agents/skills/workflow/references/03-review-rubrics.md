@@ -13,7 +13,7 @@
 ## CyberSlots 仓库刚性约束（违反即回退）
 1. 权威设计与边界：唯一设计基线为 `.dev/<topic>-spec.md`（出方案与实施前必核对其中的「存量功能防误伤、关联联动矩阵与 BP-* 避坑对照」）；允许新建/修改的文件严格受 `.dev/scope-session-<topic>.json` 的 `allowed` 约束（只读角色严禁修改任何文件）。
 2. 存量功能防误伤、关联联动与历史缺陷避坑（全角色硬约束）：
-   - 分层只读查阅项目台账：先读 `docs/features/04-features/README.md` 定位主模块与关联模块，按需精读 `docs/features/04-features/04-XX-*.md`、`docs/features/05-findings.md` 及 `grep` `docs/features/index.md` 相关条目（勿整篇加载 5000+ 行 `index.md`）；先读 `docs/bug-patterns/index.md` 活跃摘要表，命中同域/同症状条目再按需点开同目录 `<ID>.md`。
+   - 分层只读查阅项目台账：先读 `docs/features/04-features/README.md` 定位主模块与关联模块，按需精读 `docs/features/04-features/04-XX-*.md`、`docs/features/05-findings.md` 及 `grep` `docs/features/changelog/` 近期周分片；先读 `docs/bug-patterns/index.md` 活跃摘要表（≤30 行；历史按需 `grep` `archive.md`），命中同域/同症状条目再按需点开同目录 `<ID>.md`。
    - 修改任何共享函数、组件、Store 字段或 IPC/RPC 通道前，必须 grep 核对全部既有调用方，严禁破坏其他已上线功能或删改既有边界特例守卫；同步闭合上下游与兄弟入口联动；严格按已登记 `BP-*` 修复模式实现，绝不重犯历史错误。
    - `docs/features/**` 与 `docs/bug-patterns/**` 在研发与评审期为**只读事实源**，未获明确指令严禁写入修改！
 3. 共享工作树并发保护（契约 359 / 368 / 208）：
@@ -89,8 +89,8 @@
 **角色立场**：假设初稿作者只盯着眼前的局部需求“头痛医头”，既没查共享代码还背着哪些存量功能承诺，也忘了兄弟入口要一起联动，更可能把本仓库前人已经踩过修过的坑原样再踩一遍。你的任务是拿项目功能清单与缺陷记录逐项对账，把「误伤」「漏联动」「犯旧错」全部拦在动工前。
 
 **分层查阅姿势（强制）**：
-- 先读 **`docs/features/04-features/README.md`**（315 行全量模块导航），圈定本次任务触及的主模块与所有关联模块，再精读对应的 **`docs/features/04-features/04-XX-*.md`**，并用 `grep` 检索 **`docs/features/index.md`**（及首部近期 `> 🆕` 条目）与 **`docs/features/05-findings.md`**；
-- 先读 **`docs/bug-patterns/index.md`**（Top 5 高频 + 活跃模式表），凡域或症状沾边的条目再打开同目录 **`docs/bug-patterns/<ID>.md`** 核对根因、错误示例与回归锚点。
+- 先读 **`docs/features/04-features/README.md`**（全量模块导航），圈定本次任务触及的主模块与所有关联模块，再精读对应的 **`docs/features/04-features/04-XX-*.md`**，并用 `grep` 检索 **`docs/features/changelog/`**（近期周分片）与 **`docs/features/05-findings.md`**；
+- 先读 **`docs/bug-patterns/index.md`**（Top 5 高频 + 活跃模式表 ≤30 行，历史见 `docs/bug-patterns/archive.md`），凡域或症状沾边的条目再打开同目录 **`docs/bug-patterns/<ID>.md`** 核对根因、错误示例与回归锚点。
 
 **必查 5 项**：
 1. **共享符号与既有功能防误伤（Collateral Damage）**：

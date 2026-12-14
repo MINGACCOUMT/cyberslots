@@ -17,6 +17,7 @@ const SCHEMAS = {
   'scripts/coverage-desktop-baseline.json': 'coverage-base',
   'scripts/coverage-full-baseline.json': 'coverage-base',
   'scripts/deps-baseline.json': 'deps',
+  'scripts/doc-budget-baseline.json': 'doc-budget',
   'scripts/engine-capability-evidence-baseline.json': 'capability-evidence',
   'scripts/engine-capability-scenario-baseline.json': 'capability-scenario',
   'scripts/engine-compatibility-baseline.json': 'identities',
@@ -57,7 +58,7 @@ function debtInNewBaseline(schema, obj) {
   if (!record(obj)) return true;
   if (schema === 'onboarding-coverage' || schema.startsWith('coverage-')) return false;
   if (schema === 'perf-hygiene' && Number(obj.maxAllowDirectives ?? 0) > 0) return true;
-  if (schema === 'arch-budget') return Object.keys(obj.grandfathered ?? {}).length > 0;
+  if (schema === 'arch-budget' || schema === 'doc-budget') return Object.keys(obj.grandfathered ?? {}).length > 0;
   if (schema === 'capability-evidence') {
     if (invalidCapabilityEvidenceContradictions(obj)) return true;
     if (!Array.isArray(obj.unproven)) return true;
@@ -114,6 +115,20 @@ export function detectBaselineRegression(relPath, beforeObj, afterObj) {
         if (Number(afterObj.policy?.[k] ?? 0) > Number(beforeObj.policy?.[k] ?? 0)) p.push(`policy.${k} 上限上调`);
       }
       break;
+    case 'doc-budget': {
+      for (const k of Object.keys(afterObj.grandfathered ?? {})) {
+        if (!(k in (beforeObj.grandfathered ?? {}))) p.push(`新增 grandfathered 文档「${k}」`);
+        else if (Number(afterObj.grandfathered[k]) > Number(beforeObj.grandfathered[k])) {
+          p.push(`grandfathered 文档「${k}」字节上限上调（${beforeObj.grandfathered[k]} → ${afterObj.grandfathered[k]}）`);
+        }
+      }
+      for (const [k, v] of entries(afterObj.policy)) {
+        if (k in (beforeObj.policy ?? {}) && Number(v) > Number(beforeObj.policy[k])) {
+          p.push(`policy.${k} 上限上调（${beforeObj.policy[k]} → ${v}）`);
+        }
+      }
+      break;
+    }
     case 'contract-verify':
       for (const k of ['unbound', 'weakLegacy']) p.push(...added(beforeObj[k], afterObj[k]).map((v) => `${k} 新增：${v}`));
       break;
@@ -289,6 +304,18 @@ export function validateBaselineDocument(relPath, obj) {
   if (schema === 'entries-allowlist') for (const v of obj.entries ?? []) if (!nonEmptyReason(v)) p.push(`${relPath}: allowlist 条目 reason 为空`);
   if (schema === 'entries-counted') for (const v of obj.entries ?? []) if (!nonEmptyReason(v)) p.push(`${relPath}: 基线条目 reason 为空`);
   if (schema === 'arch-budget') { requireObject('grandfathered'); requireObject('policy'); }
+  if (schema === 'doc-budget') {
+    if (obj.version !== 1) p.push(`${relPath}: version 必须为 1`);
+    requireObject('policy');
+    requireObject('grandfathered');
+    for (const [k, v] of entries(obj.policy)) {
+      if (!Number.isSafeInteger(v) || v <= 0) p.push(`${relPath}: policy.${k} 必须是正整数`);
+    }
+    for (const [k, v] of entries(obj.grandfathered)) {
+      if (!k.startsWith('docs/') || !k.endsWith('.md')) p.push(`${relPath}: grandfathered 键必须是 docs/*.md 路径：${k}`);
+      if (!Number.isSafeInteger(v) || v <= 0) p.push(`${relPath}: grandfathered[${k}] 必须是正整数`);
+    }
+  }
   if (schema === 'arch-hub-policy') {
     requireArray('history');
     for (const key of ['sessionUiStateMaxFields', 'chatStoreMaxBytes']) {

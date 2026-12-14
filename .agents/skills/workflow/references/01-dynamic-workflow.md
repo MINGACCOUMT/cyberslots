@@ -184,7 +184,7 @@ const SYNTH_SCHEMA = {
 
 const roHeader = [
   '你是 CyberSlots 仓库只读探针/红队评审专家。严禁修改任何业务源码，严禁修改 docs/features/** 与 docs/bug-patterns/**（仅作只读事实源查阅）！',
-  '必读上下文：AGENTS.md、docs/features/04-features/README.md（按需点开命中的 04-XX-*.md 与 grep docs/features/index.md 相关条目，勿整篇硬读 5000+ 行 index.md）、docs/features/05-findings.md、docs/bug-patterns/index.md（命中同域/同症状条目再读同目录 <ID>.md），以及相关领域契约：' + domainDocs,
+  '必读上下文：AGENTS.md、docs/features/04-features/README.md（按需点开命中的 04-XX-*.md 与 grep docs/features/changelog/ 近期周分片）、docs/features/05-findings.md、docs/bug-patterns/index.md（活跃 ≤30 行，历史按需 grep archive.md，命中同域/同症状条目再读同目录 <ID>.md），以及相关领域契约：' + domainDocs,
   '任务目标：' + taskDesc,
 ].join('\n');
 
@@ -202,7 +202,7 @@ const probes = await parallel([
     roHeader,
     '## 探针 2：公共能力复用、项目功能清单联动面与历史缺陷盘点',
     '1) 搜索 src/shared/、src/shared-ui/（scripts/shared-ui-registry.json）、src/main/util/、src/main/infra/ 与引擎共享原语中可直接复用或扩展的能力及半成品；运行 node scripts/check-reuse.mjs --dupes；检查触及大文件的 arch-budget（400/2000/200KB）余量。',
-    '2) 查阅 docs/features/04-features/README.md 并精读相关 04-XX-*.md（及 grep docs/features/index.md 近期演进），列出：受波及既有功能清单、必须同步联动的关联功能入口（如主对话/长文框/Sidechat/Cron/赛马/队列/回退/侧栏/总控台/通知/用量/手机投影）、以及关联模块的现有测试文件。',
+    '2) 查阅 docs/features/04-features/README.md 并精读相关 04-XX-*.md（及 grep docs/features/changelog/ 近期周分片），列出：受波及既有功能清单、必须同步联动的关联功能入口（如主对话/长文框/Sidechat/Cron/赛马/队列/回退/侧栏/总控台/通知/用量/手机投影）、以及关联模块的现有测试文件。',
     '3) 查阅 docs/bug-patterns/index.md（命中开 <ID>.md）与 docs/features/05-findings.md，列出本任务容易重犯的历史缺陷模式与既定修复范式。',
     '直接返回可复用资产表、功能联动与防误伤清单、历史缺陷避坑表。',
   ].join('\n'), { label: 'probe:reuse-features-bugs', phase: 'W1 Probe' }),
@@ -245,7 +245,7 @@ const critics = await parallel([
   () => agent([
     roHeader,
     '## 红队评审路 C：项目功能清单防误伤、关联联动与历史缺陷记录挑刺（只读，严禁改任何文件）',
-    '请读取候选方案 ' + draftPath + '，并分层查阅 docs/features/04-features/README.md -> 命中 04-XX-*.md（辅以 grep docs/features/index.md）、docs/features/05-findings.md 与 docs/bug-patterns/index.md（命中打开 <ID>.md）：',
+    '请读取候选方案 ' + draftPath + '，并分层查阅 docs/features/04-features/README.md -> 命中 04-XX-*.md（辅以 grep docs/features/changelog/ 近期周分片）、docs/features/05-findings.md 与 docs/bug-patterns/index.md（历史按需 grep archive.md，命中打开 <ID>.md）：',
     '1) 防误伤既有功能：grep 拟改符号的全部既有调用方，对照功能文档核查是否会破坏其他既有功能或历史特例守卫！',
     '2) 防漏关联功能联动：排查同族入口与上下游子系统（多输入面/Sidechat/Cron/赛马/队列/回退/侧栏/总控台/通知/用量/手机推送+冷启动补拉）有无遗漏联动！',
     '3) 防重犯既有错误：比对 docs/bug-patterns/index.md 与 05-findings.md，拦截重蹈历史缺陷模式或漏跑邻接模块回归单测的设计（额外洞察填入 breakthroughInsight，无则填 ""）。',
@@ -443,7 +443,7 @@ const finalAuditors = await parallel([
     label: 'W5 redteam:tests-parity',
     phase: 'W5 Final Red-Team Audit',
   }),
-  () => agent(auditPrompt('W5 跨阶段终审', '视角 4（项目功能清单防误伤、关联联动与缺陷记录复发审查）：精读 docs/features/04-features/README.md + 命中的 04-XX-*.md（辅以 grep docs/features/index.md）、docs/features/05-findings.md 与 docs/bug-patterns/index.md（命中打开 <ID>.md）；grep 被改动符号的全部既有消费点，严查：① 是否误伤其他既有功能或历史守卫；② 关联功能（多输入面/Sidechat/Cron/赛马/队列/回退/侧栏/总控台/通知/用量/手机投影与补拉）是否漏联动；③ 是否重犯已登记缺陷模式或破坏既有回归锚点，并实跑相邻既有功能的定向单测。'), {
+  () => agent(auditPrompt('W5 跨阶段终审', '视角 4（项目功能清单防误伤、关联联动与缺陷记录复发审查）：精读 docs/features/04-features/README.md + 命中的 04-XX-*.md（辅以 grep docs/features/changelog/ 近期周分片）、docs/features/05-findings.md 与 docs/bug-patterns/index.md（历史按需 grep archive.md，命中打开 <ID>.md）；grep 被改动符号的全部既有消费点，严查：① 是否误伤其他既有功能或历史守卫；② 关联功能（多输入面/Sidechat/Cron/赛马/队列/回退/侧栏/总控台/通知/用量/手机投影与补拉）是否漏联动；③ 是否重犯已登记缺陷模式或破坏既有回归锚点，并实跑相邻既有功能的定向单测。'), {
     schema: CODE_AUDIT_SCHEMA,
     label: 'W5 redteam:feature-regression-bugs',
     phase: 'W5 Final Red-Team Audit',

@@ -60,7 +60,7 @@ Kimi 引擎的 `Tower*` 工具由两级独立开关门控，**模型自身没有
    - `M1`（`title: "SURVEY-PROBE-01 runtime facts and callers"`）：探针取证——全链路入口/出口、共享符号的全部既有调用方、`file:line` 证据、必要的只读命令实测输出；
    - `M2`（`title: "SURVEY-ARCH-02 architecture and shared reuse"`）：架构与公共能力复用评审——盘点 `src/shared/`、`src/shared-ui/`、`src/main/util/`、`src/main/infra/`、引擎共享件与半成品，运行 `node scripts/check-reuse.mjs --dupes`，评估 `arch-budget` 与模块切分方案；
    - `M3`（`title: "SURVEY-FACTS-03 correctness exits and contracts"`）：方案正确性与全出口红队——对照 `docs/agents/<域>.md`，穷举并发竞态、取消/异常/重启恢复、移动端 `RemoteService` 跨端推送+补拉与测试「能红」要求；
-   - `M4`（`title: "SURVEY-FEATURES-04 feature linkage and bug history"`）：**项目功能清单防误伤、关联联动与历史缺陷红队**——分层查阅 `docs/features/04-features/README.md` + 命中的 `04-XX-*.md`（及 `grep` `docs/features/index.md` 相关条目）、`docs/features/05-findings.md` 与 `docs/bug-patterns/index.md`（命中打开 `<ID>.md`），盘点受波及既有功能防误伤守卫、必须同步联动的兄弟功能入口、以及严禁重犯的 `BP-*` 历史缺陷与回归测试清单。
+   - `M4`（`title: "SURVEY-FEATURES-04 feature linkage and bug history"`）：**项目功能清单防误伤、关联联动与历史缺陷红队**——分层查阅 `docs/features/04-features/README.md` + 命中的 `04-XX-*.md`（及 `grep` `docs/features/changelog/` 近期周分片）、`docs/features/05-findings.md` 与 `docs/bug-patterns/index.md`（历史按需 `grep` `archive.md`，命中打开 `<ID>.md`），盘点受波及既有功能防误伤守卫、必须同步联动的兄弟功能入口、以及严禁重犯的 `BP-*` 历史缺陷与回归测试清单。
 3. 同一回合内连发 4 次 `TowerSpawn({ kind: 'worker', mission_id: 'M1'..'M4', name: 'survey-probe' / 'survey-arch' / 'survey-facts' / 'survey-features', instructions: '...' })`（叮嘱 worker：**严禁修改任何跟踪文件或 `docs/`，保持分支 zero-diff**，完成后读空 `TowerInbox` 并调 `TowerComplete(report)` 提交完整证据报告），随后**结束本回合等待唤醒**。
 
 ### Wave 2 · 对抗裁决、定稿 `.dev/<topic>-spec.md` 与规划实施批次

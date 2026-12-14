@@ -1,5 +1,5 @@
 {
-  "base": "1551755683ce86f9cd653ae65333a4000bf0bc79",
-  "updatedAt": "2026-12-02",
-  "reason": "对齐开源导出重写后的提交历史基线"
+  "base": "cdea5ff9d8ed19e9d7aecaf09076dcf326b8960b",
+  "updatedAt": "2026-12-15",
+  "reason": "对齐 docs/features 历史瘦身（git filter-repo）重写后的提交历史基线（含 2026-12-04 存量提交 beed31a9）"
 }

@@ -74,6 +74,7 @@ function selftest() {
       ['scripts/perf-hygiene-exemptions.json', { entries: [{ path: 'a.ts', rule: 'P1', signature: 'x', owner: 'me', reason: 'migration', expiresAt: '2099-01-01' }] }, { entries: [] }],
       ['scripts/perf-envelope-baseline.json', { metrics: { projectorSetCalls: 2 }, history: [] }, { metrics: { projectorSetCalls: 1 }, history: [] }],
       ['scripts/arch-hub-baseline.json', { sessionUiStateMaxFields: 23, chatStoreMaxBytes: 100, history: [] }, { sessionUiStateMaxFields: 22, chatStoreMaxBytes: 90, history: [] }],
+      ['scripts/doc-budget-baseline.json', { version: 1, policy: { featureModuleMaxBytes: 204800 }, grandfathered: { 'docs/features/04-features/04-12-engine-layer.md': 608401 } }, { version: 1, policy: { featureModuleMaxBytes: 204800 }, grandfathered: {} }],
     ];
     for (const [rel, before, after] of extraTightening) {
       const got = detectBaselineRegression(rel, before, after);
@@ -100,6 +101,8 @@ function selftest() {
       ['scripts/perf-hygiene-exemptions.json', { entries: [] }, { entries: [{ path: 'a.ts', rule: 'P1', signature: 'x', owner: 'me', reason: 'migration', expiresAt: '2099-01-01' }] }],
       ['scripts/perf-envelope-baseline.json', { metrics: { projectorSetCalls: 1 }, history: [] }, { metrics: { projectorSetCalls: 2 }, history: [] }],
       ['scripts/arch-hub-baseline.json', { sessionUiStateMaxFields: 23, chatStoreMaxBytes: 100, history: [] }, { sessionUiStateMaxFields: 24, chatStoreMaxBytes: 100, history: [] }],
+      ['scripts/doc-budget-baseline.json', { version: 1, policy: { featureModuleMaxBytes: 204800 }, grandfathered: { 'docs/features/04-features/04-12-engine-layer.md': 608401 } }, { version: 1, policy: { featureModuleMaxBytes: 204800 }, grandfathered: { 'docs/features/04-features/04-12-engine-layer.md': 608402 } }],
+      ['scripts/doc-budget-baseline.json', { version: 1, policy: { featureModuleMaxBytes: 204800 }, grandfathered: {} }, { version: 1, policy: { featureModuleMaxBytes: 204801 }, grandfathered: {} }],
     ];
     for (const [rel, before, after] of regressions) {
       if (!detectBaselineRegression(rel, before, after).length) failures.push(`膨胀/删除未被阻断 ${rel}`);

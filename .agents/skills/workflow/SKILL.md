@@ -73,7 +73,7 @@ description: "仅斜线命令触发（禁止 AI 自动触发）。重要 AI 编�
    - **功能清单与缺陷库「必读但只读」纪律**：`docs/features/**` 与 `docs/bug-patterns/**` 是核查既有功能边界、关联联动与历史缺陷的**强制只读事实源**；除非用户本次明确要求写文档或登记缺陷，开发与审核阶段严禁修改它们；
    - **安全脱敏红线**：任何方案草稿、探针日志、测试夹具与回复中严禁出现真实 API Key、token、密码或真实公网/内网 IP。
 6. **防误伤存量功能、防漏关联联动、防重犯历史缺陷（全角色硬约束）**：
-   - **分层检索姿势（防撑爆上下文）**：先读模块总表 `docs/features/04-features/README.md`（定位主模块与上下游关联模块），按需精读命中的 `docs/features/04-features/04-XX-*.md`、`docs/features/05-findings.md` 及 `grep` `docs/features/index.md` 相关条目（勿盲目整篇加载 5000+ 行 `index.md`）；先读 `docs/bug-patterns/index.md` 摘要表，命中同域/同症状条目再按需点开同目录 `<ID>.md`；
+   - **分层检索姿势（防撑爆上下文）**：先读模块总表 `docs/features/04-features/README.md`（定位主模块与上下游关联模块），按需精读命中的 `docs/features/04-features/04-XX-*.md`、`docs/features/05-findings.md` 及 `grep` `docs/features/changelog/` 近期周分片；先读 `docs/bug-patterns/index.md` 活跃摘要表（≤30 行，历史按需 `grep` `docs/bug-patterns/archive.md`），命中同域/同症状条目再按需点开同目录 `<ID>.md`；
    - **出方案与实施子代理同步担责**：起草方案与动手改码前必须清点共享符号的全部既有调用方（防误伤特例守卫与降级分支）、逐一核对关联入口联动（如主对话 ↔ 长文框 ↔ Sidechat ↔ Cron ↔ 赛马 ↔ 排队队列 ↔ 提问回退；会话状态 ↔ 侧栏树 ↔ 总控台 ↔ 通知 ↔ 定时任务暂停对账 ↔ 用量统计 ↔ 手机 `RemoteService` 投影），并严格遵循已登记 `BP-*` 修复模式编码。
 7. **测试分级与「能红」铁律（契约 203 / 417）**：默认只跑定向单测 `npx vitest run <相关测试文件>`（必须同时包含**新改动单测 + 受波及既有功能的关联定向单测**；严禁在子代理循环中盲跑无参全量 `npm test`）；新增/修改单测必须覆盖全出口并验证「把被测实现改坏一次真会红」，严禁写恒真断言或手抄残缺 mock 类（契约 204）。
 
@@ -116,7 +116,7 @@ description: "仅斜线命令触发（禁止 AI 自动触发）。重要 AI 编�
      - 默认怀疑未举证假设：核对前提是否有 W1 实测探针或 `file:line` 支撑（契约 282），靠猜处一律要求补探针；
      - 穷举攻击：漏出口、并发竞态、乱序/迟到帧、取消与热重启残留、后台账本泄漏、累计值未差分、空值覆盖。
    - **保底维度 C · 项目功能清单防误伤、关联联动与历史缺陷（Feature Linkage, Regression & Bug-Pattern Critic）**
-     - **查存量功能误伤**：对照 `docs/features/04-features/README.md` + 命中 `04-XX-*.md`（及 `grep` `docs/features/index.md`）与全仓调用点，核查修改共享符号时是否破坏其他已上线功能或历史特例守卫；
+     - **查存量功能误伤**：对照 `docs/features/04-features/README.md` + 命中 `04-XX-*.md`（及 `grep` `docs/features/changelog/` 近期周分片）与全仓调用点，核查修改共享符号时是否破坏其他已上线功能或历史特例守卫；
      - **查关联功能漏联动**：盘点同族/上下游入口（多输入面、侧栏/总控台/通知/Cron/赛马/队列/回退/用量、手机 `RemoteService` 实时推送+冷启动补拉），防漏掉联动造成新的功能设计遗漏；
      - **查重犯既有错误**：对照 `docs/bug-patterns/index.md`（命中开 `<ID>.md`）与 `docs/features/05-findings.md`，拦截重蹈历史缺陷模式或削弱既有回归锚点的设计。
    - **专项维度 D（按需必含）· 跨端同构、UI/浮层契约与安全迁移（Cross-End, UX & Security Critic）**

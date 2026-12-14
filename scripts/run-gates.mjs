@@ -351,6 +351,16 @@ const GATES = {
     cmd: process.execPath,
     args: ['scripts/notes-guard.mjs', '--selftest'],
   },
+  'doc-budget': {
+    label: '全仓文档体量与按周分片/避坑库结构守卫（契约 815）',
+    cmd: process.execPath,
+    args: ['scripts/doc-budget-guard.mjs'],
+  },
+  'doc-budget:selftest': {
+    label: '全仓文档体量守卫自检（D1–D5 正反例 + 真实接线）',
+    cmd: process.execPath,
+    args: ['scripts/doc-budget-guard.mjs', '--selftest'],
+  },
   'hooks:selftest': {
     label: '条件 hook 守卫自检（return 之后 / 条件块 / 短路与三元表达式）',
     cmd: process.execPath,
@@ -816,6 +826,8 @@ const AGGREGATES = {
     'artifacts',
     'artifacts:selftest',
     'notes:selftest',
+    'doc-budget',
+    'doc-budget:selftest',
     'hooks:selftest',
     'reuse:selftest',
     'interaction-state:selftest',

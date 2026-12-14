@@ -1,0 +1,25 @@
+{
+  "$comment": "docs/**/*.md 单文件体积棘轮基线（只减不增）：仅纳管存量超标文件，新周与新模块严禁超预算。",
+  "version": 1,
+  "policy": {
+    "indexMaxBytes": 32768,
+    "changelogIndexMaxBytes": 32768,
+    "weeklyChangelogMaxBytes": 524288,
+    "weeklyMaxLastUpdatedLines": 1,
+    "bugPatternIndexMaxBytes": 24576,
+    "bugPatternMaxActiveRows": 30,
+    "bugPatternDetailMaxBytes": 32768,
+    "bugPatternArchiveMaxBytes": 262144,
+    "featureModuleMaxBytes": 204800,
+    "genericDocMaxBytes": 262144
+  },
+  "grandfathered": {
+    "docs/features/04-features/04-12-engine-layer.md": 608401,
+    "docs/features/04-features/04-16-usage-stats.md": 205696,
+    "docs/features/04-features/04-20-model-racing.md": 419774,
+    "docs/features/04-features/04-40-builtin-browser-panel.md": 212178,
+    "docs/features/04-features/04-53-mobile-pwa-remote-control.md": 218663,
+    "docs/features/changelog/2026-W37.md": 671551,
+    "docs/features/changelog/2026-W40.md": 727281
+  }
+}

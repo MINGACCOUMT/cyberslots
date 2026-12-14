@@ -5229,6 +5229,20 @@
         "src/main/webbrowser/webTabLifecycle.ts",
         "src/main/webbrowser/WebBrowserService.ts"
       ]
+    },
+    "815": {
+      "kind": "process",
+      "verify": [
+        "scripts/doc-budget-guard.mjs"
+      ],
+      "owner": [
+        "docs/features/index.md",
+        "docs/features/00-changelog.md",
+        "docs/features/changelog",
+        "docs/bug-patterns/index.md",
+        "docs/bug-patterns/archive.md",
+        "scripts/doc-budget-guard.mjs"
+      ]
     }
   }
 }
