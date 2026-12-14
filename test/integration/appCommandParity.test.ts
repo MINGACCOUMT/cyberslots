@@ -352,10 +352,12 @@ describe('appCommandParity — Phase 0 跨端命令与 UI 等价性契约', () =
   });
 
   it('PlanDocPanel 切换会话时，不得把上一个会话的 annotations 写串并覆盖目标会话的缓存', async () => {
-    annotationCache.set('sA\0# Plan A', [
+    // PlanDocPanel 的批注缓存键是强身份键 `${sessionId}\0${planPreview[sessionId] ?? 'plan'}`（禁正文做键）：
+    // 夹具必须按面板实际会算出的键播种，否则读不到批注、「根据批注重审方案」按钮不渲染。
+    annotationCache.set('sA\0msg-a', [
       { id: 'a1', selectedText: 'Plan A', comment: 'note-from-A' },
     ]);
-    annotationCache.set('sB\0# Plan B', [
+    annotationCache.set('sB\0msg-b', [
       { id: 'b1', selectedText: 'Plan B', comment: 'note-from-B-1' },
       { id: 'b2', selectedText: 'Step B', comment: 'note-from-B-2' },
     ]);
@@ -363,6 +365,7 @@ describe('appCommandParity — Phase 0 跨端命令与 UI 等价性契约', () =
     useChatStore.setState({
       sessions: [makeMeta({ id: 'sA' }), makeMeta({ id: 'sB' })],
       ui: { sA: { messages: [] } as never, sB: { messages: [] } as never },
+      planPreview: { sA: 'msg-a', sB: 'msg-b' },
     });
 
     await act(async () => {
@@ -372,7 +375,7 @@ describe('appCommandParity — Phase 0 跨端命令与 UI 等价性契约', () =
       root!.render(createElement(PlanDocPanel, { sessionId: 'sB', text: '# Plan B', width: 420, onClose: vi.fn() }));
     });
 
-    const cachedB = annotationCache.get('sB\0# Plan B') ?? [];
+    const cachedB = annotationCache.get('sB\0msg-b') ?? [];
     expect(cachedB.map((a) => a.comment)).toEqual(['note-from-B-1', 'note-from-B-2']);
     expect(host!.textContent).toContain('根据批注重审方案 (2)');
   });

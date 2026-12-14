@@ -59,6 +59,9 @@ describe('引擎版本认证清单', () => {
 describe('certifiedState：当前安装版本的四态（设置页徽标唯一判据）', () => {
   it('命中清单 → certified，不含清单的版本 → uncertified', () => {
     // 现有认证版本都必须落 certified（否则设置页会给已认证版本挂徽标）。
+    // codex 0.177.4 已观察期转正（certified=['0.177.4']）；上一代 0.175.0 已随转正归档为 superseded：不在清单即未认证。
+    expect(certifiedState('codex', '0.177.4')).toBe('certified');
+    expect(certifiedState('codex', '0.175.0')).toBe('uncertified');
     expect(certifiedState('claude', '2.1.331')).toBe('certified');
     // dsh 0.3.0-rc.1 已观察期转正（certified=['0.3.0-rc.1']、probation 不再含 dsh），与 pi 转正口径一致。
     expect(certifiedVersionList('dsh')).toEqual(['0.3.0-rc.1']);
@@ -100,6 +103,7 @@ describe('certifiedState：当前安装版本的四态（设置页徽标唯一�
     expect(certificationStatusFor('dsh', '0.2.2-rc.5')).toBe('uncertified');
     expect(certificationStatusFor('dsh', '0.3.0-rc.2')).toBe('uncertified');
     expect(certifiedState('dsh', '0.2.2-rc.5')).toBe('uncertified');
+    expect(certifiedState('codex', 'v0.177.4')).toBe('certified');
     // 稳定版清单条目不被预发布串冒认。
     expect(certifiedState('claude', '2.1.331-rc.1')).toBe('uncertified');
     // 四段版本不能被截成三段后与清单假匹配（解析必须整串锚定）。
