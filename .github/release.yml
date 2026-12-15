@@ -1,0 +1,58 @@
+# Labels-based grouping for GitHub's native "Generate release notes".
+# CyberSlots release bodies are produced by scripts/release-notes.mjs (PR/commit scopes),
+# this config keeps native notes consistent for future label-driven releases.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - documentation
+      - dependencies
+  categories:
+    - title: '⚙️ Engines'
+      labels:
+        - engine
+        - engines
+    - title: '🏁 Model Racing'
+      labels:
+        - race
+    - title: '💬 Chat & Sessions'
+      labels:
+        - session
+        - chat
+        - sidechat
+        - queue
+    - title: '🗂️ Workspace & Files'
+      labels:
+        - workspace
+        - worktree
+        - editor
+    - title: '🌐 Built-in Browser & Computer Use'
+      labels:
+        - browser
+        - computer
+    - title: '📱 Mobile & Remote'
+      labels:
+        - mobile
+        - remote
+    - title: '🎨 Interface'
+      labels:
+        - ui
+        - enhancement
+        - accessibility
+        - javascript
+    - title: '📦 Platform & Packaging'
+      labels:
+        - platform
+        - packaging
+        - github_actions
+    - title: '🔒 Security & Privacy'
+      labels:
+        - security
+    - title: '🐛 Bug Fixes'
+      labels:
+        - bug
+        - regression
+        - performance
+    - title: '🧩 Other Changes'
+      labels:
+        - '*'
