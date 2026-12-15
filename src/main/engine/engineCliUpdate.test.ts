@@ -1081,19 +1081,26 @@ describe('runEngineCliUpdate — 忙闸与执行顺序', () => {
   it('用户入口认证闸：latest 未认证时钉到最高已认证版本（不再一律拒绝）', async () => {
     // 新语义：latest 未认证 ≠ 拒绝升级。能钉版本（npm）时应升到「不高于 latest 的最高已认证版本」，
     // 否则「只升已认证版本」会变成永久红灯 —— 这正是 registry latest 跑在认证前面的常态。
-    primeLatest('9.9.9');
-    resolveStub.claude = { command: `${NODE_MODULES}/@anthropic-ai/claude-code/cli.js`, args: [] };
-    const stopEngine = vi.fn(async () => undefined);
-    const readCurrent = vi.fn().mockResolvedValueOnce('2.1.300').mockResolvedValue('2.1.331');
-    const d = deps({ gate: { busySessions: () => 0, stopEngine }, readCurrent });
-    const res = await runEngineCliUpdate('claude', settings, d, { enforceCertification: true });
-    expect(res.code).not.toBe('uncertified');
-    expect(res.to).toBe('2.1.331');
-    // npm 安装第二参是流式选项（停滞窗 + 硬上限 + onTick），不再是裸毫秒数。
-    expect(spawnProbeStub.fn).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.arrayContaining(['@anthropic-ai/claude-code@2.1.331']) }),
-      expect.objectContaining({ timeoutMs: NPM_INSTALL_TIMEOUT_MS, stallTimeoutMs: NPM_INSTALL_STALL_TIMEOUT_MS }),
-    );
+    const certTable = ENGINE_CERTIFIED_VERSIONS as { claude?: readonly string[] };
+    const original = certTable.claude;
+    certTable.claude = ['2.1.331'];
+    try {
+      primeLatest('9.9.9');
+      resolveStub.claude = { command: `${NODE_MODULES}/@anthropic-ai/claude-code/cli.js`, args: [] };
+      const stopEngine = vi.fn(async () => undefined);
+      const readCurrent = vi.fn().mockResolvedValueOnce('2.1.300').mockResolvedValue('2.1.331');
+      const d = deps({ gate: { busySessions: () => 0, stopEngine }, readCurrent });
+      const res = await runEngineCliUpdate('claude', settings, d, { enforceCertification: true });
+      expect(res.code).not.toBe('uncertified');
+      expect(res.to).toBe('2.1.331');
+      // npm 安装第二参是流式选项（停滞窗 + 硬上限 + onTick），不再是裸毫秒数。
+      expect(spawnProbeStub.fn).toHaveBeenCalledWith(
+        expect.objectContaining({ args: expect.arrayContaining(['@anthropic-ai/claude-code@2.1.331']) }),
+        expect.objectContaining({ timeoutMs: NPM_INSTALL_TIMEOUT_MS, stallTimeoutMs: NPM_INSTALL_STALL_TIMEOUT_MS }),
+      );
+    } finally {
+      certTable.claude = original;
+    }
 
     // 用户显式「仍要升级」→ 目标是 registry latest（不静默改成认证旧版）。
     // 由 resolveUpdateTarget 单测覆盖（allowUncertified → to=latest）；这里只钉
@@ -3487,7 +3494,7 @@ describe('OMP 可续传直连下载：0 字节连接超时重试 / 回退 / 原�
   it('rawErrorDetail / isConnectionTimeoutError / explainDirectDownloadError 覆盖 Chromium 与 Node fetch 错误', () => {
     const agg = Object.assign(new Error('fetch failed'), {
       cause: Object.assign(new Error(''), {
-        errors: [Object.assign(new Error('connect ETIMEDOUT 1.2.3.4:443'), { code: 'ETIMEDOUT' })],
+        errors: [Object.assign(new Error('connect ETIMEDOUT 203.0.113.4:443'), { code: 'ETIMEDOUT' })],
       }),
     });
     expect(rawErrorDetail(agg)).toContain('ETIMEDOUT');
