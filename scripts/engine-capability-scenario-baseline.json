@@ -1,8 +1,8 @@
 {
   "note": "Native capability face -> recorded scenario gap ratchet (monotone non-increasing).",
-  "faceCount": 33,
-  "totalNative": 133,
-  "coveredNative": 124,
+  "faceCount": 34,
+  "totalNative": 146,
+  "coveredNative": 137,
   "totalGaps": 9,
   "byEngine": {
     "kimi": 0,

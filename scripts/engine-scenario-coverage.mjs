@@ -364,6 +364,51 @@ export const CAPABILITY_FACE_SCENARIO_OVERRIDES = Object.freeze({
   omp: Object.freeze({ planStream: 'todowrite', askUserFreeText: 'question-choice-free-text' }),
 });
 
+/**
+ * 非 wire 场景型 native 能力面：由协议级 Canary 单测覆盖。
+ *
+ * 这类能力面的契约是适配器方法断言（如 readOnlyAttestation 的
+ * `assertReadOnlyEnforced()`），无法在正常可写回合的录制 wire 里观测，
+ * 因此没有对应的录制场景。仍要求每个引擎在 Canary 单测里有专属用例
+ * （以 `it('<Engine>：…')` 标题定位），防止空文件或漏引擎被当作 covered。
+ * 只有登记在此表的能力面才走 canary 分支；其余 native 面仍必须由已录场景证明。
+ */
+export const CAPABILITY_FACE_CANARY_TESTS = Object.freeze({
+  readOnlyAttestation: Object.freeze({
+    file: 'src/main/engine/readOnlyCanary.test.ts',
+    markers: Object.freeze({
+      kimi: 'Kimi：',
+      codex: 'Codex：',
+      opencode: 'OpenCode：',
+      omp: 'OMP：',
+      claude: 'Claude：',
+      dsh: 'DSH：',
+      pi: 'Pi：',
+      antigravity: 'Antigravity：',
+    }),
+  }),
+});
+
+function canaryCoverageFor(engine, canary, canaryRoot) {
+  const filePath = join(canaryRoot, canary.file);
+  if (!existsSync(filePath)) return { covered: false, reason: 'missing-canary-test' };
+  let source;
+  try {
+    source = readFileSync(filePath, 'utf8');
+  } catch {
+    return { covered: false, reason: 'unreadable-canary-test' };
+  }
+  const marker = canary.markers[engine];
+  if (typeof marker !== 'string' || marker.length === 0) {
+    return { covered: false, reason: 'missing-canary-engine-case' };
+  }
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const caseRe = new RegExp("\\bit\\(\\s*['\"`]" + escaped);
+  return caseRe.test(source)
+    ? { covered: true }
+    : { covered: false, reason: 'missing-canary-engine-case' };
+}
+
 /** 从 `observer.mjs` 的 `assertScenarioOutcome` 提取真正有结局断言的场景集（不造第二份清单）。 */
 export function parseAssertedOutcomeScenarios(observerSource) {
   const fnMatch = /export function assertScenarioOutcome\b[\s\S]*?\n\}/.exec(observerSource);
@@ -375,7 +420,7 @@ export function parseAssertedOutcomeScenarios(observerSource) {
   return out;
 }
 
-/** 从 `src/shared/engineCapabilities.ts` 解析全部 33 面与各引擎声明为 `native` 的面。 */
+/** 从 `src/shared/engineCapabilities.ts` 解析全部能力面与各引擎声明为 `native` 的面。 */
 export function parseNativeCapabilityFaces(capSource) {
   const faceIdBlock = /export type CapabilityFaceId\s*=([\s\S]*?);/.exec(capSource);
   const allFaces = faceIdBlock
@@ -411,6 +456,8 @@ export function buildNativeCapabilityGaps({ snapshotsRoot } = {}) {
   const asserted = parseAssertedOutcomeScenarios(obsSource);
   const { allFaces, engines, nativeByEngine } = parseNativeCapabilityFaces(capSource);
   const snapRoot = snapshotsRoot ?? PATHS.snapshots;
+  // capabilitiesFile 固定位于 <repo>/src/shared/engineCapabilities.ts；单测会切换到临时根。
+  const canaryRoot = dirname(dirname(dirname(PATHS.capabilitiesFile)));
   const recordedSet = new Set();
   if (existsSync(snapRoot)) {
     for (const engEntry of readdirSync(snapRoot, { withFileTypes: true })) {
@@ -447,7 +494,10 @@ export function buildNativeCapabilityGaps({ snapshotsRoot } = {}) {
           : CAPABILITY_FACE_SCENARIO_MAP[face];
       const hasAssert = scenario !== undefined && asserted.has(scenario);
       const hasRecorded = hasAssert && recordedSet.has(`${engine}/${scenario}`);
-      if (hasAssert && hasRecorded) {
+      const canary = CAPABILITY_FACE_CANARY_TESTS[face];
+      const canaryStatus =
+        canary === undefined ? undefined : canaryCoverageFor(engine, canary, canaryRoot);
+      if ((hasAssert && hasRecorded) || canaryStatus?.covered === true) {
         coveredNative += 1;
         engCovered += 1;
       } else {
@@ -457,7 +507,7 @@ export function buildNativeCapabilityGaps({ snapshotsRoot } = {}) {
           face,
           mappedScenario: scenario ?? null,
           reason: !scenario
-            ? 'no-asserted-scenario-mapping'
+            ? (canaryStatus?.reason ?? 'no-asserted-scenario-mapping')
             : !hasAssert
               ? 'observer-missing-outcome-assertion'
               : 'missing-recorded-fixture',
@@ -1205,6 +1255,59 @@ function selftest() {
       assertEq(capGaps.totalGaps, 2, '未覆盖 native 面应计入缺口');
       const ratchetErr = checkCapabilityGapRatchet(capGaps, { totalGaps: 1, byEngine: { engone: 1 } });
       assertEq(ratchetErr.length > 0, true, '缺口回升时棘轮必须报警');
+
+      // Canary 单测覆盖：非 wire 场景型 native 面（readOnlyAttestation）按引擎用例判定覆盖
+      const canaryRoot = join(root, 'canary-fixture');
+      mkdirSync(join(canaryRoot, 'src', 'shared'), { recursive: true });
+      mkdirSync(join(canaryRoot, 'scripts', 'engine-recorders'), { recursive: true });
+      mkdirSync(join(canaryRoot, 'src', 'main', 'engine'), { recursive: true });
+      writeFileSync(
+        join(canaryRoot, 'src', 'shared', 'engineCapabilities.ts'),
+        "export type CapabilityFaceId = | 'readOnlyAttestation';\n" +
+          'export const ENGINE_CAPABILITIES = {\n' +
+          '  dsh: {\n' +
+          "    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', 'canary'),\n" +
+          '  },\n' +
+          '} satisfies Record<string, unknown>;\n',
+      );
+      writeFileSync(
+        join(canaryRoot, 'scripts', 'engine-recorders', 'observer.mjs'),
+        "export function assertScenarioOutcome(s){ if (s === 'basic-turn') return; }\n",
+      );
+      const canaryTestFile = join(canaryRoot, CAPABILITY_FACE_CANARY_TESTS.readOnlyAttestation.file);
+      writeFileSync(canaryTestFile, "it('DSH：只读 Canary', () => {});\n");
+      const canaryPaths = {
+        ...dirs,
+        snapshots: join(canaryRoot, 'test', 'snapshots'),
+        capabilitiesFile: join(canaryRoot, 'src', 'shared', 'engineCapabilities.ts'),
+        observerFile: join(canaryRoot, 'scripts', 'engine-recorders', 'observer.mjs'),
+      };
+      const outerPaths = PATHS;
+      PATHS = canaryPaths;
+      try {
+        const canaryGaps = buildNativeCapabilityGaps();
+        assertEq(canaryGaps.totalGaps, 0, 'Canary 单测覆盖的 native 面不得计为缺口');
+        assertEq(canaryGaps.coveredNative, 1, 'Canary 覆盖必须计入 coveredNative');
+
+        writeFileSync(canaryTestFile, "it('Other：只读 Canary', () => {});\n");
+        const missingCase = buildNativeCapabilityGaps();
+        assertEq(missingCase.totalGaps, 1, '缺少该引擎 Canary 用例必须计为缺口');
+        assertEq(
+          missingCase.gaps[0]?.reason,
+          'missing-canary-engine-case',
+          '缺引擎 Canary 用例的原因码',
+        );
+
+        rmSync(canaryTestFile);
+        const missingTest = buildNativeCapabilityGaps();
+        assertEq(
+          missingTest.gaps[0]?.reason,
+          'missing-canary-test',
+          '缺 Canary 测试文件的原因码',
+        );
+      } finally {
+        PATHS = outerPaths;
+      }
 
       // S1b 未支持/降级能力复查清单正/反例
       const audit = buildUnsupportedCapabilityAudit('engone');
