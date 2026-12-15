@@ -458,7 +458,7 @@ describe('WebBrowserPanel 无地址空态工具栏按钮与去除控制态势条
         webViews: {},
         rightPanels: { [SID]: { open: true, activeTab: 'web' } },
         browser: { status: 'running', mode: 'builtin', actions: [], acting: false },
-        dockFocus: false,
+        dockFocusBySession: {},
       });
     });
     const host = document.createElement('div');
@@ -530,6 +530,6 @@ describe('WebBrowserPanel 无地址空态工具栏按钮与去除控制态势条
     await act(async () => { headerBtns[8]!.click(); });
     await act(async () => { buttonByText(translate('webCloseView'))?.click(); });
     expect(webClose).toHaveBeenCalledWith(SID);
-    useChatStore.setState({ dockFocus: false });
+    useChatStore.setState({ dockFocusBySession: {} });
   });
 });

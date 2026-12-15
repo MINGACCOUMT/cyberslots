@@ -66,6 +66,7 @@ import {
   CHANGES_DISMISS_KEY,
   clearSessionSwarmDismiss,
   currentSwarmRefreshSeq,
+  isActiveDockFocusTakingSidebar,
   isDefaultTitle,
   mergeHydratedMessages,
   mutateUi,
@@ -77,6 +78,7 @@ import {
   readDiffComments,
   rebasePath,
   removePendingMessage,
+  resolveDockFocusSidebarPatch,
   resolveSessionFileFromSessions,
   seedEffortsFromMetas,
   seedMetaMode,
@@ -260,7 +262,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   collapsedProjects: readUiPreference('collapsedProjects'),
   wsCollapsed: readUiPreference('wsCollapsed'),
   projCollapsed: readUiPreference('projCollapsed'),
-  dockFocus: false,
+  dockFocusBySession: {},
   dockFocusSidebar: null,
   sidebarReveal: null,
   rightPanels: {},
@@ -439,6 +441,11 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         activeSessionId: created.id,
         missionZoomSessionId: null,
         efforts: created.effort ? { ...s.efforts, [created.id]: created.effort } : s.efforts,
+        ...resolveDockFocusSidebarPatch(s, {
+          activeSessionId: created.id,
+          dockFocusBySession: s.dockFocusBySession,
+          rightPanels: s.rightPanels,
+        }),
       }));
     } finally {
       set({ creating: false, creatingEngine: null, creatingWorktree: false });
@@ -460,7 +467,15 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     }
     if (prevSessionId && prevSessionId !== id) touchHistory(prevSessionId); // 刚切走的会话仍视为最近使用
     if (prevSessionId !== id) markSessionSwitchStart(id);
-    set({ activeSessionId: id, missionZoomSessionId: null });
+    set((s) => ({
+      activeSessionId: id,
+      missionZoomSessionId: null,
+      ...resolveDockFocusSidebarPatch(s, {
+        activeSessionId: id,
+        dockFocusBySession: s.dockFocusBySession,
+        rightPanels: s.rightPanels,
+      }),
+    }));
     touchHistory(id); // 已水合历史切回也算最近使用，LRU 不误杀刚切走的会话
     void get().markSessionRead(id);
     const wasHydrated = get().ui[id]?.hydrated === true;
@@ -663,11 +678,15 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   },
 
   toggleSidebar() {
-    const next = !get().sidebarCollapsed;
+    const cur = get();
+    const next = !cur.sidebarCollapsed;
     writeUiPreference('sidebarCollapsed', next);
-    // 网页调试模式期间用户手动切侧栏：把最新选择记为退出时恢复目标，
-    // 否则退出调试模式会把侧栏弹回进入前的旧状态，覆盖用户手动操作。
-    set({ sidebarCollapsed: next, ...(get().dockFocus ? { dockFocusSidebar: next } : {}) });
+    // 右侧面板放大模式期间用户手动切侧栏：把最新选择记为退出/切离时恢复目标，
+    // 否则退出放大模式会把侧栏弹回进入前的旧状态，覆盖用户手动操作。
+    set({
+      sidebarCollapsed: next,
+      ...(isActiveDockFocusTakingSidebar(cur) ? { dockFocusSidebar: next } : {}),
+    });
   },
 
   setWsCollapsed(collapsed) {
@@ -737,15 +756,27 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     });
   },
 
-  toggleDockFocus() {
-    // 只写内存态，不碰 localStorage 的侧栏持久偏好 —— 中途崩溃/强退不会把
-    // 调试模式的临时收起固化成用户偏好；用户期间手动动过侧栏也以记忆为准。
-    if (get().dockFocus) {
-      const prev = get().dockFocusSidebar;
-      set({ dockFocus: false, dockFocusSidebar: null, ...(prev === null ? {} : { sidebarCollapsed: prev }) });
-    } else {
-      set({ dockFocus: true, dockFocusSidebar: get().sidebarCollapsed, sidebarCollapsed: true });
-    }
+  toggleDockFocus(sessionId) {
+    // 只写内存态，按 sessionId 隔离，不碰 localStorage 的侧栏持久偏好 —— 中途崩溃/强退不会把
+    // 放大模式的临时收起固化成用户偏好；用户期间手动动过侧栏也以记忆为准。
+    const cur = get();
+    const targetId = sessionId ?? cur.activeSessionId;
+    if (!targetId) return;
+    const nextFocused = !cur.dockFocusBySession[targetId];
+    if (nextFocused && isSessionMemoryDeleted(targetId)) return;
+    set((s) => {
+      const nextMap = { ...s.dockFocusBySession };
+      if (nextFocused) nextMap[targetId] = true;
+      else delete nextMap[targetId];
+      return {
+        dockFocusBySession: nextMap,
+        ...resolveDockFocusSidebarPatch(s, {
+          activeSessionId: s.activeSessionId,
+          dockFocusBySession: nextMap,
+          rightPanels: s.rightPanels,
+        }),
+      };
+    });
   },
 
   requestSidebarReveal(sessionId) {
@@ -819,10 +850,15 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     // （2026-09-15 用户实测反馈）。
     get().closeNavigationOverlays();
     if (options?.project !== undefined) get().setExternalProjectTarget(options.project);
-    set({
+    set((s) => ({
       activeSessionId: null,
       dashboardOpen: false,
-    });
+      ...resolveDockFocusSidebarPatch(s, {
+        activeSessionId: null,
+        dockFocusBySession: s.dockFocusBySession,
+        rightPanels: s.rightPanels,
+      }),
+    }));
   },
   openExternalFolder(folderPath) {
     get().openNewSession({ project: { cwd: folderPath, name: pathBaseName(folderPath) } });

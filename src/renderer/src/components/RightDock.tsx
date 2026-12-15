@@ -46,6 +46,7 @@ import {
   PANEL_MIN,
   clampFocusPanelWidth,
   clampNormalPanelWidth,
+  dockWidthTransitionClass,
   focusMaxPanelWidth,
   resolveDraggedPanelWidth,
   resolvePersistedPanelWidthOnDragEnd,
@@ -248,10 +249,10 @@ function RightDock({
   // WorkspacePanel 的树宽就是面板宽度：打开文件预览/diff 时只在其内部收窄
   // 文件树/变更清单，面板总宽始终不变；宽度不够时详情变小，由用户自行拖宽面板。
   //
-  // 网页调试模式（chatStore.dockFocus）：进入时临时拉宽到「窗口宽 - 420 - 侧栏」，
-  // 期间仅内存生效（不写回会话宽度或全局设置）；退出时直接恢复当前会话自己的正常宽度，
-  // 切到其他对话再退出也不会串用上一对话的宽度。
-  const dockFocus = useChatStore((s) => s.dockFocus);
+  // 会话级放大聚焦模式（chatStore.dockFocusBySession[sessionId]）：进入时临时拉宽到「窗口宽 - 420 - 侧栏」，
+  // 期间仅内存生效（不写回会话宽度或全局设置）；退出或切到其他会话时自动回落目标会话自己的正常宽度，
+  // 且绝不把当前会话的放大态串到其他会话或新建会话。
+  const dockFocus = useChatStore((s) => Boolean(s.dockFocusBySession[sessionId]));
   const toggleDockFocus = useChatStore((s) => s.toggleDockFocus);
   const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useSidebarLayoutStore((s) => s.sidebarWidth);
@@ -278,12 +279,18 @@ function RightDock({
     return clampFocusPanelWidth(saved, window.innerWidth, sidebarReserve);
   });
 
+  const focusWidthSessionRef = useRef(sessionId);
   // dockFocus 期间记住本会话拖拽出的放大宽度；退出时不抹掉记忆，双击或重置才清。
   useEffect(() => {
-    if (!dockFocus) return;
+    const sessionChanged = focusWidthSessionRef.current !== sessionId;
+    focusWidthSessionRef.current = sessionId;
     const saved = peekSessionMemory(sessionId)?.dock.focusWidth ?? null;
+    if (!dockFocus) {
+      if (sessionChanged) setFocusWidth(saved === null ? null : clampFocusPanelWidth(saved, windowWidth, sidebarReserve));
+      return;
+    }
     setFocusWidth((prev) => {
-      const base = prev ?? saved;
+      const base = sessionChanged ? saved : (prev ?? saved);
       if (base === null) return null;
       const clamped = clampFocusPanelWidth(base, windowWidth, sidebarReserve);
       const mem = ensureSessionMemory(sessionId);
@@ -298,6 +305,7 @@ function RightDock({
   const resizerMax = dockFocus
     ? focusMaxPanelWidth(windowWidth, sidebarReserve)
     : clampNormalPanelWidth(PANEL_MAX, windowWidth);
+  const widthTransition = dockWidthTransitionClass(resizing);
 
   const drag = useRef<{
     pointerId: number;
@@ -710,7 +718,7 @@ function RightDock({
               data-action="dock-focus"
               aria-label={dockFocus ? t('dockFocusOff') : t('dockFocusOn')}
               aria-pressed={dockFocus}
-              onClick={toggleDockFocus}
+              onClick={() => toggleDockFocus(sessionId)}
               className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
                 dockFocus
                   ? 'bg-accent/15 text-accent'
@@ -723,8 +731,11 @@ function RightDock({
         </div>
       </div>
 
-      {/* 内容区：workspace 三 tab 共用一个面板；终端全部挂载（hidden 保活缓冲） */}
-      <div className="flex min-h-0 flex-1">
+      {/* 内容区：定宽锁定为 panelWidth，避免 Workspace 内部分栏分割条显隐瞬间的 ±4px 抖动 */}
+      <div
+        className={`flex min-h-0 flex-1 overflow-clip${widthTransition ? ` ${widthTransition}` : ''}`}
+        style={{ width: panelWidth }}
+      >
         {isPanelTab && isWork && (
           <WorkspacePanel
             sessionId={sessionId}
@@ -732,6 +743,7 @@ function RightDock({
             activeRoot={meta.cwd}
             tab={activeTab as PanelTab}
             treeWidth={panelWidth}
+            resizing={resizing}
             changes={changes}
             changesLoading={changesLoading}
             changesNonce={changesNonce}
@@ -745,24 +757,48 @@ function RightDock({
             sessionId={sessionId}
             roots={effectiveWorkRoots}
             width={panelWidth}
+            resizing={resizing}
             hidden={activeTab !== 'search'}
           />
         )}
         {terms.map((tm) => (
-          <TerminalPanel key={tm.id} termId={tm.id} cwd={tm.cwd} width={panelWidth} hidden={activeTab !== `${TERM_PREFIX}${tm.id}`} sessionId={sessionId} />
+          <TerminalPanel
+            key={tm.id}
+            termId={tm.id}
+            cwd={tm.cwd}
+            width={panelWidth}
+            resizing={resizing}
+            hidden={activeTab !== `${TERM_PREFIX}${tm.id}`}
+            sessionId={sessionId}
+          />
         ))}
         {activeTab.startsWith(SIDE_PREFIX) && sidechatIds.includes(activeTab.slice(SIDE_PREFIX.length)) && (
-          <SideChatPanel key={activeTab} sessionId={activeTab.slice(SIDE_PREFIX.length)} width={panelWidth} />
+          <SideChatPanel
+            key={activeTab}
+            sessionId={activeTab.slice(SIDE_PREFIX.length)}
+            width={panelWidth}
+            resizing={resizing}
+          />
         )}
         {activeTab === SIDE_PENDING && pendingSidechat && (
           // 宽度对齐真实 sidechat 面板，fork 完成替换时不跳动；面板级等待按规范用 BrandHero
-          <div className="panel-in flex shrink-0 flex-col items-center justify-center gap-2.5 text-ink-faint" style={{ width: panelWidth }}>
+          <div
+            className={`panel-in flex shrink-0 flex-col items-center justify-center gap-2.5 text-ink-faint${widthTransition ? ` ${widthTransition}` : ''}`}
+            style={{ width: panelWidth }}
+          >
             <BrandHero size={48} />
             <span className="text-[12.5px]">{t('sidechatPending')}</span>
           </div>
         )}
         {activeTab === 'plan' && planText !== undefined && (
-          <PlanDocPanel key={`${sessionId}:${planPreviewMsgId ?? 'plan'}`} sessionId={sessionId} text={planText} width={panelWidth} onClose={() => onCloseTab('plan')} />
+          <PlanDocPanel
+            key={`${sessionId}:${planPreviewMsgId ?? 'plan'}`}
+            sessionId={sessionId}
+            text={planText}
+            width={panelWidth}
+            resizing={resizing}
+            onClose={() => onCloseTab('plan')}
+          />
         )}
         {activeTab === 'web' && <WebBrowserPanel sessionId={sessionId} meta={meta} width={panelWidth} resizing={resizing} />}
       </div>

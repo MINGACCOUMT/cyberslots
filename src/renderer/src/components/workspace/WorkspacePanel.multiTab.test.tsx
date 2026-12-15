@@ -10,11 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FsNode, SessionChangeEntry } from '@shared/ipc';
 import type { AppSettings, SessionMeta } from '@shared/types';
 import { useChatStore } from '../../store/chatStore';
-import { confirmRootCaseInsensitive } from '../../store/rightPanelMemoryStore';
+import { confirmRootCaseInsensitive, disposeRightPanelSession } from '../../store/rightPanelMemoryStore';
 import { resetUiPreferenceStoreForTest } from '../../store/uiPreferenceStore';
 import { LayerScopeProvider } from '../../layers/LayerScope';
+import { getI18nLang, setI18nLang } from '../../i18nLang';
 import { installGlobalShortcuts } from '../../shortcuts';
 import RightDock from '../RightDock';
+import { UnsavedChangesDialog } from './FilePreviewChrome';
+import UnsavedTabsDialog from './UnsavedTabsDialog';
 import WorkspacePanel from './WorkspacePanel';
 import { TREE_MINI_DEF } from './panelPaneWidths';
 
@@ -145,7 +148,7 @@ beforeEach(() => {
     pendingChangePreview: {},
     fsEvents: {},
     diffComments: {},
-    dockFocus: false,
+    dockFocusBySession: {},
     dockFocusSidebar: null,
     sidebarCollapsed: false,
   });
@@ -412,12 +415,12 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     expect(focusBtn.getAttribute('aria-pressed')).toBe('false');
 
     await act(async () => focusBtn.click());
-    expect(useChatStore.getState().dockFocus).toBe(true);
+    expect(useChatStore.getState().dockFocusBySession[SID]).toBe(true);
     expect(useChatStore.getState().sidebarCollapsed).toBe(true);
     expect(focusBtn.getAttribute('aria-pressed')).toBe('true');
 
     await act(async () => focusBtn.click());
-    expect(useChatStore.getState().dockFocus).toBe(false);
+    expect(useChatStore.getState().dockFocusBySession[SID]).toBeUndefined();
     expect(useChatStore.getState().sidebarCollapsed).toBe(false);
     expect(focusBtn.getAttribute('aria-pressed')).toBe('false');
   });
@@ -803,5 +806,499 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     const views = useChatStore.getState().filePreviewViews[sid] ?? {};
     expect(views['/w/old/a.ts']).toBeUndefined();
     expect(views['/w/new/a.ts']?.draft).toBe('important-draft');
+  });
+
+  it('EditorTabBar 与 FileTree 顶栏同为 h-10（40px）与右侧 Rail 首个文件图标（pt-2 + h-8）底边对齐', async () => {
+    useChatStore.setState({
+      workspaceViews: {
+        [SID]: {
+          openFiles: [{ path: FILE_A }],
+          activeFilePath: FILE_A,
+          file: { path: FILE_A },
+          diff: null,
+        },
+      },
+    });
+
+    const { host } = await mount(
+      <WorkspacePanel
+        sessionId={SID}
+        roots={[ROOT]}
+        activeRoot={ROOT}
+        tab="files"
+        treeWidth={760}
+        changes={[]}
+        changesLoading={false}
+        changesNonce={0}
+        onRefreshChanges={() => undefined}
+      />,
+    );
+
+    const treeHeader = host.querySelector<HTMLElement>('[data-file-tree-header]')!;
+    const tabBar = host.querySelector<HTMLElement>('[data-editor-tab-bar]')!;
+    const tabItem = host.querySelector<HTMLElement>(`[data-editor-tab="${FILE_A}"]`)!;
+    expect(treeHeader.className).toContain('h-10');
+    expect(tabBar.className).toContain('h-10');
+    expect(tabItem.className).toContain('h-8');
+  });
+
+  it('FileTree 单一高亮不变量：打开 A 再点击 B、切回 A 标签、点文件夹、右键菜单与全关均最多只高亮 1 个文件', async () => {
+    disposeRightPanelSession(SID, { tombstone: false });
+    useChatStore.setState({
+      workspaceViews: {
+        [SID]: {
+          openFiles: [{ path: FILE_C }],
+          activeFilePath: FILE_C,
+          file: { path: FILE_C },
+          diff: null,
+        },
+      },
+    });
+
+    const { host } = await mount(
+      <WorkspacePanel
+        sessionId={SID}
+        roots={[ROOT]}
+        activeRoot={ROOT}
+        tab="files"
+        treeWidth={760}
+        changes={[]}
+        changesLoading={false}
+        changesNonce={0}
+        onRefreshChanges={() => undefined}
+      />,
+    );
+
+    const highlightedPaths = (): string[] =>
+      Array.from(host.querySelectorAll<HTMLElement>('[data-tree-path]'))
+        .filter((el) => el.className.split(/\s+/).includes('bg-bg-active'))
+        .map((el) => el.dataset.treePath!);
+
+    // 1. 初始已打开 FILE_C：仅 FILE_C 高亮
+    expect(highlightedPaths()).toEqual([FILE_C]);
+
+    // 2. 展开 src、src/main 与 src/renderer：点击目录不新增高亮
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-tree-path="${ROOT}/src"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_C]);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-tree-path="${ROOT}/src/main"]`)!.click();
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-tree-path="${ROOT}/src/renderer"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_C]);
+
+    // 3. 点击 FILE_A 后再点击 FILE_B：每次只有当前点击打开的文件高亮，FILE_A 不得残留高亮
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-tree-path="${FILE_A}"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_A]);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-tree-path="${FILE_B}"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_B]);
+
+    // 4. 在 EditorTabBar 切回 FILE_A：旧选中态 FILE_B 必须清除，仅 FILE_A 高亮
+    await act(async () => {
+      host.querySelector<HTMLElement>(`[data-editor-tab="${FILE_A}"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_A]);
+
+    // 5. 在 FILE_A 激活态下右键 FILE_B：菜单目标仅加框，不出现两个 bg-bg-active；Esc 关闭菜单后仅 FILE_A 高亮
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(`[data-tree-path="${FILE_B}"]`)!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_A]);
+    expect(host.querySelector<HTMLButtonElement>(`[data-tree-path="${FILE_B}"]`)!.className).toContain('ring-1');
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([FILE_A]);
+
+    // 6. 关闭所有标签：文件树清空高亮，不残留旧高亮
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[data-close-tab="${FILE_C}"]`)!.click();
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[data-close-tab="${FILE_A}"]`)!.click();
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[data-close-tab="${FILE_B}"]`)!.click();
+    });
+    await flush();
+    expect(highlightedPaths()).toEqual([]);
+  });
+
+  it('RightDock 最大化/缩小（dockFocus）为 WorkspacePanel 提供同步 width 过渡，结构跳变与拖拽期间关闭过渡', async () => {
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1920 });
+    try {
+      useChatStore.setState({ workspaceViews: {} });
+      const { host } = await mount(
+        <RightDock
+          sessionId={SID}
+          meta={makeSession(SID)}
+          activeTab="files"
+          terms={[]}
+          sidechatIds={[]}
+          creating={false}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onAddTerminal={vi.fn()}
+          onAddSidechat={vi.fn()}
+        />,
+      );
+      await flush();
+
+      const listPane = (): HTMLElement => host.querySelector<HTMLElement>('[data-workspace-pane="list"]')!;
+      const previewPane = (): HTMLElement => host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')!;
+      const focusBtn = host.querySelector<HTMLButtonElement>('button[data-action="dock-focus"]')!;
+
+      // 1. 无文件预览态：点击放大与再点缩小，listPane 均保留与左侧栏同频同曲线的 width 过渡
+      expect(listPane().style.width).toBe('800px');
+      expect(listPane().className).toContain('transition-[width]');
+      expect(listPane().className).toContain('duration-300');
+      await act(async () => focusBtn.click());
+      await flush();
+      expect(parseInt(listPane().style.width, 10)).toBeGreaterThan(800);
+      expect(listPane().className).toContain('transition-[width]');
+
+      await act(async () => focusBtn.click());
+      await flush();
+      expect(listPane().style.width).toBe('800px');
+      expect(listPane().className).toContain('transition-[width]');
+
+      // 2. 首开文件（hasPreview false→true）：listPane 在结构落位帧暂闭 width 过渡避免 dock 撑宽，双 rAF 后自动恢复
+      await act(async () => {
+        useChatStore.getState().setWorkspaceView(SID, {
+          openFiles: [{ path: FILE_A }],
+          activeFilePath: FILE_A,
+          file: { path: FILE_A },
+        });
+      });
+      expect(listPane().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(listPane().className).not.toContain('transition-[width]');
+      expect(previewPane().className).toContain('transition-[width]');
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60));
+      });
+      expect(listPane().className).toContain('transition-[width]');
+
+      // 3. 有文件分栏态：最大化与再点缩小，previewPane 全程保持 300ms width 过渡
+      const normalPreviewWidth = parseInt(previewPane().style.width, 10);
+      await act(async () => focusBtn.click());
+      await flush();
+      const focusPreviewWidth = parseInt(previewPane().style.width, 10);
+      expect(focusPreviewWidth).toBeGreaterThan(normalPreviewWidth);
+      expect(previewPane().className).toContain('transition-[width]');
+      expect(previewPane().className).toContain('duration-300');
+
+      await act(async () => focusBtn.click());
+      await flush();
+      expect(parseInt(previewPane().style.width, 10)).toBe(normalPreviewWidth);
+      expect(previewPane().className).toContain('transition-[width]');
+
+      // 4. 拖拽内部竖直分割条与 RightDock 左缘把手期间，均立即关闭 width 过渡；松手后恢复
+      const divider = host.querySelector<HTMLElement>('[data-workspace-divider]')!;
+      await act(async () => {
+        divider.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 240 }));
+      });
+      expect(listPane().className).not.toContain('transition-[width]');
+      expect(previewPane().className).not.toContain('transition-[width]');
+      await act(async () => {
+        divider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 1, clientX: 240 }));
+      });
+      expect(listPane().className).toContain('transition-[width]');
+      expect(previewPane().className).toContain('transition-[width]');
+
+      const resizer = host.querySelector<HTMLElement>('[data-right-dock-resizer="true"]')!;
+      await act(async () => {
+        resizer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 2, clientX: 1000 }));
+      });
+      expect(listPane().className).not.toContain('transition-[width]');
+      expect(previewPane().className).not.toContain('transition-[width]');
+      await act(async () => {
+        resizer.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 2, clientX: 1000 }));
+      });
+      expect(listPane().className).toContain('transition-[width]');
+      expect(previewPane().className).toContain('transition-[width]');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth });
+    }
+  });
+
+  it('文件树展开/收起：顶栏图标与标签行底对齐、固定内宽滑轨不挤压且 RightDock 机身不跳宽', async () => {
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1600 });
+    try {
+      useChatStore.setState({
+        sessions: [makeSession(SID)],
+        activeSessionId: SID,
+        workspaceViews: {
+          [SID]: {
+            openFiles: [{ path: FILE_A }],
+            activeFilePath: FILE_A,
+            file: { path: FILE_A },
+            diff: null,
+          },
+        },
+        settings: {
+          language: 'zh',
+          engineOrder: ['codex'],
+          workspaces: [],
+          panelDefaultWidth: 800,
+        } as unknown as AppSettings,
+      });
+
+      const { host } = await mount(
+        <LayerScopeProvider scope="column">
+          <RightDock
+            sessionId={SID}
+            meta={makeSession(SID)}
+            activeTab="files"
+            terms={[]}
+            sidechatIds={[]}
+            creating={false}
+            onSelectTab={vi.fn()}
+            onCloseTab={vi.fn()}
+            onAddTerminal={vi.fn()}
+            onAddSidechat={vi.fn()}
+          />
+        </LayerScopeProvider>,
+      );
+
+      const listPane = () => host.querySelector<HTMLElement>('[data-workspace-pane="list"]')!;
+      const listInner = () => host.querySelector<HTMLElement>('[data-workspace-list-inner]')!;
+      const dockBody = Array.from(host.querySelectorAll<HTMLElement>('div[style]')).find(
+        (el) => el.contains(listPane()) && el.style.width === '800px',
+      );
+      expect(dockBody).toBeTruthy();
+      expect(dockBody!.className).toContain('overflow-clip');
+      expect(dockBody!.className).toContain('transition-[width]');
+
+      // 1. 文件树头部的工程名与收起按钮同在 h-6 容器内居中；右侧 EditorTabBar 采用 items-end 底对齐 h-8 标签与右侧下拉钮
+      const treeHeader = host.querySelector<HTMLElement>('[data-file-tree-header]')!;
+      const collapseBtn = treeHeader.querySelector<HTMLButtonElement>('button[data-action="collapse-list"]')!;
+      expect(collapseBtn.className).toContain('h-6');
+      const projectSlot = collapseBtn.nextElementSibling as HTMLElement;
+      expect(projectSlot.className).toContain('h-6');
+      expect(projectSlot.className).toContain('items-center');
+
+      const tabBar = host.querySelector<HTMLElement>('[data-editor-tab-bar]')!;
+      expect(tabBar.className).toContain('items-end');
+      const tabItem = tabBar.querySelector<HTMLElement>('[data-editor-tab]')!;
+      expect(tabItem.className).toContain('h-8');
+      const trailingSlot = tabBar.querySelector<HTMLElement>('[data-tab-bar-trailing]')!;
+      expect(trailingSlot.className).toContain('h-8');
+      expect(trailingSlot.className).toContain('items-center');
+      expect(trailingSlot.querySelector('button[data-action="all-open-files"]')).toBeTruthy();
+
+      // 2. 分栏展开态：内层滑轨固定 240px 且携带 border-r，listPane 与 dockBody 均保持预期宽度
+      expect(listPane().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(listInner().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(listInner().className).toContain('border-r');
+      expect(host.querySelector('[data-workspace-divider]')).toBeTruthy();
+
+      // 3. 点击收起文件树：listPane 过渡至 0px，内层滑轨仍锁 240px（保留 border-r 与 collapse-list 不跳帧），divider 卸载但 dockBody 仍锁 800px
+      await act(async () => collapseBtn.click());
+      await flush();
+
+      expect(listPane().style.width).toBe('0px');
+      expect(listPane().className).toContain('transition-[width]');
+      expect(listPane().className).toContain('overflow-clip');
+      expect(listInner().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(listInner().className).toContain('border-r');
+      expect(listInner().querySelector('button[data-action="collapse-list"]')).toBeTruthy();
+      expect(host.querySelector('[data-workspace-divider]')).toBeNull();
+      expect(dockBody!.style.width).toBe('800px');
+
+      // 4. 收起后左侧展开按钮与标签行同处 h-8 容器内底对齐
+      const leadingSlot = host.querySelector<HTMLElement>('[data-tab-bar-leading]')!;
+      expect(leadingSlot.className).toContain('h-8');
+      expect(leadingSlot.className).toContain('items-center');
+      const showBtn = leadingSlot.querySelector<HTMLButtonElement>('button[data-action="show-list"]')!;
+      expect(showBtn).toBeTruthy();
+
+      // 5. 点击展开按钮恢复分栏：listPane 过渡回 240px，内层宽与 dockBody 始终不变
+      await act(async () => showBtn.click());
+      await flush();
+
+      expect(listPane().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(listPane().className).toContain('transition-[width]');
+      expect(listInner().style.width).toBe(`${TREE_MINI_DEF}px`);
+      expect(host.querySelector('[data-workspace-divider]')).toBeTruthy();
+      expect(dockBody!.style.width).toBe('800px');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth });
+    }
+  });
+
+  it('FileTree 目录展开/折叠：箭头平滑旋转且仅交互展开的子树播放 pane-in 动画', async () => {
+    const ANIM_SID = 's-tree-anim';
+    const srcPath = `${ROOT}/src`;
+    useChatStore.setState({
+      sessions: [makeSession(ANIM_SID)],
+      activeSessionId: ANIM_SID,
+      workspaceViews: {
+        [ANIM_SID]: { openFiles: [], activeFilePath: undefined, file: null, diff: null },
+      },
+    });
+    try {
+      const { host } = await mount(
+        <WorkspacePanel
+          sessionId={ANIM_SID}
+          roots={[ROOT]}
+          activeRoot={ROOT}
+          tab="files"
+          treeWidth={600}
+          changes={[]}
+          changesLoading={false}
+          changesNonce={0}
+          onRefreshChanges={() => undefined}
+        />,
+      );
+
+      const srcBtn = () => host.querySelector<HTMLButtonElement>(`button[data-tree-path="${srcPath}"]`)!;
+      const chevronClass = () => srcBtn().querySelector('svg')!.getAttribute('class') ?? '';
+
+      // 初始收起态：箭头带 transition-transform 但未旋转，无子项也没有 pane-in 包装
+      expect(chevronClass()).toContain('transition-transform');
+      expect(chevronClass()).toContain('duration-200');
+      expect(chevronClass()).not.toContain('rotate-90');
+      expect(host.querySelector(`[data-tree-path^="${srcPath}/"]`)).toBeNull();
+      expect(host.querySelector('.pane-in')).toBeNull();
+
+      // 交互点击展开：箭头 rotate-90，子树包裹器挂 pane-in
+      await act(async () => srcBtn().click());
+      await flush();
+
+      expect(chevronClass()).toContain('rotate-90');
+      const childNode = host.querySelector<HTMLElement>(`[data-tree-path^="${srcPath}/"]`)!;
+      expect(childNode).toBeTruthy();
+      const paneInWrap = childNode.closest('.pane-in') as HTMLElement | null;
+      expect(paneInWrap).toBeTruthy();
+
+      // 动画结束后清理 animatingDirs 状态（jsdom 无 window.AnimationEvent 时 React 18 回落绑定 webkitAnimationEnd）；再点折叠箭头恢复不带 rotate-90
+      await act(async () => {
+        paneInWrap!.dispatchEvent(new Event('animationend', { bubbles: true }));
+        paneInWrap!.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }));
+      });
+      await flush();
+      expect(childNode.closest('.pane-in')).toBeNull();
+
+      await act(async () => srcBtn().click());
+      await flush();
+      expect(chevronClass()).not.toContain('rotate-90');
+    } finally {
+      disposeRightPanelSession(ANIM_SID);
+    }
+  });
+
+  it('英文版未保存确认弹窗（UnsavedTabsDialog / UnsavedChangesDialog）：440px 宽与按钮 whitespace-nowrap 防换行', async () => {
+    const prevLang = getI18nLang();
+    setI18nLang('en');
+    try {
+      // 1. UnsavedTabsDialog 单文件关闭 & 多文件批量关闭
+      const { root: tabsRoot } = await mount(
+        <UnsavedTabsDialog
+          open
+          dirtyPaths={[FILE_A]}
+          saving={false}
+          onCancel={vi.fn()}
+          onDiscard={vi.fn()}
+          onSaveAndClose={vi.fn()}
+        />,
+      );
+
+      const tabsBox = document.body.querySelector('[data-unsaved-tabs-dialog]')!;
+      const tabsDialog = tabsBox.closest('[role="dialog"]') as HTMLElement;
+      expect(tabsDialog.className).toContain('w-[440px]');
+      expect(tabsDialog.className).toContain('max-w-[calc(100vw-32px)]');
+
+      const assertActionRow = (scopeEl: Element, discardText: string, saveText: string): void => {
+        const cancelBtn = scopeEl.querySelector<HTMLButtonElement>('button[data-action="unsaved-cancel"]')!;
+        const discardBtn = scopeEl.querySelector<HTMLButtonElement>('button[data-action="unsaved-discard"]')!;
+        const saveBtn = scopeEl.querySelector<HTMLButtonElement>('button[data-action="unsaved-save"]')!;
+        expect(cancelBtn.textContent).toBe('Cancel');
+        expect(discardBtn.textContent).toBe(discardText);
+        expect(saveBtn.textContent).toBe(saveText);
+        expect(cancelBtn.parentElement?.className).toContain('flex-wrap');
+        for (const btn of [cancelBtn, discardBtn, saveBtn]) {
+          expect(btn.className).toContain('whitespace-nowrap');
+          expect(btn.className).toContain('shrink-0');
+        }
+      };
+
+      assertActionRow(tabsBox, 'Close without saving', 'Save & close');
+
+      await act(async () => {
+        tabsRoot.render(
+          <UnsavedTabsDialog
+            open
+            dirtyPaths={[FILE_A, FILE_B]}
+            saving={false}
+            onCancel={vi.fn()}
+            onDiscard={vi.fn()}
+            onSaveAndClose={vi.fn()}
+          />,
+        );
+      });
+      await flush();
+      assertActionRow(tabsBox, 'Discard all', 'Save all & close');
+
+      // 2. FilePreview 的 UnsavedChangesDialog（close / exit 双变体）
+      const { root: previewDialogRoot } = await mount(
+        <UnsavedChangesDialog
+          variant="close"
+          open
+          fileName="index.ts"
+          saving={false}
+          onCancel={vi.fn()}
+          onDiscard={vi.fn()}
+          onSaveConfirm={vi.fn()}
+        />,
+      );
+
+      const previewDialog = document.body.querySelector<HTMLElement>('[data-unsaved-changes-dialog][role="dialog"]')!;
+      expect(previewDialog.className).toContain('w-[440px]');
+      expect(previewDialog.className).toContain('max-w-[calc(100vw-32px)]');
+      assertActionRow(previewDialog, 'Close without saving', 'Save & close');
+
+      await act(async () => {
+        previewDialogRoot.render(
+          <UnsavedChangesDialog
+            variant="exit"
+            open
+            fileName="index.ts"
+            saving={false}
+            onCancel={vi.fn()}
+            onDiscard={vi.fn()}
+            onSaveConfirm={vi.fn()}
+          />,
+        );
+      });
+      await flush();
+      assertActionRow(previewDialog, 'Discard changes', 'Save & exit');
+    } finally {
+      setI18nLang(prevLang);
+    }
   });
 });

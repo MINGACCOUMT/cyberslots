@@ -21,6 +21,7 @@ import { useT } from '../i18n';
 import { copyText, readClipboardText } from '../lib/clipboard';
 import { isExpandLinkModifiers } from '../shortcuts';
 import { TerminalLinkProvider } from './terminalLinks';
+import { dockWidthTransitionClass } from './rightDockWidth';
 
 /** 选区浮动按钮的定位快照（相对根容器）。 */
 interface SelBtnState {
@@ -175,12 +176,14 @@ export default function TerminalPanel({
   termId,
   cwd,
   width,
+  resizing = false,
   hidden,
   sessionId,
 }: {
   termId: string;
   cwd: string;
   width: number;
+  resizing?: boolean;
   hidden: boolean;
   sessionId: string;
 }): JSX.Element {
@@ -459,10 +462,16 @@ export default function TerminalPanel({
     setSelBtn(null);
   };
 
+  const widthTransition = dockWidthTransitionClass(resizing);
+
   return (
     // hidden↔visible 切换时 panel-in 重播：每次唤起终端 tab 都有滑入动画
     // （display:none→flex 会重新触发 animation）。
-    <div ref={rootRef} className={`${hidden ? 'hidden' : 'panel-in flex'} relative min-h-0 shrink-0 flex-col bg-bg-input`} style={{ width }}>
+    <div
+      ref={rootRef}
+      className={`${hidden ? 'hidden' : `panel-in flex${widthTransition ? ` ${widthTransition}` : ''}`} relative min-h-0 shrink-0 flex-col bg-bg-input`}
+      style={{ width }}
+    >
       {/* xterm 挂载点：左留 10px 给终端字符呼吸感，右留 2px 靠边对齐滚动条，背景由主题变量驱动 */}
       <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden pl-2.5 pr-0.5 py-1.5" />
       {selBtn && (

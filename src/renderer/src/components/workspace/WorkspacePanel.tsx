@@ -74,6 +74,7 @@ import { FileLabel } from '../changedFilePath';
 import { ChangeEntryChips, changeEntryTips } from '../ChangesBar';
 import { Tip } from '../Tip';
 import { changeStatCh, DiffStat } from '../changeStats';
+import { dockWidthTransitionClass } from '../rightDockWidth';
 
 const clampPane = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v));
 
@@ -90,6 +91,8 @@ interface Props {
   tab: PanelTab;
   /** 文件树列宽 / 整个 workspace 面板宽度 — 由 RightDock 统一管理。 */
   treeWidth: number;
+  /** RightDock 拖拽调宽进行中 — 关闭 width 过渡以 1:1 跟手。 */
+  resizing?: boolean;
   changes: SessionChangeEntry[];
   changesLoading: boolean;
   changesNonce: number;
@@ -107,7 +110,7 @@ export type PanelTab = 'files' | 'changes';
 
 // 变更清单改由主进程台账（ChangeTracker）驱动，条目类型 = SessionChangeEntry。
 
-export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, treeWidth, hidden = false, changes, changesLoading, changesNonce, changesSettledSeq, onRefreshChanges, onAddTerminal }: Props): JSX.Element {
+export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, treeWidth, resizing = false, hidden = false, changes, changesLoading, changesNonce, changesSettledSeq, onRefreshChanges, onAddTerminal }: Props): JSX.Element {
   // 文件预览 / 变更 diff 的打开状态提升到 chatStore（按会话隔离）：
   // 切到其他 tab、折叠 dock、切到其他对话再回来时，视图与明细原样恢复。
   const t = useT();
@@ -169,6 +172,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
   changesPreviewWidthRef.current = changesPreviewWidth;
   // 拖拽状态：中间把手控制当前 tab 的左侧栏宽。
   const treeDrag = useRef<{ pointerId: number; startX: number; startW: number; moved: boolean } | null>(null);
+  const [draggingPane, setDraggingPane] = useState(false);
   const listAsideRef = useRef<HTMLElement | null>(null);
   const previewAsideRef = useRef<HTMLElement | null>(null);
   const diffAsideRef = useRef<HTMLElement | null>(null);
@@ -195,6 +199,31 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
   const filePreview = tab === 'files' ? openFile : null;
   const activeDiff = tab === 'changes' && !openDiffUntracked && !openDiffDeferred ? openDiff : null;
   const hasPreview = !!(filePreview || activeDiff);
+
+  // hasPreview 在 false↔true 或切换 tab/会话时，仅左栏需要跨「挂载/卸载」过渡：
+  // 若让 listAside 从 full width 慢慢过渡到 240px 而 previewAside 已按 556px 挂载，
+  // 会把 RightDock 撑胖一倍；双 rAF 保证该结构切换帧直接落位、随后立即恢复 dockFocus 平滑过渡。
+  const structuralKey = `${sessionId}\0${tab}\0${hasPreview ? 1 : 0}`;
+  const [prevStructuralKey, setPrevStructuralKey] = useState(structuralKey);
+  const [snapListWidth, setSnapListWidth] = useState(false);
+  if (prevStructuralKey !== structuralKey) {
+    setPrevStructuralKey(structuralKey);
+    if (!snapListWidth) setSnapListWidth(true);
+  }
+  useEffect(() => {
+    if (!snapListWidth) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setSnapListWidth(false));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [snapListWidth, structuralKey]);
+
+  const listWidthTransition = dockWidthTransitionClass(resizing || draggingPane || snapListWidth);
+  const detailWidthTransition = dockWidthTransitionClass(resizing || draggingPane);
 
   const paneMin = tab === 'files' ? TREE_MINI_MIN : CHANGES_MINI_MIN;
   const paneMax = tab === 'files' ? TREE_MINI_MAX : CHANGES_MINI_MAX;
@@ -226,6 +255,19 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
   const mode = paneLayout.mode;
   const effectiveTreeWidth = paneLayout.listWidth;
   const effectivePreviewWidth = paneLayout.previewWidth;
+  // 展开/收起过渡期间维持列表内胆的既定宽度，由 listAside overflow-clip 平滑裁出/滑入，
+  // 避免 FileTree/ChangesList 在 width→0 过程被逐帧挤压重排。
+  const expandedListWidth = useMemo(() => {
+    if (!hasPreview) return 0;
+    if (mode === 'single') return Math.max(0, treeWidth);
+    return derivePaneLayout({
+      tab,
+      panelWidth: treeWidth,
+      hasPreview: true,
+      preferPaneWidth: panePreviewWidth,
+      listCollapsed: false,
+    }).listWidth;
+  }, [hasPreview, mode, tab, treeWidth, panePreviewWidth]);
 
   // 非单栏或无详情时清理窄态回切位；加载挂起期间（openDiffDeferred）保留 narrowShowList，不提前抹掉。
   const tabMayHavePreview = tab === 'files' ? Boolean(openFile) : Boolean(openDiff && !openDiffUntracked);
@@ -650,6 +692,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
       const d = treeDrag.current;
       if (!d || (pointerId !== undefined && d.pointerId !== pointerId)) return;
       treeDrag.current = null;
+      if (mountedRef.current) setDraggingPane(false);
       if (!d.moved) return;
       if (tab === 'files') {
         treePreviewWidthRef.current = d.startW;
@@ -673,20 +716,28 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
     <>
       {/* 左侧列表栏（VS Code 左树/变更列表 + 右多标签编辑/Diff 布局）：
           无详情时占满 treeWidth；有详情时收窄到 effectiveTreeWidth；
-          主动收起（collapsed-list）或窄态单栏看详情时 width: 0 + overflow-clip 保活目录展开、过滤词与滚动位置。 */}
+          主动收起（collapsed-list）或窄态单栏看详情时 width: 0 + overflow-clip 保活目录展开、过滤词与滚动位置，
+          内胆定宽在 expandedListWidth 使收起/展开平滑滑移而非挤压文字与图标。 */}
       <aside
         ref={listAsideRef}
         data-workspace-pane="list"
         data-pane-mode={mode}
         aria-hidden={listPaneHidden || undefined}
         className={`flex min-h-0 min-w-0 shrink-0 flex-col overflow-clip bg-bg${
-          hasPreview && mode === 'split' ? ' border-r border-line' : ''
-        }${listPaneHidden ? ' pointer-events-none' : ''}`}
+          listPaneHidden ? ' pointer-events-none' : ''
+        }${listWidthTransition ? ` ${listWidthTransition}` : ''}`}
         style={{ width: listPaneHidden ? 0 : effectiveTreeWidth }}
       >
         {/* 文件↔变更切换：keyed wrapper 保证每次切换重播 panel-in 滑入动画
             （FileTree/ChangesList 本就随三元切换卸载重挂，动画不引入额外状态损失） */}
-        <div key={tab} className="panel-in flex h-full min-h-0 flex-col">
+        <div
+          key={tab}
+          data-workspace-list-inner=""
+          className={`panel-in flex h-full min-h-0 shrink-0 flex-col${
+            hasPreview && mode !== 'single' ? ' border-r border-line' : ''
+          }`}
+          style={hasPreview && expandedListWidth > 0 ? { width: expandedListWidth } : undefined}
+        >
           {tab === 'files' ? (
             <FileTree
               roots={roots}
@@ -705,7 +756,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
               }}
               sessionId={sessionId}
               onAddTerminal={onAddTerminal}
-              canCollapseList={hasPreview && mode === 'split'}
+              canCollapseList={hasPreview && mode !== 'single'}
               onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'files')}
               showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
               onBackToPreview={() => setNarrowShowList(false)}
@@ -729,7 +780,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
               detailOpen={hasPreview}
               panelWidth={effectiveTreeWidth}
               readOnly={archived}
-              canCollapseList={hasPreview && mode === 'split'}
+              canCollapseList={hasPreview && mode !== 'single'}
               onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'changes')}
               showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
               onBackToPreview={() => setNarrowShowList(false)}
@@ -749,6 +800,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
               startW: effectiveTreeWidth,
               moved: false,
             };
+            setDraggingPane(true);
             try {
               (e.target as HTMLElement).setPointerCapture(e.pointerId);
             } catch {
@@ -775,6 +827,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
             const d = treeDrag.current;
             if (!d || d.pointerId !== e.pointerId) return;
             treeDrag.current = null;
+            setDraggingPane(false);
             if (!d.moved) return;
             if (tab === 'files') void useChatStore.getState().saveSettings({ treeMiniWidth: treePreviewWidthRef.current });
             else writeUiPreference('changesWidthPreview', changesPreviewWidthRef.current);
@@ -783,6 +836,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
           onLostPointerCapture={(e) => cancelTreeDrag(e.pointerId)}
           onDoubleClick={() => {
             treeDrag.current = null;
+            setDraggingPane(false);
             if (tab === 'files') {
               treePreviewWidthRef.current = TREE_MINI_DEF;
               setTreePreviewWidth(TREE_MINI_DEF);
@@ -807,48 +861,55 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
           data-workspace-pane="preview"
           data-pane-mode={mode}
           aria-hidden={tab !== 'files' || previewPaneHidden || undefined}
-          className={`${tab === 'files' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${previewPaneHidden ? ' pointer-events-none' : ''}`}
+          className={`${tab === 'files' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${
+            previewPaneHidden ? ' pointer-events-none' : ''
+          }${detailWidthTransition ? ` ${detailWidthTransition}` : ''}`}
           style={tab === 'files' ? { width: previewPaneHidden ? 0 : effectivePreviewWidth } : undefined}
         >
-          <EditorTabBar
-            sessionId={sessionId}
-            tabs={openFiles}
-            activePath={openFile.path}
-            roots={roots}
-            dirtyPaths={dirtyPaths}
-            hidden={hidden || tab !== 'files' || previewPaneHidden}
-            showExpandTree={mode === 'collapsed-list' || mode === 'single'}
-            treeCollapsed={mode === 'collapsed-list'}
-            onExpandTree={expandList}
-            onSelectTab={(p) => {
-              setNarrowShowList(false);
-              const curView = useChatStore.getState().workspaceViews[sessionId];
-              setWorkspaceView(
-                sessionId,
-                activateFileTab(curView, p, { root: findOwnerRoot(p, roots, sessionId), sessionId }),
-              );
-            }}
-            onRequestClose={requestCloseTabs}
-            onCloseSaved={closeSavedTabs}
-            onRevealInTree={revealInTree}
-            onCopyRelPath={copyRelPath}
-          />
-          <FilePreview
-            key={`${sessionId}:${openFile.path}`}
-            path={openFile.path}
-            root={activeFileOwnerRoot}
-            showRootName={roots.length > 1}
-            sessionId={sessionId}
-            linkSessionId={liveSourceSessionId}
-            reloadKey={`${previewReloadKey}|${changesNonce}|${fsProbeNonce}`}
-            initialLine={openFile.line}
-            initialLineNonce={openFile.lineNonce}
-            hidden={hidden || tab !== 'files' || previewPaneHidden}
-            readOnly={activeFileReadOnly}
-            showListToggle={false}
-            hideClose
-            onClose={() => closeTabsImmediately([openFile.path])}
-          />
+          <div
+            className="flex h-full min-h-0 flex-col"
+            style={mode === 'single' && treeWidth > 0 ? { width: treeWidth } : undefined}
+          >
+            <EditorTabBar
+              sessionId={sessionId}
+              tabs={openFiles}
+              activePath={openFile.path}
+              roots={roots}
+              dirtyPaths={dirtyPaths}
+              hidden={hidden || tab !== 'files' || previewPaneHidden}
+              showExpandTree={mode === 'collapsed-list' || mode === 'single'}
+              treeCollapsed={mode === 'collapsed-list'}
+              onExpandTree={expandList}
+              onSelectTab={(p) => {
+                setNarrowShowList(false);
+                const curView = useChatStore.getState().workspaceViews[sessionId];
+                setWorkspaceView(
+                  sessionId,
+                  activateFileTab(curView, p, { root: findOwnerRoot(p, roots, sessionId), sessionId }),
+                );
+              }}
+              onRequestClose={requestCloseTabs}
+              onCloseSaved={closeSavedTabs}
+              onRevealInTree={revealInTree}
+              onCopyRelPath={copyRelPath}
+            />
+            <FilePreview
+              key={`${sessionId}:${openFile.path}`}
+              path={openFile.path}
+              root={activeFileOwnerRoot}
+              showRootName={roots.length > 1}
+              sessionId={sessionId}
+              linkSessionId={liveSourceSessionId}
+              reloadKey={`${previewReloadKey}|${changesNonce}|${fsProbeNonce}`}
+              initialLine={openFile.line}
+              initialLineNonce={openFile.lineNonce}
+              hidden={hidden || tab !== 'files' || previewPaneHidden}
+              readOnly={activeFileReadOnly}
+              showListToggle={false}
+              hideClose
+              onClose={() => closeTabsImmediately([openFile.path])}
+            />
+          </div>
         </aside>
       )}
       {openDiff && !openDiffUntracked && !openDiffDeferred && (() => {
@@ -860,24 +921,31 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
             data-workspace-pane="diff"
             data-pane-mode={mode}
             aria-hidden={tab !== 'changes' || previewPaneHidden || undefined}
-            className={`${tab === 'changes' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${previewPaneHidden ? ' pointer-events-none' : ''}`}
+            className={`${tab === 'changes' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${
+              previewPaneHidden ? ' pointer-events-none' : ''
+            }${detailWidthTransition ? ` ${detailWidthTransition}` : ''}`}
             style={tab === 'changes' ? { width: previewPaneHidden ? 0 : effectivePreviewWidth } : undefined}
           >
-            <DiffView
-              sessionId={sessionId}
-              path={openDiff.path}
-              nonce={changesNonce}
-              hidden={hidden || tab !== 'changes' || previewPaneHidden}
-              canRevert={!archived && !openDiffAccepted && !openDiffCommitted && openDiffEntry?.tracked !== false}
-              gitState={openDiffEntry?.gitState}
-              root={findOwnerRoot(openDiff.path, roots, sessionId)}
-              showRootName={roots.length > 1}
-              showListToggle={mode === 'collapsed-list' || mode === 'single'}
-              listCollapsed={mode === 'collapsed-list'}
-              onShowList={expandList}
-              onClose={() => setWorkspaceView(sessionId, { diff: null })}
-              onRevert={() => doRevert(openDiff.path, false, () => setWorkspaceView(sessionId, { diff: null }))}
-            />
+            <div
+              className="flex h-full min-h-0 flex-col"
+              style={mode === 'single' && treeWidth > 0 ? { width: treeWidth } : undefined}
+            >
+              <DiffView
+                sessionId={sessionId}
+                path={openDiff.path}
+                nonce={changesNonce}
+                hidden={hidden || tab !== 'changes' || previewPaneHidden}
+                canRevert={!archived && !openDiffAccepted && !openDiffCommitted && openDiffEntry?.tracked !== false}
+                gitState={openDiffEntry?.gitState}
+                root={findOwnerRoot(openDiff.path, roots, sessionId)}
+                showRootName={roots.length > 1}
+                showListToggle={mode === 'collapsed-list' || mode === 'single'}
+                listCollapsed={mode === 'collapsed-list'}
+                onShowList={expandList}
+                onClose={() => setWorkspaceView(sessionId, { diff: null })}
+                onRevert={() => doRevert(openDiff.path, false, () => setWorkspaceView(sessionId, { diff: null }))}
+              />
+            </div>
           </aside>
         );
       })()}

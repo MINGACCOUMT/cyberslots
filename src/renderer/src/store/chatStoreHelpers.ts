@@ -692,3 +692,42 @@ export async function resolveSessionFileFromSessions(
     return { ok: false, reason: 'resolve-failed', sessionId, rawPath: clean, detail: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/** 判定指定会话的右侧面板是否处于放大聚焦态（纯会话级状态，绝不跨会话共享）。 */
+export function isSessionDockFocused(
+  dockFocusBySession: Readonly<Record<string, boolean>> | undefined,
+  sessionId: string | null | undefined,
+): boolean {
+  return Boolean(sessionId && dockFocusBySession?.[sessionId]);
+}
+
+/** 当前前景会话是否正因右侧面板放大而自动接管侧栏折叠态：
+ *  显式收起面板（open === false）时释放侧栏、重新展开时自动接管；
+ *  独立组件测试未写 rightPanels[id]（undefined）时仍视为挂载中的面板。 */
+export function isActiveDockFocusTakingSidebar(
+  state: Pick<ChatState, 'activeSessionId' | 'dockFocusBySession' | 'rightPanels'>,
+): boolean {
+  const id = state.activeSessionId;
+  if (!id || !state.dockFocusBySession?.[id]) return false;
+  return state.rightPanels?.[id]?.open !== false;
+}
+
+/** 计算 activeSessionId / dockFocusBySession / rightPanels 变更后的侧栏自动收起与恢复补丁。 */
+export function resolveDockFocusSidebarPatch(
+  prev: Pick<ChatState, 'activeSessionId' | 'dockFocusBySession' | 'rightPanels' | 'sidebarCollapsed' | 'dockFocusSidebar'>,
+  next: Pick<ChatState, 'activeSessionId' | 'dockFocusBySession' | 'rightPanels'>,
+): Partial<Pick<ChatState, 'sidebarCollapsed' | 'dockFocusSidebar'>> {
+  const wasTaking = isActiveDockFocusTakingSidebar(prev);
+  const willTake = isActiveDockFocusTakingSidebar(next);
+  if (wasTaking === willTake) return {};
+  if (willTake) {
+    return {
+      dockFocusSidebar: prev.sidebarCollapsed,
+      sidebarCollapsed: true,
+    };
+  }
+  return {
+    dockFocusSidebar: null,
+    ...(prev.dockFocusSidebar === null ? {} : { sidebarCollapsed: prev.dockFocusSidebar }),
+  };
+}

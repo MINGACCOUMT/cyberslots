@@ -325,11 +325,11 @@ export interface ChatState {
   toggleAllProjectsCollapse: () => void;
   setWsCollapsed: (collapsed: boolean) => void;
   setProjCollapsed: (collapsed: boolean) => void;
-  /** 网页调试模式：收窄对话区、扩大右侧 dock（收起侧栏 + 面板宽度拉满，纯内存）。
+  /** 会话 → 右侧 dock 一键放大状态（纯内存，按 sessionId 隔离；切会话/新建会话绝不串态）。
    *  普通模式面板宽度按会话在 rightDockLayoutStore（localStorage）隔离持久化，
    *  退出放大模式自动回落当前会话的持久化宽度或全局 settings.panelDefaultWidth。 */
-  dockFocus: boolean;
-  /** 进入网页调试模式前的侧栏折叠态（退出时按此恢复；null = 不在该模式）。 */
+  dockFocusBySession: Record<string, boolean>;
+  /** 进入当前会话放大模式前的侧栏折叠态（退出/切离放大态会话时按此恢复；null = 当前视图未因放大模式接管侧栏）。 */
   dockFocusSidebar: boolean | null;
   /** 侧栏定位请求（nonce 驱动 Sidebar 侧 effect）：通知跳转等导航场景要求
    *  侧栏展开目标所在分组/嵌套祖先并滚动到该行。 */
@@ -617,8 +617,10 @@ export interface ChatState {
   addTerminal(sessionId: string, cwd: string): string;
   removeTerminal(sessionId: string, termId: string): void;
   toggleSidebar(): void;
-  /** 网页调试模式开关：进入时收起侧栏（记住原折叠态），退出时按记忆恢复。 */
-  toggleDockFocus(): void;
+  /** 右侧面板放大模式开关（按会话隔离；缺省作用于当前 activeSessionId）：
+   *  激活会话进入时自动收起侧栏（记住原折叠态），退出/切离时按记忆恢复；
+   *  后台会话切换只写本会话键，不打扰当前前景侧栏。 */
+  toggleDockFocus(sessionId?: string): void;
   /** 请求侧栏定位到指定会话（展开所在分组/分页/嵌套祖先并滚动到该行）。 */
   requestSidebarReveal(sessionId: string): void;
   /** 更新某会话右侧 dock 状态（只写补丁，保留未提及字段）。 */

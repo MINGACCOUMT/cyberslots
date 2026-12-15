@@ -178,20 +178,22 @@ export default function EditorTabBar({
   return (
     <div
       data-editor-tab-bar=""
-      className="flex h-9 min-w-0 shrink-0 items-center border-b border-line bg-bg-panel/60 px-1"
+      className="flex h-10 min-w-0 shrink-0 items-end border-b border-line bg-bg-panel/60 px-1"
     >
       {showExpandTree && (
-        <Tip content={treeCollapsed ? formatShortcutText(t('wsExpandFileTree')) : t('wsShowFileTree')}>
-          <button
-            type="button"
-            data-action="show-list"
-            aria-label={t('wsShowFileTree')}
-            onClick={onExpandTree}
-            className="mr-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-          >
-            <PanelLeftOpen size={14} />
-          </button>
-        </Tip>
+        <div data-tab-bar-leading="" className="mr-0.5 flex h-8 shrink-0 items-center">
+          <Tip content={treeCollapsed ? formatShortcutText(t('wsExpandFileTree')) : t('wsShowFileTree')}>
+            <button
+              type="button"
+              data-action="show-list"
+              aria-label={t('wsShowFileTree')}
+              onClick={onExpandTree}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+            >
+              <PanelLeftOpen size={14} />
+            </button>
+          </Tip>
+        </div>
       )}
 
       <div className="relative flex h-full min-w-0 flex-1 items-end">
@@ -199,7 +201,7 @@ export default function EditorTabBar({
           ref={stripRef}
           role="tablist"
           aria-label={t('tabFiles')}
-          className="no-scrollbar flex h-full min-w-0 flex-1 items-end gap-0.5 overflow-x-auto pt-1"
+          className="no-scrollbar flex h-full min-w-0 flex-1 items-end gap-0.5 overflow-x-auto pt-1.5"
         >
           {tabs.map((tab, idx) => {
             const active = activePath !== null && panelPathEq(tab.path, activePath, pathOptsOf(tab.path));
@@ -232,7 +234,7 @@ export default function EditorTabBar({
       </div>
 
       {/* 全部已开文件下拉 */}
-      <div className="ml-0.5 flex shrink-0 items-center">
+      <div data-tab-bar-trailing="" className="ml-0.5 flex h-8 shrink-0 items-center">
         <Tip content={t('wsAllOpenFiles', { n: tabs.length })}>
           <button
             ref={allBtnRef}
@@ -544,7 +546,7 @@ function EditorTabItem({
         }`}
       >
         <FileIcon name={name} size={13} className="shrink-0" />
-        <span className="max-w-[140px] truncate">{name}</span>
+        <span className="max-w-[140px] truncate leading-4">{name}</span>
         {dirHint && (
           <span data-tab-disambig="" className="max-w-[84px] truncate font-normal text-[10.5px] text-ink-faint">
             {dirHint}

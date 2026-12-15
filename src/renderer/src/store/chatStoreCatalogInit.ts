@@ -18,6 +18,7 @@ import {
   applyRaceResultPatched,
   applySessionMessagesTruncated,
   mutateUi,
+  resolveDockFocusSidebarPatch,
   seedEffortsFromMetas,
   sessionMetasEqual,
 } from './chatStoreHelpers';
@@ -725,16 +726,24 @@ export function createChatCatalogInitActions(
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
           }
-          set((s) => ({
-            rightPanels: {
+          set((s) => {
+            const rightPanels = {
               ...s.rightPanels,
               [e.sessionId]: {
                 ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
                 open: true,
                 activeTab: 'web',
               },
-            },
-          }));
+            };
+            return {
+              rightPanels,
+              ...resolveDockFocusSidebarPatch(s, {
+                activeSessionId: s.activeSessionId,
+                dockFocusBySession: s.dockFocusBySession,
+                rightPanels,
+              }),
+            };
+          });
           return;
         }
         // 「发送报错给 Agent」：与调试/下载同款分工——复核层只住主窗「网页」面板，
@@ -744,20 +753,28 @@ export function createChatCatalogInitActions(
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
           }
-          set((s) => ({
-            webErrorReportRequests: {
-              ...s.webErrorReportRequests,
-              [e.sessionId]: (s.webErrorReportRequests[e.sessionId] ?? 0) + 1,
-            },
-            rightPanels: {
+          set((s) => {
+            const rightPanels = {
               ...s.rightPanels,
               [e.sessionId]: {
                 ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
                 open: true,
                 activeTab: 'web',
               },
-            },
-          }));
+            };
+            return {
+              webErrorReportRequests: {
+                ...s.webErrorReportRequests,
+                [e.sessionId]: (s.webErrorReportRequests[e.sessionId] ?? 0) + 1,
+              },
+              rightPanels,
+              ...resolveDockFocusSidebarPatch(s, {
+                activeSessionId: s.activeSessionId,
+                dockFocusBySession: s.dockFocusBySession,
+                rightPanels,
+              }),
+            };
+          });
           return;
         }
         // 「调试数据」同理：弹出态面板已收起、WebBrowserPanel 未挂载，等组件消费会落空。
@@ -769,22 +786,30 @@ export function createChatCatalogInitActions(
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
           }
-          set((s) => ({
-            webDebugDrawerRequests: {
-              ...s.webDebugDrawerRequests,
-              [e.sessionId]: (s.webDebugDrawerRequests[e.sessionId] ?? 0) + 1,
-            },
+          set((s) => {
             // 无论当前 rightPanels 记录停在哪个 tab，都确保「网页」面板展开，
             // WebBrowserPanel 才有机会挂载并消费上面的抽屉请求。
-            rightPanels: {
+            const rightPanels = {
               ...s.rightPanels,
               [e.sessionId]: {
                 ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
                 open: true,
                 activeTab: 'web',
               },
-            },
-          }));
+            };
+            return {
+              webDebugDrawerRequests: {
+                ...s.webDebugDrawerRequests,
+                [e.sessionId]: (s.webDebugDrawerRequests[e.sessionId] ?? 0) + 1,
+              },
+              rightPanels,
+              ...resolveDockFocusSidebarPatch(s, {
+                activeSessionId: s.activeSessionId,
+                dockFocusBySession: s.dockFocusBySession,
+                rightPanels,
+              }),
+            };
+          });
           return;
         }
         // 「下载」：与调试数据同款分工 —— 抽屉只住主窗「网页」面板。弹出态面板已收起，
@@ -794,20 +819,28 @@ export function createChatCatalogInitActions(
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
           }
-          set((s) => ({
-            webDownloadDrawerRequests: {
-              ...s.webDownloadDrawerRequests,
-              [e.sessionId]: (s.webDownloadDrawerRequests[e.sessionId] ?? 0) + 1,
-            },
-            rightPanels: {
+          set((s) => {
+            const rightPanels = {
               ...s.rightPanels,
               [e.sessionId]: {
                 ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
                 open: true,
                 activeTab: 'web',
               },
-            },
-          }));
+            };
+            return {
+              webDownloadDrawerRequests: {
+                ...s.webDownloadDrawerRequests,
+                [e.sessionId]: (s.webDownloadDrawerRequests[e.sessionId] ?? 0) + 1,
+              },
+              rightPanels,
+              ...resolveDockFocusSidebarPatch(s, {
+                activeSessionId: s.activeSessionId,
+                dockFocusBySession: s.dockFocusBySession,
+                rightPanels,
+              }),
+            };
+          });
           return;
         }
         // 「复核录制」：停录未交付时按快捷键 = 打开复核弹层（主进程在起录前分流）。
@@ -818,16 +851,24 @@ export function createChatCatalogInitActions(
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
           }
-          set((s) => ({
-            rightPanels: {
+          set((s) => {
+            const rightPanels = {
               ...s.rightPanels,
               [e.sessionId]: {
                 ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
                 open: true,
                 activeTab: 'web',
               },
-            },
-          }));
+            };
+            return {
+              rightPanels,
+              ...resolveDockFocusSidebarPatch(s, {
+                activeSessionId: s.activeSessionId,
+                dockFocusBySession: s.dockFocusBySession,
+                rightPanels,
+              }),
+            };
+          });
           set({ webShortcut: { ...e, nonce: Date.now() } });
           return;
         }

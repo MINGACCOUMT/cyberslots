@@ -198,7 +198,7 @@ const SessionUsageChipInner = function SessionUsageChip({ sessionId }: { session
   // 再按新位置弹出。
   const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
   const panelOpen = useChatStore((s) => s.rightPanels[sessionId]?.open ?? false);
-  const dockFocus = useChatStore((s) => s.dockFocus);
+  const dockFocus = useChatStore((s) => Boolean(s.dockFocusBySession[sessionId]));
   useEffect(() => {
     pinnedRef.current = false;
     setOpen(false);

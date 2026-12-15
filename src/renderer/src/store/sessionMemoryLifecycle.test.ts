@@ -13,6 +13,7 @@ import {
 import {
   ensureSessionMemory,
   getCachedDiffData,
+  getCachedFilePreviewData,
   getCachedTreeChildren,
   getOrCreateDiffViewMemory,
   getOrCreateFilePreviewMemory,
@@ -20,6 +21,7 @@ import {
   peekSessionMemory,
   resetAllRightPanelMemoryForTest,
   setCachedDiffData,
+  setCachedFilePreviewData,
   setCachedTreeChildren,
 } from './rightPanelMemoryStore';
 import { chatViewScrollCache } from '../hooks/useStickToBottom';
@@ -96,6 +98,9 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
       fsEvents: { 's-dead': [] },
       terminals: { 's-dead': [{ id: 'term-dead', cwd: '/repo/main' }] },
       rightPanels: { 's-dead': { open: true, activeTab: 'files' }, 's-parent': { open: true, activeTab: 'side:s-child' } },
+      dockFocusBySession: { 's-dead': true, 's-parent': true },
+      dockFocusSidebar: false,
+      sidebarCollapsed: true,
       planPreview: { 's-dead': 'm1' },
       webViews: { 's-dead': { status: 'ready', epoch: 1, url: 'https://a', title: '', canGoBack: false, canGoForward: false, popped: false, loading: false } },
       webAnnotations: { 's-dead': [] },
@@ -117,6 +122,10 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     disposeRemovedSessionsEffects(['s-dead'], fakeState, nextLive.map((m) => m.id));
 
     expect(patch.rightPanels?.['s-dead']).toBeUndefined();
+    expect(patch.dockFocusBySession?.['s-dead']).toBeUndefined();
+    expect(patch.dockFocusBySession?.['s-parent']).toBe(true);
+    expect(patch.sidebarCollapsed).toBe(false);
+    expect(patch.dockFocusSidebar).toBeNull();
     expect(patch.workspaceViews?.['s-dead']).toBeUndefined();
     expect(patch.filePreviewViews?.['s-dead']).toBeUndefined();
     expect(patch.terminals?.['s-dead']).toBeUndefined();
@@ -209,6 +218,12 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     getOrCreateDiffViewMemory('s1', '/repo/src/Foo.ts', { root: '/repo' })!.expanded = false;
     setCachedTreeChildren('s1', '/repo/src', [{ name: 'Foo.ts', path: '/repo/src/Foo.ts', dir: false }], { root: '/repo' });
     setCachedDiffData('s1', '/repo/src/Foo.ts', { rows: [] }, { root: '/repo' });
+    setCachedFilePreviewData(
+      's1',
+      '/repo/src/Foo.ts',
+      { kind: 'text', text: 'export const x = 1;', truncated: false, ext: 'ts' },
+      { root: '/repo' },
+    );
 
     migrateRightPanelMemoryOnFsEvent(
       's1',
@@ -221,6 +236,8 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     expect(movedNodes?.length).toBe(1);
     expect(movedNodes?.[0]?.path).toBe('/repo/lib/Foo.ts');
     expect(getCachedDiffData('s1', '/repo/lib/Foo.ts', { root: '/repo' })).toEqual({ rows: [] });
+    expect(getCachedFilePreviewData('s1', '/repo/lib/Foo.ts', { root: '/repo' })?.text).toBe('export const x = 1;');
+    expect(getCachedFilePreviewData('s1', '/repo/src/Foo.ts', { root: '/repo' })).toBeUndefined();
 
     // 删除时：如果在 dirtyPreviewKeys 中，保留 Tier A Preview 状态（orphan），其余清理
     const dirty = new Set(['/repo/lib/Foo.ts']);
@@ -232,5 +249,6 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     expect(peekSessionMemory('s1')?.filePreviewByPath.get('/repo/lib/Foo.ts')?.sourceView.scrollTop).toBe(99);
     expect(peekSessionMemory('s1')?.diffViewByPath.get('/repo/lib/Foo.ts')).toBeUndefined();
     expect(getCachedDiffData('s1', '/repo/lib/Foo.ts', { root: '/repo' })).toBeUndefined();
+    expect(getCachedFilePreviewData('s1', '/repo/lib/Foo.ts', { root: '/repo' })).toBeUndefined();
   });
 });

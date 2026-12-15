@@ -459,6 +459,7 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
                 : { ...s.draftAttachments, [meta.id]: draftAttachments },
             efforts: nextEfforts,
             ...(derived.rightPanel ? { rightPanels: { ...s.rightPanels, [meta.id]: derived.rightPanel } } : {}),
+            ...(derived.dockFocus ? { dockFocusBySession: { ...s.dockFocusBySession, [meta.id]: true } } : {}),
             ...(derived.workspaceView ? { workspaceViews: { ...s.workspaceViews, [meta.id]: derived.workspaceView } } : {}),
             ...(derived.filePreviewViews ? { filePreviewViews: { ...s.filePreviewViews, [meta.id]: derived.filePreviewViews } } : {}),
           };

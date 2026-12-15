@@ -155,7 +155,7 @@ beforeEach(() => {
     resetLayerStore();
     useOverlayHostStore.setState({ el: null, activeCount: 0 });
     useAirspaceStore.getState().clear();
-    useChatStore.setState({ sidebarCollapsed: false, dockFocus: false });
+    useChatStore.setState({ sidebarCollapsed: false, dockFocusBySession: {} });
   });
 });
 

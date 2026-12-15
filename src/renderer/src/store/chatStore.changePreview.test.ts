@@ -266,7 +266,7 @@ describe('sidechat 分支 → 宿主 RightDock 面板路由', () => {
       ],
       rightPanels: {},
       webViews: {},
-      dockFocus: false,
+      dockFocusBySession: {},
     } as never);
 
     await useChatStore.getState().webOpenInPanel('s-side', 'https://example.com/');
@@ -279,11 +279,11 @@ describe('sidechat 分支 → 宿主 RightDock 面板路由', () => {
     useChatStore.setState({
       rightPanels: { 's-parent': { open: true, activeTab: 'side:s-side' } },
       webViews: { 's-parent': { popped: true } as never },
-      dockFocus: false,
+      dockFocusBySession: {},
     } as never);
     await useChatStore.getState().webOpenInPanel('s-side', 'https://example.com/pop', true);
     expect(useChatStore.getState().rightPanels['s-parent']).toEqual({ open: true, activeTab: 'side:s-side' });
-    expect(useChatStore.getState().dockFocus).toBe(false);
+    expect(useChatStore.getState().dockFocusBySession['s-parent']).toBeUndefined();
     expect(webOpen).toHaveBeenCalledWith('s-parent', 'https://example.com/pop');
   });
 

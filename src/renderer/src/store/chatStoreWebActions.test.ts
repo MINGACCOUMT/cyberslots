@@ -84,6 +84,7 @@ function createStoreHarness(initial: Partial<ChatState> = {}) {
     sendPromptTo,
     enqueueTo,
     setRightPanel: vi.fn(),
+    dockFocusBySession: {},
     toggleDockFocus: vi.fn(),
     ...initial,
   };

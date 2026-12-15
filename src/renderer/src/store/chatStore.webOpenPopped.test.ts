@@ -46,9 +46,10 @@ describe('webOpenInPanel · 弹出态与内嵌态分流', () => {
       webOpen: webOpenMock,
     };
     useChatStore.setState({
+      activeSessionId: 's1',
       webViews: {},
       rightPanels: {},
-      dockFocus: false,
+      dockFocusBySession: {},
       dockFocusSidebar: null,
       sidebarCollapsed: false,
     });
@@ -65,22 +66,46 @@ describe('webOpenInPanel · 弹出态与内嵌态分流', () => {
 
     const st = useChatStore.getState();
     expect(st.rightPanels.s1).toEqual({ open: true, activeTab: 'web' });
-    expect(st.dockFocus).toBe(true);
+    expect(st.dockFocusBySession.s1).toBe(true);
+    expect(st.sidebarCollapsed).toBe(true);
     expect(webOpenMock).toHaveBeenCalledWith('s1', 'https://example.com/a');
+  });
+
+  it('后台会话开启 expand 时仅标记目标会话放大，不折叠当前前景会话的侧栏', async () => {
+    useChatStore.setState({
+      activeSessionId: 's1',
+      webViews: { s2: makeView(false) },
+      rightPanels: {
+        s1: { open: false, activeTab: 'files' },
+        s2: { open: false, activeTab: 'files' },
+      },
+      dockFocusBySession: {},
+      dockFocusSidebar: null,
+      sidebarCollapsed: false,
+    });
+
+    await useChatStore.getState().webOpenInPanel('s2', 'https://example.com/bg', true);
+
+    const st = useChatStore.getState();
+    expect(st.rightPanels.s2).toEqual({ open: true, activeTab: 'web' });
+    expect(st.dockFocusBySession.s2).toBe(true);
+    expect(st.dockFocusBySession.s1).toBeUndefined();
+    expect(st.sidebarCollapsed).toBe(false);
+    expect(st.dockFocusSidebar).toBeNull();
   });
 
   it('弹出态（已弹出独立窗）：保持主窗右侧面板与侧栏不动，只调用 webOpen 唤起弹出窗', async () => {
     useChatStore.setState({
       webViews: { s1: makeView(true) },
       rightPanels: { s1: { open: false, activeTab: 'web' } },
-      dockFocus: false,
+      dockFocusBySession: {},
     });
 
     await useChatStore.getState().webOpenInPanel('s1', 'https://example.com/b', true);
 
     const st = useChatStore.getState();
     expect(st.rightPanels.s1).toEqual({ open: false, activeTab: 'web' });
-    expect(st.dockFocus).toBe(false);
+    expect(st.dockFocusBySession.s1).toBeUndefined();
     expect(webOpenMock).toHaveBeenCalledWith('s1', 'https://example.com/b');
   });
 

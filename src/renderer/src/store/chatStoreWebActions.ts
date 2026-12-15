@@ -109,7 +109,7 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
       const openPanel = (): void => {
         if (startMeta?.sidechat && !isSidechatRouteAlive(get().sessions, sessionId, startMeta.parentId)) return;
         get().setRightPanel(targetSessionId, { open: true, activeTab: 'web' });
-        if (expand && !get().dockFocus) get().toggleDockFocus();
+        if (expand && !get().dockFocusBySession?.[targetSessionId]) get().toggleDockFocus(targetSessionId);
       };
       const wasPopped = !!get().webViews[targetSessionId]?.popped;
       if (!wasPopped) openPanel();

@@ -23,6 +23,7 @@ import {
   isSidechatRouteAlive,
   persistDiffComments,
   reportFileResolutionFailure,
+  resolveDockFocusSidebarPatch,
   resolvePanelPath,
   resolveRightDockHostSessionId,
   resolveSessionFileFromSessions,
@@ -137,28 +138,44 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
       if (validTarget && targetId) {
         // 先切好目标 sidechat tab 再 selectSession，防止 selectSession 末尾的
         // syncVisibleSidechatRead 误把之前停留在另一条 sidechat 分支的未读提前消掉。
-        set((s) => ({
-          rightPanels: {
+        set((s) => {
+          const rightPanels = {
             ...s.rightPanels,
             [parentId]: {
               ...s.rightPanels[parentId],
               open: true,
               activeTab: `side:${targetId}`,
             },
-          },
-        }));
+          };
+          return {
+            rightPanels,
+            ...resolveDockFocusSidebarPatch(s, {
+              activeSessionId: s.activeSessionId,
+              dockFocusBySession: s.dockFocusBySession,
+              rightPanels,
+            }),
+          };
+        });
       }
       get().selectSession(parentId, { restoreRace: false });
       if (validTarget) syncVisibleSidechatRead(set, get);
     },
 
     setRightPanel(sessionId, patch) {
-      set((s) => ({
-        rightPanels: {
+      set((s) => {
+        const rightPanels = {
           ...s.rightPanels,
           [sessionId]: { open: false, activeTab: 'files', ...s.rightPanels[sessionId], ...patch },
-        },
-      }));
+        };
+        return {
+          rightPanels,
+          ...resolveDockFocusSidebarPatch(s, {
+            activeSessionId: s.activeSessionId,
+            dockFocusBySession: s.dockFocusBySession,
+            rightPanels,
+          }),
+        };
+      });
       syncVisibleSidechatRead(set, get);
     },
 
@@ -357,12 +374,20 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
       } catch {
         rlog.warn('chat', 'archiveSession cronList refresh failed', { sessionId: id });
       }
-      set((s) => ({
-        sessions: s.sessions.map((m) => (m.id === id ? { ...m, archived, archivedAt: archived ? Date.now() : undefined, unread: archived ? false : m.unread } : m)),
+      set((s) => {
         // 归档当前正打开的会话 → 退回新会话页（它已从侧栏消失）。
-        activeSessionId: archived && s.activeSessionId === id ? null : s.activeSessionId,
-        cronTasks,
-      }));
+        const nextActiveSessionId = archived && s.activeSessionId === id ? null : s.activeSessionId;
+        return {
+          sessions: s.sessions.map((m) => (m.id === id ? { ...m, archived, archivedAt: archived ? Date.now() : undefined, unread: archived ? false : m.unread } : m)),
+          activeSessionId: nextActiveSessionId,
+          cronTasks,
+          ...resolveDockFocusSidebarPatch(s, {
+            activeSessionId: nextActiveSessionId,
+            dockFocusBySession: s.dockFocusBySession,
+            rightPanels: s.rightPanels,
+          }),
+        };
+      });
     },
 
     async deleteSession(id, opts) {
@@ -600,7 +625,15 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
       if (raceStore.activeRaceId && prevSessionId) raceStore.setRaceView(prevSessionId, raceStore.activeRaceId);
       raceStore.closeRace();
       get().closeNavigationOverlays();
-      set({ activeSessionId: null, dashboardOpen: true });
+      set((s) => ({
+        activeSessionId: null,
+        dashboardOpen: true,
+        ...resolveDockFocusSidebarPatch(s, {
+          activeSessionId: null,
+          dockFocusBySession: s.dockFocusBySession,
+          rightPanels: s.rightPanels,
+        }),
+      }));
     },
 
     async markSessionRead(id, opts) {

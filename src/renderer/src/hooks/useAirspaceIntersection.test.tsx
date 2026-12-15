@@ -93,7 +93,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   act(() => {
     useAirspaceStore.getState().clear();
-    useChatStore.setState({ sidebarCollapsed: false, dockFocus: false });
+    useChatStore.setState({ sidebarCollapsed: false, dockFocusBySession: {} });
   });
 });
 
@@ -179,7 +179,7 @@ describe('useAirspaceIntersection', () => {
 
     setProbeRect(container, 0, 500, 120, 80);
     act(() => {
-      useChatStore.setState({ dockFocus: true });
+      useChatStore.setState({ dockFocusBySession: { s: true } });
     });
     expect(reasonCount()).toBe(0);
   });

@@ -35,12 +35,14 @@ import { BrandSpinner } from '../brand';
 import { Select } from '../Select';
 import { Tip } from '../Tip';
 import { requestFilePreviewWithFeedback } from '../../linkActions';
+import { dockWidthTransitionClass } from '../rightDockWidth';
 
 interface Props {
   sessionId: string;
   /** 会话工作区根列表（RightDock 已做 meta.cwd 兜底）。 */
   roots: string[];
   width: number;
+  resizing?: boolean;
   /** 所在 tab 未激活时保持挂载（查询与结果保活），TerminalPanel 同款容器模式。 */
   hidden: boolean;
 }
@@ -109,7 +111,7 @@ function renderMarked(text: string, ranges: Array<[number, number]>): ReactNode[
   return out;
 }
 
-export default function SearchPanel({ sessionId, roots, width, hidden }: Props): JSX.Element {
+export default function SearchPanel({ sessionId, roots, width, resizing = false, hidden }: Props): JSX.Element {
   const t = useT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
@@ -435,10 +437,14 @@ export default function SearchPanel({ sessionId, roots, width, hidden }: Props):
   };
 
   const showRoot = !scope && roots.length > 1;
+  const widthTransition = dockWidthTransitionClass(resizing);
 
   return (
     // hidden↔visible 切换重播 panel-in 滑入动画（TerminalPanel 同款容器模式）。
-    <div className={`${hidden ? 'hidden' : 'panel-in flex'} min-h-0 shrink-0 flex-col bg-bg`} style={{ width }}>
+    <div
+      className={`${hidden ? 'hidden' : `panel-in flex${widthTransition ? ` ${widthTransition}` : ''}`} min-h-0 shrink-0 flex-col bg-bg`}
+      style={{ width }}
+    >
       {/* 查询表单：回车执行；左侧 chevron 展开替换行；Aa / .* 切换大小写与正则；多根时可选范围。 */}
       <div className="flex shrink-0 flex-col gap-1.5 px-2.5 py-2">
         <div className="flex items-center gap-1.5">

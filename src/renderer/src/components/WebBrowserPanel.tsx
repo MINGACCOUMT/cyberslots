@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Tip } from './Tip';
 import { BrandSpinner } from './brand';
+import { dockWidthTransitionClass } from './rightDockWidth';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useEscClose } from '../hooks/useEscClose';
 import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
@@ -216,7 +217,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const updateWebAnnotation = useChatStore((s) => s.updateWebAnnotation);
   const syncWebAnnotations = useChatStore((s) => s.syncWebAnnotations);
   const sendWebAnnotations = useChatStore((s) => s.sendWebAnnotations);
-  const dockFocus = useChatStore((s) => s.dockFocus);
+  const dockFocus = useChatStore((s) => Boolean(s.dockFocusBySession[sessionId]));
   const toggleDockFocus = useChatStore((s) => s.toggleDockFocus);
   // 布局同步通道的唤起源之一：侧栏收展是 300ms 纯位移动画（ResizeObserver 接不住），
   // 仅作 effect 依赖触发重跑，组件体内不直接消费。
@@ -785,7 +786,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   // 弹出/回嵌。调试模式（最大化网页区）下点弹出 = 先退出调试模式：侧栏展开、
   // 对话区与面板宽度复原；缩回时网页只占当时面板的宽度（popIn 不动 dockFocus）。
   const onPopToggle = useCallback((): void => {
-    if (!popped && dockFocus) toggleDockFocus();
+    if (!popped && dockFocus) toggleDockFocus(sessionId);
     void window.cyberslots
       .webPopToggle(sessionId, [meta.title, meta.cwd].filter(Boolean).join(' · '))
       .catch(() => undefined);
@@ -915,12 +916,13 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const pendingBatches = (acceptBatches ?? []).filter((b) => b.pending);
   const removeAcceptBatch = useWebAcceptStore((s) => s.removeBatch);
   const openAcceptCompare = useWebAcceptStore((s) => s.openCompare);
+  const widthTransition = dockWidthTransitionClass(resizing);
 
   return (
     // 不加 shrink-0：dockFocus/侧栏展开会让 DockReveal 轨道变窄，这里必须实际收缩；
     // 若保持固定宽度被 overflow-clip 裁掉左缘，boxRef.getBoundingClientRect() 仍是
     // 未裁剪宽，主进程会把原生 WCV 摆到对话区上方（网页/panel 看似 z-index 不同）。
-    <aside className={`panel-in relative flex min-h-0 min-w-0 flex-col bg-bg-panel ${resizing ? '' : 'transition-[width] duration-200 ease-out'}`} style={{ width }}>
+    <aside className={`panel-in relative flex min-h-0 min-w-0 flex-col bg-bg-panel${widthTransition ? ` ${widthTransition}` : ''}`} style={{ width }}>
       {/* 苹果风一体化顶栏（去层层硬横线，统一胶囊底槽与卡片层级） */}
       <header className="flex shrink-0 flex-col border-b border-line/50 bg-bg-panel/95">
         {/* tab 条（Safari 浮起卡片式标签页；弹出态不显示） */}
@@ -1474,7 +1476,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
             kind={showAgentNarrowHint ? 'agent' : 'user'}
             message={showAgentNarrowHint ? t('webAgentNarrowHint', { w: roundedWidth }) : t('webNarrowHint')}
             dockFocus={dockFocus}
-            onExpand={toggleDockFocus}
+            onExpand={() => toggleDockFocus(sessionId)}
             onPopOut={onPopToggle}
             onDismiss={showAgentNarrowHint ? dismissAgentNarrowHint : dismissNarrowHint}
             expandLabel={t('dockFocusOn')}

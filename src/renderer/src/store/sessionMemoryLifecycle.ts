@@ -17,7 +17,7 @@ import type { SessionMeta } from '@shared/types';
 
 import { chatViewScrollCache } from '../hooks/useStickToBottom';
 import { getActiveFile, getOpenFiles } from '../components/workspace/workspaceTabs';
-import { cleanupDeletedSidechatHostArtifacts } from './chatStoreHelpers';
+import { cleanupDeletedSidechatHostArtifacts, resolveDockFocusSidebarPatch } from './chatStoreHelpers';
 import { cleanupSessionRuntime } from './chatStoreRuntime';
 import {
   captureInteractionRequestTime,
@@ -132,6 +132,8 @@ export function buildStorePatchForRemovedSessions(
     }
   }
 
+  const nextRightPanels = omitKeysOptional(state.rightPanels, removedSet);
+  const nextDockFocusBySession = omitKeys(state.dockFocusBySession, removedSet);
   const patch: Partial<ChatState> = {
     ui: omitKeys(state.ui, removedSet),
     pendingMessages: omitKeys(state.pendingMessages, removedSet),
@@ -164,7 +166,8 @@ export function buildStorePatchForRemovedSessions(
     filePreviewViews: omitKeysOptional(filePreviewViews, removedSet),
     fsEvents: omitKeysOptional(state.fsEvents, removedSet),
     terminals: omitKeysOptional(state.terminals, removedSet),
-    rightPanels: omitKeysOptional(state.rightPanels, removedSet),
+    rightPanels: nextRightPanels,
+    ...(nextDockFocusBySession !== undefined ? { dockFocusBySession: nextDockFocusBySession } : {}),
     planPreview: omitKeysOptional(state.planPreview, removedSet),
     webViews: omitKeysOptional(state.webViews, removedSet),
     webAnnotations: omitKeysOptional(state.webAnnotations, removedSet),
@@ -186,14 +189,25 @@ export function buildStorePatchForRemovedSessions(
     patch.workflowDismissed = omitKeysOptional(state.workflowDismissed, removedSet);
   }
 
+  let nextActiveSessionId = state.activeSessionId;
   if (opts?.clearActiveSession) {
     if (state.activeSessionId && removedSet.has(state.activeSessionId)) {
       patch.activeSessionId = null;
+      nextActiveSessionId = null;
     }
     if (state.worktreeMergeSessionId && removedSet.has(state.worktreeMergeSessionId)) {
       patch.worktreeMergeSessionId = null;
     }
   }
+
+  Object.assign(
+    patch,
+    resolveDockFocusSidebarPatch(state, {
+      activeSessionId: nextActiveSessionId,
+      dockFocusBySession: nextDockFocusBySession ?? state.dockFocusBySession,
+      rightPanels: nextRightPanels ?? state.rightPanels,
+    }),
+  );
 
   return patch;
 }
@@ -287,11 +301,13 @@ export interface DeriveSessionMemoryInput {
   kind: SessionDerivationKind;
   sourceMeta: SessionMeta | undefined;
   targetMeta: SessionMeta;
-  state: Pick<ChatState, 'rightPanels' | 'workspaceViews' | 'filePreviewViews'>;
+  state: Pick<ChatState, 'rightPanels' | 'workspaceViews' | 'filePreviewViews'> &
+    Partial<Pick<ChatState, 'dockFocusBySession'>>;
 }
 
 export interface DeriveSessionMemoryResult {
   rightPanel?: RightPanelState;
+  dockFocus?: boolean;
   workspaceView?: WorkspacePanelView;
   filePreviewViews?: Record<string, FilePreviewViewState | undefined>;
 }
@@ -589,8 +605,12 @@ export function inheritDerivedSessionMemory({
     if (any) filePreviewViews = out;
   }
 
+  // 仅「切引擎继续聊」承接原会话的放大态，分支/克隆会话保持未放大以免串态。
+  const dockFocus = kind === 'fork-to-engine' && state.dockFocusBySession?.[sourceId] ? true : undefined;
+
   return {
     ...(rightPanel ? { rightPanel } : {}),
+    ...(dockFocus ? { dockFocus } : {}),
     ...(workspaceView ? { workspaceView } : {}),
     ...(filePreviewViews ? { filePreviewViews } : {}),
   };

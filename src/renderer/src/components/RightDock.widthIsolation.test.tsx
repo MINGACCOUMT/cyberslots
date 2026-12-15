@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, SessionMeta } from '@shared/types';
 import { useChatStore } from '../store/chatStore';
 import { cleanupSessionRuntime } from '../store/chatStoreRuntime';
+import { resetAllRightPanelMemoryForTest } from '../store/rightPanelMemoryStore';
 import {
   RIGHT_PANEL_WIDTHS_KEY,
   reloadRightDockSessionWidthsFromStorage,
@@ -146,6 +147,7 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
     reloadRightDockSessionWidthsFromStorage();
     useRightDockLayoutStore.setState({ sessionWidths: {} });
     useSidebarLayoutStore.setState({ sidebarWidth: 256 });
+    resetAllRightPanelMemoryForTest();
 
     metasChangedCb = undefined;
     const baseApi: Record<string, unknown> = {
@@ -163,6 +165,9 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
         metasChangedCb = cb;
         return () => undefined;
       }),
+      sessionCreate: vi.fn(async () => makeSession('sC', 'C')),
+      sessionFork: vi.fn(async (id: string) => makeSession(`${id}-cloned`, `${id}-cloned`, { parentId: id })),
+      sessionSetArchived: vi.fn(async () => undefined),
       sessionDelete: vi.fn(async () => undefined),
       sessionMessagesGet: vi.fn(async () => []),
       sessionForkEngine: vi.fn(async (id: string, engine: SessionMeta['engine']) =>
@@ -193,7 +198,9 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
 
     useChatStore.setState({
       settings: makeSettings(800),
-      dockFocus: false,
+      activeSessionId: 'sA',
+      rightPanels: {},
+      dockFocusBySession: {},
       dockFocusSidebar: null,
       sidebarCollapsed: false,
       workspaceViews: {},
@@ -410,7 +417,7 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
 
     // 进入放大模式（收起侧栏 = 1920 - 420 = 1500）
     await act(async () => {
-      useChatStore.setState({ dockFocus: true, sidebarCollapsed: true });
+      useChatStore.setState({ dockFocusBySession: { sA: true }, sidebarCollapsed: true });
     });
     expect(renderedPanelWidth(dockA.host)).toBe(1500);
 
@@ -449,7 +456,7 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
     // 放大期间窗口缩窄到 1000 后退出放大模式：sA 按当前小窗重钳制到 580；回宽窗后仍是 1020
     await resizeWindowTo(1000);
     await act(async () => {
-      useChatStore.setState({ dockFocus: false, sidebarCollapsed: false });
+      useChatStore.setState({ dockFocusBySession: {}, sidebarCollapsed: false });
     });
     expect(renderedPanelWidth(dockA.host)).toBe(580);
     await resizeWindowTo(1920);
@@ -458,12 +465,12 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
     // 切到对话 B 在放大模式退出：B 恢复 B 自己的 620
     act(() => dockA.root.unmount());
     await act(async () => {
-      useChatStore.setState({ dockFocus: true, sidebarCollapsed: true });
+      useChatStore.setState({ activeSessionId: 'sB', dockFocusBySession: { sB: true }, sidebarCollapsed: true });
     });
     const dockB = await mountDock('sB', 'web');
     expect(renderedPanelWidth(dockB.host)).toBe(1500);
     await act(async () => {
-      useChatStore.setState({ dockFocus: false, sidebarCollapsed: false });
+      useChatStore.setState({ dockFocusBySession: {}, sidebarCollapsed: false });
     });
     expect(renderedPanelWidth(dockB.host)).toBe(620);
   });
@@ -504,5 +511,263 @@ describe('RightDock：右侧面板宽度按对话隔离与持久化', () => {
     // 6. cleanupSessionRuntime 直接清理路径
     cleanupSessionRuntime('sB');
     expect(useRightDockLayoutStore.getState().sessionWidths.sB).toBeUndefined();
+  });
+
+  it('全 Tab（files / search / sidechat / side:pending / plan / web）在放大/缩小保留 300ms width 过渡且左缘拖拽期关闭', async () => {
+    useChatStore.setState({
+      sessions: [makeSession('sA', 'A'), makeSession('sA-side', 'Side', { parentId: 'sA' })],
+      activeSessionId: 'sA',
+      rightPanels: { sA: { open: true, activeTab: 'files' } },
+      dockFocusBySession: {},
+      dockFocusSidebar: null,
+      sidebarCollapsed: false,
+    });
+
+    const cases: Array<{
+      label: string;
+      props: { activeTab: string; pendingSidechat?: boolean; planText?: string; sidechatIds?: string[] };
+      targetOf: (host: HTMLElement) => HTMLElement;
+    }> = [
+      {
+        label: 'files',
+        props: { activeTab: 'files' },
+        targetOf: (h) => h.querySelector('[data-workspace-pane="list"]') as HTMLElement,
+      },
+      {
+        label: 'search',
+        props: { activeTab: 'search' },
+        targetOf: (h) => h.querySelector('div[style*="width"]:not(.hidden)') as HTMLElement,
+      },
+      {
+        label: 'sidechat',
+        props: { activeTab: 'side:sA-side', sidechatIds: ['sA-side'] },
+        targetOf: (h) => renderedAside(h),
+      },
+      {
+        label: 'side:pending',
+        props: { activeTab: 'side:pending', pendingSidechat: true },
+        targetOf: (h) => h.querySelector('.panel-in[style*="width"]') as HTMLElement,
+      },
+      {
+        label: 'plan',
+        props: { activeTab: 'plan', planText: '# Plan\n- step 1' },
+        targetOf: (h) => renderedAside(h),
+      },
+      {
+        label: 'web',
+        props: { activeTab: 'web' },
+        targetOf: (h) => renderedAside(h),
+      },
+    ];
+
+    for (const c of cases) {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () => {
+        root.render(
+          <RightDock
+            sessionId="sA"
+            meta={makeSession('sA', 'A')}
+            activeTab={c.props.activeTab}
+            terms={[]}
+            sidechatIds={c.props.sidechatIds ?? []}
+            pendingSidechat={c.props.pendingSidechat}
+            planText={c.props.planText}
+            creating={false}
+            onSelectTab={vi.fn()}
+            onCloseTab={vi.fn()}
+            onAddTerminal={vi.fn()}
+            onAddSidechat={vi.fn()}
+          />,
+        );
+      });
+      await flushAsyncRender();
+
+      const target = c.targetOf(host);
+      expect(target, c.label).toBeTruthy();
+      expect(target.style.width, c.label).toBe('800px');
+      expect(target.className, c.label).toContain('transition-[width]');
+      expect(target.className, c.label).toContain('duration-300');
+
+      const focusBtn = host.querySelector<HTMLButtonElement>('button[data-action="dock-focus"]')!;
+      await act(async () => focusBtn.click());
+      await flushAsyncRender();
+      expect(parseInt(c.targetOf(host).style.width, 10), c.label).toBe(1500);
+      expect(c.targetOf(host).className, c.label).toContain('transition-[width]');
+
+      await act(async () => focusBtn.click());
+      await flushAsyncRender();
+      expect(c.targetOf(host).style.width, c.label).toBe('800px');
+      expect(c.targetOf(host).className, c.label).toContain('transition-[width]');
+
+      const handle = resizerOf(host);
+      dispatchPointer(handle, 'pointerdown', 1000);
+      dispatchPointer(handle, 'pointermove', 900);
+      expect(c.targetOf(host).className, c.label).not.toContain('transition-[width]');
+      dispatchPointer(handle, 'pointerup', 900);
+      expect(c.targetOf(host).className, c.label).toContain('transition-[width]');
+
+      act(() => root.unmount());
+      useRightDockLayoutStore.setState({ sessionWidths: {} });
+      useChatStore.setState({ dockFocusBySession: {}, dockFocusSidebar: null, sidebarCollapsed: false });
+    }
+  });
+
+  it('放大状态严格按会话隔离：切会话/新建会话/切总控台/收起面板/归档删除均不串态并自动同步侧栏', async () => {
+    useRightDockLayoutStore.getState().setSessionWidth('sA', 920);
+    useRightDockLayoutStore.getState().setSessionWidth('sB', 640);
+    useChatStore.setState({
+      sessions: [makeSession('sA', 'A'), makeSession('sB', 'B')],
+      activeSessionId: 'sA',
+      dashboardOpen: false,
+      rightPanels: {
+        sA: { open: true, activeTab: 'files' },
+        sB: { open: true, activeTab: 'files' },
+      },
+      dockFocusBySession: {},
+      dockFocusSidebar: null,
+      sidebarCollapsed: false,
+    });
+
+    // 1. 放大对话 A：只置 sA=true，侧栏自动收起并记住原折叠态 false
+    const dockA = await mountDock('sA', 'web');
+    const focusBtnA = dockA.host.querySelector<HTMLButtonElement>('button[data-action="dock-focus"]')!;
+    await act(async () => focusBtnA.click());
+    expect(useChatStore.getState().dockFocusBySession).toEqual({ sA: true });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    expect(useChatStore.getState().dockFocusSidebar).toBe(false);
+    expect(renderedPanelWidth(dockA.host)).toBe(1500);
+
+    // 2. 切到对话 B：B 未放大、保持 B 自己的 640px，且侧栏自动恢复为 false
+    act(() => dockA.root.unmount());
+    await act(async () => {
+      useChatStore.getState().selectSession('sB');
+    });
+    expect(useChatStore.getState().dockFocusBySession).toEqual({ sA: true });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusSidebar).toBeNull();
+    const dockB = await mountDock('sB', 'web');
+    expect(renderedPanelWidth(dockB.host)).toBe(640);
+
+    // 3. 切回对话 A：A 仍保持放大态，侧栏自动重新收起
+    act(() => dockB.root.unmount());
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    expect(useChatStore.getState().dockFocusSidebar).toBe(false);
+
+    // 4. 在放大态对话 A 中「新建对话」并创建新会话 sC：侧栏恢复、新会话不放大，展开面板走默认宽 800px
+    await act(async () => {
+      useChatStore.getState().openNewSession();
+    });
+    expect(useChatStore.getState().activeSessionId).toBeNull();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusSidebar).toBeNull();
+
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+
+    await act(async () => {
+      await useChatStore.getState().createSession({ engine: 'claude', cwd: '/repo' });
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('sC');
+    expect(useChatStore.getState().dockFocusBySession.sC).toBeUndefined();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    const dockC = await mountDock('sC', 'web');
+    expect(renderedPanelWidth(dockC.host)).toBe(800);
+    act(() => dockC.root.unmount());
+
+    // 5. 两个放大态会话（sA ↔ sB）之间互切：保留 dockFocusSidebar=false 不被覆写为 true；退出 sB 恢复侧栏但保留 sA 放大态
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+      useChatStore.getState().toggleDockFocus('sB');
+    });
+    expect(useChatStore.getState().dockFocusBySession).toEqual({ sA: true, sB: true });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    expect(useChatStore.getState().dockFocusSidebar).toBe(false);
+    await act(async () => {
+      useChatStore.getState().selectSession('sB');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    expect(useChatStore.getState().dockFocusSidebar).toBe(false);
+    await act(async () => {
+      useChatStore.getState().toggleDockFocus('sB');
+    });
+    expect(useChatStore.getState().dockFocusBySession).toEqual({ sA: true });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusSidebar).toBeNull();
+
+    // 6. 放大态会话收起右侧面板（open: false）时释放侧栏；重新展开（open: true）自动重新接管
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    await act(async () => {
+      useChatStore.getState().setRightPanel('sA', { open: false });
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusBySession.sA).toBe(true);
+    await act(async () => {
+      useChatStore.getState().setRightPanel('sA', { open: true });
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+
+    // 7. 切总控台 / 归档 / 删除激活中的放大态会话：均释放侧栏，删除同步清理键
+    await act(async () => {
+      useChatStore.getState().openDashboard();
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusSidebar).toBeNull();
+
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    await act(async () => {
+      await useChatStore.getState().archiveSession('sA', true);
+    });
+    expect(useChatStore.getState().activeSessionId).toBeNull();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+
+    // 8. 派生隔离：forkToEngine 承接原会话放大态，forkSession / adoptBranchedSession 不串放大态
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+    });
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    await act(async () => {
+      await useChatStore.getState().forkSession('sA');
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('sA-cloned');
+    expect(useChatStore.getState().dockFocusBySession['sA-cloned']).toBeUndefined();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+      useChatStore.getState().adoptBranchedSession(makeSession('sA-wt', 'A wt', { parentId: 'sA' }));
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('sA-wt');
+    expect(useChatStore.getState().dockFocusBySession['sA-wt']).toBeUndefined();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+
+    await act(async () => {
+      useChatStore.getState().selectSession('sA');
+      await useChatStore.getState().forkToEngine('sA', 'codex');
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('sA-forked');
+    expect(useChatStore.getState().dockFocusBySession['sA-forked']).toBe(true);
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+
+    // 9. 删除当前放大态会话 sA-forked：键被移除且侧栏恢复
+    await act(async () => {
+      await useChatStore.getState().deleteSession('sA-forked');
+    });
+    expect(useChatStore.getState().dockFocusBySession['sA-forked']).toBeUndefined();
+    expect(useChatStore.getState().sidebarCollapsed).toBe(false);
+    expect(useChatStore.getState().dockFocusSidebar).toBeNull();
   });
 });

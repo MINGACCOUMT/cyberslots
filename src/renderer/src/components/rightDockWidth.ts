@@ -22,6 +22,17 @@ export const PANEL_DEF = PANEL_WIDTH_DEFAULT;
 /** 中间对话区保底宽（340）+ rail/边距留白。 */
 export const PANEL_CHAT_RESERVE = 420;
 
+/**
+ * RightDock 面板宽度过渡类：与 App.tsx 左侧栏（margin-left）同频同曲线，
+ * toggleDockFocus() 时左栏滑出/归位与右栏放大/缩小同步插值；拖拽期关闭过渡以 1:1 跟手。
+ */
+export const DOCK_WIDTH_TRANSITION_CLASS =
+  'transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]';
+
+export function dockWidthTransitionClass(disabled = false): string {
+  return disabled ? '' : DOCK_WIDTH_TRANSITION_CLASS;
+}
+
 export { clampPersistedPanelWidth };
 
 /** 正常模式面板宽度动态钳制：下限 PANEL_MIN，上限取 PANEL_MAX 与「窗口宽 - 420」较小值。 */

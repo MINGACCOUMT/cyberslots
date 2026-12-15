@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ChevronDown, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, File as LucideFile, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, MessageSquarePlus, PanelLeftClose, Pencil, RefreshCw, Scissors, Search, Terminal, Trash2, X } from 'lucide-react';
+import { AlertCircle, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, File as LucideFile, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, MessageSquarePlus, PanelLeftClose, Pencil, RefreshCw, Scissors, Search, Terminal, Trash2, X } from 'lucide-react';
 
 import FileIcon from './fileIcons';
 
@@ -174,6 +174,24 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   } | null>(null);
   const [menuShown, setMenuShown] = useState(false);
 
+  const [animatingDirs, setAnimatingDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const markDirAnimating = useCallback((dk: string): void => {
+    setAnimatingDirs((prev) => {
+      if (prev.has(dk)) return prev;
+      const next = new Set(prev);
+      next.add(dk);
+      return next;
+    });
+  }, []);
+  const clearDirAnimating = useCallback((dk: string): void => {
+    setAnimatingDirs((prev) => {
+      if (!prev.has(dk)) return prev;
+      const next = new Set(prev);
+      next.delete(dk);
+      return next;
+    });
+  }, []);
+
   const lastSessionRef = useRef(sessionId);
   if (lastSessionRef.current !== sessionId) {
     lastSessionRef.current = sessionId;
@@ -190,6 +208,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
     setMenuShown(false);
     setRefreshing(false);
     setFlashPath(null);
+    if (animatingDirs.size > 0) setAnimatingDirs(new Set());
     lastRevealNonceRef.current = 0;
   }
 
@@ -213,6 +232,16 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
       mem.fileTree.selectedNode = sel ? { path: sel.path, canonicalKey: keyOf(sel.path), dir: sel.dir } : null;
       mem.fileTree.focusedNode = foc ? { path: foc.path, canonicalKey: keyOf(foc.path), dir: foc.dir } : null;
       notifyWorkspaceSignalChanged(sessionId);
+    },
+    [sessionId, keyOf],
+  );
+
+  const setFocusedOnly = useCallback(
+    (foc: FsNode | null) => {
+      focusedNodeRef.current = foc;
+      const mem = ensureSessionMemory(sessionId);
+      if (!mem) return;
+      mem.fileTree.focusedNode = foc ? { path: foc.path, canonicalKey: keyOf(foc.path), dir: foc.dir } : null;
     },
     [sessionId, keyOf],
   );
@@ -493,6 +522,21 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
     },
   });
 
+  // 激活标签变化（切换标签、关闭标签或从对话链接打开）时清除过时的 selectedNode，
+  // 防止树选中态仍停留在旧文件导致新建目标目录偏移或后续关闭全部文件后回闪旧高亮。
+  const prevActiveRef = useRef<{ sessionId: string; activeKey: string | null }>({ sessionId, activeKey });
+  useEffect(() => {
+    const prev = prevActiveRef.current;
+    prevActiveRef.current = { sessionId, activeKey };
+    if (prev.sessionId === sessionId && prev.activeKey === activeKey) return;
+    const mem = peekSessionMemory(sessionId);
+    if (!mem?.fileTree.selectedNode) return;
+    if (activeKey === null || mem.fileTree.selectedNode.canonicalKey !== activeKey) {
+      mem.fileTree.selectedNode = null;
+      notifyWorkspaceSignalChanged(sessionId);
+    }
+  }, [sessionId, activeKey]);
+
   // 标签右键「在文件树中定位」：清空过滤、自顶向下按 fsTree 真实路径展开并加载祖先目录、
   // 抢占滚位恢复后滚入视口并触发脉冲高亮（不受 RightDock 重渲染新 roots 引用打断）。
   const preemptTreeScroll = treeScroll.preempt;
@@ -590,16 +634,20 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   const toggle = (dir: string): void => {
     const dk = keyOf(dir);
     let shouldLoad = false;
+    let expanding = false;
     updateExpanded((prev) => {
       const next = { ...prev };
       if (next[dk] !== undefined) {
         delete next[dk];
       } else {
+        expanding = true;
         next[dk] = dir;
         if (!children[dir]) shouldLoad = true;
       }
       return next;
     });
+    if (expanding) markDirAnimating(dk);
+    else clearDirAnimating(dk);
     if (shouldLoad) void loadDir(dir);
   };
 
@@ -848,11 +896,13 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
         const isActive = !n.dir && activeKey !== null && nKey === activeKey;
         const isDirty = !n.dir && dirtyKeys.has(nKey);
         const isFlashing = flashKey !== null && nKey === flashKey;
-        const isRowHighlighted = isMenuTarget || isSelected || isActive;
+        // 已有激活文件时只允许当前激活文件持有 bg-bg-active 主高亮，避免切换标签/点目录/右键后同时出现多行高亮。
+        const isRowHighlighted = isActive || (activeKey === null && isSelected);
+        const isContextHighlighted = isMenuTarget && !isRowHighlighted;
         const fileCode = !n.dir ? git[n.path] : undefined;
         const dirChanged = n.dir && dirsWithChanges.has(nKey);
         const nodeIgnored = isIgnored(n.path);
-        const nameColor = isActive || isSelected || isMenuTarget
+        const nameColor = isRowHighlighted || isContextHighlighted
           ? 'text-ink'
           : fileCode
             ? fileStatusColor(fileCode)
@@ -868,8 +918,9 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                 data-tree-path={n.path}
                 draggable={editingPath !== n.path}
                 onDragStart={(e) => onNodeDragStart(e, n)}
-                onFocus={() => setSelectedAndFocused(n)}
+                onFocus={() => setFocusedOnly(n)}
                 onClick={() => {
+                  if (flashPath) setFlashPath(null);
                   setSelectedAndFocused(n);
                   if (editingPath !== n.path) n.dir ? toggle(n.path) : onOpenFile(n.path);
                 }}
@@ -879,13 +930,20 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                   openMenu(e, n);
                 }}
                 className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-[3px] text-left text-[13px] ${
-                  isRowHighlighted ? 'bg-bg-active font-medium' : 'hover:bg-bg-hover'
+                  isRowHighlighted
+                    ? 'bg-bg-active font-medium'
+                    : isContextHighlighted
+                      ? 'bg-bg-hover ring-1 ring-inset ring-accent/50'
+                      : 'hover:bg-bg-hover'
                 }${isFlashing ? ' search-flash' : ''}${clipboard?.op === 'cut' && clipboard.canonicalKey === nKey ? ' opacity-50' : ''}`}
                 style={{ paddingLeft: 6 + depth * 14 }}
               >
             {n.dir ? (
               <>
-                {isExpanded ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+                <ChevronRight
+                  size={12}
+                  className={`shrink-0 transition-transform duration-200 ease-spring ${isExpanded ? 'rotate-90' : ''}`}
+                />
                 {isExpanded ? <FolderOpen size={13} className={`shrink-0 ${nodeIgnored ? 'text-ink-faint' : 'text-accent/80'}`} /> : <Folder size={13} className={`shrink-0 ${nodeIgnored ? 'text-ink-faint' : 'text-accent/80'}`} />}
               </>
             ) : (
@@ -943,7 +1001,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             ) : (
               /* 文字色按派生 nameColor 走：active / fileCode / dirChanged / ink；
                * ignored 压过一切状态色 — 「这个文件不进版本库」是更强的语义。 */
-              <span className={`min-w-0 flex-1 truncate ${nodeIgnored ? 'text-ink-faint' : nameColor}`}>{n.name}</span>
+              <span className={`min-w-0 flex-1 truncate leading-[18px] ${nodeIgnored ? 'text-ink-faint' : nameColor}`}>{n.name}</span>
             )}
             {editingPath !== n.path && isDirty && (
               <span
@@ -966,7 +1024,14 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             )}
           </button>
           </Tip>
-          {n.dir && isExpanded && renderNodes(n.path, depth + 1)}
+          {n.dir && isExpanded && (
+            <div
+              className={animatingDirs.has(nKey) ? 'pane-in' : undefined}
+              onAnimationEnd={() => clearDirAnimating(nKey)}
+            >
+              {renderNodes(n.path, depth + 1)}
+            </div>
+          )}
         </div>
       );
     }),
@@ -994,7 +1059,10 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
       }}
       onDrop={onDrop}
     >
-      <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 border-b border-line px-2">
+      <div
+        data-file-tree-header=""
+        className="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-line px-2"
+      >
         {canCollapseList && onCollapseList && (
           <Tip content={formatShortcutText(t('wsCollapseFileTree'))}>
             <button
@@ -1021,8 +1089,10 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
           </Tip>
         )}
         <Tip content={multi ? roots.join('\n') : primary}>
-          <span className="block min-w-0 flex-1 truncate font-mono text-[11px] text-ink-faint">
-            {multi ? t('treeProjectCount', { n: roots.length }) : pathBaseName(primary)}
+          <span className="flex h-6 min-w-0 flex-1 items-center">
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] leading-[14px] text-ink-faint">
+              {multi ? t('treeProjectCount', { n: roots.length }) : pathBaseName(primary)}
+            </span>
           </span>
         </Tip>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -1054,7 +1124,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
         </div>
       </div>
       {/* 搜索过滤 — 顶部固定，不随树滚动 */}
-      <div className="flex min-w-0 items-center gap-1 px-2 pb-1">
+      <div className="flex min-w-0 items-center gap-1 px-2 py-1">
         <div className="relative flex min-w-0 flex-1 items-center">
           <Search size={12} className="pointer-events-none absolute left-2 text-ink-faint" />
           <input
@@ -1123,34 +1193,48 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             const rootName = pathBaseName(r);
             const rootNode: FsNode = { name: rootName, path: r, dir: true };
             const isRootMenuTarget = menuShown && menu !== null && keyOf(menu.node.path) === rKey;
-            const isRootSelected = selectedNode !== null && keyOf(selectedNode.path) === rKey;
-            const isRootHighlighted = isRootMenuTarget || isRootSelected;
+            const isRootSelected = activeKey === null && selectedNode !== null && keyOf(selectedNode.path) === rKey;
             return (
               <div key={r}>
                 <Tip content={r}>
                   <button
                     draggable
                     onDragStart={(e) => onNodeDragStart(e, rootNode)}
-                    onFocus={() => setSelectedAndFocused(rootNode)}
+                    onFocus={() => setFocusedOnly(rootNode)}
                     onClick={() => {
+                      if (flashPath) setFlashPath(null);
                       setSelectedAndFocused(rootNode);
+                      let unfolding = false;
                       updateCollapsedRoots((prev) => {
                         const next = { ...prev };
-                        if (next[rKey] !== undefined) delete next[rKey];
-                        else next[rKey] = r;
+                        if (next[rKey] !== undefined) {
+                          unfolding = true;
+                          delete next[rKey];
+                        } else {
+                          next[rKey] = r;
+                        }
                         return next;
                       });
+                      if (unfolding) markDirAnimating(rKey);
+                      else clearDirAnimating(rKey);
                     }}
                     onContextMenu={(e) => {
                       setSelectedAndFocused(rootNode);
                       openMenu(e, rootNode);
                     }}
                     className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-[4px] text-left text-[12px] font-semibold ${
-                      isRootHighlighted ? 'bg-bg-active' : 'hover:bg-bg-hover'
+                      isRootSelected
+                        ? 'bg-bg-active'
+                        : isRootMenuTarget
+                          ? 'bg-bg-hover ring-1 ring-inset ring-accent/50'
+                          : 'hover:bg-bg-hover'
                     } ${rootChanged ? 'text-warn/85' : 'text-ink'}`}
                   >
-                  {folded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
-                  <span className="min-w-0 flex-1 truncate">{rootName}</span>
+                  <ChevronRight
+                    size={12}
+                    className={`shrink-0 transition-transform duration-200 ease-spring ${!folded ? 'rotate-90' : ''}`}
+                  />
+                  <span className="min-w-0 flex-1 truncate leading-4">{rootName}</span>
                   {r === primary && <span className="shrink-0 rounded bg-accent-soft px-1 text-[9px] font-normal text-accent">active</span>}
                   {rootChanged && (
                     // 多根分组头：含变更时右侧暖色圆点，与递归目录对齐。
@@ -1161,7 +1245,14 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                   )}
                 </button>
                 </Tip>
-                {!folded && renderNodes(r, 0)}
+                {!folded && (
+                  <div
+                    className={animatingDirs.has(rKey) ? 'pane-in' : undefined}
+                    onAnimationEnd={() => clearDirAnimating(rKey)}
+                  >
+                    {renderNodes(r, 0)}
+                  </div>
+                )}
               </div>
             );
           })

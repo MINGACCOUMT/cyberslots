@@ -47,7 +47,7 @@ export function dockRect(): { left: number; top: number; right: number; bottom: 
 
 /**
  * 布局唤起源：window.resize + 会话布局里会移动 dock 的 store 字段
- * （sidebarCollapsed / sidebarWidth / dockFocus / rightPanels 引用）。
+ * （sidebarCollapsed / sidebarWidth / activeSessionId / dockFocusBySession / rightPanels 引用）。
  *
  * 返回单调递增的 tick；消费方只把它放进 effect 依赖即可。选择器只返回
  * 原始值或 store 自身对象引用，不做派生对象（避免每次快照都换引用导致死循环）。
@@ -56,13 +56,14 @@ export function useLayoutWake(): number {
   const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
   // 侧栏拖拽调宽：每一帧都会平移 dock 左缘，浮层锚点与相交判据需要同帧重算。
   const sidebarWidth = useSidebarLayoutStore((s) => s.sidebarWidth);
-  const dockFocus = useChatStore((s) => s.dockFocus);
+  const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const dockFocusBySession = useChatStore((s) => s.dockFocusBySession);
   const rightPanels = useChatStore((s) => s.rightPanels);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     setTick((t) => t + 1);
-  }, [sidebarCollapsed, sidebarWidth, dockFocus, rightPanels]);
+  }, [sidebarCollapsed, sidebarWidth, activeSessionId, dockFocusBySession, rightPanels]);
 
   useEffect(() => {
     const bump = (): void => setTick((t) => t + 1);

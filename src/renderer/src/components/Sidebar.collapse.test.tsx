@@ -198,7 +198,7 @@ describe('侧栏分组折叠态摘要与承接底色', () => {
 
   it('侧栏折叠与分组折叠写入 UI 偏好中心真实 key', () => {
     localStorage.removeItem('cs.sidebarCollapsed');
-    useChatStore.setState({ sidebarCollapsed: false, dockFocus: false, dockFocusSidebar: null });
+    useChatStore.setState({ sidebarCollapsed: false, dockFocusBySession: {}, dockFocusSidebar: null });
     useChatStore.getState().toggleSidebar();
     expect(useChatStore.getState().sidebarCollapsed).toBe(true);
     expect(localStorage.getItem('cs.sidebarCollapsed')).toBe('1');

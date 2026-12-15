@@ -137,7 +137,7 @@ afterEach(async () => {
   act(() => useAirspaceStore.getState().clear());
   setBounds.mockClear();
   vi.unstubAllGlobals();
-  useChatStore.setState({ activeSessionId: null, webViews: {}, rightPanels: {}, dockFocus: false });
+  useChatStore.setState({ activeSessionId: null, webViews: {}, rightPanels: {}, dockFocusBySession: {} });
 });
 
 describe('WebBrowserPanel airspace 隐藏链', () => {
@@ -285,7 +285,7 @@ describe('WebBrowserPanel airspace 隐藏链', () => {
     await act(async () => {
       btns[0]!.click();
     });
-    expect(useChatStore.getState().dockFocus).toBe(true);
+    expect(useChatStore.getState().dockFocusBySession[SID]).toBe(true);
     // 已进入 dockFocus 时隐藏冗余「放大」按钮，保留「弹出到独立窗口」与关闭按钮
     const buttonsInFocus = Array.from(document.querySelectorAll('[data-agent-narrow-hint] button'));
     expect(buttonsInFocus.map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual([
@@ -353,7 +353,7 @@ describe('WebBrowserPanel airspace 隐藏链', () => {
     await act(async () => {
       btns[0]!.click();
     });
-    expect(useChatStore.getState().dockFocus).toBe(true);
+    expect(useChatStore.getState().dockFocusBySession[SID]).toBe(true);
     const buttonsInFocus = Array.from(document.querySelectorAll('[data-narrow-hint] button'));
     expect(buttonsInFocus.map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual([
       translate('webPopOut'),

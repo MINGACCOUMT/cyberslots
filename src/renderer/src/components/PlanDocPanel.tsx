@@ -38,6 +38,7 @@ import { BrandSpinner } from './brand';
 import MdLink from './MdLink';
 import { MdRender } from './MdRender';
 import { Tip } from './Tip';
+import { dockWidthTransitionClass } from './rightDockWidth';
 import {
   annotationCache,
   buildAnnotationList,
@@ -55,11 +56,13 @@ export default function PlanDocPanel({
   sessionId,
   text,
   width,
+  resizing = false,
   onClose,
 }: {
   sessionId: string;
   text: string;
   width: number;
+  resizing?: boolean;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
@@ -433,8 +436,10 @@ export default function PlanDocPanel({
   };
   // ── Render ───────────────────────────────────────────────────
 
+  const widthTransition = dockWidthTransitionClass(resizing);
+
   return (
-    <aside ref={panelRef} className="panel-in relative flex min-h-0 shrink flex-col bg-bg" style={{ width }}>
+    <aside ref={panelRef} className={`panel-in relative flex min-h-0 shrink flex-col bg-bg${widthTransition ? ` ${widthTransition}` : ''}`} style={{ width }}>
       {/* ── Header ── */}
       <div className="flex shrink-0 items-center gap-2 px-3 pb-1.5 pt-2.5">
         <NotebookText size={14} className="shrink-0 text-accent" />
