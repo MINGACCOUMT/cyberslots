@@ -37,6 +37,7 @@ import { MobilePermissionTrigger } from './MobilePermissionTrigger';
 import { QuestionPin } from './QuestionPin';
 import { Ic, renderToolStandalone, useTurnTexts } from './TurnParts';
 import { RenderItemNode, buildRenderItems, renderItemKey, type StreamRenderContext } from './StreamItems';
+import { usePreSwitchErrorIds } from './streamContext';
 import { OverlayScrollThumb } from './OverlayScrollThumb';
 import { RowIconSlot } from './RowIconSlot';
 import { SessionIdContext } from './sessionScope';
@@ -1150,6 +1151,7 @@ export default function SideChatOverlay({
   // 单回合过程指标与费用（与 SessionPage 共用同一实现）：分支 sessionId 就绪后才发 RPC。
   const turnMetrics = useMemo(() => summarizeTurnMetrics(messages), [messages]);
   const turnCosts = useTurnCosts(sessionId || undefined, messages);
+  const preSwitchErrorIds = usePreSwitchErrorIds(messages);
   /** 本机预览优先、历史 data URL 兜底（同 MessageBubble.previews 口径）。 */
   const userPreviews = useCallback(
     (id: string): string[] | undefined => previews[id] ?? userImages[id],
@@ -1178,10 +1180,11 @@ export default function SideChatOverlay({
       bgActive,
       userPreviews,
       renderToolCall: renderToolStandalone,
+      preSwitchErrorIds,
       // 折叠默认值：分支会话自己的引擎 × 手机端独立开关。
       fold: foldDefaults(resolveFoldProfile(settings?.mobileVerboseTranscript, branch?.engine), 'mobile'),
     }),
-    [branch?.engine, branch?.modelId, turnTexts, turnConclusions, turnMetrics, turnCosts, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, settings?.mobileVerboseTranscript],
+    [branch?.engine, branch?.modelId, turnTexts, turnConclusions, turnMetrics, turnCosts, preSwitchErrorIds, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, settings?.mobileVerboseTranscript],
   );
   // 键盘避让：整屏浮层根节点按系统输入法占高让出底部空间（resizes-content 生效时恒 0，零介入），
   // 让列尾 shrink-0 的 composer 抬到键盘上方；不依赖内核是否自动平移可视视口。

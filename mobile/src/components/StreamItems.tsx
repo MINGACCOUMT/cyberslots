@@ -104,6 +104,7 @@ function renderStreamItem(it: StreamItem, ctx: StreamRenderContext): JSX.Element
       onOpenFileRef={ctx.onOpenFileRef}
       onOpenSelection={ctx.onOpenSelection}
       busy={ctx.busy}
+      historicalPreSwitch={m.kind === 'error' && ctx.preSwitchErrorIds?.has(m.id) ? true : undefined}
     />
   );
 }

@@ -1,4 +1,5 @@
-import { createContext, useContext, type JSX } from 'react';
+import { createContext, useContext, useMemo, useRef, type JSX } from 'react';
+import { collectPreSwitchErrorIds } from '@shared/engineSwitch';
 import type { RemoteMessage, RemoteSelectionRef, RemoteTurnUsageCost, SessionRuntimeView } from '../rpc/protocol';
 import { foldDefaults, type FoldDefaults } from '@shared/transcriptFold';
 import type { TurnMetrics } from '@shared/usageSummary';
@@ -75,6 +76,7 @@ export interface StreamRenderContext {
   onRetryNow?: () => void;
   onCancelRetry?: () => void;
   onContinueErrorTurn?: () => void;
+  preSwitchErrorIds?: ReadonlySet<string>;
 }
 
 /** 定位当前活跃重试应挂靠的错误卡 id（带数字 turnId 只匹配同回合或 -1 哨兵卡；缺失 turnId 时回落最近错误卡）。 */
@@ -122,4 +124,27 @@ export const StreamRenderCtxContext = createContext<StreamRenderContext | null>(
 
 export function useStreamRenderCtx(): StreamRenderContext | null {
   return useContext(StreamRenderCtxContext);
+}
+
+/** 稳定化切换前历史错误 ID 集合，避免流式文本增量刷新破坏 StreamItems 的 ctx memo。 */
+export function usePreSwitchErrorIds(
+  messages: ReadonlyArray<{ kind: string; id: string; text?: string }>,
+): ReadonlySet<string> {
+  const ref = useRef<ReadonlySet<string>>(collectPreSwitchErrorIds([]));
+  return useMemo(() => {
+    const next = collectPreSwitchErrorIds(messages);
+    const prev = ref.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const id of next) {
+        if (!prev.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    ref.current = next;
+    return next;
+  }, [messages]);
 }

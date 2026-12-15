@@ -97,6 +97,7 @@ function MessageItem({
   conclusionText,
   turnCost,
   turnMetrics,
+  historicalPreSwitch,
 }: {
   msg: UnifiedMessage;
   sessionId: string;
@@ -105,6 +106,7 @@ function MessageItem({
   turnCost?: TurnUsageCost;
   /** 该 turn_end 的单回合过程指标（@shared/usageSummary.summarizeTurnMetrics 产出）。 */
   turnMetrics?: TurnMetrics;
+  historicalPreSwitch?: boolean;
 }): JSX.Element | null {
   switch (msg.kind) {
     case 'user': {
@@ -184,7 +186,7 @@ function MessageItem({
       return <QuestionRecord msg={msg} />;
 
     case 'error':
-      return <ErrorCard msg={msg} sessionId={sessionId} />;
+      return <ErrorCard msg={msg} sessionId={sessionId} historicalPreSwitch={historicalPreSwitch} />;
 
     case 'turn_end':
       return <TurnStats msg={msg} sessionId={sessionId} conclusionText={conclusionText ?? ''} turnCost={turnCost} turnMetrics={turnMetrics} />;
@@ -236,6 +238,7 @@ const MessageItemMemo = memo(
     prev.sessionId === next.sessionId &&
     prev.conclusionText === next.conclusionText &&
     prev.turnCost === next.turnCost &&
-    prev.turnMetrics === next.turnMetrics,
+    prev.turnMetrics === next.turnMetrics &&
+    prev.historicalPreSwitch === next.historicalPreSwitch,
 );
 export default MessageItemMemo;

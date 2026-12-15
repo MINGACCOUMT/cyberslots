@@ -341,3 +341,34 @@ export function parseSystemNoteView(msg: { text: string; detail?: string }): Sys
   }
   return { text: msg.text };
 }
+
+const EMPTY_PRE_SWITCH_ERROR_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * 收集最近一次引擎切换分割线（`⇄`）之前遗留的 `error` 消息 ID。
+ *
+ * 切引擎后父会话的历史消息会随分割线一起交接进新会话实况流；
+ * 将分割线之前的报错归类为「切换前历史错误」，便于 UI 降噪展示而不与当前运行引擎报错混淆。
+ */
+export function collectPreSwitchErrorIds(
+  messages: ReadonlyArray<{ kind: string; id: string; text?: string }>,
+): ReadonlySet<string> {
+  let lastSwitchIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.kind === 'system' && typeof m.text === 'string' && m.text.trimStart().startsWith('⇄')) {
+      lastSwitchIdx = i;
+      break;
+    }
+  }
+  if (lastSwitchIdx <= 0) return EMPTY_PRE_SWITCH_ERROR_IDS;
+  let ids: Set<string> | null = null;
+  for (let i = 0; i < lastSwitchIdx; i++) {
+    const m = messages[i];
+    if (m && m.kind === 'error' && m.id) {
+      if (!ids) ids = new Set<string>();
+      ids.add(m.id);
+    }
+  }
+  return ids ?? EMPTY_PRE_SWITCH_ERROR_IDS;
+}

@@ -26,7 +26,86 @@ function useRetryCountdown(nextAt?: number): number {
   return left;
 }
 
-export function ErrorCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { kind: 'error' }>; sessionId: string }): JSX.Element {
+type ErrorView = ReturnType<typeof errorCardView>;
+
+function ErrorMetaAndRaw({
+  view,
+  rawOpen,
+  onToggleRaw,
+  isCopied,
+  onCopy,
+}: {
+  view: ErrorView;
+  rawOpen: boolean;
+  onToggleRaw: () => void;
+  isCopied: () => boolean;
+  onCopy: (text: string) => unknown;
+}): JSX.Element {
+  const t = useT();
+  return (
+    <>
+      {view.hasMeta && (
+        <div
+          data-testid="error-meta"
+          className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-faint"
+        >
+          {view.badgeKey && (
+            <span className="rounded border border-line px-1.5 py-px leading-4">{t(view.badgeKey)}</span>
+          )}
+          {view.code && <span className="font-mono [overflow-wrap:anywhere]">{view.code}</span>}
+          {view.status !== undefined && <span className="font-mono">HTTP {view.status}</span>}
+        </div>
+      )}
+      {/* 原文入口：**有内容才给**（无 raw 时不渲染，杜绝「点了展开一片空白」）。 */}
+      {view.rawText && (
+        <>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-faint">
+            <button
+              type="button"
+              onClick={onToggleRaw}
+              className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px leading-4 transition hover:bg-bg-hover hover:text-ink"
+            >
+              <ChevronRight
+                size={11}
+                className={'transition-transform ' + (rawOpen ? 'rotate-90' : '')}
+              />
+              {rawOpen ? t('errRawHide') : t('errRawShow')}
+            </button>
+            {view.rawTruncated && <span>{t('errRawTruncated', { n: String(view.rawChars) })}</span>}
+          </div>
+          <Collapsible open={rawOpen}>
+            <div className="mt-1.5">
+              <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg bg-bg px-3 py-2 font-mono text-[12px] leading-5 text-ink-soft">
+                {view.rawText}
+              </pre>
+              <div className="mt-1 flex justify-end">
+                <Tip content={isCopied() ? t('copied') : t('errRawCopy')}>
+                  <button
+                    type="button"
+                    onClick={() => void onCopy(view.rawText!)}
+                    className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px text-[11px] leading-4 text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+                  >
+                    {isCopied() ? <Check size={11} className="text-ok" /> : <Copy size={11} />}
+                  </button>
+                </Tip>
+              </div>
+            </div>
+          </Collapsible>
+        </>
+      )}
+    </>
+  );
+}
+
+export function ErrorCard({
+  msg,
+  sessionId,
+  historicalPreSwitch = false,
+}: {
+  msg: Extract<UnifiedMessage, { kind: 'error' }>;
+  sessionId: string;
+  historicalPreSwitch?: boolean;
+}): JSX.Element {
   const t = useT();
   const continueTurn = useChatStore((s) => s.continueTurn);
   const cancelTurnRetry = useChatStore((s) => s.cancelTurnRetry);
@@ -44,6 +123,7 @@ export function ErrorCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { k
   // 展示判定走 `@shared/errorDetail.errorCardView`（契约 24 单一真源）：手机端
   // `ErrorBubble` 消费同一函数，两端对同一份 detail 必然得出相同结论。
   const view = errorCardView(msg.detail);
+  const [historicalOpen, setHistoricalOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [takeoverArmed, setTakeoverArmed] = useState(false);
   const [takeoverError, setTakeoverError] = useState<string | null>(null);
@@ -68,65 +148,58 @@ export function ErrorCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { k
       setReloadError(err instanceof Error ? err.message : String(err));
     }
   };
+  const resolvedMessage = view.messageKey
+    ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
+    : msg.message;
+  if (historicalPreSwitch) {
+    return (
+      <div
+        data-historical-error=""
+        className="rounded-xl border border-line/70 bg-bg-canvas/60 px-3.5 py-2 text-ui text-ink-faint"
+      >
+        <button
+          type="button"
+          aria-expanded={historicalOpen}
+          onClick={() => setHistoricalOpen((v) => !v)}
+          className="flex w-full items-center gap-2 text-left transition hover:text-ink-soft"
+        >
+          <ChevronRight
+            size={13}
+            className={'shrink-0 transition-transform ' + (historicalOpen ? 'rotate-90' : '')}
+          />
+          <span className="shrink-0 rounded border border-line/80 bg-bg/70 px-1.5 py-px text-[11px] font-medium text-ink-soft">
+            {t('preSwitchHistoricalError')}
+          </span>
+          <span className="min-w-0 flex-1 truncate">{resolvedMessage}</span>
+        </button>
+        <Collapsible open={historicalOpen}>
+          <div className="mt-2 border-t border-line/50 pt-2 text-ink-soft">
+            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resolvedMessage}</span>
+            <ErrorMetaAndRaw
+              view={view}
+              rawOpen={rawOpen}
+              onToggleRaw={() => setRawOpen((v) => !v)}
+              isCopied={isCopied}
+              onCopy={copy}
+            />
+          </div>
+        </Collapsible>
+      </div>
+    );
+  }
   return (
     <div className="flex items-start gap-2 rounded-xl border border-err/30 bg-err/5 px-4 py-2.5 text-ui text-err">
       <CircleAlert size={15} className="mt-0.5 shrink-0" />
       <div className="min-w-0 flex-1">
         {/* 长 JSON/URL 无空格串强制任意点断行，否则撑破卡片边框 */}
-        <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {view.messageKey
-            ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
-            : msg.message}
-        </span>
-        {view.hasMeta && (
-          <div
-            data-testid="error-meta"
-            className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-faint"
-          >
-            {view.badgeKey && (
-              <span className="rounded border border-line px-1.5 py-px leading-4">{t(view.badgeKey)}</span>
-            )}
-            {view.code && <span className="font-mono [overflow-wrap:anywhere]">{view.code}</span>}
-            {view.status !== undefined && <span className="font-mono">HTTP {view.status}</span>}
-          </div>
-        )}
-        {/* 原文入口：**有内容才给**（无 raw 时不渲染，杜绝「点了展开一片空白」）。 */}
-        {view.rawText && (
-          <>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-faint">
-              <button
-                type="button"
-                onClick={() => setRawOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px leading-4 transition hover:bg-bg-hover hover:text-ink"
-              >
-                <ChevronRight
-                  size={11}
-                  className={'transition-transform ' + (rawOpen ? 'rotate-90' : '')}
-                />
-                {rawOpen ? t('errRawHide') : t('errRawShow')}
-              </button>
-              {view.rawTruncated && <span>{t('errRawTruncated', { n: String(view.rawChars) })}</span>}
-            </div>
-            <Collapsible open={rawOpen}>
-              <div className="mt-1.5">
-                <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg bg-bg px-3 py-2 font-mono text-[12px] leading-5 text-ink-soft">
-                  {view.rawText}
-                </pre>
-                <div className="mt-1 flex justify-end">
-                  <Tip content={isCopied() ? t('copied') : t('errRawCopy')}>
-                    <button
-                      type="button"
-                      onClick={() => void copy(view.rawText!)}
-                      className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px text-[11px] leading-4 text-ink-faint transition hover:bg-bg-hover hover:text-ink"
-                    >
-                      {isCopied() ? <Check size={11} className="text-ok" /> : <Copy size={11} />}
-                    </button>
-                  </Tip>
-                </div>
-              </div>
-            </Collapsible>
-          </>
-        )}
+        <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resolvedMessage}</span>
+        <ErrorMetaAndRaw
+          view={view}
+          rawOpen={rawOpen}
+          onToggleRaw={() => setRawOpen((v) => !v)}
+          isCopied={isCopied}
+          onCopy={copy}
+        />
         {canReload && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
             <button

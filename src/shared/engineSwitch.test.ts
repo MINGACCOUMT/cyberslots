@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectPreSwitchErrorIds,
   formatEngineSwitchTitle,
   formatEngineSwitchDetail,
   fullHandoverBlocked,
@@ -320,6 +321,46 @@ describe('engineSwitch', () => {
       expect(useNativeHandover(native, { ...opts, hasHistory: false })).toBe(false);
       expect(useNativeHandover({}, opts)).toBe(false);
       expect(useNativeHandover({ nativeCapable: false }, opts)).toBe(false);
+    });
+  });
+
+  describe('collectPreSwitchErrorIds', () => {
+    it('无切换分割线时返回空集合', () => {
+      const ids = collectPreSwitchErrorIds([
+        { kind: 'user', id: 'u1' },
+        { kind: 'error', id: 'e1' },
+      ]);
+      expect(ids.size).toBe(0);
+    });
+
+    it('仅收集最近一次 ⇄ 分割线之前的 error，不包含切换后的当前 error', () => {
+      const ids = collectPreSwitchErrorIds([
+        { kind: 'user', id: 'u1' },
+        { kind: 'error', id: 'e1' },
+        { kind: 'system', id: 's1', text: '⇄ 已切换引擎 DeepSeek → Oh My Pi · 原生交接' },
+        { kind: 'error', id: 'e2' },
+      ]);
+      expect(Array.from(ids)).toEqual(['e1']);
+    });
+
+    it('多次切引擎时，更早与上一次切换前的 error 均被归为历史错误', () => {
+      const ids = collectPreSwitchErrorIds([
+        { kind: 'error', id: 'e1' },
+        { kind: 'system', id: 's1', text: '  ⇄ Engine switched A → B · full handover' },
+        { kind: 'error', id: 'e2' },
+        { kind: 'system', id: 's2', text: '⇄ 已切换引擎 B → C · 原生交接' },
+        { kind: 'error', id: 'e3' },
+      ]);
+      expect(Array.from(ids)).toEqual(['e1', 'e2']);
+    });
+
+    it('分割线之前无 error 时返回空集合', () => {
+      const ids = collectPreSwitchErrorIds([
+        { kind: 'user', id: 'u1' },
+        { kind: 'system', id: 's1', text: '⇄ 已切换引擎 A → B · 原生交接' },
+        { kind: 'error', id: 'e2' },
+      ]);
+      expect(ids.size).toBe(0);
     });
   });
 });

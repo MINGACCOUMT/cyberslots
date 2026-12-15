@@ -39,6 +39,7 @@ import {
   type GroupEntryOf,
   type RenderItemOf,
 } from '@shared/turnFold';
+import { collectPreSwitchErrorIds } from '@shared/engineSwitch';
 import { buildRenderItems, renderItemEqual, renderItemIds } from '@shared/streamItems';
 import { isToolCallActive } from '@shared/toolCallActivity';
 import { foldDefaults, resolveFoldProfile } from '@shared/transcriptFold';
@@ -194,6 +195,7 @@ function MessageList({
     [messages, taskRunSettled, goalActive, retryPending, turnActive],
   );
   const turnConclusions = useMemo(() => buildTurnConclusions(messages), [messages]);
+  const preSwitchErrorIds = useMemo(() => collectPreSwitchErrorIds(messages), [messages]);
   // 单回合过程指标（API 调用 / LLM 时间 / 工具调用与耗时）：回答信息 tip 用，
   // 与 summarizeMessages 同源（@shared/usageSummary）；逐 id 值相等复用旧对象引用，
   // 避免流式每帧产出新对象击穿历史 turn_end 的 MessageItemMemo。
@@ -238,6 +240,7 @@ function MessageList({
               conclusionText={it.msg.kind === 'turn_end' ? (turnConclusions.get(it.msg.id) ?? '') : undefined}
               turnCost={it.msg.kind === 'turn_end' ? turnCosts[it.msg.id] : undefined}
               turnMetrics={it.msg.kind === 'turn_end' ? turnMetrics.get(it.msg.id) : undefined}
+              historicalPreSwitch={it.msg.kind === 'error' && preSwitchErrorIds.has(it.msg.id) ? true : undefined}
             />
           </div>
         ) : it.type === 'tools' ? (

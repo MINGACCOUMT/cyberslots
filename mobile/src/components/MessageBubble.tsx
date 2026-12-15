@@ -76,6 +76,7 @@ export function MessageBubble({
    *  —— 那些面 session.send 会被 4004 拒，批注只会进不可达草稿）。 */
   canReviewPlan = false,
   busy = false,
+  historicalPreSwitch = false,
 }: {
   msg: RemoteMessage;
   previews?: string[];
@@ -95,6 +96,7 @@ export function MessageBubble({
   /** 选区/批注魔法贴点击打开快照查看。 */
   onOpenSelection?: (messageId: string, ref: RemoteSelectionRef) => void;
   busy?: boolean;
+  historicalPreSwitch?: boolean;
 }): JSX.Element | null {
   // 图片灯箱：本气泡内任意图（附件预览/markdown 图）共用一个全屏查看器。
   const [zoom, setZoom] = useState<string | null>(null);
@@ -205,7 +207,7 @@ export function MessageBubble({
     case 'plan':
       return <TodoCard entries={msg.entries} />;
     case 'error':
-      return <ErrorBubble msg={msg} />;
+      return <ErrorBubble msg={msg} historicalPreSwitch={historicalPreSwitch} />;
     case 'system':
       if (msg.notice?.type === 'sessionLink') {
         return (
@@ -255,8 +257,67 @@ function useMobileRetryCountdown(nextAt?: number, remainingMs?: number): number 
  *  与桌面的**刻意不对称**（勿当 bug 修掉）：移动端窄屏 + 弱网，原文展开区
  *  高度上限更紧（`max-h-40`），且不给「复制原文」按钮（长按选择已够用，
  *  多一个按钮在 360px 视口下挤压正文）。信息本身两端完全一致。 */
-function ErrorBubble({ msg }: { msg: RemoteMessage & { kind: 'error' } }): JSX.Element {
+function MobileErrorMetaAndRaw({
+  view,
+  rawOpen,
+  onToggleRaw,
+}: {
+  view: ReturnType<typeof errorCardView>;
+  rawOpen: boolean;
+  onToggleRaw: () => void;
+}): JSX.Element {
   const t = useT();
+  return (
+    <>
+      {view.hasMeta && (
+        <div
+          data-testid="error-meta"
+          className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-ink-faint"
+        >
+          {view.badgeKey && (
+            <span className="rounded border border-line px-1.5 py-px leading-4">{t(view.badgeKey)}</span>
+          )}
+          {view.code && <span className="font-mono [overflow-wrap:anywhere]">{view.code}</span>}
+          {view.status !== undefined && <span className="font-mono">HTTP {view.status}</span>}
+        </div>
+      )}
+      {/* 原文入口：有内容才给（与桌面同判据 —— 无 raw 不渲染，杜绝空展开）。 */}
+      {view.rawText && (
+        <>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-faint">
+            <button
+              type="button"
+              onClick={onToggleRaw}
+              className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px leading-4"
+            >
+              <ChevronRight size={11} className={'transition-transform ' + (rawOpen ? 'rotate-90' : '')} />
+              {rawOpen ? t('errRawHide') : t('errRawShow')}
+            </button>
+            {view.rawTruncated && <span>{t('errRawTruncated', { n: String(view.rawChars) })}</span>}
+          </div>
+          {rawOpen && (
+            <pre
+              className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg px-2.5 py-2 font-mono text-[11px] leading-5"
+              style={{ background: 'var(--bg)', color: 'var(--ink-soft)' }}
+            >
+              {view.rawText}
+            </pre>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function ErrorBubble({
+  msg,
+  historicalPreSwitch = false,
+}: {
+  msg: RemoteMessage & { kind: 'error' };
+  historicalPreSwitch?: boolean;
+}): JSX.Element {
+  const t = useT();
+  const [historicalOpen, setHistoricalOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const streamCtx = useStreamRenderCtx();
   const liveRetry = streamCtx?.activeRetry && streamCtx.activeRetryCardId === msg.id ? streamCtx.activeRetry : undefined;
@@ -298,6 +359,54 @@ function ErrorBubble({ msg }: { msg: RemoteMessage & { kind: 'error' } }): JSX.E
   // `ErrorCard` 消费同一函数，两端对同一份 detail 必然得出相同结论 —— 此前两端
   // 各写一遍判据属禁止的分叉形态（一端微调就会造成同一故障两端信息量不一致）。
   const view = errorCardView(msg.detail);
+  const resolvedMessage = view.messageKey
+    ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
+    : msg.message;
+  if (historicalPreSwitch) {
+    return (
+      <div
+        data-historical-error=""
+        className="flex items-start gap-1.5 min-w-0 max-w-full rounded-xl border border-line/70 px-3 py-2 text-[12px] leading-relaxed"
+        style={{
+          background: 'var(--bg-canvas)',
+          color: 'var(--ink-faint)',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+        }}
+      >
+        <div
+          className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words leading-relaxed"
+          style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+        >
+          <button
+            type="button"
+            aria-expanded={historicalOpen}
+            onClick={() => setHistoricalOpen((v) => !v)}
+            className="flex w-full items-center gap-1.5 text-left"
+          >
+            <ChevronRight
+              size={12}
+              className={'shrink-0 transition-transform ' + (historicalOpen ? 'rotate-90' : '')}
+            />
+            <span className="shrink-0 rounded border border-line/80 px-1.5 py-px text-[10.5px] font-medium text-ink-soft">
+              {t('preSwitchHistoricalError')}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{resolvedMessage}</span>
+          </button>
+          {historicalOpen && (
+            <div className="mt-2 border-t border-line/50 pt-2 whitespace-pre-wrap text-ink-soft">
+              <span>{resolvedMessage}</span>
+              <MobileErrorMetaAndRaw
+                view={view}
+                rawOpen={rawOpen}
+                onToggleRaw={() => setRawOpen((v) => !v)}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className="flex items-start gap-1.5 min-w-0 max-w-full rounded-xl px-3 py-2 text-[12px] leading-relaxed"
@@ -317,47 +426,12 @@ function ErrorBubble({ msg }: { msg: RemoteMessage & { kind: 'error' } }): JSX.E
         className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] break-words leading-relaxed"
         style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
       >
-        <span>
-          {view.messageKey
-            ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
-            : msg.message}
-        </span>
-        {view.hasMeta && (
-          <div
-            data-testid="error-meta"
-            className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-ink-faint"
-          >
-            {view.badgeKey && (
-              <span className="rounded border border-line px-1.5 py-px leading-4">{t(view.badgeKey)}</span>
-            )}
-            {view.code && <span className="font-mono [overflow-wrap:anywhere]">{view.code}</span>}
-            {view.status !== undefined && <span className="font-mono">HTTP {view.status}</span>}
-          </div>
-        )}
-        {/* 原文入口：有内容才给（与桌面同判据 —— 无 raw 不渲染，杜绝空展开）。 */}
-        {view.rawText && (
-          <>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-faint">
-              <button
-                type="button"
-                onClick={() => setRawOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-px leading-4"
-              >
-                <ChevronRight size={11} className={'transition-transform ' + (rawOpen ? 'rotate-90' : '')} />
-                {rawOpen ? t('errRawHide') : t('errRawShow')}
-              </button>
-              {view.rawTruncated && <span>{t('errRawTruncated', { n: String(view.rawChars) })}</span>}
-            </div>
-            {rawOpen && (
-              <pre
-                className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg px-2.5 py-2 font-mono text-[11px] leading-5"
-                style={{ background: 'var(--bg)', color: 'var(--ink-soft)' }}
-              >
-                {view.rawText}
-              </pre>
-            )}
-          </>
-        )}
+        <span>{resolvedMessage}</span>
+        <MobileErrorMetaAndRaw
+          view={view}
+          rawOpen={rawOpen}
+          onToggleRaw={() => setRawOpen((v) => !v)}
+        />
         {retry?.exhausted ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
             <span>{t('errorRetryExhausted', { n: String(attempt ?? maxAttempts) })}</span>

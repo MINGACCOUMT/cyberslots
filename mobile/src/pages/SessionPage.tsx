@@ -105,7 +105,7 @@ import { anyRailSlotActive, RailStack, type RailSlot } from '../components/RailS
 import { RowIconSlot } from '../components/RowIconSlot';
 import { SessionIdContext } from '../components/sessionScope';
 import { ShadowGitPill } from '../components/ShadowGitPill';
-import { StreamRenderCtxContext, findActiveRetryCardId } from '../components/streamContext';
+import { StreamRenderCtxContext, findActiveRetryCardId, usePreSwitchErrorIds } from '../components/streamContext';
 import { RenderItemNode, buildRenderItems, type StreamRenderContext } from '../components/StreamItems';
 import { SwarmPill, SwarmPillSheets, useSwarmPillView } from '../components/SwarmPill';
 import { TowerPill, useTowerPillView } from '../components/TowerPill';
@@ -1374,6 +1374,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   const turnConclusions = useMemo(() => buildTurnConclusions(messages), [messages]);
   const turnMetrics = useMemo(() => summarizeTurnMetrics(messages), [messages]);
   const turnCosts = useTurnCosts(sessionId, messages);
+  const preSwitchErrorIds = usePreSwitchErrorIds(messages);
 
   const [missingGraceOver, setMissingGraceOver] = useState(false);
   const [missingNote, setMissingNote] = useState<string | null>(null);
@@ -1479,6 +1480,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       fold: foldDefaults(resolveFoldProfile(mobileVerboseTranscript, session?.engine), 'mobile'),
       activeRetry,
       activeRetryCardId,
+      preSwitchErrorIds,
       onRetryNow: effectiveArchivedView ? undefined : handleRetryNow,
       onCancelRetry: effectiveArchivedView ? undefined : handleCancelRetry,
       onContinueErrorTurn: effectiveArchivedView ? undefined : handleContinueErrorTurn,
@@ -1490,6 +1492,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       turnConclusions,
       turnMetrics,
       turnCosts,
+      preSwitchErrorIds,
       showToast,
       openApprovalFor,
       handleCopyQuestion,
