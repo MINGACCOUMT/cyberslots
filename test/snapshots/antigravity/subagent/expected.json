@@ -179,7 +179,7 @@
       "type": "modes.update"
     },
     {
-      "count": 24,
+      "count": 27,
       "type": "commands.update"
     },
     {
@@ -188,28 +188,28 @@
       "used": 0
     },
     {
-      "count": 24,
+      "count": 27,
       "type": "commands.update"
     },
     {
-      "count": 24,
+      "count": 27,
       "type": "commands.update"
     },
     {
       "patch": {
-        "title": "<text:length=37>"
+        "title": "<text:length=36>"
       },
       "type": "session.meta"
     },
     {
-      "text": "<text:length=141>",
+      "text": "<text:length=299>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16075
+      "used": 16211
     },
     {
       "status": "in_progress",
@@ -219,7 +219,7 @@
         "model": "gemini-4-hydrogen",
         "modelSource": "inherited"
       },
-      "taskPrompt": "<text:length=30>",
+      "taskPrompt": "<text:length=31>",
       "toolKind": "task",
       "toolName": "<text:length=19>",
       "turnId": 1,
@@ -235,7 +235,7 @@
         "model": "gemini-4-hydrogen",
         "modelSource": "inherited"
       },
-      "taskPrompt": "<text:length=30>",
+      "taskPrompt": "<text:length=31>",
       "toolKind": "task",
       "toolName": "<text:length=19>",
       "turnId": 1,
@@ -248,34 +248,34 @@
       "type": "background.task.upsert"
     },
     {
-      "text": "<text:length=115>",
+      "text": "<text:length=177>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
-      "text": "<text:length=40><text:length=55>",
+      "text": "<text:length=21><text:length=28><text:length=36>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16635
+      "used": 16801
     },
     {
-      "text": "<text:length=15><text:length=26><text:length=45>",
+      "text": "<text:length=40><text:length=43><text:length=1>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16861
+      "used": 17002
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16861
+      "used": 17002
     },
     {
       "backgroundPending": true,
@@ -288,18 +288,18 @@
         "apiCallsEstimated": true,
         "byModel": [
           {
-            "cachedInputTokens": 28016,
+            "cachedInputTokens": 28081,
             "calls": 2,
-            "inputTokens": 48879,
-            "outputTokens": 692
+            "inputTokens": 49307,
+            "outputTokens": 707
           }
         ],
-        "cachedInputTokens": 28016,
+        "cachedInputTokens": 28081,
         "contextMax": 1048576,
-        "contextUsed": 16861,
-        "inputTokens": 48879,
-        "outputTokens": 692,
-        "totalTokens": 49571
+        "contextUsed": 17002,
+        "inputTokens": 49307,
+        "outputTokens": 707,
+        "totalTokens": 50014
       }
     },
     {
@@ -317,7 +317,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=141>",
+      "text": "<text:length=299>",
       "turnId": 1
     },
     {
@@ -331,7 +331,7 @@
         "model": "gemini-4-hydrogen",
         "modelSource": "inherited"
       },
-      "taskPrompt": "<text:length=30>",
+      "taskPrompt": "<text:length=31>",
       "toolKind": "task",
       "toolName": "<text:length=19>",
       "turnId": 1
@@ -339,13 +339,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=115>",
+      "text": "<text:length=177>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=40><text:length=55><text:length=15><text:length=26><text:length=45>",
+      "text": "<text:length=21><text:length=28><text:length=36><text:length=40><text:length=43><text:length=1>",
       "turnId": 1
     },
     {
@@ -361,18 +361,18 @@
         "apiCallsEstimated": true,
         "byModel": [
           {
-            "cachedInputTokens": 28016,
+            "cachedInputTokens": 28081,
             "calls": 2,
-            "inputTokens": 48879,
-            "outputTokens": 692
+            "inputTokens": 49307,
+            "outputTokens": 707
           }
         ],
-        "cachedInputTokens": 28016,
+        "cachedInputTokens": 28081,
         "contextMax": 1048576,
-        "contextUsed": 16861,
-        "inputTokens": 48879,
-        "outputTokens": 692,
-        "totalTokens": 49571
+        "contextUsed": 17002,
+        "inputTokens": 49307,
+        "outputTokens": 707,
+        "totalTokens": 50014
       }
     }
   ],
@@ -380,7 +380,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=141>",
+      "text": "<text:length=299>",
       "turnId": 1
     },
     {
@@ -391,7 +391,7 @@
           "agentType": "<text:length=16>",
           "model": "gemini-4-hydrogen"
         },
-        "taskPrompt": "<text:length=30>"
+        "taskPrompt": "<text:length=31>"
       },
       "toolKind": "task",
       "toolName": "<text:length=19>",
@@ -400,13 +400,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=115>",
+      "text": "<text:length=177>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=40><text:length=55><text:length=15><text:length=26><text:length=45>",
+      "text": "<text:length=21><text:length=28><text:length=36><text:length=40><text:length=43><text:length=1>",
       "turnId": 1
     },
     {
@@ -493,12 +493,12 @@
     ],
     "recorded": {
       "channels": {
-        "proc:in": 25,
+        "proc:in": 26,
         "proc:out": 6
       },
       "in": {
         "result": 6,
-        "session/update": 19
+        "session/update": 20
       },
       "out": {
         "initialize": 1,
@@ -508,10 +508,10 @@
         "session/set_config_option": 1,
         "session/set_model": 1
       },
-      "total": 31
+      "total": 32
     },
     "replayed": {
-      "frames": 25,
+      "frames": 26,
       "inbound": 6,
       "unmatched": []
     }

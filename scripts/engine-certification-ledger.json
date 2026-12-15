@@ -2689,7 +2689,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -2830,6 +2830,103 @@
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified"
+    },
+    {
+      "engine": "antigravity",
+      "version": "1.5.31",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "subagent"
+      ],
+      "evidenceSha256": "0143e739b8ba1a24c6e0ffca78398ffaecf383e8d8f18771c5c52d920ea7ec06",
+      "recordedAt": "2026-12-15T11:09:58.310Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-review: 已逐场景核对 1.5.31 相对 1.5.30 的 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：12/12 结构零新增/删除/类型变化，仅初始化通知（commands.update/models.update/thinking.update/modes.update/usage.update）到达顺序抖动、used/context 与 usage 数值波动、模型正文分块与 thinking.delta 有无差异；available_commands_update 由 24 条增至 27 条为 1.5.31 官方新增 ACP /usage 等纯加性命令目录（commandCatalog 自动透传）；question 回合 cachedReadTokens=0 时 IR 省略 cachedInputTokens 属值依赖；无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "dffeeb1f2dcc43ecdcf30249174a51cf9dbd56c02531805c157fe45d8f461dce"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-15T11:16:37.123Z",
+        "reason": "S1b-Delta 复核 1.5.31 官方 Changelog（ACP 新增 /usage 命令、非默认模型族取服务端默认 reasoning effort、acp 认证重绑或关闭时取消挂起回合）与 ACP 握手：无新协议方法；侧信道新键 antigravity.subagent.brain:thinking 已由既有 antigravityTranscriptWatch 的 PLANNER_RESPONSE.thinking 解析消费，非新能力面；S1b-Reality 运行 engine-capability-evidence --check 与 --capability-audit：subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，与基线一致，无 contradiction/regression/sideChannelErrors）；goal、steer、steerCancel、compact、swarm、tower、nativeSlashCommand、nativeInject、steerAck、contextLostSignal 等 unsupported 面仍不支持（1.5.31 无对应 ACP 方法），commandCatalog 仍为 emulated（available_commands_update 自动透传新增 /usage 命令）",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 19,
+          "emulatedFaces": 1,
+          "unsupportedSubagentFields": 1,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 8,
+          "unrecordableScenarios": 1,
+          "total": 30
+        }
+      }
+    },
+    {
+      "engine": "antigravity",
+      "version": "1.5.31",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "subagent"
+      ],
+      "evidenceSha256": "0143e739b8ba1a24c6e0ffca78398ffaecf383e8d8f18771c5c52d920ea7ec06",
+      "recordedAt": "2026-12-15T11:09:58.310Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-review: 已逐场景核对 1.5.31 相对 1.5.30 的 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：12/12 结构零新增/删除/类型变化，仅初始化通知（commands.update/models.update/thinking.update/modes.update/usage.update）到达顺序抖动、used/context 与 usage 数值波动、模型正文分块与 thinking.delta 有无差异；available_commands_update 由 24 条增至 27 条为 1.5.31 官方新增 ACP /usage 等纯加性命令目录（commandCatalog 自动透传）；question 回合 cachedReadTokens=0 时 IR 省略 cachedInputTokens 属值依赖；无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "6c6883199fb9de5bcd79b0f1a4d3a8c5983891dbcb6a4b4334a8fa7b54e3a190"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-15T12:20:07.089Z",
+        "reason": "S1b-Delta 复核 1.5.31 官方 Changelog（ACP 新增 /usage 命令、非默认模型族取服务端默认 reasoning effort、acp 认证重绑或关闭时取消挂起回合）与 ACP 握手：无新协议方法；侧信道新键 antigravity.subagent.brain:thinking 已由既有 antigravityTranscriptWatch 的 PLANNER_RESPONSE.thinking 解析消费，非新能力面；S1b-Reality 运行 engine-capability-evidence --check 与 --capability-audit：subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，与基线一致，无 contradiction/regression/sideChannelErrors）；goal、steer、steerCancel、compact、swarm、tower、nativeSlashCommand、nativeInject、steerAck、contextLostSignal 等 unsupported 面仍不支持（1.5.31 无对应 ACP 方法），commandCatalog 仍为 emulated（available_commands_update 自动透传新增 /usage 命令）",
+        "triggerLevel": "none",
+        "counts": {
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 3,
+          "deferred": 0,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
+        }
+      }
     }
   ]
 }
