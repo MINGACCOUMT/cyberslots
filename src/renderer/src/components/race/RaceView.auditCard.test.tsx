@@ -760,4 +760,36 @@ describe('AuditCard · 审计走针口径', () => {
       vi.useRealTimers();
     }
   });
+
+  it('审计条目截断时显示 100+ 计数，未截断时显示精确数字', async () => {
+    const exactIssues = Array.from({ length: 100 }, (_, i) => `问题 ${i + 1}`);
+    const vmExact = makeTestRaceViewModel(
+      {
+        id: 'race-exact-100',
+        stage: 'done',
+        outcome: 'undelivered',
+        delivered: false,
+        audit: { passed: false, issues: exactIssues, body: '### 必须修复的问题' },
+      },
+      {},
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+    const exactNode = await mount(<AuditCard race={vmExact} layout="done" />);
+    expect(exactNode.textContent).toContain('✗ 未通过 · 100 处问题');
+    expect(exactNode.textContent).not.toContain('100+');
+
+    const vmTruncated = makeTestRaceViewModel(
+      {
+        id: 'race-trunc-100',
+        stage: 'done',
+        outcome: 'undelivered',
+        delivered: false,
+        audit: { passed: false, issues: exactIssues, issuesTruncated: true, body: '### 必须修复的问题' },
+      },
+      {},
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+    const truncNode = await mount(<AuditCard race={vmTruncated} layout="done" />);
+    expect(truncNode.textContent).toContain('✗ 未通过 · 100+ 处问题');
+  });
 });

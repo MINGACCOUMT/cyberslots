@@ -82,6 +82,8 @@ export interface ExecuteRoleTurnSpec {
   echoMessageId?: string;
   /** true = 走瞬时错误自动重试链；false = 仅执行单次尝试（等价原 runTurn）。 */
   retryOnTransient?: boolean;
+  /** 首次原始提示词已被引擎受理（`turn.started` 或 `host.prompt` 成功返回）时触发一次。 */
+  onDispatched?: () => void;
 }
 
 export interface RoleTurnRunnerClock {
@@ -142,6 +144,7 @@ interface ActiveAttempt {
   offTurnEnded: () => void;
   supersede: (reason?: RaceControlError) => void;
   cancelUserStop: (notDelivered?: boolean) => void;
+  markDispatched?: () => void;
 }
 
 interface RetryWaitHandle {
@@ -253,6 +256,7 @@ export class RoleTurnRunner {
         attempt.state = 'running';
         attempt.foregroundIdle = false;
         attempt.updatedAt = now;
+        attempt.markDispatched?.();
       } else if (ev.type === 'permission.request') {
         attempt.state = 'awaiting';
         attempt.foregroundIdle = false;
@@ -290,7 +294,16 @@ export class RoleTurnRunner {
   /** 执行单角色回合（可选按瞬时错误自动重试）；重试退避与在飞状态全量受 Runner 托管。 */
   async executeRoleTurn(spec: ExecuteRoleTurnSpec): Promise<string> {
     if (spec.retryOnTransient === false) {
-      return this.runSingleAttempt(spec.group, spec.role, spec.sessionId, spec.text, spec.cfg, spec.attachments, spec.echoMessageId);
+      return this.runSingleAttempt(
+        spec.group,
+        spec.role,
+        spec.sessionId,
+        spec.text,
+        spec.cfg,
+        spec.attachments,
+        spec.echoMessageId,
+        spec.onDispatched,
+      );
     }
 
     const maxAttempts = spec.retryText ? 3 : 2;
@@ -312,6 +325,7 @@ export class RoleTurnRunner {
           spec.cfg,
           original ? spec.attachments : undefined,
           attempt === 1 ? spec.echoMessageId : undefined,
+          original ? spec.onDispatched : undefined,
         );
       } catch (err) {
         if (!shouldRetryTurnError(err)) throw err;
@@ -403,6 +417,7 @@ export class RoleTurnRunner {
     cfg: RaceRoleConfig,
     attachments?: string[],
     echoMessageId?: string,
+    onDispatched?: () => void,
   ): Promise<string> {
     const key = roleSlotKey(g.id, role);
     this.completingKeys.delete(key);
@@ -465,6 +480,13 @@ export class RoleTurnRunner {
         reject(err);
       };
 
+      let dispatchedFired = false;
+      const markDispatched = (): void => {
+        if (dispatchedFired) return;
+        dispatchedFired = true;
+        onDispatched?.();
+      };
+
       const active: ActiveAttempt = {
         causal,
         role,
@@ -476,6 +498,7 @@ export class RoleTurnRunner {
         cancelRequested: false,
         closeWindow,
         offTurnEnded: () => off(),
+        markDispatched,
         supersede: (reason) => {
           finishFailed(
             'superseded',
@@ -599,6 +622,7 @@ export class RoleTurnRunner {
             return;
           }
           active.state = 'succeeded';
+          markDispatched();
           resolve(transcriptText);
           this.scheduleCompletingCleanup(key, causal.attemptId);
         },
@@ -617,9 +641,14 @@ export class RoleTurnRunner {
         commandId: causal.commandId,
       });
       try {
-        this.host.prompt(sessionId, text, cfg.effort, attachments, echoMessageId, causal.commandId).catch((err) => {
-          finishFailed('failed', err instanceof Error ? err : new Error(String(err)));
-        });
+        this.host.prompt(sessionId, text, cfg.effort, attachments, echoMessageId, causal.commandId).then(
+          () => {
+            if (!active.settled) markDispatched();
+          },
+          (err) => {
+            finishFailed('failed', err instanceof Error ? err : new Error(String(err)));
+          },
+        );
       } catch (err) {
         finishFailed('failed', err instanceof Error ? err : new Error(String(err)));
       }

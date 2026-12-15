@@ -17,7 +17,8 @@
  * 纯函数（{@link parseRacesFile} / {@link normalizeLoadedRoles} / {@link reconcileLoaded}）全部可单测，
  * 副作用只在 {@link RaceRepository} 的 load / save。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { reconcileRaceGroupAudits } from '@shared/raceAuditParser';
 import { raceTerminalPatch, toPersistedRaceGroup } from '@shared/raceReducer';
 import { raceWaitingForUser, type RaceGroup } from '@shared/race';
 import { ENGINE_LABELS, LEGACY_ENGINE_ID_OMP_RPC } from '@shared/types';
@@ -26,6 +27,10 @@ import { L } from '../i18n';
 import { log } from '../log/logger';
 import { SCHEMA_VERSION } from '../config/schemaVersion';
 import { reportPersistError, writeJsonAtomicSync } from '../util/atomicFile';
+
+// perf-hygiene-allow[P1]: startup-only race metadata read/backup
+const readRaceFileRaw = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, 'utf8') : undefined);
+const backupRaceFileOnce = (path: string, backup: string): void => { if (existsSync(path) && !existsSync(backup)) copyFileSync(path, backup); };
 
 /** races.json 当前文件形态代次 = 全局持久化代次（单一版本号纪律，见 config/schemaVersion.ts）。
  *  严禁另起一个本地版本常量 —— 两套版本域会在 SCHEMA_VERSION 升级时互相打架
@@ -125,9 +130,12 @@ export function reconcileLoaded(groups: RaceGroup[], aliveSessionIds: ReadonlySe
   });
 }
 
+/** 载入期对账前同步纠偏历史被旧扁平解析器截断的审计条目（无变化时原引用返回，不触发无谓写盘）。 */
+export const reconcileLoadedAudits = reconcileRaceGroupAudits;
+
 export interface LoadedRaces {
   groups: RaceGroup[];
-  /** 载入期是否做过需要回写磁盘的归一（引擎归一 / 旧形态升级）。 */
+  /** 载入期是否做过需要回写磁盘的归一（引擎归一 / 审计条目纠偏 / 旧形态升级）。 */
   needsWrite: boolean;
   /** 存档存在且成功解析：只有此时才允许按存活集清理关联快照。 */
   authoritative?: true;
@@ -138,6 +146,8 @@ export interface LoadedRaces {
 export class RaceRepository {
   /** 读到更高版本文件后置位：此后 save 一律拒写，避免旧版程序把新版数据冲掉。 */
   private readOnly = false;
+  /** 若绕过启动期迁移直载时触发了审计条目纠偏，首次回写前先留 `.v<N>.bak` 备份（旧文件永不静默改写）。 */
+  private pendingAuditReconcileBackup?: string;
 
   constructor(
     private readonly file: () => string,
@@ -147,22 +157,31 @@ export class RaceRepository {
   load(aliveSessionIds: ReadonlySet<string>): LoadedRaces {
     const file = this.file();
     try {
-      // perf-hygiene-allow[P1]: startup-only one-time race metadata read
-      if (!existsSync(file)) return { groups: [], needsWrite: false };
-      const parsed = parseRacesFile(JSON.parse(readFileSync(file, 'utf8')));
+      const raw = readRaceFileRaw(file);
+      if (raw === undefined) return { groups: [], needsWrite: false };
+      const parsed = parseRacesFile(JSON.parse(raw));
       if (!parsed.ok) {
         this.readOnly = true;
         log.error('race', 'load races.json refused', { reason: parsed.reason });
         return { groups: [], needsWrite: false, loadError: true };
       }
       let rolesChanged = false;
+      let auditsChanged = false;
       const normalized = parsed.races.map((raw) => {
         const r = normalizeLoadedRoles(raw.roles, this.fallbackEngine);
         rolesChanged ||= r.changed;
-        return r.changed ? { ...raw, roles: r.roles } : raw;
+        const withRoles = r.changed ? { ...raw, roles: r.roles } : raw;
+        const a = reconcileLoadedAudits(withRoles);
+        auditsChanged ||= a.changed;
+        return a.group;
       });
       const groups = reconcileLoaded(normalized, aliveSessionIds);
-      return { groups, needsWrite: rolesChanged || parsed.version < RACES_FILE_VERSION, authoritative: true };
+      this.pendingAuditReconcileBackup = auditsChanged ? `${file}.v${parsed.version}.bak` : undefined;
+      return {
+        groups,
+        needsWrite: rolesChanged || auditsChanged || parsed.version < RACES_FILE_VERSION,
+        authoritative: true,
+      };
     } catch (err) {
       // 读取/解析失败都禁止后续覆盖：空内存兜底绝不能冲掉历史赛马。
       this.readOnly = true;
@@ -178,6 +197,11 @@ export class RaceRepository {
       return;
     }
     try {
+      const backup = this.pendingAuditReconcileBackup;
+      if (backup) {
+        backupRaceFileOnce(file, backup);
+        this.pendingAuditReconcileBackup = undefined;
+      }
       writeJsonAtomicSync(file, serializeRaces(groups));
     } catch (err) {
       reportPersistError('race', file, err);

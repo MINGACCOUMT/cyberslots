@@ -4,9 +4,23 @@
  * wording is testable and tweakable in isolation. No engine/Electron deps.
  */
 
-import type { RaceAdoptStrategy, RaceGroup, RacePreJudgeRecommendation, RaceRepairDecision, RaceRole } from '@shared/race';
+import type {
+  RaceAdoptStrategy,
+  RaceGroup,
+  RacePreJudgeRecommendation,
+  RaceRepairDecision,
+  RaceRole,
+} from '@shared/race';
+import { MAX_AUDIT_ISSUES } from '@shared/raceAuditParser';
 import { isConversationSeed } from '@shared/raceSeed';
 import { L, mainLang } from '../i18n';
+
+export {
+  MAX_AUDIT_ISSUES,
+  parseAuditVerdict,
+  reconcileAuditResult,
+  reconcileRaceGroupAudits,
+} from '@shared/raceAuditParser';
 
 /**
  * Read-only guard for engines without a usable read-only sandbox
@@ -519,6 +533,8 @@ export interface RepairPromptContext {
   changesDigest?: string;
   /** 触发本轮修复的完整审计报告正文（供核对具体文件、代码片段与上下文）。 */
   auditBody?: string;
+  /** 审计条目超过上限被截断时提醒执行者结合完整审计报告一并处理。 */
+  issuesTruncated?: boolean;
   /** 修复中途/失败/中止换人时的轻量结构化交接简报与用户补充指令。 */
   handoff?: Pick<BuilderHandoffContext, 'reason' | 'errorSummary' | 'lastProgress' | 'userNotes'>;
 }
@@ -594,13 +610,72 @@ export function repairPrompt(issues: string[], context?: RepairPromptContext): s
     lines.push(
       '',
       isEn
-        ? '[Full Audit Report (for context & details — respond to and fix only the listed issues above)]'
-        : '【完整审计报告（供核对上下文与细节，仅针对上述待修复问题表态与修复）】',
+        ? '[Full Audit Report (for context, sub-item details & file locations — address every listed issue above along with its sub-items/details in this report; ignore passed checks and non-blocking suggestions)]'
+        : '【完整审计报告（供核对上下文、子项细节与具体定位——请结合本报告中对应问题的子项要求逐条表态与修复，已通过项及非阻塞建议除外）】',
       auditBody,
     );
+    if (context?.issuesTruncated) {
+      lines.push(
+        isEn
+          ? `(Note: the issue checklist above lists only the first ${MAX_AUDIT_ISSUES} items; the Must-Fix section of the Full Audit Report above contains additional remaining items — address and fix all of them as well.)`
+          : `（注：上述待修复条目仅列出前 ${MAX_AUDIT_ISSUES} 项；完整审计报告的「必须修复的问题」小节仍有更多后续条目，请一并逐条表态与修复。）`,
+      );
+    }
   }
   if (finalPlan) {
     appendPlanAndDigest(lines, finalPlan, changesDigest, isEn);
+  }
+  return lines.join('\n');
+}
+
+/** 修复中同会话断点续接（且本轮触发审计清单在升级纠偏后由旧版残缺列表补全为完整列表）：
+ *  保留已完成的正确改动、不推倒重做，同时一次性补交纠偏后的完整待修复清单避免遗漏。 */
+export function continueRepairAfterReconcilePrompt(
+  issues: string[],
+  context?: Pick<RepairPromptContext, 'auditBody' | 'issuesTruncated'>,
+): string {
+  const isEn = mainLang() === 'en';
+  const auditBody = context?.auditBody?.trim();
+  const lines: string[] = isEn
+    ? [
+        'The previous repair turn was interrupted. Resume from where you stopped and **preserve all correct changes you already made — do not redo completed work from scratch**.',
+        'Important update: the issue checklist sent earlier was truncated by an older audit parser. Below is the **complete reconciled checklist** for this repair round — verify whether any remaining items were missed, fix every item you agree with, and state technical reasons for any you disagree with.',
+        '',
+        'Before ending your turn, the **very last line MUST output ONLY one of these decisions** (for machine parsing):',
+        '`REPAIR_DECISION: ACCEPT_ALL` — agreed with all issues and applied all corresponding fixes;',
+        '`REPAIR_DECISION: ACCEPT_PARTIAL` — agreed with at least one issue and fixed it, explaining reasons for any rejected items in the reply body;',
+        '`REPAIR_DECISION: REJECT_ALL` — disagreed with all issues; **do NOT modify any files**, output only rejection reasons and end the turn.',
+        '',
+        '[Complete Reconciled Audit Issues to Fix]',
+        ...issues.map((s, i) => `${i + 1}. ${s}`),
+      ]
+    : [
+        '刚才的修复回合中断了。请从当前进度继续，**保留你已完成的正确改动，不要无故推倒重做**。',
+        '重要补充：此前发给你的待修复列表因旧版解析器拆行截断而不完整；以下为**纠偏后的本轮完整待修复问题清单**，请对照核查此前是否遗漏了尚未处理的问题并一并补齐（已修完的保留即可，不同意的说明技术理由）。',
+        '',
+        '回合结束前，**最后一行必须输出且只输出以下裁决之一**（供程序解析）：',
+        '`REPAIR_DECISION: ACCEPT_ALL` —— 同意全部问题并已完成对应修复；',
+        '`REPAIR_DECISION: ACCEPT_PARTIAL` —— 至少同意一条并已修复对应处，其余不同意的在正文说明理由；',
+        '`REPAIR_DECISION: REJECT_ALL` —— 不同意全部问题，**不要改动文件**，只输出拒绝理由并结束回合。',
+        '',
+        '【纠偏后的本轮完整待修复问题】',
+        ...issues.map((s, i) => `${i + 1}. ${s}`),
+      ];
+  if (auditBody) {
+    lines.push(
+      '',
+      isEn
+        ? '[Full Audit Report (for context, sub-item details & file locations — address every listed issue above along with its sub-items/details in this report; ignore passed checks and non-blocking suggestions)]'
+        : '【完整审计报告（供核对上下文、子项细节与具体定位——请结合本报告中对应问题的子项要求逐条表态与修复，已通过项及非阻塞建议除外）】',
+      auditBody,
+    );
+    if (context?.issuesTruncated) {
+      lines.push(
+        isEn
+          ? `(Note: the issue checklist above lists only the first ${MAX_AUDIT_ISSUES} items; the Must-Fix section of the Full Audit Report above contains additional remaining items — address and fix all of them as well.)`
+          : `（注：上述待修复条目仅列出前 ${MAX_AUDIT_ISSUES} 项；完整审计报告的「必须修复的问题」小节仍有更多后续条目，请一并逐条表态与修复。）`,
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -671,8 +746,8 @@ export function followUpTurnPrompt(
   return lines.join('\n');
 }
 
-/** REPAIR_DECISION 裁决行正则：冒号接受半角与全角 —— 与 {@link VERDICT_LINE}
- *  同口径。中文标点习惯的执行者会写 `REPAIR_DECISION：ACCEPT_ALL`，只认半角
+/** REPAIR_DECISION 裁决行正则：冒号接受半角与全角 —— 与 `parseAuditVerdict` 的
+ *  VERDICT_LINE 同口径。中文标点习惯的执行者会写 `REPAIR_DECISION：ACCEPT_ALL`，只认半角
  *  会把它误判成「未表态」（进而显示成「没给理由就继续修」）。 */
 const REPAIR_DECISION_LINE = /REPAIR_DECISION[:：]\s*(ACCEPT_ALL|ACCEPT_PARTIAL|REJECT_ALL)/i;
 
@@ -718,183 +793,6 @@ export function continueBuildPrompt(): string {
     '刚才的回合中断了，请从中断点继续完成任务（未做完的文件改动继续做完，全部完成后简要汇报改动内容）。',
     'The previous turn was interrupted. Resume from where you stopped and finish the task (complete any remaining file changes, then briefly report what changed).',
   );
-}
-
-/** 裁决行正则：冒号接受半角与全角（中文标点习惯的审计员会写 `VERDICT：FAIL`，
- *  只认半角会把它误判成「未交卷」而白烧一次重审）。三处消费点共用同一口径。 */
-const VERDICT_LINE = /VERDICT[:：]\s*(PASS|FAIL)/i;
-
-/** Markdown ATX 章节标题行（提取层级与标题正文）。 */
-const MD_HEADING_CAPTURE = /^\s*(#{1,6})\s+(.+?)\s*$/;
-/** 独立加粗小节行（如 `**必须修复的问题**：` / `**已通过项**`）。 */
-const STANDALONE_BOLD_HEADER = /^\s*(?:\*\*|__)([^*\n_]+?)(?:\*\*|__)(\s*[:：])?\s*$/;
-/** 列表项包装的纯加粗小节头（如 `- **已通过项**：` / `1. **必须修复的问题**：`，冒号后无正文）。 */
-const BULLET_BOLD_HEADER = /^\s*(?:[-*+]\s+|[•·]\s*|\d+[.)]\s+|\d+、\s*)(?:\*\*|__)([^*\n_]+?)(?:\*\*|__)(\s*[:：])?\s*$/;
-/** 代码围栏起止行（避免把代码块里的注释/行误收为审计条目）。 */
-const FENCE_LINE = /^\s*(?:```|~~~)/;
-
-/** 归一章节标题文本：剥离加粗、序号前缀（如 `2.` / `二、`）、尾部括号计数说明（如 `（共 3 项）`）及冒号。 */
-function normalizeAuditSectionTitle(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, '$1')
-    .trim()
-    .replace(/^(?:[一二三四五六七八九十]+[、.．)\s]+|\d+[.)、]\s*)/, '')
-    .trim()
-    .replace(/(?:\s*[（(][^）)\n]{1,32}[）)])+\s*[:：]?\s*$/, '')
-    .replace(/\s*[:：]\s*$/, '')
-    .trim();
-}
-
-/** 「必须修复的问题」类小节标题（中英同义兼容，归一后整串匹配，防正文句子误触发）。 */
-const MUST_FIX_SECTION_RE =
-  /^(?:必须修复的问题|需要修复的问题|待修复(?:的)?问题|待修复项|必改项|必须修复|需修复|需要修复|需修改的问题|需要修改的问题|未通过(?:的)?(?:项|问题|检查)|阻塞(?:问题|项)|阻断(?:问题|项)|发现的问题|存在的问题|主要问题|核心问题|问题清单|问题列表|缺陷清单|缺陷列表|Must[- ]fix(?:ed)?(?:\s+(?:issues?|problems?|items?))?|Issues?\s+to\s+fix|Required\s+fix(?:es)?|Blocking\s+(?:issues?|items?|problems?)|Failed\s+(?:items?|checks?)|Issues?\s+found|Problems?\s+found|Critical\s+issues?|Defects?)$/i;
-
-/** 「已通过项 / 非阻塞建议 / 总结」类非待修小节标题：兜底提取跳过，必改小节遇到时终止采集。 */
-const NON_ISSUE_SECTION_RE =
-  /^(?:已通过(?:的)?(?:项|检查|检查项|项目|验证)?|通过(?:的)?(?:项|检查|检查项)|已验证(?:项|通过)?|验证通过(?:项)?|核查通过(?:项)?|符合项|审查通过(?:项)?|非阻塞(?:建议|项|问题|说明|提示)?|可选(?:建议|改进|优化|项)|优化建议|改进建议|次要建议|建议项|建议|总结|审计总结|审查概要|审查结论|Passed(?:\s+(?:items?|checks?))?|Verified(?:\s+(?:items?|checks?))?|What\s+passed|Checks?\s+passed|Non[- ]blocking(?:\s+(?:issues?|items?|suggestions?|notes?))?|Optional(?:\s+(?:suggestions?|improvements?))?|Suggestions?|Nice\s+to\s+have|Summary)$/i;
-
-interface ParsedAuditSectionHeader {
-  kind: 'atx' | 'bold' | 'bullet-bold' | 'plain';
-  /** ATX 层级 1..6；非 ATX 标题为 7。 */
-  level: number;
-  indent: number;
-  title: string;
-}
-
-function parseAuditSectionHeader(raw: string): ParsedAuditSectionHeader | null {
-  const indent = raw.match(/^\s*/)?.[0].length ?? 0;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const atx = MD_HEADING_CAPTURE.exec(trimmed);
-  if (atx) {
-    return { kind: 'atx', level: atx[1]!.length, indent, title: normalizeAuditSectionTitle(atx[2]!) };
-  }
-  const bold = STANDALONE_BOLD_HEADER.exec(trimmed);
-  if (bold) {
-    const title = normalizeAuditSectionTitle(bold[1]!);
-    const hasColon = Boolean(bold[2]);
-    if (MUST_FIX_SECTION_RE.test(title) || NON_ISSUE_SECTION_RE.test(title) || (hasColon && title.length <= 24)) {
-      return { kind: 'bold', level: 7, indent, title };
-    }
-  }
-  const bulletBold = BULLET_BOLD_HEADER.exec(trimmed);
-  if (bulletBold) {
-    const title = normalizeAuditSectionTitle(bulletBold[1]!);
-    const hasColon = Boolean(bulletBold[2]);
-    if (MUST_FIX_SECTION_RE.test(title) || NON_ISSUE_SECTION_RE.test(title) || (hasColon && title.length <= 24)) {
-      return { kind: 'bullet-bold', level: 7, indent, title };
-    }
-  }
-  const plainTitle = normalizeAuditSectionTitle(trimmed);
-  if (plainTitle && (MUST_FIX_SECTION_RE.test(plainTitle) || NON_ISSUE_SECTION_RE.test(plainTitle))) {
-    return { kind: 'plain', level: 7, indent, title: plainTitle };
-  }
-  return null;
-}
-
-/** 列表项前缀正则：`-`/`*`/`+` 与 ASCII 编号 `1.`/`1)` 后必须跟空白，绝不能吞掉 `**加粗**`、`*斜体*` 或误把 `0.1ms` 小数点当编号列表；中文 `1、` 保留 `\s*` 兼容。 */
-const AUDIT_ISSUE_LIST_LINE = /^\s*(?:[-*+]\s+|[•·]\s*|\d+[.)]\s+|\d+、\s*)/;
-const AUDIT_ISSUE_MARKER_HEAD = /^\s*(?:[-*+]\s+|[•·]\s*|\d+[.)]\s+|\d+、\s*)/;
-const AUDIT_ISSUE_SECONDARY_BULLET = /^(?:[-*+]\s+|[•·]\s*)/;
-
-/** 审计正文 → 可执行问题条目：
- *  - afterHeaderOnly=true：只取「必须修复的问题」类小节内的条目（兼容 ATX / 加粗 / 列表加粗 / 序号 / 计数后缀，允许小节内子标题）；
- *  - afterHeaderOnly=false（兜底）：取全文的列表行，跳过表格行、标题行、代码块以及「已通过项 / 非阻塞建议」小节。
- *  去重后返回，单条最短 5 字符。 */
-function extractAuditIssues(text: string, afterHeaderOnly: boolean): string[] {
-  const issues: string[] = [];
-  let capturing = !afterHeaderOnly;
-  let captureHeader: ParsedAuditSectionHeader | null = null;
-  let skippingNonIssue: ParsedAuditSectionHeader | null = null;
-  let inFence = false;
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (FENCE_LINE.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (VERDICT_LINE.test(line)) break;
-    const header = parseAuditSectionHeader(raw);
-    if (afterHeaderOnly) {
-      if (!captureHeader) {
-        if (header && MUST_FIX_SECTION_RE.test(header.title)) {
-          captureHeader = header;
-          capturing = true;
-        }
-        continue;
-      }
-      if (header) {
-        const isNonIssue = NON_ISSUE_SECTION_RE.test(header.title);
-        const endsCapture =
-          isNonIssue ||
-          (captureHeader.kind === 'atx'
-            ? header.kind === 'atx' && header.level <= captureHeader.level
-            : header.kind === 'atx' ||
-              (header.kind !== 'bullet-bold' && captureHeader.kind !== 'bullet-bold') ||
-              header.indent <= captureHeader.indent);
-        if (endsCapture) break;
-        // 必改小节内的更深层级子标题/分组标签不中断采集，也不作为裸问题条目收入。
-        continue;
-      }
-    } else {
-      if (header) {
-        if (NON_ISSUE_SECTION_RE.test(header.title)) {
-          skippingNonIssue = header;
-        } else if (skippingNonIssue) {
-          const endsSkip =
-            skippingNonIssue.kind === 'atx'
-              ? header.kind === 'atx' && header.level <= skippingNonIssue.level
-              : header.kind === 'atx' || header.indent <= skippingNonIssue.indent;
-          if (endsSkip) skippingNonIssue = null;
-        }
-        continue;
-      }
-      if (skippingNonIssue) continue;
-      // 兜底模式只收明确的列表条目，避免把正文段落当问题。
-      if (!AUDIT_ISSUE_LIST_LINE.test(line)) continue;
-    }
-    if (!capturing) continue;
-    if (!line || line.startsWith('|')) continue; // 表格行不是问题条目
-    const item = line
-      .replace(AUDIT_ISSUE_MARKER_HEAD, '')
-      .replace(AUDIT_ISSUE_SECONDARY_BULLET, '')
-      .trim();
-    if (!item || item.length <= 4) continue;
-    if (!issues.includes(item)) issues.push(item);
-  }
-  return issues;
-}
-
-/**
- * Parse the auditor's reply into a verdict. Looks for the machine-readable
- * `VERDICT: PASS/FAIL` line; falls back to keyword heuristics.
- * 问题条目只从「必须修复的问题」小节提取（缺失时兜底取全文列表行），
- * 不再把 markdown 表格/标题当成审计问题，避免挤掉真正可执行的条目。
- *
- * `hasVerdict` = 审计员是否真的交卷（有裁决行，或关键词兜底命中 PASS）。
- * 为 false 时说明它中途收笔（如正文只剩「让我再确认一下」就 end_turn），
- * 此时 passed=false 与 issues=[] 都是**缺省值而非审计结论** —— 调用方据此
- * 走「未交卷重审」而不是把它当成「FAIL 且无可修条目」去空转修复回合
- * （2026-08-19 事故：空条目修复指令烧掉了最后一个修复配额）。
- */
-export function parseAuditVerdict(transcript: string): {
-  passed: boolean;
-  issues: string[];
-  body: string;
-  hasVerdict: boolean;
-} {
-  const text = transcript.trim();
-  const m = VERDICT_LINE.exec(text);
-  const keywordPass = /审计通过|通过审计|no issues/i.test(text);
-  const passed = m ? m[1]!.toUpperCase() === 'PASS' : keywordPass;
-  // Strip the machine-readable VERDICT line from the display body.
-  const body = text.replace(/^.*VERDICT[:：]\s*(PASS|FAIL).*$/im, '').trim();
-  let issues = passed ? [] : extractAuditIssues(text, true);
-  // 有「必须修复的问题」标题但小节为空/未命中 → 兜底提取全文列表行。
-  if (!passed && issues.length === 0) issues = extractAuditIssues(text, false);
-  return { passed, issues: issues.slice(0, 20), body, hasVerdict: !!m || keywordPass };
 }
 
 /** 引擎私有虚拟路径引用（omp 的 local:// 工件、xd:// 审批等）。出现在方案

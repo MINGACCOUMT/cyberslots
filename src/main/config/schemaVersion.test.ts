@@ -421,4 +421,112 @@ describe('★ 数组文件：代次记在 sidecar，不再每次启动被重写'
       rmSync(customDir, { recursive: true, force: true });
     }
   });
+
+  it('v3 → v4 races.json：纠偏旧扁平截断审计、标在途续跑补发、保留 .v3.bak 且幂等', () => {
+    const nestedBody = [
+      '### 必须修复的问题',
+      ...Array.from({ length: 10 }, (_, i) => [
+        `${i + 1}. **顶层问题 ${i + 1}**：核心原因。`,
+        `   - 子项 ${i + 1}-a：文件定位。`,
+        `   - 子项 ${i + 1}-b：单测补齐。`,
+      ]).flat(),
+    ].join('\n');
+    const legacyFlat20 = nestedBody
+      .split('\n')
+      .slice(1)
+      .map((l) => l.trim().replace(/^(?:\d+\.\s+|-\s+)/, ''))
+      .slice(0, 20);
+    const dupBody = [
+      '### 必须修复的问题',
+      '1. **缺少测试**：',
+      '   - `a.ts` 缺少空值用例。',
+      '2. **缺少测试**：',
+      '   - `b.ts` 缺少重试用例。',
+    ].join('\n');
+    const dupLegacy = ['`a.ts` 缺少空值用例。', '`b.ts` 缺少重试用例。'];
+    const v3Raw = JSON.stringify(
+      {
+        schemaVersion: 3,
+        races: [
+          {
+            id: 'r-inflight',
+            stage: 'repairing',
+            roles: { builder: { engine: 'codex', modelId: 'm' } },
+            audit: { passed: false, issues: legacyFlat20, body: nestedBody },
+            repairHistory: [
+              {
+                round: 1,
+                trigger: { passed: false, issues: legacyFlat20, body: nestedBody },
+                startedAt: 10,
+                builderStartedFor: 's-builder',
+              },
+            ],
+          },
+          {
+            id: 'r-dup',
+            stage: 'done',
+            roles: { builder: { engine: 'codex', modelId: 'm' } },
+            audit: { passed: false, issues: dupLegacy, body: dupBody },
+          },
+          {
+            id: 'r-bad-body-num',
+            stage: 'done',
+            roles: { builder: { engine: 'codex', modelId: 'm' } },
+            audit: { passed: false, issues: ['旧条目'], body: 123 },
+          },
+          {
+            id: 'r-bad-body-obj',
+            stage: 'done',
+            roles: { builder: { engine: 'codex', modelId: 'm' } },
+            audit: { passed: false, issues: ['对象正文'], body: { broken: true } },
+          },
+          {
+            id: 'r-bad-body-arr',
+            stage: 'done',
+            roles: { builder: { engine: 'codex', modelId: 'm' } },
+            audit: { passed: false, issues: ['数组正文'], body: ['broken'] },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    writeFileSync(join(dir, 'races.json'), v3Raw, 'utf8');
+
+    const r1 = migrateDataDirSchemas(dir, dirIo());
+    expect(r1.failed).toEqual([]);
+    expect(r1.migrated.map((m) => m.file)).toEqual(['races.json']);
+    // 迁移前原文件完整落盘到 .v3.bak，可原样恢复
+    expect(readFileSync(join(dir, 'races.json.v3.bak'), 'utf8')).toBe(v3Raw);
+
+    const migrated = JSON.parse(readFileSync(join(dir, 'races.json'), 'utf8')) as {
+      schemaVersion: number;
+      races: Array<{
+        id: string;
+        audit: { issues: string[]; body?: unknown };
+        repairHistory?: Array<{ trigger: { issues: string[] }; triggerReconciledPending?: boolean }>;
+      }>;
+    };
+    expect(migrated.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(migrated.races[0]?.audit.issues).toHaveLength(10);
+    expect(migrated.races[0]?.audit.issues[9]).toContain('顶层问题 10');
+    expect(migrated.races[0]?.repairHistory?.[0]?.trigger.issues).toHaveLength(10);
+    expect(migrated.races[0]?.repairHistory?.[0]?.triggerReconciledPending).toBe(true);
+    // 相同父标题、不同子项的两个问题均被保留而非合并
+    expect(migrated.races[1]?.audit.issues).toEqual([
+      '**缺少测试**：`a.ts` 缺少空值用例。',
+      '**缺少测试**：`b.ts` 缺少重试用例。',
+    ]);
+    // 非字符串 body（数字/对象/数组）均被安全清理，绝不拖垮整份迁移
+    expect(migrated.races[2]?.audit.body).toBeUndefined();
+    expect(migrated.races[3]?.audit.body).toBeUndefined();
+    expect(migrated.races[4]?.audit.body).toBeUndefined();
+
+    // 幂等：二次启动不重写，triggerReconciledPending 原样保留待用户续跑消费
+    const r2 = migrateDataDirSchemas(dir, dirIo());
+    expect(r2.migrated).toEqual([]);
+    expect(r2.failed).toEqual([]);
+    const afterSecond = JSON.parse(readFileSync(join(dir, 'races.json'), 'utf8')) as typeof migrated;
+    expect(afterSecond.races[0]?.repairHistory?.[0]?.triggerReconciledPending).toBe(true);
+  });
 });

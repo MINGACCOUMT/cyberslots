@@ -99,11 +99,14 @@ import {
 import {
   applyRaceReopen,
   applyRaceSetPreJudgeMode,
+  buildRepairRollbackTransition,
   builderChangesDigest,
   collectBuilderHandoffContext,
   hasSameCwdWriteConflict,
   openRepairRoundForResume,
   prepareRepairTurnPrompt,
+  reconcilePersistedGroupAuditsInPlace,
+  toPersistedAuditResult,
   type RaceReopenSupportHost,
   validateRaceCreatePreconditions,
 } from './raceReopenSupport';
@@ -266,6 +269,7 @@ export class RaceOrchestrator {
     for (const g of persisted ?? []) {
       delete g.preparingRoles;
       delete g.revertingBuilder;
+      reconcilePersistedGroupAuditsInPlace(g);
       this.groups.set(g.id, g);
       this.runtimes.set(g.id, createInitialRaceRuntimeState(g));
     }
@@ -1237,6 +1241,7 @@ export class RaceOrchestrator {
     myGen: number;
     echoMessageId?: string;
     onFirstDispatchBlocked?: () => void;
+    onFirstDispatched?: () => void;
   }): Promise<string> {
     const { g, role, stage, sessionId, cfg, retryPrompt, myGen } = params;
     let promptText = params.initialPrompt;
@@ -1250,7 +1255,17 @@ export class RaceOrchestrator {
       let takeoverPreservedInitial = false;
       let undeliveredQueued: RacePendingSteer[] | undefined;
       try {
-        lastOut = await this.runTurnWithRetry(g, role, sessionId, promptText, cfg, retryPrompt, attachments, echoId);
+        lastOut = await this.runTurnWithRetry(
+          g,
+          role,
+          sessionId,
+          promptText,
+          cfg,
+          retryPrompt,
+          attachments,
+          echoId,
+          isFirst ? params.onFirstDispatched : undefined,
+        );
       } catch (err) {
         const notDelivered =
           isNotDeliveredError(err) ||
@@ -1486,7 +1501,7 @@ export class RaceOrchestrator {
       );
     }
     // 显式挑字段：hasVerdict 是解析期元信息，不进持久化的审计结论（同时回填未收笔修复轮次重审结果）。
-    const audit: RaceAuditResult = { passed: verdict.passed, issues: verdict.issues, body: verdict.body };
+    const audit = toPersistedAuditResult(verdict);
     const res = this.commitTransition(g, { type: 'audit.record', audit }, { generation: myGen });
     if (!res.changed) return;
     if (verdict.passed) return this.finish(g, 'delivered');
@@ -1574,19 +1589,21 @@ export class RaceOrchestrator {
         retryPrompt: continueBuildPrompt(),
         myGen,
         echoMessageId: echoId,
+        onFirstDispatched: () => {
+          this.commitTransition(
+            g,
+            { type: 'repair.ackReconciledPrompt', round, builderSessionId: builderId },
+            { generation: myGen },
+          );
+        },
         onFirstDispatchBlocked: () => {
-          if (!resuming) {
-            this.commitTransition(
-              g,
-              {
-                type: 'repair.rollbackStart',
-                round,
-                builderSessionId: builderId,
-                ...(needsPlanHandoff ? { rollbackPlan: true } : {}),
-              },
-              { persist: false, emit: false },
-            );
-          }
+          const rollback = buildRepairRollbackTransition({
+            round,
+            builderSessionId: builderId,
+            resuming,
+            needsPlanHandoff,
+          });
+          if (rollback) this.commitTransition(g, rollback, { persist: false, emit: false });
         },
       });
       clearPreparing();
@@ -1740,6 +1757,7 @@ export class RaceOrchestrator {
     retryText?: string,
     attachments?: string[],
     echoMessageId?: string,
+    onDispatched?: () => void,
   ): Promise<string> {
     return this.roleRunner.executeRoleTurn({
       group: g,
@@ -1751,6 +1769,7 @@ export class RaceOrchestrator {
       attachments,
       echoMessageId,
       retryOnTransient: true,
+      onDispatched,
     });
   }
 

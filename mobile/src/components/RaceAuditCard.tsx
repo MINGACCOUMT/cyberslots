@@ -11,7 +11,7 @@
 import { useState } from 'react';
 
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
-import { DEFAULT_REOPEN_ADD_ROUNDS } from '@shared/race';
+import { DEFAULT_REOPEN_ADD_ROUNDS, formatAuditIssueCount } from '@shared/race';
 import { resolveRaceSurfaceActions, type RaceViewModel } from '@shared/raceViewModel';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
 import { useT } from '../i18n';
@@ -95,7 +95,7 @@ export default function RaceAuditCard({
       {audit ? (
         <>
           <div className="mt-1.5 text-[12.5px] font-semibold" style={{ color: audit.passed ? 'var(--accent)' : 'var(--err)' }}>
-            {audit.passed ? t('racePageAuditPassed') : t('raceAuditFailedN', { n: audit.issues.length })}
+            {audit.passed ? t('racePageAuditPassed') : t('raceAuditFailedN', { n: formatAuditIssueCount(audit) })}
           </div>
           {!audit.passed && audit.issues.length > 0 && (
             <div className="mt-1.5 space-y-1">

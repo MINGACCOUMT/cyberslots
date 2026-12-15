@@ -29,13 +29,14 @@
  */
 
 import { migrateLegacyComposerLayout } from '@shared/composerLayout';
+import { migrateRacesAuditIssues } from '@shared/raceAuditParser';
 import { WEB_TAB_LIMIT_DEFAULT } from '@shared/webBrowser';
 
 /** 旧版内置浏览器默认页签上限（v2 → v3 仅将仍停留在旧默认 8 的配置升级为 20）。 */
 const LEGACY_WEB_TAB_LIMIT = 8;
 
 /** 当前持久化代次。**改这个数字必须同时新增一个迁移函数**（见 MIGRATIONS）。 */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** 未标版本的旧数据 = v0（历史数据全部由此起步）。 */
 export const LEGACY_VERSION = 0;
@@ -93,6 +94,13 @@ export const MIGRATIONS: readonly Migration[] = [
       if (b.tabLimit !== LEGACY_WEB_TAB_LIMIT) return data;
       return { ...obj, browser: { ...b, tabLimit: WEB_TAB_LIMIT_DEFAULT } };
     },
+  },
+  // v3 → v4：纠偏 races.json 历史审计结论中被旧扁平解析器拆行截断的 issues 清单，
+  // 并为已发过旧版残缺清单的在途修复轮次标记一次性续跑补发（迁移前保留 .v3.bak 备份）。
+  {
+    from: 3,
+    description: '纠偏赛马历史审计结论中被旧解析器拆行截断的问题清单',
+    migrate: (data) => migrateRacesAuditIssues(data),
   },
 ];
 

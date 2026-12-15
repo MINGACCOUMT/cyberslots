@@ -1,9 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RaceGroup } from '@shared/race';
-import { RACES_FILE_VERSION, RaceRepository, normalizeLoadedRoles, parseRacesFile, reconcileLoaded } from './RaceRepository';
+import {
+  RACES_FILE_VERSION,
+  RaceRepository,
+  normalizeLoadedRoles,
+  parseRacesFile,
+  reconcileLoaded,
+  reconcileLoadedAudits,
+} from './RaceRepository';
 
 vi.mock('../log/logger', () => ({ log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -171,5 +178,122 @@ describe('RaceRepository（真实文件）', () => {
     const r = mk().load(ALIVE);
     expect(r.needsWrite).toBe(true);
     expect(r.groups[0]?.roles.builder?.engine).toBe('omp');
+  });
+
+  it('载入期自动纠偏历史审计与修复台账（含 outcome/done/重复父标题/在途续跑标记），写回前留 .bak 备份且防畸形数据', () => {
+    const body = [
+      '### 必须修复的问题',
+      ...Array.from({ length: 10 }, (_, i) => [
+        `${i + 1}. **顶层问题 ${i + 1}**：核心原因说明。`,
+        `   - 子项细节 ${i + 1}-a：具体文件位置。`,
+        `   - 子项细节 ${i + 1}-b：修复要求。`,
+      ]).flat(),
+    ].join('\n');
+    const legacyFlat20 = body
+      .split('\n')
+      .slice(1)
+      .map((l) => l.trim().replace(/^(?:\d+\.\s+|-\s+)/, ''))
+      .slice(0, 20);
+    const staleAudit = { passed: false, issues: legacyFlat20, body };
+    const dupBody = [
+      '### 必须修复的问题',
+      '1. **缺少测试**：',
+      '   - `a.ts` 缺少空值用例。',
+      '2. **缺少测试**：',
+      '   - `b.ts` 缺少重试用例。',
+    ].join('\n');
+    const dupLegacy = ['`a.ts` 缺少空值用例。', '`b.ts` 缺少重试用例。'];
+    const rawDisk = JSON.stringify({
+      schemaVersion: RACES_FILE_VERSION,
+      races: [
+        {
+          ...race({ id: 'r-open', stage: 'repairing', repairRound: 2 }),
+          audit: staleAudit,
+          repairHistory: [
+            { round: 1, trigger: staleAudit, outcome: staleAudit, startedAt: 50, endedAt: 80, builderStartedFor: 'b1' },
+            { round: 2, trigger: staleAudit, startedAt: 100, builderStartedFor: 'b1' },
+          ],
+        },
+        {
+          ...race({ id: 'r-done-dup', stage: 'done' }),
+          audit: { passed: false, issues: dupLegacy, body: dupBody },
+        },
+      ],
+    });
+    writeFileSync(file, rawDisk);
+
+    const repo = mk();
+    const first = repo.load(ALIVE);
+    expect(first.needsWrite).toBe(true);
+    expect(first.groups[0]?.audit?.issues).toHaveLength(10);
+    expect(first.groups[0]?.audit?.issues[9]).toContain('顶层问题 10');
+    expect(first.groups[0]?.repairHistory?.[0]?.trigger.issues).toHaveLength(10);
+    expect(first.groups[0]?.repairHistory?.[0]?.outcome?.issues).toHaveLength(10);
+    // 已结束轮次不标续跑补发；仍在途且 builderStartedFor 已落位的轮次标 triggerReconciledPending
+    expect(first.groups[0]?.repairHistory?.[0]?.triggerReconciledPending).toBeUndefined();
+    expect(first.groups[0]?.repairHistory?.[1]?.triggerReconciledPending).toBe(true);
+    // 已完赛场次 + 重复父标题不同子项正确保留两条
+    expect(first.groups[1]?.audit?.issues).toEqual([
+      '**缺少测试**：`a.ts` 缺少空值用例。',
+      '**缺少测试**：`b.ts` 缺少重试用例。',
+    ]);
+
+    repo.save(first.groups);
+    // 覆盖前已生成可恢复备份
+    const backupFile = `${file}.v${RACES_FILE_VERSION}.bak`;
+    expect(existsSync(backupFile)).toBe(true);
+    expect(readFileSync(backupFile, 'utf8')).toBe(rawDisk);
+
+    const second = mk().load(ALIVE);
+    expect(second.needsWrite).toBe(false);
+    expect(reconcileLoadedAudits(second.groups[0]!).changed).toBe(false);
+    expect(reconcileLoadedAudits(second.groups[0]!).group).toBe(second.groups[0]);
+    // 二次加载不丢失待消费的 triggerReconciledPending
+    expect(second.groups[0]?.repairHistory?.[1]?.triggerReconciledPending).toBe(true);
+
+    // 畸形记录（非数组 issues / 缺 trigger / 非字符串 body）不得抛错导致整份 races.json 进入 readOnly
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: RACES_FILE_VERSION,
+        races: [
+          {
+            ...race({ id: 'r-malformed', stage: 'done' }),
+            audit: { passed: false, issues: 'corrupted' as unknown as string[], body },
+            repairHistory: [{ round: 1, startedAt: 1 } as unknown as NonNullable<RaceGroup['repairHistory']>[number]],
+          },
+          {
+            ...race({ id: 'r-bad-body-num', stage: 'done' }),
+            audit: { passed: false, issues: ['数字正文'], body: 123 as unknown as string },
+          },
+          {
+            ...race({ id: 'r-bad-body-obj', stage: 'done' }),
+            audit: { passed: false, issues: ['对象正文'], body: { bad: 1 } as unknown as string },
+          },
+          {
+            ...race({ id: 'r-bad-body-arr', stage: 'done' }),
+            audit: { passed: false, issues: ['数组正文'], body: ['bad'] as unknown as string },
+          },
+          {
+            ...race({ id: 'r-custom', stage: 'done' }),
+            audit: { passed: false, issues: ['手工自定义条目'], body },
+          },
+        ],
+      }),
+    );
+    const malformedRepo = mk();
+    const malformedRes = malformedRepo.load(ALIVE);
+    expect(malformedRes.loadError).toBeUndefined();
+    expect(malformedRes.needsWrite).toBe(true);
+    expect(malformedRes.groups).toHaveLength(5);
+    expect(malformedRes.groups[1]?.audit?.body).toBeUndefined();
+    expect(malformedRes.groups[2]?.audit?.body).toBeUndefined();
+    expect(malformedRes.groups[3]?.audit?.body).toBeUndefined();
+    expect(malformedRes.groups[4]?.audit?.issues).toEqual(['手工自定义条目']);
+    // 清理后二次加载幂等
+    malformedRepo.save(malformedRes.groups);
+    const malformedRes2 = mk().load(ALIVE);
+    expect(malformedRes2.loadError).toBeUndefined();
+    expect(malformedRes2.needsWrite).toBe(false);
   });
 });

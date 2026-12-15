@@ -63,11 +63,24 @@ export function reopenTailRepairRoundIfUnaudited(
   const lastIdx = repairHistory.length - 1;
   const last = repairHistory[lastIdx]!;
   if (last.outcome) return undefined;
-  if (last.decision === undefined && last.endedAt === undefined && last.builderStartedFor === undefined) {
+  if (
+    last.decision === undefined &&
+    last.endedAt === undefined &&
+    last.builderStartedFor === undefined &&
+    last.triggerReconciledPending === undefined
+  ) {
     return undefined;
   }
   return repairHistory.map((r, i) =>
-    i === lastIdx ? { ...r, decision: undefined, endedAt: undefined, builderStartedFor: undefined } : r,
+    i === lastIdx
+      ? {
+          ...r,
+          decision: undefined,
+          endedAt: undefined,
+          builderStartedFor: undefined,
+          triggerReconciledPending: undefined,
+        }
+      : r,
   );
 }
 

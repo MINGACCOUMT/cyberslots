@@ -928,8 +928,20 @@ export interface RacePreJudgeRecommendation {
 export interface RaceAuditResult {
   passed: boolean;
   issues: string[];
+  /** 审计报告中的顶层问题超过 MAX_AUDIT_ISSUES 上限被截断时置 true（用于双端展示 `100+` 与修复提示词提醒核对完整报告）。 */
+  issuesTruncated?: boolean;
   /** Full markdown body from the auditor (for rich preview). */
   body?: string;
+}
+
+/** 格式化未通过审计问题计数（超限时标 `+`，如 `100+`；双端共用单一真源）。 */
+export function formatAuditIssueCount(audit: Pick<RaceAuditResult, 'issues' | 'issuesTruncated'>): string | number {
+  return audit.issuesTruncated ? `${audit.issues.length}+` : audit.issues.length;
+}
+
+/** 防御性判断审计正文是否为非空字符串（兼容畸形落盘的 number/object/array，避免 `.trim()` 抛 TypeError）。 */
+export function hasAuditBody(body: unknown): body is string {
+  return typeof body === 'string' && body.trim().length > 0;
 }
 
 /** 执行者对一轮审计意见的表态（`REPAIR_DECISION` 裁决行解析结果）。
@@ -969,6 +981,9 @@ export interface RaceRepairRound {
    *  的回合级版本）：中断恢复据此发「从中断点继续」而不是重发整份问题清单；
    *  会话被换掉（重 spawn 空白会话）时 id 比对不上，自然退回整份清单。 */
   builderStartedFor?: string;
+  /** 旧版已向 `builderStartedFor` 发过残缺/截断审计清单后，在升级纠偏时补全了 `trigger.issues`：
+   *  下一次同会话 `resume` 必须改发一次增量补遗提示词（保留已有改动并补齐遗漏项），送达后清除。 */
+  triggerReconciledPending?: boolean;
 }
 
 // -------------------------------------------------------------- run stats
@@ -1375,7 +1390,7 @@ export type RaceEvent =
   /** Judge produced/updated the fused final plan. */
   | { type: 'race.finalPlan'; version: number; text: string }
   /** Auditor returned a verdict. */
-  | { type: 'race.audit'; passed: boolean; issues: string[]; body?: string; repairRound: number }
+  | { type: 'race.audit'; passed: boolean; issues: string[]; issuesTruncated?: boolean; body?: string; repairRound: number }
   /** 修复回环台账更新（整表替换 —— 每轮修复起止/表态/重审都会改表，
    *  逐字段增量事件会让渲染层重复实现一遍合并规则，得不偿失）。 */
   | { type: 'race.repair'; repairHistory: RaceRepairRound[] }

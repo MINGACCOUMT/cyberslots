@@ -9,6 +9,7 @@ import {
   type RaceRoleConfig,
   type RaceSetPreJudgeModeOptions,
   type RaceAdoptStrategy,
+  hasAuditBody,
   sameCwdWriteConflicts,
   strategyTargetRacer,
   validateDesignateStrategy,
@@ -19,7 +20,14 @@ import { preJudgeModeHasRole } from '@shared/raceSpec';
 import type { RaceRuntimeState, RaceTransition, RaceTransitionResult } from '@shared/raceReducer';
 import { log } from '../log/logger';
 import type { RaceSessionHost } from './RaceOrchestrator';
-import { continueBuildPrompt, repairPrompt, type BuilderHandoffContext } from './racePrompts';
+import {
+  continueBuildPrompt,
+  continueRepairAfterReconcilePrompt,
+  reconcileAuditResult,
+  reconcileRaceGroupAudits,
+  repairPrompt,
+  type BuilderHandoffContext,
+} from './racePrompts';
 import {
   cleanRollbackFailedError,
   clipTailText,
@@ -387,6 +395,45 @@ export async function collectBuilderHandoffContext(
   };
 }
 
+/** 编排器接管持久化/内存注入的赛马记录时原地纠偏历史审计条目，保证内存态、事件与提示词同源。 */
+export function reconcilePersistedGroupAuditsInPlace(g: RaceGroup): void {
+  const res = reconcileRaceGroupAudits(g);
+  if (!res.changed) return;
+  if (res.group.audit !== undefined) g.audit = res.group.audit;
+  if (res.group.repairHistory !== undefined) g.repairHistory = res.group.repairHistory;
+}
+
+/** 将解析后的审计裁决收口为可持久化的 `RaceAuditResult`（剥离 hasVerdict 元信息，保留超限截断标志）。 */
+export function toPersistedAuditResult(verdict: {
+  passed: boolean;
+  issues: string[];
+  issuesTruncated?: boolean;
+  body?: string;
+}): import('@shared/race').RaceAuditResult {
+  return {
+    passed: verdict.passed,
+    issues: verdict.issues,
+    ...(verdict.issuesTruncated ? { issuesTruncated: true } : {}),
+    body: verdict.body,
+  };
+}
+
+/** 修复回合首次派发被拦截时的回滚状态跃迁（`triggerReconciledPending` 留待引擎受理才清，无需回滚）。 */
+export function buildRepairRollbackTransition(opts: {
+  round: number;
+  builderSessionId: string;
+  resuming: boolean;
+  needsPlanHandoff: boolean;
+}): RaceTransition | undefined {
+  if (opts.resuming) return undefined;
+  return {
+    type: 'repair.rollbackStart',
+    round: opts.round,
+    builderSessionId: opts.builderSessionId,
+    ...(opts.needsPlanHandoff ? { rollbackPlan: true } : {}),
+  };
+}
+
 /** 构造修复回合发给执行者的提示词与方案投递标记。 */
 export async function prepareRepairTurnPrompt(
   deps: { host: RaceSessionHost; stale: (g: RaceGroup, gen: number) => boolean },
@@ -406,16 +453,23 @@ export async function prepareRepairTurnPrompt(
   if (deps.stale(g, myGen)) {
     return { stale: true, needsPlanHandoff: false, promptText: '' };
   }
+  const triggerAudit = reconcileAuditResult(entry.trigger);
+  const auditMeta = {
+    ...(hasAuditBody(triggerAudit.body) ? { auditBody: triggerAudit.body } : {}),
+    ...(triggerAudit.issuesTruncated ? { issuesTruncated: true } : {}),
+  };
   const promptText = resuming
-    ? continueBuildPrompt()
-    : repairPrompt(entry.trigger.issues, {
+    ? entry.triggerReconciledPending
+      ? continueRepairAfterReconcilePrompt(triggerAudit.issues, auditMeta)
+      : continueBuildPrompt()
+    : repairPrompt(triggerAudit.issues, {
         ...(cleanRedo ? { cleanRedo: true } : {}),
         ...(needsPlanHandoff
           ? { finalPlan, ...(cleanRedo ? {} : { changesDigest: handoff?.changesDigest }), handoff }
           : cleanRedo && handoff
             ? { handoff }
             : {}),
-        ...(entry.trigger.body?.trim() ? { auditBody: entry.trigger.body } : {}),
+        ...auditMeta,
       });
   return { stale: false, needsPlanHandoff, promptText };
 }

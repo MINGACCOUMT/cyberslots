@@ -27,6 +27,8 @@ vi.mock('../log/logger', () => ({
 }));
 
 import type { RaceGroup, RaceRepairRound, RaceRoleConfigs } from '@shared/race';
+import { MAX_AUDIT_ISSUES } from '@shared/raceAuditParser';
+import { RaceNotDeliveredError } from './raceChainError';
 import { RaceOrchestrator, type RaceSessionHost, type RaceSpawnSpec } from './RaceOrchestrator';
 
 const dirs: string[] = [];
@@ -51,7 +53,7 @@ const AUDITOR_SID = 'role-auditor';
 
 const FINAL_PLAN = '## 目标\n把 X 改成 Y。\n## 实施步骤\n1. 改 a.ts；\n2. 改 b.ts。\n## 验收标准\n单测全绿。';
 
-type Canned = { transcript: string };
+type Canned = { transcript: string; promptError?: Error; hangPrompt?: boolean };
 
 interface Harness {
   host: RaceSessionHost;
@@ -59,6 +61,8 @@ interface Harness {
   spawns: RaceSpawnSpec[];
   /** 捕获的 race 事件（按 type 归类）。 */
   events: Array<{ type: string; [k: string]: unknown }>;
+  /** 每次 host.persist 落盘时的深拷贝快照（用于验证崩溃窗口持久态）。 */
+  persistedSnapshots: RaceGroup[][];
 }
 
 /** 回合驱动器：prompt 被调时同步弹出该会话下一条罐装交卷（纯微任务推进）。 */
@@ -68,6 +72,7 @@ function makeHarness(canned: Record<string, Canned[]>): Harness {
   const prompts: Harness['prompts'] = [];
   const spawns: RaceSpawnSpec[] = [];
   const events: Harness['events'] = [];
+  const persistedSnapshots: RaceGroup[][] = [];
   const lastTranscript = new Map<string, string>();
   let seq = 0;
   const host: RaceSessionHost = {
@@ -79,6 +84,8 @@ function makeHarness(canned: Record<string, Canned[]>): Harness {
     prompt: async (sessionId, text, _effort, _attachments, echoMessageId) => {
       prompts.push({ sessionId, text, echoMessageId });
       const next = queues.get(sessionId)?.shift();
+      if (next?.hangPrompt) return new Promise<void>(() => undefined);
+      if (next?.promptError) throw next.promptError;
       lastTranscript.set(sessionId, next?.transcript ?? '已按方案实施完毕。');
       listeners.get(sessionId)?.('end_turn', undefined, false, undefined);
     },
@@ -92,9 +99,11 @@ function makeHarness(canned: Record<string, Canned[]>): Harness {
     emit: (_raceId, event) => {
       events.push(event as { type: string });
     },
-    persist: () => undefined,
+    persist: (groups) => {
+      persistedSnapshots.push(JSON.parse(JSON.stringify(groups)) as RaceGroup[]);
+    },
   };
-  return { host, prompts, spawns, events };
+  return { host, prompts, spawns, events, persistedSnapshots };
 }
 
 async function flush(times = 80): Promise<void> {
@@ -337,5 +346,219 @@ describe('赛马修复回环台账', () => {
     expect(p2.filter((p) => p.text.includes('REPAIR_DECISION'))).toHaveLength(1);
     expect(g2.repairHistory![1]!.outcome?.passed).toBe(true);
     expect(g2.delivered).toBe(true);
+  }, 60000);
+
+  it('T8 嵌套审计问题统计与修复清单完整透传：清单区精确 1–10 项、内存/事件同步纠偏、在途 resume 补发与拦截回滚', async () => {
+    const nestedBody = [
+      '### 必须修复的问题',
+      ...Array.from({ length: 10 }, (_, i) => [
+        `${i + 1}. **第 ${i + 1} 处阻塞问题**：模块边界缺失。`,
+        `   - 子项说明 ${i + 1}-1：文件定位。`,
+        `   - 子项说明 ${i + 1}-2：补充单测。`,
+      ]).flat(),
+    ].join('\n');
+    const nestedFail = `${nestedBody}\nVERDICT: FAIL`;
+    const checklistOf = (msg: string): string => {
+      const idx = msg.indexOf('【完整审计报告');
+      expect(idx).toBeGreaterThan(0);
+      return msg.slice(0, idx);
+    };
+
+    // 场景 A：新跑审计 -> g.audit.issues 为 10 条（非 20），且修复提示词顶部清单区本身完整包含第 1–10 点
+    const { host: h1, prompts: p1 } = makeHarness({
+      [AUDITOR_SID]: [{ transcript: nestedFail }, { transcript: PASS }],
+      [BUILDER_SID]: [{ transcript: BUILD_DONE }, { transcript: '已全部修复。\nREPAIR_DECISION: ACCEPT_ALL' }],
+    });
+    const g1 = makeGroup();
+    const orch1 = new RaceOrchestrator(h1, [g1]);
+    orch1.resume(g1.id);
+    await flush();
+
+    expect(g1.repairHistory).toHaveLength(1);
+    expect(g1.repairHistory![0]!.trigger.issues).toHaveLength(10);
+    expect(g1.repairHistory![0]!.trigger.issues[9]).toContain('第 10 处阻塞问题');
+    const repairMsg1 = p1.find((p) => p.text.includes('REPAIR_DECISION'))!.text;
+    const checklist1 = checklistOf(repairMsg1);
+    for (let i = 1; i <= 10; i++) {
+      expect(checklist1).toContain(`${i}. **第 ${i} 处阻塞问题**`);
+    }
+    expect(checklist1).not.toContain('子项说明');
+    expect(repairMsg1).toContain('子项说明 10-2');
+
+    // 场景 B：存量被旧解析器截成 20 条扁平行的 repairing（尚未首发）状态恢复 ->
+    // 编排器接管即同步纠偏内存 audit / trigger 与广播事件，且顶部清单区精确为 1–10 项
+    const legacyFlat20 = nestedBody
+      .split('\n')
+      .slice(1)
+      .map((l) => l.trim().replace(/^(?:\d+\.\s+|-\s+)/, ''))
+      .slice(0, 20);
+    const staleTrigger = { passed: false, issues: legacyFlat20, body: nestedBody };
+    const { host: h2, prompts: p2, events: e2 } = makeHarness({
+      [BUILDER_SID]: [{ transcript: '已修。\nREPAIR_DECISION: ACCEPT_ALL' }],
+      [AUDITOR_SID]: [{ transcript: PASS }],
+    });
+    const g2 = makeGroup({
+      stage: 'repairing',
+      interrupted: true,
+      repairRound: 1,
+      audit: staleTrigger,
+      repairHistory: [{ round: 1, trigger: staleTrigger, startedAt: 1 }],
+    });
+    const orch2 = new RaceOrchestrator(h2, [g2]);
+    // 构造接管后内存中 g2.audit 与 trigger 已立即收敛为 10 条（无账实分裂）
+    expect(g2.audit?.issues).toHaveLength(10);
+    expect(g2.repairHistory![0]!.trigger.issues).toHaveLength(10);
+    expect(g2.repairHistory![0]!.triggerReconciledPending).toBeUndefined();
+    orch2.resume(g2.id);
+    await flush();
+
+    const repairMsg2 = p2.find((p) => p.text.includes('REPAIR_DECISION'))!.text;
+    const checklist2 = checklistOf(repairMsg2);
+    for (let i = 1; i <= 10; i++) {
+      expect(checklist2).toContain(`${i}. **第 ${i} 处阻塞问题**`);
+    }
+    expect(checklist2).not.toContain('11. ');
+    expect(checklist2).not.toContain('20. ');
+    const repairEvs2 = e2.filter((ev) => ev.type === 'race.repair') as unknown as Array<{ repairHistory: RaceRepairRound[] }>;
+    expect(repairEvs2.length).toBeGreaterThan(0);
+    expect(repairEvs2[0]!.repairHistory[0]!.trigger.issues).toHaveLength(10);
+    expect(g2.delivered).toBe(true);
+
+    // 场景 C（Kimi P0-2）：旧版已向当前 builder 发出残缺 20 条清单（builderStartedFor === BUILDER_SID），
+    // 升级重启后 resume 必须改发一次增量补遗提示词；若首次派发被未送达拦截，须保留 triggerReconciledPending 待下次补发
+    const { host: h3, prompts: p3 } = makeHarness({
+      [BUILDER_SID]: [
+        { transcript: '', promptError: new RaceNotDeliveredError('blocked', 'aborted') },
+        { transcript: '已保留前序改动并补修 5–10 项。\nREPAIR_DECISION: ACCEPT_ALL' },
+      ],
+      [AUDITOR_SID]: [{ transcript: PASS }],
+    });
+    const g3 = makeGroup({
+      stage: 'repairing',
+      interrupted: true,
+      repairRound: 1,
+      audit: { passed: false, issues: [...legacyFlat20], body: nestedBody },
+      repairHistory: [
+        {
+          round: 1,
+          trigger: { passed: false, issues: [...legacyFlat20], body: nestedBody },
+          startedAt: 1,
+          builderStartedFor: BUILDER_SID,
+        },
+      ],
+    });
+    const orch3 = new RaceOrchestrator(h3, [g3]);
+    expect(g3.repairHistory![0]!.trigger.issues).toHaveLength(10);
+    expect(g3.repairHistory![0]!.triggerReconciledPending).toBe(true);
+
+    // 第一次 resume 遭遇未送达拦截 → 回滚保留 builderStartedFor 与 triggerReconciledPending
+    orch3.resume(g3.id);
+    await flush();
+    expect(g3.repairHistory![0]!.builderStartedFor).toBe(BUILDER_SID);
+    expect(g3.repairHistory![0]!.triggerReconciledPending).toBe(true);
+
+    // 第二次 resume 成功送达增量补遗（保留已有改动 + 清单区完整 1–10 项），随后清除标记并过审交付
+    orch3.resume(g3.id);
+    await flush();
+    expect(p3.filter((p) => p.sessionId === BUILDER_SID)).toHaveLength(2);
+    const addendumMsg = p3.filter((p) => p.sessionId === BUILDER_SID)[1]!.text;
+    expect(addendumMsg).toContain('保留你已完成的正确改动');
+    const addendumChecklist = checklistOf(addendumMsg);
+    for (let i = 1; i <= 10; i++) {
+      expect(addendumChecklist).toContain(`${i}. **第 ${i} 处阻塞问题**`);
+    }
+    expect(g3.repairHistory![0]!.triggerReconciledPending).toBeUndefined();
+    expect(g3.delivered).toBe(true);
+
+    // 场景 D（第二轮 Kimi P1-5 崩溃窗口耐久性）：startTurn 已落盘但引擎尚未确认受理（prompt 悬挂）时进程崩溃重启，
+    // 落盘快照中的 triggerReconciledPending 必须仍为 true，重启后 resume 仍补发完整 1–10 清单
+    const { host: hCrash, persistedSnapshots: crashSnaps } = makeHarness({
+      [BUILDER_SID]: [{ transcript: '', hangPrompt: true }],
+    });
+    const gCrash = makeGroup({
+      stage: 'repairing',
+      interrupted: true,
+      repairRound: 1,
+      audit: { passed: false, issues: [...legacyFlat20], body: nestedBody },
+      repairHistory: [
+        {
+          round: 1,
+          trigger: { passed: false, issues: [...legacyFlat20], body: nestedBody },
+          startedAt: 1,
+          builderStartedFor: BUILDER_SID,
+        },
+      ],
+    });
+    const orchCrash = new RaceOrchestrator(hCrash, [gCrash]);
+    orchCrash.resume(gCrash.id);
+    await flush();
+
+    // startTurn 已落盘，但 prompt 尚未受理 → 磁盘快照仍保留 triggerReconciledPending: true
+    expect(crashSnaps.length).toBeGreaterThan(0);
+    const persistedBeforeCrash = crashSnaps[crashSnaps.length - 1]![0]!;
+    expect(persistedBeforeCrash.repairHistory![0]!.builderStartedFor).toBe(BUILDER_SID);
+    expect(persistedBeforeCrash.repairHistory![0]!.triggerReconciledPending).toBe(true);
+
+    // 模拟进程重启，从崩溃前落盘快照恢复并 resume → 依然发出增量补遗并正常过审交付
+    const { host: hRecovered, prompts: pRecovered } = makeHarness({
+      [BUILDER_SID]: [{ transcript: '崩溃恢复后已补齐 1–10。\nREPAIR_DECISION: ACCEPT_ALL' }],
+      [AUDITOR_SID]: [{ transcript: PASS }],
+    });
+    const recoveredGroup: RaceGroup = { ...persistedBeforeCrash, interrupted: true };
+    const orchRecovered = new RaceOrchestrator(hRecovered, [recoveredGroup]);
+    orchRecovered.resume(recoveredGroup.id);
+    await flush();
+
+    const recoveredMsg = pRecovered.find((p) => p.sessionId === BUILDER_SID)!.text;
+    expect(recoveredMsg).toContain('保留你已完成的正确改动');
+    const recoveredChecklist = checklistOf(recoveredMsg);
+    for (let i = 1; i <= 10; i++) {
+      expect(recoveredChecklist).toContain(`${i}. **第 ${i} 处阻塞问题**`);
+    }
+    expect(recoveredGroup.repairHistory![0]!.triggerReconciledPending).toBeUndefined();
+    expect(recoveredGroup.delivered).toBe(true);
+  }, 60000);
+
+  it('T9 截断元数据端到端贯通：恰好 100 项不置 issuesTruncated，101 项置位并透传至事件、台账与修复提示词', async () => {
+    const makeReport = (n: number) =>
+      [
+        '### 必须修复的问题',
+        ...Array.from({ length: n }, (_, i) => `${i + 1}. **独立问题 #${i + 1}**：缺少边界校验与测试覆盖。`),
+        'VERDICT: FAIL',
+      ].join('\n');
+
+    // 恰好 100 项：不截断，不输出截断提示
+    const { host: h100, prompts: p100, events: e100 } = makeHarness({
+      [AUDITOR_SID]: [{ transcript: makeReport(MAX_AUDIT_ISSUES) }, { transcript: PASS }],
+      [BUILDER_SID]: [{ transcript: BUILD_DONE }, { transcript: '已修。\nREPAIR_DECISION: ACCEPT_ALL' }],
+    });
+    const g100 = makeGroup();
+    const orch100 = new RaceOrchestrator(h100, [g100]);
+    orch100.resume(g100.id);
+    await flush();
+
+    expect(g100.repairHistory![0]!.trigger.issues).toHaveLength(MAX_AUDIT_ISSUES);
+    expect(g100.repairHistory![0]!.trigger.issuesTruncated).toBeUndefined();
+    const auditEv100 = e100.find((ev) => ev.type === 'race.audit' && ev.passed === false);
+    expect(auditEv100?.issuesTruncated).toBeUndefined();
+    const repairMsg100 = p100.find((p) => p.text.includes('REPAIR_DECISION'))!.text;
+    expect(repairMsg100).not.toContain(`仅列出前 ${MAX_AUDIT_ISSUES} 项`);
+
+    // 101 项：置 issuesTruncated=true，贯穿 race.audit 事件、台账 trigger 与修复提示词
+    const { host: h101, prompts: p101, events: e101 } = makeHarness({
+      [AUDITOR_SID]: [{ transcript: makeReport(MAX_AUDIT_ISSUES + 1) }, { transcript: PASS }],
+      [BUILDER_SID]: [{ transcript: BUILD_DONE }, { transcript: '已修。\nREPAIR_DECISION: ACCEPT_ALL' }],
+    });
+    const g101 = makeGroup();
+    const orch101 = new RaceOrchestrator(h101, [g101]);
+    orch101.resume(g101.id);
+    await flush();
+
+    expect(g101.repairHistory![0]!.trigger.issues).toHaveLength(MAX_AUDIT_ISSUES);
+    expect(g101.repairHistory![0]!.trigger.issuesTruncated).toBe(true);
+    const auditEv101 = e101.find((ev) => ev.type === 'race.audit' && ev.passed === false);
+    expect(auditEv101?.issuesTruncated).toBe(true);
+    const repairMsg101 = p101.find((p) => p.text.includes('REPAIR_DECISION'))!.text;
+    expect(repairMsg101).toContain(`仅列出前 ${MAX_AUDIT_ISSUES} 项`);
   }, 60000);
 });

@@ -7,6 +7,7 @@
 
 import {
   RACE_ROLES,
+  hasAuditBody,
   isTerminalStage,
   isWorkStage,
   roleStageAccumulatedMs,
@@ -295,7 +296,8 @@ export function makeTestRaceViewModel(
           audit: {
             passed: g.audit.passed,
             issues: g.audit.issues,
-            hasBody: Boolean(g.audit.body?.trim()),
+            ...(g.audit.issuesTruncated ? { issuesTruncated: true } : {}),
+            hasBody: hasAuditBody(g.audit.body),
           },
         }
       : {}),
@@ -308,9 +310,19 @@ export function makeTestRaceViewModel(
             ? g.repairHistory
             : g.repairHistory.map((r) => ({
                 ...r,
-                trigger: { passed: r.trigger.passed, issues: r.trigger.issues },
+                trigger: {
+                  passed: r.trigger.passed,
+                  issues: r.trigger.issues,
+                  ...(r.trigger.issuesTruncated ? { issuesTruncated: true } : {}),
+                },
                 ...(r.outcome
-                  ? { outcome: { passed: r.outcome.passed, issues: r.outcome.issues } }
+                  ? {
+                      outcome: {
+                        passed: r.outcome.passed,
+                        issues: r.outcome.issues,
+                        ...(r.outcome.issuesTruncated ? { issuesTruncated: true } : {}),
+                      },
+                    }
                   : {}),
               })),
         }
@@ -339,7 +351,7 @@ export function makeTestRaceViewModel(
             ...(g.artifacts ? { artifacts: { ...g.artifacts } } : {}),
             ...(g.finalPlan !== undefined ? { finalPlan: g.finalPlan } : {}),
             ...(g.annotations.length > 0 ? { annotations: [...g.annotations] } : {}),
-            ...(g.audit?.body !== undefined ? { auditBody: g.audit.body } : {}),
+            ...(typeof g.audit?.body === 'string' ? { auditBody: g.audit.body } : {}),
             ...(g.preJudgeRecommendation?.detail !== undefined
               ? { preJudgeDetail: g.preJudgeRecommendation.detail }
               : {}),

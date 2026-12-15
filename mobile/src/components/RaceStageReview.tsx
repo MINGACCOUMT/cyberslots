@@ -17,7 +17,7 @@ import { ChevronRight, Eye, Maximize2, RotateCcw, Scissors, SlidersHorizontal, S
 
 import { engineRoleModelLabel } from '@shared/claudeModelLabels';
 import { fmtCost, fmtElapsed, fmtTokens } from '@shared/format';
-import type { RaceRole, RaceStage } from '@shared/race';
+import { hasAuditBody, type RaceRole, type RaceStage } from '@shared/race';
 import type { RaceMemberStatus } from '@shared/raceMemberStatus';
 import { resolveRaceRoleDisplayStatus } from '@shared/raceRoleState';
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS, type RaceConfirmMode } from '@shared/raceSpec';
@@ -872,8 +872,9 @@ export default function RaceStageReview({
             audit: {
               passed: repairEntry.trigger.passed,
               issues: repairEntry.trigger.issues,
+              ...(repairEntry.trigger.issuesTruncated ? { issuesTruncated: true } : {}),
               hasBody:
-                Boolean(repairEntry.trigger.body?.trim()) ||
+                hasAuditBody(repairEntry.trigger.body) ||
                 (race.stage === 'repairing' && shownRound === race.repairRound && Boolean(race.audit?.hasBody)),
             },
           }

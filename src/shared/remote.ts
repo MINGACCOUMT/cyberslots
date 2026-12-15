@@ -1813,7 +1813,7 @@ export interface RemoteRaceGroup {
   /** 最近一条批注（judging 修订循环展示用；无批注时缺省）。 */
   lastAnnotation?: string;
   /** 最新审计结论摘要（issues 外发；正文经 race.artifact kind='audit' 拉取）。 */
-  audit?: { passed: boolean; issues: string[]; hasBody: boolean };
+  audit?: { passed: boolean; issues: string[]; issuesTruncated?: boolean; hasBody: boolean };
   /** 审计未通过但用户已人工放行交付。 */
   auditOverridden?: boolean;
   /** claude 别名槽位 → 展示名（`ANTHROPIC_DEFAULT_<SLOT>_MODEL_NAME` 或实际模型

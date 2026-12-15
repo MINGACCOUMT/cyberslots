@@ -13,7 +13,7 @@ import { RaceHorse } from '../RaceHorse';
 
 import type { EngineId } from '@shared/types';
 import type { RaceStage, RacerRole } from '@shared/race';
-import { RACER_ROLES } from '@shared/race';
+import { formatAuditIssueCount, hasAuditBody, RACER_ROLES } from '@shared/race';
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
 import { resolveRaceRoleDisplayStatus } from '@shared/raceRoleState';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
@@ -682,11 +682,12 @@ export function RepairRoundView({
                   audit: {
                     passed: entry.trigger.passed,
                     issues: entry.trigger.issues,
-                    hasBody: Boolean(entry.trigger.body?.trim()),
+                    ...(entry.trigger.issuesTruncated ? { issuesTruncated: true } : {}),
+                    hasBody: hasAuditBody(entry.trigger.body),
                   },
                   bodies: {
                     ...race.bodies,
-                    auditBody: entry.trigger.body,
+                    auditBody: hasAuditBody(entry.trigger.body) ? entry.trigger.body : undefined,
                   },
                 }
               : race
@@ -1025,7 +1026,7 @@ export function AuditCard({ race, review = false, layout }: { race: RaceViewMode
       ) : audit ? (
         <>
           <div className={`shrink-0 text-[13px] font-semibold ${audit.passed ? 'text-accent' : 'text-err'}`}>
-            {audit.passed ? t('raceAuditPassed') : t('raceAuditFailed', { n: audit.issues.length })}
+            {audit.passed ? t('raceAuditPassed') : t('raceAuditFailed', { n: formatAuditIssueCount(audit) })}
           </div>
           {/* 正文：未通过一律展示（dock/done/full 都卡内滚动）；通过仅在回看全高时展示 */}
           {(!audit.passed || layout === 'full') && (

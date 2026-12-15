@@ -316,4 +316,38 @@ describe('RaceAuditCard · 审计中让位给审计角色卡', () => {
     expect(overrideRaceAudit).toHaveBeenCalledWith('race-audit-2');
     vi.useRealTimers();
   });
+
+  it('审计条目超限截断时显示 100+，未截断时显示精确数字', async () => {
+    const exactIssues = Array.from({ length: 100 }, (_, i) => `问题 ${i + 1}`);
+    await act(async () => {
+      root.render(
+        <RaceAuditCard
+          race={makeRace({
+            stage: 'done',
+            outcome: 'undelivered',
+            delivered: false,
+            audit: { passed: false, issues: exactIssues, body: 'full' },
+          })}
+          onViewArtifact={vi.fn()}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('审计未通过（100 项）');
+    expect(container.textContent).not.toContain('100+');
+
+    await act(async () => {
+      root.render(
+        <RaceAuditCard
+          race={makeRace({
+            stage: 'done',
+            outcome: 'undelivered',
+            delivered: false,
+            audit: { passed: false, issues: exactIssues, issuesTruncated: true, body: 'full' },
+          })}
+          onViewArtifact={vi.fn()}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('审计未通过（100+ 项）');
+  });
 });

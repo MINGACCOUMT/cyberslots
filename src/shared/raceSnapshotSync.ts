@@ -137,7 +137,13 @@ export function fallbackRemoteGroupToViewModel(r: RemoteRaceGroup): RaceViewMode
     finalPlan: r.hasFinalPlan ? '1' : undefined,
     finalPlanVersion: r.finalPlanVersion,
     annotations: r.lastAnnotation ? [r.lastAnnotation] : [],
-    audit: r.audit ? { passed: r.audit.passed, issues: r.audit.issues } : undefined,
+    audit: r.audit
+      ? {
+          passed: r.audit.passed,
+          issues: r.audit.issues,
+          ...(r.audit.issuesTruncated ? { issuesTruncated: true } : {}),
+        }
+      : undefined,
     auditOverridden: r.auditOverridden,
     delivered: r.delivered,
     outcome: r.outcome,

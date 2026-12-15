@@ -171,6 +171,7 @@ export type RaceTransition =
   | { type: 'repair.openRound'; trigger: RaceAuditResult; startedAt?: number }
   | { type: 'repair.ensureRoundFromAudit'; startedAt?: number }
   | { type: 'repair.startTurn'; round: number; builderMessageId: string; builderSessionId: string; deliveredPlan?: boolean }
+  | { type: 'repair.ackReconciledPrompt'; round: number; builderSessionId: string }
   | { type: 'repair.rollbackStart'; round: number; builderSessionId: string; rollbackPlan?: boolean }
   | { type: 'repair.finishTurn'; round: number; decision?: RaceRepairDecision; endedAt?: number }
   | { type: 'repair.recordOutcome'; audit: RaceAuditResult }
@@ -1070,6 +1071,8 @@ export function applyRaceTransition(
       const hist = record.repairHistory ?? [];
       const idx = hist.findIndex((r) => r.round === transition.round);
       if (idx < 0) return reject('missing_round');
+      // triggerReconciledPending 不在 startTurn 预清除，留待引擎确认受理（repair.ackReconciledPrompt）
+      // 或本轮收笔（repair.finishTurn）时清除，防崩溃窗口永久丢失一次补发。
       const updated: RaceRepairRound = {
         ...hist[idx]!,
         builderMessageId: transition.builderMessageId,
@@ -1085,6 +1088,24 @@ export function applyRaceTransition(
           ? { builderPlanSessions: appendUniqueId(record.builderPlanSessions, transition.builderSessionId) }
           : {}),
       });
+      return {
+        record: nextRec,
+        runtime,
+        events: [{ type: 'race.repair', repairHistory }],
+        changed: true,
+        runtimeChanged: false,
+      };
+    }
+
+    case 'repair.ackReconciledPrompt': {
+      if (record.stage === 'done') return reject('terminal_stage_locked');
+      const hist = record.repairHistory ?? [];
+      const idx = hist.findIndex((r) => r.round === transition.round);
+      if (idx < 0) return reject('missing_round');
+      const cur = hist[idx]!;
+      if (!cur.triggerReconciledPending || cur.builderStartedFor !== transition.builderSessionId) return reject('noop');
+      const repairHistory = hist.map((r, i) => (i === idx ? { ...r, triggerReconciledPending: undefined } : r));
+      const nextRec = nextRevision(record, ctx.now, { repairHistory });
       return {
         record: nextRec,
         runtime,
@@ -1114,7 +1135,9 @@ export function applyRaceTransition(
       const idx = hist.findIndex((r) => r.round === transition.round);
       if (idx < 0) return reject('missing_round');
       const repairHistory = hist.map((r, i) =>
-        i === idx ? { ...r, decision: transition.decision, endedAt: transition.endedAt ?? ctx.now } : r,
+        i === idx
+          ? { ...r, decision: transition.decision, endedAt: transition.endedAt ?? ctx.now, triggerReconciledPending: undefined }
+          : r,
       );
       const nextRec = nextRevision(record, ctx.now, { repairHistory, cleanRedo: undefined });
       return {
@@ -1148,6 +1171,7 @@ export function applyRaceTransition(
       const audit: RaceAuditResult = {
         passed: transition.audit.passed,
         issues: transition.audit.issues,
+        ...(transition.audit.issuesTruncated ? { issuesTruncated: true } : {}),
         body: transition.audit.body,
       };
       const hist = record.repairHistory;
@@ -1165,6 +1189,7 @@ export function applyRaceTransition(
         type: 'race.audit',
         passed: audit.passed,
         issues: audit.issues,
+        ...(audit.issuesTruncated ? { issuesTruncated: true } : {}),
         body: audit.body,
         repairRound: record.repairRound,
       });

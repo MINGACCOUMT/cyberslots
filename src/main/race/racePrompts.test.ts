@@ -11,17 +11,21 @@ import { setMainLang } from '../i18n';
 import {
   auditPrompt,
   builderPrompt,
+  continueRepairAfterReconcilePrompt,
   finalPlanProblems,
   followUpTurnPrompt,
   judgeFusePrompt,
   judgePlanFixPrompt,
   judgeRevisePrompt,
+  MAX_AUDIT_ISSUES,
   parseAuditVerdict,
   parsePreJudgeRecommendation,
   planPrompt,
   preJudgePrompt,
   READONLY_GUARD_EN,
   rebuttalPrompt,
+  reconcileAuditResult,
+  reconcileRaceGroupAudits,
   repairPrompt,
   taskWithRaceContext,
   taskWithSeed,
@@ -272,10 +276,552 @@ describe('parseAuditVerdict', () => {
     expect(onlyPassed.passed).toBe(false);
     expect(onlyPassed.issues).toEqual([]);
   });
+
+  it('2026-12-15 回归：嵌套子条目不拆成独立问题，10 个大点不再炸成 44 行并截断丢失 5–10 点', () => {
+    // 复现真实赛马审计报告结构：10 个编号问题，前 4 个大点含 16 条缩进子项（共 20 行），
+    // 旧解析器 raw.trim() 拆行 + slice(0, 20) 导致 UI 显示「20 处问题」且修复清单漏掉 5–10。
+    const tenIssuesNested = [
+      '### 已确认通过',
+      '- `sessionPolicyFor` 已派生全部只读控制位。',
+      '',
+      '### 必须修复的问题',
+      '',
+      '1. **多个 `active:true` 只是“已请求只读”，并非“引擎已确认只读”，违反 Fail-Closed。**',
+      '   - Claude 的 `start()` 只 spawn 即返回，并未等待 `init`。',
+      '   - Codex 在 `thread/start` 后直接设置本地布尔值。',
+      '   - Pi 只检查 argv 参数，没有读取进程实际工具面。',
+      '   - Kimi 的 profile POST 未验证回执中的 `manual`。',
+      '   - 必须分别补充真实回执/工具面验证。',
+      '',
+      '2. **纯读工具也会被秒拒，破坏“读取文件后问答”的核心功能。**',
+      '   - OMP 所有审批请求一律 Deny。',
+      '   - Kimi 对全部 approval 无条件拒绝。',
+      '   - Antigravity 同样拒绝全部权限请求。',
+      '   - 必须用统一 `ToolAction` 裁决器放行纯读操作。',
+      '',
+      '3. **自动拒绝没有完整结算闭环，传输失败可让回合永久悬挂。**',
+      '   - Kimi POST 失败不会清账。',
+      '   - OpenCode 吞掉失败导致请求未结算。',
+      '   - DSH 仅 fire-and-forget 发送拒绝。',
+      '   - 必须增加拒绝失败注入测试。',
+      '',
+      '4. **Kimi 的漂移门控与重连重断言不符合方案。**',
+      '   - `readOnlyProfileApplied` 在首次断言前就置真。',
+      '   - `onGenerationChanged` 只清理状态，没有重新锁定。',
+      '   - 需要以首次断言成功为漂移门控边界。',
+      '',
+      '5. **DSH 未处理从 `planMode=true` 父会话 fork 的场景。**',
+      '   - 初始化没有主动退出继承的 Plan。',
+      '   - 应在进入 idle 前明确退出 Plan。',
+      '',
+      '6. **多项手机 RPC 仍返回 4004，而不是 `4030 / sidechat-guard`。**',
+      '   - `goalControl` 等先调用 `requireRemoteSession`。',
+      '   - Worktree RPC 先行排除 SideChat。',
+      '',
+      '7. **移动端 Pi“工具已关闭”状态不会随运行时更新。**',
+      '   - 徽标只读 `branch.readOnlyPolicy`。',
+      '   - 说明仅放在原生 `title` 中。',
+      '',
+      '8. **验收测试覆盖和真实探针证据均未达到方案标准。**',
+      '   - 未找到真实 CLI 只读探针结果。',
+      '   - 缺少六节点完整矩阵。',
+      '',
+      '9. **契约与架构登记未同步。**',
+      '   - 契约 705 未更新。',
+      '   - 未满足 `mainLang()/L()` 语言跟随要求。',
+      '',
+      '10. **当前交付集无法证明“无越权写入”，必须先按会话归属拆分。**',
+      '    - scope 声明未覆盖无关文件。',
+      '    - 必须由对应所有者拆分归属并补 `scope:check`。',
+      '',
+      'VERDICT: FAIL',
+    ].join('\n');
+
+    const verdict = parseAuditVerdict(tenIssuesNested);
+    expect(verdict.passed).toBe(false);
+    expect(verdict.issues).toHaveLength(10);
+    expect(verdict.issues[0]).toContain('多个 `active:true`');
+    expect(verdict.issues[4]).toContain('DSH 未处理');
+    expect(verdict.issues[9]).toContain('当前交付集无法证明“无越权写入”');
+    expect(verdict.issues.some((i) => i.includes('Claude 的 `start()`'))).toBe(false);
+
+    // 历史存量 20 条扁平截断数据可无损纠偏，而手工测试 fixture 不会被误改
+    const legacyFlat = verdict.body
+      .slice(verdict.body.indexOf('### 必须修复的问题'))
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('###'))
+      .map((l) => l.replace(/^(?:\d+\.\s+|-\s+)/, ''))
+      .slice(0, 20);
+    expect(legacyFlat).toHaveLength(20);
+    const healed = reconcileAuditResult({ passed: false, issues: legacyFlat, body: verdict.body });
+    expect(healed.issues).toHaveLength(10);
+    expect(healed.issues[9]).toContain('无越权写入');
+
+    const customFixture = { passed: false, issues: ['缺少定位事务'], body: verdict.body };
+    expect(reconcileAuditResult(customFixture)).toBe(customFixture);
+  });
+
+  it('兼容多层嵌套缩进（bullet-bold、编号短标题冒号、续行、前导引语、分隔线、兜底模式与 >20 顶层条目）', () => {
+    // 1) bullet-bold 包装节 + 缩进子列表 + 宽松空行 + 续行 + 编号短加粗冒号条目
+    const nestedMixed = [
+      '- **必须修复的问题**：',
+      '  以下问题必须在下一轮完成：',
+      '  1. **权限回执缺失**：',
+      '     - `ClaudeAdapter.ts` 未等待 `init`。',
+      '     - `CodexAdapter.ts` 未校验回显。',
+      '  2. **多行长问题描述**：第一行先说明背景，',
+      '     第二行补充具体文件与修复要求。',
+      '  ---',
+      '  3. **纯读工具误拒**：',
+      '',
+      '     - `OMP` 一律 Deny。',
+      '       - 更深层说明不拆条。',
+      '- **非阻塞建议**：',
+      '  - 可选清理注释。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const r1 = parseAuditVerdict(nestedMixed);
+    expect(r1.issues).toEqual([
+      '**权限回执缺失**：',
+      '**多行长问题描述**：第一行先说明背景， 第二行补充具体文件与修复要求。',
+      '**纯读工具误拒**：',
+    ]);
+
+    // 2) 兜底模式（无标准小节头）同样折叠缩进子条目
+    const fallbackNested = [
+      '## 审计结论',
+      '1. **缺少超时兜底**：请求阻塞时不会恢复。',
+      '   - 影响 `SessionManager.ts:120`。',
+      '   - 影响 `RaceOrchestrator.ts:400`。',
+      '2. **日志字段未脱敏**：可能泄露凭证。',
+      '   - 详见 `logger.ts:50`。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const r2 = parseAuditVerdict(fallbackNested);
+    expect(r2.issues).toEqual([
+      '**缺少超时兜底**：请求阻塞时不会恢复。',
+      '**日志字段未脱敏**：可能泄露凭证。',
+    ]);
+
+    // 3) 真实顶层问题超过 20 条（例如 25 条）不再在 20 条处截断丢弃
+    const twentyFive = [
+      '### 必须修复的问题',
+      ...Array.from({ length: 25 }, (_, i) => `${i + 1}. **独立问题 #${i + 1}**：缺少边界校验与测试覆盖。`),
+      'VERDICT: FAIL',
+    ].join('\n');
+    const r3 = parseAuditVerdict(twentyFive);
+    expect(r3.issues).toHaveLength(25);
+    expect(r3.issuesTruncated).toBe(false);
+    expect(r3.issues[24]).toContain('#25');
+  });
+
+  it('双路审核回归：条目内缩进子标签（受影响文件/证据/建议）、非 ATX 标题、重复父标题、无编号混排、短标题、引用块与 Tab 缩进', () => {
+    // 1) P0-1A：条目内部缩进的加粗+冒号子标签不清空 openIssue、不炸散子项
+    const nestedSubLabels = [
+      '### 必须修复的问题',
+      '',
+      '1. **权限校验缺失**',
+      '   - **受影响文件**：',
+      '     - `src/a.ts:10` 未校验。',
+      '     - `src/b.ts:20` 直接放行。',
+      '   **证据**：',
+      '   - 运行日志显示写请求未拦截。',
+      '   - **修复要求**：',
+      '     - 补齐统一守卫。',
+      '',
+      '2. **缺少单测覆盖**',
+      '   - 需补充回归测试。',
+      '',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(nestedSubLabels).issues).toEqual(['**权限校验缺失**', '**缺少单测覆盖**']);
+
+    // 2) P0-1B：条目内部缩进的 `- **建议**：` / `- **总结**：` 绝不误触发 NON_ISSUE 提前终止采集
+    const nestedAdviceLabel = [
+      '### 必须修复的问题',
+      '',
+      '1. **权限校验缺失**：主干链路缺少守卫。',
+      '   - **建议**：',
+      '     - 在入口统一加 `assertReadOnly()`。',
+      '2. **缓存未失效**：并发下读脏数据。',
+      '3. **日志泄露密钥**：打印了完整请求头。',
+      '',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rAdvice = parseAuditVerdict(nestedAdviceLabel);
+    expect(rAdvice.issues).toHaveLength(3);
+    expect(rAdvice.issues[2]).toContain('日志泄露密钥');
+
+    // 3) P0-2：非 ATX 必改小节头（`**必须修复的问题**：` / `必须修复的问题：`）下零缩进短加粗冒号条目不提前 break
+    const boldHeaderReport = [
+      '**必须修复的问题**：',
+      '',
+      '1. **权限回执缺失**：`ClaudeAdapter.ts` 未等待 `init`。',
+      '2. **纯读工具误拒**：',
+      '   - `OMP` 一律 Deny。',
+      '   - `Kimi` 无条件拒绝 approval。',
+      '3. **自动拒绝未清账**：Kimi POST 失败悬挂。',
+      '',
+      '**非阻塞建议**：',
+      '- 后续可优化文案。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rBold = parseAuditVerdict(boldHeaderReport);
+    expect(rBold.issues).toHaveLength(3);
+    expect(rBold.issues[1]).toBe('**纯读工具误拒**：');
+    expect(rBold.issues[2]).toContain('自动拒绝未清账');
+
+    const plainFirstStub = [
+      '### 改动概述',
+      '- 调整了策略模块（非问题）。',
+      '',
+      '必须修复的问题：',
+      '1. **权限回执缺失**：',
+      '   - `ClaudeAdapter.ts` 未等待 `init`。',
+      '2. **缺少单测**：',
+      '   - 补齐失败分支。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rPlain = parseAuditVerdict(plainFirstStub);
+    expect(rPlain.issues).toEqual(['**权限回执缺失**：', '**缺少单测**：']);
+
+    // 4) Kimi P0-1：相同父标题但不同子项的两个独立问题不得被误去重合并，并附首条子项消歧；完全相同块才去重
+    const duplicateParentTitles = [
+      '### 必须修复的问题',
+      '1. **缺少测试**：',
+      '   - `a.ts` 缺少空值用例。',
+      '2. **缺少测试**：',
+      '   - `b.ts` 缺少重试用例。',
+      '3. **缺少测试**：',
+      '   - `a.ts` 缺少空值用例。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rDup = parseAuditVerdict(duplicateParentTitles);
+    expect(rDup.issues).toEqual([
+      '**缺少测试**：`a.ts` 缺少空值用例。',
+      '**缺少测试**：`b.ts` 缺少重试用例。',
+    ]);
+
+    // 5) P1-1 / Kimi P1-2：无编号 `- **短标题**：` 与有序/无序同层混用保留顶层问题；真正包裹编号列表的分组标签仍跳过
+    const unnumberedAndMixed = [
+      '### 必须修复的问题',
+      '1. **权限校验缺失**：',
+      '   - `a.ts` 未校验权限。',
+      '- **超时重试缺失**：',
+      '  - `b.ts` 没有重试。',
+      '- **安全类**：',
+      '  1. `c.ts` 未过滤路径穿越。',
+      '  2. `d.ts` 日志未脱敏。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(unnumberedAndMixed).issues).toEqual([
+      '**权限校验缺失**：',
+      '**超时重试缺失**：',
+      '`c.ts` 未过滤路径穿越。',
+      '`d.ts` 日志未脱敏。',
+    ]);
+
+    // 6) P1-2：兜底模式紧跟 `- **已通过项**：` 后的编号短标题冒号问题不被吞掉
+    const fallbackAfterPassed = [
+      '## 审计报告',
+      '- **已通过项**：',
+      '  - `npm run typecheck` 通过。',
+      '1. **权限回执缺失**：',
+      '   - `ClaudeAdapter.ts` 未等待 `init`。',
+      '   - `CodexAdapter.ts` 未校验回显。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(fallbackAfterPassed).issues).toEqual(['**权限回执缺失**：']);
+
+    // 7) P1-3 / Kimi P1-1：短父标题（≤4 字）带子项时拼入首条实质子项，不凭空消失；无子项噪声仍过滤
+    const shortParentWithSubs = [
+      '### 必须修复的问题',
+      '1. 越权写入',
+      '   - `src/a.ts` 修改了允许范围之外的文件。',
+      '   - 必须回退该改动。',
+      '2. P0：',
+      '   - `src/b.ts` 缺少权限校验，必须补齐。',
+      '- 无',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(shortParentWithSubs).issues).toEqual([
+      '越权写入：`src/a.ts` 修改了允许范围之外的文件。',
+      'P0：`src/b.ts` 缺少权限校验，必须补齐。',
+    ]);
+
+    // 8) Kimi P1-3 + Native P2-2：引用块内嵌套列表/围栏正常折叠，条目内缩进引用块不泄露裸 `> `，HR 冲刷 openIssue
+    const quotedAndHr = [
+      '### 必须修复的问题',
+      '> 1. **权限校验缺失**：',
+      '>    - `a.ts` 未校验权限。',
+      '>    ```ts',
+      '>    - notAnIssueInQuotedFence();',
+      '>    ```',
+      '> 2. **超时重试缺失**：',
+      '>    - `b.ts` 没有重试。',
+      '3. **违反约束**：未保留旧接口。',
+      '   > 方案要求保留 legacyApi。',
+      '   - 恢复导出。',
+      '---',
+      '   不属于第 3 条的独立尾部说明。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rQuoted = parseAuditVerdict(quotedAndHr);
+    expect(rQuoted.issues).toEqual([
+      '**权限校验缺失**：',
+      '**超时重试缺失**：',
+      '**违反约束**：未保留旧接口。',
+      '不属于第 3 条的独立尾部说明。',
+    ]);
+    expect(rQuoted.issues.some((i) => i.includes('>'))).toBe(false);
+
+    // 9) P2-1 / Kimi P2-3：CommonMark 4 列 Tab 缩进（2 空格父项 + 1 Tab 子项折叠为 1 条）
+    const tabNested = [
+      '- **必须修复的问题**：',
+      '  1. **问题一**：说明正文。',
+      '\t- Tab 缩进子项应归并到问题一。',
+      '  2. **问题二**：说明正文。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(tabNested).issues).toEqual([
+      '**问题一**：说明正文。',
+      '**问题二**：说明正文。',
+    ]);
+
+    // 10) 第二轮原生 P1-1：列表条目内零缩进代码围栏不冲刷 openIssue，后续缩进子项不炸裂、同名父标题凭不同代码段保活
+    const zeroIndentFenceWithSubs = [
+      '### 必须修复的问题',
+      '',
+      '1. **类型断言绕过约束**：',
+      '```ts',
+      'const x = foo as any;',
+      '```',
+      '   - 必须改用类型守卫。',
+      '   - 补充回归测试。',
+      '',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(zeroIndentFenceWithSubs).issues).toEqual(['**类型断言绕过约束**：']);
+
+    const dupTitlesDistinctFences = [
+      '### 必须修复的问题',
+      '1. **类型断言绕过**：',
+      '```ts',
+      'a as any;',
+      '```',
+      '2. **类型断言绕过**：',
+      '```ts',
+      'b as any;',
+      '```',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(dupTitlesDistinctFences).issues).toHaveLength(2);
+
+    // 11) 第二轮 Kimi P1-1：非 ATX bullet-bold 必改小节下平铺有序后接无序短加粗问题不提前结束采集
+    const nonAtxMixedOrder = [
+      '- **必须修复的问题**：',
+      '1. **权限校验缺失**：',
+      '   - `a.ts` 未校验权限。',
+      '- **超时重试缺失**：',
+      '  - `b.ts` 没有重试。',
+      '- **非阻塞建议**：',
+      '  - 可选优化注释。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(nonAtxMixedOrder).issues).toEqual([
+      '**权限校验缺失**：',
+      '**超时重试缺失**：',
+    ]);
+
+    // 12) 第二轮 Kimi P1-2：冒号前导引语隔空行跟列表仍丢弃导语（对照无空行与无列表段落）
+    const leadInWithBlank = [
+      '### 必须修复的问题',
+      '以下问题必须修复：',
+      '',
+      '1. **权限校验缺失**：',
+      '   - `a.ts` 未校验权限。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(leadInWithBlank).issues).toEqual(['**权限校验缺失**：']);
+
+    const leadInWithoutBlank = [
+      '### 必须修复的问题',
+      '以下问题必须修复：',
+      '1. **权限校验缺失**：',
+      '   - `a.ts` 未校验权限。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(leadInWithoutBlank).issues).toEqual(['**权限校验缺失**：']);
+
+    // 13) 第二轮 Kimi P1-3：列表条目内更深缩进的 ATX `#### 建议` 子标签不终止外层必改小节
+    const nestedAtxAdvice = [
+      '### 必须修复的问题',
+      '1. **权限校验缺失**：',
+      '   #### 建议',
+      '   - `a.ts` 增加权限校验。',
+      '2. **超时重试缺失**：',
+      '   - `b.ts` 增加重试。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(nestedAtxAdvice).issues).toEqual([
+      '**权限校验缺失**：',
+      '**超时重试缺失**：',
+    ]);
+
+    // 14) 第二轮原生 P2-1：引用块列表项内部再嵌套引用块不拆条、不泄露 `>`
+    const nestedQuotedInQuoted = [
+      '### 必须修复的问题',
+      '> 1. **违反约束**：未保留旧接口。',
+      '>    > 方案要求保留 legacyApi。',
+      '>    - 恢复导出。',
+      'VERDICT: FAIL',
+    ].join('\n');
+    const rNestedQ = parseAuditVerdict(nestedQuotedInQuoted);
+    expect(rNestedQ.issues).toEqual(['**违反约束**：未保留旧接口。']);
+    expect(rNestedQ.issues[0]).not.toContain('>');
+
+    // 15) 第二轮原生 P2-3：重复短父标题抢救后不二次叠拼，且识别加粗内冒号子标签 `**受影响文件：**`
+    const dupShortRescued = [
+      '### 必须修复的问题',
+      '1. P0：',
+      '   - **受影响文件：**',
+      '   - 严重阻塞',
+      '   - `a.ts` 未做只读拦截',
+      '2. P0：',
+      '   - **受影响文件：**',
+      '   - 严重阻塞',
+      '   - `b.ts` 未做只读拦截',
+      'VERDICT: FAIL',
+    ].join('\n');
+    expect(parseAuditVerdict(dupShortRescued).issues).toEqual([
+      'P0：严重阻塞：`a.ts` 未做只读拦截',
+      'P0：严重阻塞：`b.ts` 未做只读拦截',
+    ]);
+  });
+
+  it('截断阈值与存量纠偏边界：100 条不误报、101 条标 issuesTruncated、VERDICT 后尾注与畸形数据安全', () => {
+    // 100 条精确不截断，101 条截断并置 issuesTruncated=true
+    const makeFlat = (n: number) =>
+      [
+        '### 必须修复的问题',
+        ...Array.from({ length: n }, (_, i) => `${i + 1}. **问题 #${i + 1}**：缺少边界校验。`),
+        'VERDICT: FAIL',
+      ].join('\n');
+    const exact100 = parseAuditVerdict(makeFlat(MAX_AUDIT_ISSUES));
+    expect(exact100.issues).toHaveLength(MAX_AUDIT_ISSUES);
+    expect(exact100.issuesTruncated).toBe(false);
+
+    const over101 = parseAuditVerdict(makeFlat(MAX_AUDIT_ISSUES + 1));
+    expect(over101.issues).toHaveLength(MAX_AUDIT_ISSUES);
+    expect(over101.issuesTruncated).toBe(true);
+
+    // >20 条纯扁平旧存量（无嵌套）从 20 条纠偏为 25 条，且二次调用幂等
+    const flat25Body = makeFlat(25).replace('\nVERDICT: FAIL', '');
+    const legacy20 = flat25Body
+      .split('\n')
+      .slice(1)
+      .map((l) => l.replace(/^\d+\.\s+/, ''))
+      .slice(0, 20);
+    const healed25 = reconcileAuditResult({ passed: false, issues: legacy20, body: flat25Body });
+    expect(healed25.issues).toHaveLength(25);
+    expect(healed25.issuesTruncated).toBeUndefined();
+    expect(reconcileAuditResult(healed25)).toBe(healed25);
+
+    // VERDICT 后存在尾注时，旧扁平记录可精确恢复并排除尾注，且二次纠偏幂等
+    const withTrailingNote = [
+      '### 必须修复的问题',
+      '1. **权限校验缺失**：主干缺少守卫。',
+      '   - `a.ts` 未校验。',
+      '2. **缺少单测**：未覆盖失败路径。',
+      '   - `b.ts` 缺用例。',
+      'VERDICT: FAIL',
+      '附注：本次未运行 e2e 测试。',
+    ].join('\n');
+    const parsedTrailing = parseAuditVerdict(withTrailingNote);
+    expect(parsedTrailing.issues).toEqual([
+      '**权限校验缺失**：主干缺少守卫。',
+      '**缺少单测**：未覆盖失败路径。',
+    ]);
+    // 刚由新解析器产出的记录不会被误纠偏混入尾注
+    const freshAudit = { passed: false, issues: parsedTrailing.issues, body: parsedTrailing.body };
+    expect(reconcileAuditResult(freshAudit)).toBe(freshAudit);
+    // 旧扁平解析器停在 VERDICT 前得到的 4 条可精确纠偏为 2 条（不含尾注）
+    const legacyTrailing = [
+      '**权限校验缺失**：主干缺少守卫。',
+      '`a.ts` 未校验。',
+      '**缺少单测**：未覆盖失败路径。',
+      '`b.ts` 缺用例。',
+    ];
+    const healedTrailing = reconcileAuditResult({ passed: false, issues: legacyTrailing, body: parsedTrailing.body });
+    expect(healedTrailing.issues).toEqual(parsedTrailing.issues);
+    expect(reconcileAuditResult(healedTrailing)).toBe(healedTrailing);
+
+    // passed=true、空 body、畸形非数组 issues 均原引用返回且不抛错
+    const passedAudit = { passed: true, issues: [], body: flat25Body };
+    expect(reconcileAuditResult(passedAudit)).toBe(passedAudit);
+    const emptyBody = { passed: false, issues: ['x'], body: '   ' };
+    expect(reconcileAuditResult(emptyBody)).toBe(emptyBody);
+    const malformed = { passed: false, issues: null as unknown as string[], body: flat25Body };
+    expect(reconcileAuditResult(malformed)).toBe(malformed);
+
+    // 第二轮 Kimi P1-4：非字符串 body（数字/对象/数组）受控清理且二次幂等，不抛 TypeError
+    for (const badBody of [123, { text: 'bad' }, ['bad']]) {
+      const badAudit = { passed: false, issues: ['旧条目'], body: badBody as unknown as string };
+      const cleaned = reconcileAuditResult(badAudit);
+      expect(cleaned.body).toBeUndefined();
+      expect(cleaned.issues).toEqual(['旧条目']);
+      expect(reconcileAuditResult(cleaned)).toBe(cleaned);
+    }
+
+    // 第二轮 Kimi P2-1：数组已匹配但陈旧 issuesTruncated=true 时自动清除（少量条目与恰好 100 条）
+    const staleShortTrunc = reconcileAuditResult({
+      passed: false,
+      issues: ['缺少权限校验'],
+      body: '### 必须修复的问题\n1. 缺少权限校验',
+      issuesTruncated: true,
+    });
+    expect(staleShortTrunc.issues).toEqual(['缺少权限校验']);
+    expect(staleShortTrunc.issuesTruncated).toBeUndefined();
+
+    const stale100Trunc = reconcileAuditResult({
+      passed: false,
+      issues: exact100.issues,
+      body: exact100.body,
+      issuesTruncated: true,
+    });
+    expect(stale100Trunc.issues).toHaveLength(MAX_AUDIT_ISSUES);
+    expect(stale100Trunc.issuesTruncated).toBeUndefined();
+
+    // 第二轮原生 P2-2：已有 accept_all / accept_partial 表态但缺 endedAt 的旧台账不挂 triggerReconciledPending
+    const decidedBody = [
+      '### 必须修复的问题',
+      '1. **权限校验缺失**：主干缺少守卫。',
+      '   - `a.ts` 未校验。',
+    ].join('\n');
+    const decidedLegacy = ['**权限校验缺失**：主干缺少守卫。', '`a.ts` 未校验。'];
+    const decidedRes = reconcileRaceGroupAudits({
+      id: 'r-decided',
+      stage: 'repairing',
+      roles: {},
+      repairHistory: [
+        {
+          round: 1,
+          trigger: { passed: false, issues: decidedLegacy, body: decidedBody },
+          startedAt: 1,
+          builderStartedFor: 'b1',
+          decision: 'accept_all',
+        },
+      ],
+    } as never);
+    expect(decidedRes.changed).toBe(true);
+    expect(decidedRes.group.repairHistory?.[0]?.trigger.issues).toHaveLength(1);
+    expect(decidedRes.group.repairHistory?.[0]?.triggerReconciledPending).toBeUndefined();
+  });
 });
 
 describe('repairPrompt（沿用原执行者 vs 换新执行者交接）', () => {
-  it('沿用原执行者（无 finalPlan）保持精简，不重复灌入最终方案，可选附带完整审计报告', () => {
+  it('沿用原执行者（无 finalPlan）保持精简，不重复灌入最终方案，可选附带完整审计报告与子项指引', () => {
     const basic = repairPrompt(['缺少边界校验']);
     expect(basic).toContain('审计未通过');
     expect(basic).toContain('1. 缺少边界校验');
@@ -284,8 +830,48 @@ describe('repairPrompt（沿用原执行者 vs 换新执行者交接）', () => 
 
     const withBody = repairPrompt(['缺少边界校验'], { auditBody: '## 审计详情\nLine 42 缺 null 判空。' });
     expect(withBody).toContain('【完整审计报告');
+    expect(withBody).toContain('子项细节');
     expect(withBody).toContain('Line 42 缺 null 判空');
     expect(withBody).not.toContain('【最终方案】');
+    expect(withBody).not.toContain('上限');
+
+    const exact100Prompt = repairPrompt(
+      Array.from({ length: MAX_AUDIT_ISSUES }, (_, i) => `问题 ${i + 1}`),
+      { auditBody: '## 报告正文' },
+    );
+    expect(exact100Prompt).not.toContain(`仅列出前 ${MAX_AUDIT_ISSUES} 项`);
+
+    const truncated = repairPrompt(['问题 1'], { auditBody: '## 报告正文', issuesTruncated: true });
+    expect(truncated).toContain(`仅列出前 ${MAX_AUDIT_ISSUES} 项`);
+
+    // 英文文案验证（精确 100 条不误报，issuesTruncated=true 才提示）
+    setMainLang('en');
+    try {
+      const en100 = repairPrompt(
+        Array.from({ length: MAX_AUDIT_ISSUES }, (_, i) => `Issue ${i + 1}`),
+        { auditBody: '## Full Report' },
+      );
+      expect(en100).not.toContain(`lists only the first ${MAX_AUDIT_ISSUES}`);
+      const enTruncated = repairPrompt(['Issue 1'], { auditBody: '## Full Report', issuesTruncated: true });
+      expect(enTruncated).toContain(`lists only the first ${MAX_AUDIT_ISSUES} items`);
+      const enAddendum = continueRepairAfterReconcilePrompt(['Issue 1', 'Issue 2'], {
+        auditBody: '## Full Report',
+        issuesTruncated: true,
+      });
+      expect(enAddendum).toContain('preserve all correct changes');
+      expect(enAddendum).toContain('2. Issue 2');
+      expect(enAddendum).toContain(`lists only the first ${MAX_AUDIT_ISSUES} items`);
+    } finally {
+      setMainLang('zh');
+    }
+
+    const zhAddendum = continueRepairAfterReconcilePrompt(['问题 A', '问题 B'], {
+      auditBody: '### 必须修复的问题\n1. 问题 A\n2. 问题 B',
+    });
+    expect(zhAddendum).toContain('保留你已完成的正确改动');
+    expect(zhAddendum).toContain('2. 问题 B');
+    expect(zhAddendum).toContain('REPAIR_DECISION: ACCEPT_ALL');
+    expect(zhAddendum).not.toContain(`仅列出前 ${MAX_AUDIT_ISSUES} 项`);
   });
 
   it('新切换执行者（带 finalPlan）附带接手纪律、已有改动摘要、审计报告与完整最终方案', () => {
