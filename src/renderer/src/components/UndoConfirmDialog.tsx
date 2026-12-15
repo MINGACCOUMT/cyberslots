@@ -22,6 +22,7 @@ import ColumnOverlay from './ColumnOverlay';
 import { COLUMN_DIALOG_WIDTH } from './DialogFrame';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { IconButton } from './IconButton';
+import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 import { Tip } from './Tip';
 
 const STATUS_BADGE: Record<SessionChangeEntry['status'], { label: string; cls: string }> = {
@@ -103,33 +104,35 @@ export default function UndoConfirmDialog({
   // 顶部通知位（Toast / 通知气泡 / 设置生效）本来就都挂在 App 根，这里补齐同一层。
   if ((busy || error) && (granted || error)) {
     return createPortal(
-      <div
-        data-airspace-safe="undo-progress-top-center"
-        role="status"
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none pop-in"
-      >
-        <div className="pointer-events-auto w-full max-w-[560px] rounded-2xl border border-line bg-bg-panel shadow-2xl">
-          <div className="flex items-center gap-1.5 border-b border-line/50 px-3 py-2">
-            <BrandSpinner size={14} className="shrink-0 self-center text-accent" />
-            <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-[22px] text-ink">
-              {error ? t('undoFailed') : t('undoRunning')}
-            </span>
-            <IconButton
-              onClick={close}
-              bare
-              label={t('close')}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition hover:bg-bg-hover hover:text-ink"
-            >
-              <X size={14} />
-            </IconButton>
+      <ConversationSurfaceReset>
+        <div
+          data-airspace-safe="undo-progress-top-center"
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none pop-in"
+        >
+          <div className="pointer-events-auto w-full max-w-[560px] rounded-2xl border border-line bg-bg-panel shadow-2xl">
+            <div className="flex items-center gap-1.5 border-b border-line/50 px-3 py-2">
+              <BrandSpinner size={14} className="shrink-0 self-center text-accent" />
+              <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-[22px] text-ink">
+                {error ? t('undoFailed') : t('undoRunning')}
+              </span>
+              <IconButton
+                onClick={close}
+                bare
+                label={t('close')}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+              >
+                <X size={14} />
+              </IconButton>
+            </div>
+            {/* line-clamp 自带 overflow: hidden → 安全行高 + 底部缓冲（契约 270，见 ui-guard U4）。 */}
+            <p className="line-clamp-2 px-4 py-3 text-[12.5px] leading-normal text-ink-soft">
+              {error ?? t('undoRunningHint')}
+            </p>
           </div>
-          {/* line-clamp 自带 overflow: hidden → 安全行高 + 底部缓冲（契约 270，见 ui-guard U4）。 */}
-          <p className="line-clamp-2 px-4 py-3 text-[12.5px] leading-normal text-ink-soft">
-            {error ?? t('undoRunningHint')}
-          </p>
         </div>
-      </div>,
+      </ConversationSurfaceReset>,
       document.body,
     );
   }

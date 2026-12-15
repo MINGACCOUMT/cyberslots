@@ -38,6 +38,7 @@ export interface TurnOutlineSourceMessage {
   selections?: readonly unknown[];
   sessionLinks?: readonly SessionLinkDraftItem[];
   raceResult?: unknown;
+  sessionLevel?: boolean;
 }
 
 /** 单轮问答的目录条目。 */
@@ -91,13 +92,45 @@ function extractOutlineDocuments(
   return {};
 }
 
+export function normalizePendingEchoId(id: string): string {
+  if (id.startsWith('steer-')) return id.slice(6);
+  if (id.startsWith('disp-')) return id.slice(5);
+  return id;
+}
+
+/** 构造安全 `[data-msg-id="..."]` 选择器，兼容含引号/特殊字符及无 `CSS.escape` 的测试环境。 */
+export function escapeCssAttrValue(val: string): string {
+  const esc = (globalThis as { CSS?: { escape?: (s: string) => string } }).CSS?.escape;
+  return typeof esc === 'function' ? esc(val) : val.replace(/["\\]/g, '\\$&');
+}
+
+export function isTurnProgressMessage(m: TurnOutlineSourceMessage): boolean {
+  if (m.kind === 'user') return !isTurnQuestionMessage(m);
+  if (m.kind === 'system') return false;
+  if (m.kind === 'plan' && m.sessionLevel === true) return false;
+  return true;
+}
+
 /** 从有序消息序列提炼回合目录列表（oldest → newest）。 */
 export function collectTurnOutline(messages: readonly TurnOutlineSourceMessage[]): TurnOutlineItem[] {
   const firstText = new Map<number, string>();
+  const turnsWithOutput = new Set<number>();
   const entries: { msg: TurnOutlineSourceMessage; pos: number }[] = [];
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!;
+    if (
+      m.turnId > 0 &&
+      (m.kind === 'text' ||
+        m.kind === 'thinking' ||
+        m.kind === 'tool_call' ||
+        m.kind === 'turn_end' ||
+        m.kind === 'error' ||
+        m.kind === 'permission' ||
+        m.kind === 'ask_user')
+    ) {
+      turnsWithOutput.add(m.turnId);
+    }
     if (m.kind === 'text') {
       if (typeof m.text === 'string' && m.text.length > 0 && !firstText.has(m.turnId)) {
         firstText.set(m.turnId, m.text);
@@ -107,32 +140,96 @@ export function collectTurnOutline(messages: readonly TurnOutlineSourceMessage[]
     }
   }
 
-  const allUser = entries.map((e) => e.msg);
-  const turns: TurnOutlineItem[] = [];
+  const hasTurnProgressBetween = (a: number, b: number): boolean => {
+    const lo = Math.min(a, b) + 1;
+    const hi = Math.max(a, b);
+    for (let i = lo; i < hi; i++) {
+      const m = messages[i];
+      if (m && isTurnProgressMessage(m)) return true;
+    }
+    return false;
+  };
+
+  interface KeptEntry {
+    msg: TurnOutlineSourceMessage;
+    pos: number;
+    question: string;
+  }
+  const keptEntries: KeptEntry[] = [];
+  const matchedPersistedByText = new Set<number>();
 
   for (let e = 0; e < entries.length; e++) {
     const { msg, pos } = entries[e]!;
     const rawText = typeof msg.text === 'string' ? msg.text : '';
     const expandedText = formatSessionLinkPlainText(rawText, msg.sessionLinks);
     const question = expandedText.replace(/\s+/g, ' ').trim() || formatPinnedQuestionSelections(msg.selections);
-    if (
-      msg.turnId === -1 &&
-      allUser.some((x) => {
-        if (x.turnId < 0) return false;
-        if (x.id === msg.id) return true;
-        const xRaw = typeof x.text === 'string' ? x.text : '';
-        const xExpanded = formatSessionLinkPlainText(xRaw, x.sessionLinks);
-        if (rawText && (xRaw === rawText || xExpanded === expandedText)) return true;
-        const xQ = xExpanded.replace(/\s+/g, ' ').trim() || formatPinnedQuestionSelections(x.selections);
-        return question.length > 0 && xQ === question;
-      })
-    ) {
-      continue;
+
+    let isOptimisticDuplicate = false;
+    if (msg.turnId === -1) {
+      const msgEchoId = normalizePendingEchoId(msg.id);
+      const idMatched = entries.some(
+        (other) =>
+          other.msg.turnId >= 0 &&
+          (other.msg.id === msg.id ||
+            (msgEchoId.length > 0 && normalizePendingEchoId(other.msg.id) === msgEchoId)),
+      );
+      if (idMatched) {
+        isOptimisticDuplicate = true;
+      } else {
+        const matchesPersistedEcho = (x: TurnOutlineSourceMessage): boolean => {
+          if (x.turnId < 0 || turnsWithOutput.has(x.turnId)) return false;
+          const xRaw = typeof x.text === 'string' ? x.text : '';
+          const xExpanded = formatSessionLinkPlainText(xRaw, x.sessionLinks);
+          if (rawText.trim().length > 0 && (xRaw === rawText || xExpanded === expandedText)) return true;
+          const xQ = xExpanded.replace(/\s+/g, ' ').trim() || formatPinnedQuestionSelections(x.selections);
+          return question.length > 0 && xQ === question;
+        };
+
+        // 跨过同组无进展的 sibling pending，只检查最近一条 turnId >= 0 的持久化提问（不越过其他持久化回合）
+        let anchorPos = pos;
+        for (let b = e - 1; b >= 0; b--) {
+          const cand = entries[b]!;
+          if (hasTurnProgressBetween(cand.pos, anchorPos)) break;
+          anchorPos = cand.pos;
+          if (cand.msg.turnId >= 0) {
+            if (!matchedPersistedByText.has(b) && matchesPersistedEcho(cand.msg)) {
+              matchedPersistedByText.add(b);
+              isOptimisticDuplicate = true;
+            }
+            break;
+          }
+        }
+        if (!isOptimisticDuplicate) {
+          anchorPos = pos;
+          for (let f = e + 1; f < entries.length; f++) {
+            const cand = entries[f]!;
+            if (hasTurnProgressBetween(anchorPos, cand.pos)) break;
+            anchorPos = cand.pos;
+            if (cand.msg.turnId >= 0) {
+              if (!matchedPersistedByText.has(f) && matchesPersistedEcho(cand.msg)) {
+                matchedPersistedByText.add(f);
+                isOptimisticDuplicate = true;
+              }
+              break;
+            }
+          }
+        }
+      }
     }
+
+    if (!isOptimisticDuplicate) {
+      keptEntries.push({ msg, pos, question });
+    }
+  }
+
+  const turns: TurnOutlineItem[] = [];
+
+  for (let k = 0; k < keptEntries.length; k++) {
+    const { msg, pos, question } = keptEntries[k]!;
 
     let answer = msg.turnId > 0 ? firstText.get(msg.turnId) : undefined;
     if (!answer) {
-      const end = e + 1 < entries.length ? entries[e + 1]!.pos : messages.length;
+      const end = k + 1 < keptEntries.length ? keptEntries[k + 1]!.pos : messages.length;
       for (let i = pos + 1; i < end; i++) {
         const x = messages[i]!;
         if (x.kind === 'text' && typeof x.text === 'string' && x.text.length > 0) {

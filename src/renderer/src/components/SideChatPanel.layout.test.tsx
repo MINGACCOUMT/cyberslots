@@ -16,14 +16,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import { useChatStore } from '../store/chatStore';
-import { tokenPx } from '../test-utils/spacing';
+import { SCROLLBAR_W, parseBoxTokens, resolveElementBoxes, type HBox } from '../test-utils/columnGeometry';
 import Composer from './Composer';
 import SideChatPanel from './SideChatPanel';
 import { COMPOSER_VISUAL_TANGENT_PX } from './chatColumnLayout';
 
 const MAIN_ID = 's-main-layout';
 const SIDE_ID = 's-side-layout';
-const SCROLLBAR_W = 4;
 
 class FakeResizeObserver {
   observe(): void {}
@@ -31,104 +30,6 @@ class FakeResizeObserver {
   disconnect(): void {}
 }
 globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
-
-interface HBox {
-  left: number;
-  right: number;
-}
-
-function parseBoxTokens(tokens: string[]): {
-  pl: number;
-  pr: number;
-  pb: number;
-  borderX: number;
-  maxW?: number;
-  mxAuto: boolean;
-  stableGutter: boolean;
-  radius: number;
-} {
-  let pl = 0;
-  let pr = 0;
-  let pb = 0;
-  let borderX = 0;
-  let maxW: number | undefined;
-  let mxAuto = false;
-  let stableGutter = false;
-  let radius = 0;
-
-  for (const t of tokens) {
-    if (t.startsWith('px-')) {
-      const v = tokenPx(t.slice(3));
-      pl = v;
-      pr = v;
-    } else if (t.startsWith('pl-')) {
-      pl = tokenPx(t.slice(3));
-    } else if (t.startsWith('pr-')) {
-      pr = tokenPx(t.slice(3));
-    } else if (t.startsWith('pb-')) {
-      pb = tokenPx(t.slice(3));
-    } else if (t === 'mx-auto') {
-      mxAuto = true;
-    } else if (t === 'border') {
-      borderX = 1;
-    } else if (t === 'max-w-3xl') {
-      maxW = 768;
-    } else if (t === '[scrollbar-gutter:stable]') {
-      stableGutter = true;
-    } else if (t === 'rounded-modal') {
-      radius = 24;
-    }
-  }
-  return { pl, pr, pb, borderX, maxW, mxAuto, stableGutter, radius };
-}
-
-function resolveElementBoxes(
-  ancestor: HTMLElement,
-  target: HTMLElement,
-  colWidth: number,
-  hasOverflow: boolean,
-  scrollerEl?: HTMLElement,
-): { borderBox: HBox; contentBox: HBox; radius: number } {
-  const chain: HTMLElement[] = [];
-  let cur: HTMLElement | null = target;
-  while (cur && cur !== ancestor) {
-    chain.unshift(cur);
-    cur = cur.parentElement;
-  }
-  if (cur !== ancestor) throw new Error('target is not inside ancestor');
-
-  let avail: HBox = { left: 0, right: colWidth };
-  let lastBorder: HBox = avail;
-  let lastRadius = 0;
-  let parentRowCenter = false;
-  for (const el of chain) {
-    const tokens = el.className.split(/\s+/).filter(Boolean);
-    const { pl, pr, borderX, maxW, mxAuto, stableGutter, radius } = parseBoxTokens(tokens);
-
-    if (tokens.includes('absolute')) {
-      const rightInset = el.style.right ? parseFloat(el.style.right) : 0;
-      avail = { left: avail.left, right: avail.right - rightInset };
-    }
-
-    const availW = avail.right - avail.left;
-    const boxW = maxW !== undefined ? Math.min(availW, maxW) : availW;
-    const centered = mxAuto || parentRowCenter;
-    const left = centered ? avail.left + (availW - boxW) / 2 : avail.left;
-    const borderBox: HBox = { left, right: left + boxW };
-    const isScroller = el === scrollerEl;
-    const sbw = isScroller && (hasOverflow || stableGutter) ? SCROLLBAR_W : 0;
-
-    avail = {
-      left: borderBox.left + borderX + pl,
-      right: borderBox.right - borderX - sbw - pr,
-    };
-    lastBorder = borderBox;
-    lastRadius = radius;
-    parentRowCenter = tokens.includes('flex') && !tokens.includes('flex-col') && tokens.includes('justify-center');
-  }
-
-  return { borderBox: lastBorder, contentBox: avail, radius: lastRadius };
-}
 
 function makeSession(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
   return {
@@ -305,5 +206,122 @@ describe('SideChatPanel 横向边距与主对话同轴对齐契约', () => {
     const pinInner = pinBtn!.parentElement!;
     const pinGeom = resolveElementBoxes(aside, pinInner, width, hasOverflow, scroller);
     expect(pinGeom.contentBox.right).toBe(outerStraight.right);
+  });
+
+  it('SideChat 只读策略：隐藏 PermissionPicker 并展示只读徽标', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => {
+      root.render(<SideChatPanel sessionId={SIDE_ID} width={800} />);
+    });
+    const aside = host.querySelector<HTMLElement>('aside')!;
+    expect(aside.textContent).toContain('只读分支');
+    expect(aside.querySelector('button[aria-label="手动审批"]')).toBeNull();
+    expect(aside.querySelector('button[aria-label="自动审批"]')).toBeNull();
+  });
+
+  it('SideChat 分支内 >= 2 轮自动挂载 TurnRail（w-9），严格跳过 forkSeedCount 前主会话历史', async () => {
+    const mixedMessages: UnifiedMessage[] = [
+      { kind: 'user', id: 'parent-u-1', turnId: 1, text: '主历史1', createdAt: 1 },
+      { kind: 'text', id: 'parent-a-1', turnId: 1, text: '主答1', streaming: false, createdAt: 2 },
+      { kind: 'user', id: 'parent-u-2', turnId: 2, text: '主历史2', createdAt: 3 },
+      { kind: 'text', id: 'parent-a-2', turnId: 2, text: '主答2', streaming: false, createdAt: 4 },
+      { kind: 'user', id: 'branch-u-1', turnId: 3, text: '分支1', createdAt: 5 },
+      { kind: 'text', id: 'branch-a-1', turnId: 3, text: '分支答1', streaming: false, createdAt: 6 },
+      { kind: 'user', id: 'branch-u-2', turnId: 4, text: '分支2', createdAt: 7 },
+      { kind: 'text', id: 'branch-a-2', turnId: 4, text: '分支答2', streaming: false, createdAt: 8 },
+    ];
+    useChatStore.setState({
+      sessions: [
+        makeSession(MAIN_ID, { status: 'idle' }),
+        makeSession(SIDE_ID, { sidechat: true, parentId: MAIN_ID, forkSeedCount: 4 }),
+      ],
+      ui: {
+        ...useChatStore.getState().ui,
+        [SIDE_ID]: {
+          messages: mixedMessages,
+          models: { current: 'default', available: [] },
+          modes: { current: 'default', available: ['default'], planMode: false },
+          commands: [],
+        },
+      } as never,
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(<SideChatPanel sessionId={SIDE_ID} width={800} />);
+    });
+
+    const ticks = host.querySelectorAll<HTMLButtonElement>('[data-turn-rail] button[title="跳转到这一轮问答"]');
+    expect(ticks).toHaveLength(2);
+    expect(ticks[0]!.className).toContain('w-9');
+    expect(ticks[0]!.className).not.toContain('w-5');
+  });
+
+  it.each([360, 400])('SideChat %dpx 窄面板：TurnRail w-9 静息命中区右缘不越入正文左内缩，且 ForkSeam 下点击刻度精确跳转', async (narrowWidth) => {
+    const mixedMessages: UnifiedMessage[] = [
+      { kind: 'user', id: 'parent-u-1', turnId: 1, text: '主历史1', createdAt: 1 },
+      { kind: 'text', id: 'parent-a-1', turnId: 1, text: '主答1', streaming: false, createdAt: 2 },
+      { kind: 'user', id: 'branch-u-1', turnId: 2, text: '分支1', createdAt: 3 },
+      { kind: 'text', id: 'branch-a-1', turnId: 2, text: '分支答1', streaming: false, createdAt: 4 },
+      { kind: 'user', id: 'branch-u-2', turnId: 3, text: '分支2', createdAt: 5 },
+      { kind: 'text', id: 'branch-a-2', turnId: 3, text: '分支答2', streaming: false, createdAt: 6 },
+    ];
+    useChatStore.setState({
+      sessions: [
+        makeSession(MAIN_ID, { status: 'idle' }),
+        makeSession(SIDE_ID, {
+          sidechat: true,
+          parentId: MAIN_ID,
+          forkSeedCount: 2,
+          forkAnchorText: '主历史1',
+          forkAnchorId: 'parent-u-1',
+        }),
+      ],
+      ui: {
+        ...useChatStore.getState().ui,
+        [SIDE_ID]: {
+          messages: mixedMessages,
+          models: { current: 'default', available: [] },
+          modes: { current: 'default', available: ['default'], planMode: false },
+          commands: [],
+        },
+      } as never,
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(<SideChatPanel sessionId={SIDE_ID} width={narrowWidth} />);
+    });
+
+    const aside = host.querySelector<HTMLElement>('aside')!;
+    const scroller = aside.querySelector<HTMLElement>('.overflow-y-auto')!;
+    const contentRoot = scroller.firstElementChild as HTMLElement;
+    const msgBox = resolveElementBoxes(aside, contentRoot, narrowWidth, false, scroller);
+
+    const ticks = aside.querySelectorAll<HTMLButtonElement>('[data-turn-rail] button[title="跳转到这一轮问答"]');
+    expect(ticks).toHaveLength(2);
+    const tickBox = resolveElementBoxes(aside, ticks[0]!, narrowWidth, false, scroller);
+    expect(tickBox.borderBox.right).toBeLessThanOrEqual(msgBox.contentBox.left);
+
+    // 验证 ForkSeam 在内容列内且点击第二轮刻度按 offsetTop - 14 精准滚动
+    const b2 = scroller.querySelector<HTMLElement>('[data-msg-id="branch-u-2"]')!;
+    Object.defineProperty(b2, 'offsetTop', { value: 340, configurable: true });
+    const scrollToSpy = vi.fn();
+    scroller.scrollTo = scrollToSpy as unknown as typeof scroller.scrollTo;
+    await act(async () => {
+      ticks[1]!.click();
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 326, behavior: 'smooth' });
   });
 });

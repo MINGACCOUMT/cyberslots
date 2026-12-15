@@ -13,7 +13,7 @@
  * Skip）不进列表，映射为右下角 Skip 按钮。
  */
 
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Check,
@@ -28,7 +28,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { CHAT_CONTENT_COLUMN, CHAT_OUTER_GUTTER } from './chatColumnLayout';
+import { resolveChatColumnLayout, type ChatColumnMode } from './chatColumnLayout';
+import { useConversationSurfaceState } from './stream/ConversationColumnShell';
+import { SURFACE_PROFILES, type PermissionSheetHostMode } from './stream/conversationSurface';
 
 import type { ScriptExplanation, UnifiedMessage } from '@shared/types';
 import { ASK_BACK_OPTION_ID } from '@shared/types';
@@ -81,7 +83,7 @@ export function resolvePlanDocMessageId(
   return byBody ?? latest;
 }
 
-export type PermissionSheetHostMode = 'chat' | 'mission-card';
+export type { PermissionSheetHostMode };
 
 /** 模块级请求缓存，防止切卡或稍后决定收起恢复时重复调用模型分析。 */
 const explanationCache = new Map<string, ScriptExplanation>();
@@ -123,14 +125,34 @@ function selectPendingDecisions(
 
 function PermissionSheet({
   sessionId,
-  hostMode = 'chat',
+  hostMode: hostModeProp,
+  columnLayout: columnLayoutProp,
   fallbackMessages,
+  hidden = false,
 }: {
   sessionId: string;
   hostMode?: PermissionSheetHostMode;
+  columnLayout?: ChatColumnMode;
   fallbackMessages?: readonly UnifiedMessage[];
+  /** Quick Zoom 离场动画期间保持挂载以保留输入草稿，但立即 hidden + inert 让出视觉与焦点。 */
+  hidden?: boolean;
 }): JSX.Element | null {
   const t = useT();
+  const { surface, isPortalReset } = useConversationSurfaceState();
+  if (isPortalReset && (!hostModeProp || !columnLayoutProp)) {
+    throw new Error(
+      'PermissionSheet cannot read an inherited surface across a portal boundary; wrap this portal subtree in <ConversationColumnShell>',
+    );
+  }
+  const hostMode: PermissionSheetHostMode =
+    hostModeProp ?? (surface ? SURFACE_PROFILES[surface].permissionHostMode : 'chat');
+  const columnLayout: ChatColumnMode =
+    columnLayoutProp ??
+    (surface
+      ? SURFACE_PROFILES[surface].columnMode
+      : hostMode === 'mission-card'
+        ? 'mission-card'
+        : 'chat');
   const isCard = hostMode === 'mission-card';
   const uiPending = useChatStore((s) => selectPendingDecisions(s.ui[sessionId]?.messages, sessionId));
   const uiHydrated = useChatStore((s) => s.ui[sessionId]?.hydrated === true);
@@ -179,6 +201,22 @@ function PermissionSheet({
   const snoozedSet = useMemo(() => new Set(snoozed ?? []), [snoozed]);
   const pending = useMemo(() => pendingAll.filter((m) => !snoozedSet.has(m.requestId)), [pendingAll, snoozedSet]);
   const snoozedPending = useMemo(() => pendingAll.filter((m) => snoozedSet.has(m.requestId)), [pendingAll, snoozedSet]);
+  const hasRenderedSheet = pending.length > 0 || snoozedPending.length > 0;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (hidden) {
+      el.setAttribute('inert', '');
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && el.contains(active)) {
+        active.blur();
+      }
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [hidden, hasRenderedSheet]);
+
   const [index, setIndex] = useState(0);
   // 待批复条：只要有被收起的待处理卡就常驻显示（即使上方还有展开卡），
   // 点击恢复展开作答。
@@ -248,15 +286,22 @@ function PermissionSheet({
       </div>
     ) : null;
 
+  const layout = resolveChatColumnLayout(isCard ? 'mission-card' : columnLayout);
   const outerShellClass = isCard
-    ? 'max-h-[256px] min-h-0 shrink overflow-y-auto scroll-quiet px-1.5 pb-1.5 pt-1'
-    : `shrink-0 ${CHAT_OUTER_GUTTER} pb-2`;
+    ? `max-h-[256px] min-h-0 shrink overflow-y-auto scroll-quiet ${layout.outerGutter} pb-1.5 pt-1`
+    : `shrink-0 ${layout.outerGutter} pb-2`;
   const innerColumnClass = isCard
-    ? 'w-full space-y-1.5'
-    : `${CHAT_CONTENT_COLUMN} space-y-2`;
+    ? `${layout.contentColumn} space-y-1.5`
+    : `${layout.contentColumn} space-y-2`;
 
   return (
-    <div data-permission-sheet={hostMode} className={outerShellClass}>
+    <div
+      ref={rootRef}
+      data-permission-sheet={hostMode}
+      hidden={hidden || undefined}
+      aria-hidden={hidden || undefined}
+      className={hidden ? `${outerShellClass} hidden` : outerShellClass}
+    >
       {/* 契约 80 / 契约 111 同构：chat 模式复用单一真源列壳收敛至输入框上部直线端点；
           mission-card 模式走与 ComposerEmbeddedShell 同源的 px-1.5 + rounded-md 紧凑同心几何 */}
       <div className={innerColumnClass}>

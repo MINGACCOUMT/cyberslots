@@ -12,6 +12,7 @@ import ColumnOverlay from './ColumnOverlay';
 import { useLayerParentScope, useLayerRoots } from '../layers/LayerScope';
 import { nextLayerSeq, zPriorityOf } from '../layers/layerStore';
 import PopoverSurface from './PopoverSurface';
+import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 import {
   CircleAlert,
   Paperclip,
@@ -355,17 +356,20 @@ function Composer({
   }, []);
   const cancelSession = useChatStore((s) => s.cancelSession);
   const sending = useChatStore((s) => !!s.sending[sessionId]);
+  const dispatchAcked = useChatStore((s) => !!s.dispatchAcked?.[sessionId]);
   const cancelling = useChatStore((s) => !!s.cancelling[sessionId]);
   // 主进程侧投递在途（cron/赛马等来源）：无回合可停但消息应走排队、状态要可见。
   const dispatching = useChatStore((s) => !!s.dispatching[sessionId]);
   // 回退事务进行中：本会话输入不直发，走排队；用户仍可切换到其他会话。
   const undoing = useChatStore((s) => !!s.undoing[sessionId]);
 
-  // 在途发送（含启动期等待投递）也算忙 — 后续消息走排队，避免并发 prompt。
-  const busy = meta?.status === 'running' || meta?.status === 'awaiting' || sending;
+  // 在途发送（含启动期等待投递、dispatch ack 到引擎进入 running 之间的交接窗口）也算忙 —
+  // 后续消息走排队，且停止按钮不闪回发送箭头或 spinner。
+  const busy = meta?.status === 'running' || meta?.status === 'awaiting' || sending || dispatchAcked;
   // 广义在途 = 回合在跑（busy，可停）或投递在途/回退事务（无可停）——
-  // 与 promptDelivery / SideChatPanel / steerLive 共用同一判据真源；停止按钮仍只看 busy。
-  const inFlight = isPromptInFlightFlags({ status: meta?.status, sending, dispatching, undoing });
+  // 与 promptDelivery / SideChatPanel / steerLive 共用同一判据真源；停止按钮与本端衔接闩同按 busy 保持。
+  const inFlight =
+    isPromptInFlightFlags({ status: meta?.status, sending, dispatching, undoing }) || dispatchAcked;
   // 引擎启动中：不再拦发送 — 主进程 prompt 会等启动完成后自动投递
   //（ws-b 同款体验：输入永不禁用，首条消息后台补投）。
   const starting = meta?.status === 'starting';
@@ -2564,5 +2568,5 @@ function Dropdown({
     </>
   );
   const portalTarget = windowRoot ?? (typeof document !== 'undefined' ? document.body : null);
-  return anchor && portalTarget ? createPortal(body, portalTarget) : body;
+  return anchor && portalTarget ? createPortal(<ConversationSurfaceReset>{body}</ConversationSurfaceReset>, portalTarget) : body;
 }

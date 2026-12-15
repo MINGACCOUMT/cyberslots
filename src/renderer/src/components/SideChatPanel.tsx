@@ -6,25 +6,24 @@
  * 面板宽度由 RightDock 统一管理（dock 左缘把手拖拽），此处只受控渲染。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, GitFork, Image as ImageIcon, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, GitFork, Image as ImageIcon, Lock, Square } from 'lucide-react';
 
+import { sessionPolicyFor } from '@shared/sessionPolicy';
+import { readOnlyDisclosureKeys, sessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
 import { useChatStore } from '../store/chatStore';
 import { isPromptInFlightFlags } from '../store/promptDelivery';
 import { useT } from '../i18n';
 import { BrandSpinner } from './brand';
-import { BackToBottom } from './BackToBottom';
 import { Tip } from './Tip';
 import {
-  CHAT_CARD_FRAME,
-  CHAT_CONTENT_COLUMN,
-  CHAT_OUTER_GUTTER,
-  CHAT_SCROLLER_GUTTER,
   COMPOSER_INPUT_PX,
+  resolveChatColumnLayout,
 } from './chatColumnLayout';
-import MessageList from './MessageList';
-import PermissionSheet from './PermissionSheet';
-import QuestionPin from './QuestionPin';
+import { ConversationColumnShell } from './stream/ConversationColumnShell';
+import { LayerScopeProvider } from '../layers/LayerScope';
+import { SURFACE_PROFILES } from './stream/conversationSurface';
+import { StreamViewport } from './stream/StreamViewport';
 import { ImageThumb, Lightbox, draftLightboxSlots } from './attachments';
 import { useAttachmentDraftPipeline } from '../hooks/useAttachmentDraftPipeline';
 import { useComposerDraft } from '../hooks/useComposerDraft';
@@ -32,8 +31,9 @@ import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
 import { ensureSessionMemory, peekSessionMemory } from '../store/rightPanelMemoryStore';
 import { useStickToBottom } from '../hooks/useStickToBottom';
 import { ModelPicker, PermissionPicker } from './Composer';
+import { dockWidthTransitionClass } from './rightDockWidth';
 
-export default function SideChatPanel({ sessionId, width }: { sessionId: string; width: number }): JSX.Element {
+export default function SideChatPanel({ sessionId, width, resizing = false }: { sessionId: string; width: number; resizing?: boolean }): JSX.Element {
   const t = useT();
   const meta = useChatStore((s) => s.sessions.find((m) => m.id === sessionId));
   const ui = useChatStore((s) => s.ui[sessionId]);
@@ -105,11 +105,6 @@ export default function SideChatPanel({ sessionId, width }: { sessionId: string;
       mem.sidechatScroll = { ratio, atBottom };
     },
   });
-  const { scrollRef, contentRef, atBottom, scrollToBottom, interrupt } = stick;
-  // 稳定化 onBeforeJump 引用，避免每次 render 击穿 memo(QuestionPin)（同 ChatView）。
-  const stickInterruptRef = useRef(interrupt);
-  stickInterruptRef.current = interrupt;
-  const onBeforeJump = useCallback(() => stickInterruptRef.current(), []);
 
   const send = (): void => {
     const value = text.trim();
@@ -145,120 +140,163 @@ export default function SideChatPanel({ sessionId, width }: { sessionId: string;
     onSend: send,
   });
 
+  const widthTransition = dockWidthTransitionClass(resizing);
+  const layout = resolveChatColumnLayout(SURFACE_PROFILES.sidechat.columnMode);
+  const policy = sessionPolicyFor(meta ?? {});
+  const readOnlyView = meta
+    ? sessionReadOnlyPolicyView({
+        raceId: meta.raceId,
+        sidechat: meta.sidechat,
+        derivedKind: meta.derivedKind,
+        engine: meta.engine,
+        ...(meta.readOnlyToolMode ? { toolMode: meta.readOnlyToolMode } : {}),
+      })
+    : undefined;
+  const readOnlyBadge = readOnlyView && policy.accessMode === 'read-only'
+    ? (() => {
+        const { tone, boundaries } = readOnlyDisclosureKeys(readOnlyView);
+        const lines = [
+          t(
+            tone === 'tools-disabled'
+              ? 'sidechatReadOnlyTipToolsDisabled'
+              : tone === 'hard'
+                ? 'sidechatReadOnlyTipHard'
+                : 'sidechatReadOnlyTipBestEffort',
+          ),
+        ];
+        if (boundaries.includes('upstream-policy-prelock')) lines.push(t('sidechatReadOnlyBoundaryPrelock'));
+        if (boundaries.includes('acp-plan-artifacts')) lines.push(t('sidechatReadOnlyBoundaryAcpPlan'));
+        if (boundaries.includes('windows-partial')) lines.push(t('sidechatReadOnlyBoundaryWindows'));
+        return {
+          label: t(tone === 'tools-disabled' ? 'sidechatReadOnlyToolsDisabled' : 'sidechatReadOnly'),
+          tip: lines.join('\n'),
+        };
+      })()
+    : undefined;
+
   return (
-    <aside className="panel-in flex min-h-0 shrink-0 flex-col bg-bg" style={{ width }}>
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={scrollRef}
-          onScroll={stick.onScroll}
-          className={`relative h-full overflow-x-hidden overflow-y-auto ${CHAT_SCROLLER_GUTTER}`}
-        >
-          <div ref={contentRef} className={`isolate ${CHAT_CONTENT_COLUMN} flex min-w-0 flex-col gap-3 py-3 text-[13px]`}>
+    <LayerScopeProvider scope="window">
+      <ConversationColumnShell surface="sidechat">
+      <aside className={`panel-in flex min-h-0 shrink-0 flex-col bg-bg${widthTransition ? ` ${widthTransition}` : ''}`} style={{ width }}>
+        <StreamViewport
+          surface="sidechat"
+          sessionId={sessionId}
+          messages={visible}
+          stick={stick}
+          showList={visible.length > 0}
+          prependBefore={
             <ForkSeam
               anchorText={meta?.forkAnchorText}
               anchorId={meta?.forkAnchorId}
               parentId={meta?.parentId}
               empty={visible.length === 0 && !busy}
             />
-            {visible.length > 0 && <MessageList sessionId={sessionId} messages={visible} />}
-          </div>
-        </div>
-        {/* 当前提问滚出上缘后钉在顶部的提问胶囊（点击回跳） */}
-        <QuestionPin sessionId={sessionId} messages={visible} scrollRef={scrollRef} onBeforeJump={onBeforeJump} />
-        {/* 离底时悬浮在滚动区底缘中央的「回到底部」（Composer 上方） */}
-        <BackToBottom show={!atBottom} onClick={scrollToBottom} />
-      </div>
+          }
+        />
 
-      <PermissionSheet sessionId={sessionId} />
-
-      {/* mini composer：横向列壳与外边距复用主对话单一真源（px-6 / max-w-3xl / px-4），pb-5 与底缘对齐 */}
-      <div className={`shrink-0 ${CHAT_OUTER_GUTTER} pb-5 pt-1`}>
-        <div className={CHAT_CARD_FRAME}>
-          <div className="relative rounded-modal border border-line/70 bg-bg-input shadow-sm">
-            {/* 图片附件 — 输入框内顶部缩略图（点击放大，悬停右上角 × 移除，同主 Composer）*/}
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-2 px-3 pb-1 pt-3">
-                {attachments.map((a, i) => (
-                  <ImageThumb
-                    key={a.path}
-                    att={a}
-                    onOpen={() => setLightbox(i)}
-                    onRemove={() => removeAttachment(a.path)}
-                  />
-                ))}
-              </div>
-            )}
-            <textarea
-              ref={textareaRef}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              rows={Math.min(5, Math.max(1, text.split('\n').length))}
-              placeholder={t('sidechatPlaceholder')}
-              className={`no-scrollbar block max-h-32 min-h-[3.25rem] w-full resize-none overflow-y-auto bg-transparent ${COMPOSER_INPUT_PX} pb-1 pt-3 text-body outline-none placeholder:text-ink-faint`}
-            />
-            <div className="flex items-center gap-1.5 px-2 pb-2">
-              <Tip content={t('addImage')}>
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink"
-                >
-                  <ImageIcon size={15} />
-                </button>
-              </Tip>
-              {/* 隐藏的系统文件选择器（仅图片） */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const list = Array.from(e.target.files ?? []);
-                  if (list.length) addImageFiles(list);
-                  e.target.value = '';
-                }}
+        {/* mini composer：横向列壳与外边距复用主对话单一真源（px-6 / max-w-3xl / px-4），pb-5 与底缘对齐 */}
+        <div className={`shrink-0 ${layout.outerGutter} pb-5 pt-1`}>
+          <div className={layout.cardFrame}>
+            <div className={`relative ${layout.cardRadiusClass} border border-line/70 bg-bg-input shadow-sm`}>
+              {/* 图片附件 — 输入框内顶部缩略图（点击放大，悬停右上角 × 移除，同主 Composer）*/}
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2 px-3 pb-1 pt-3">
+                  {attachments.map((a, i) => (
+                    <ImageThumb
+                      key={a.path}
+                      att={a}
+                      onOpen={() => setLightbox(i)}
+                      onRemove={() => removeAttachment(a.path)}
+                    />
+                  ))}
+                </div>
+              )}
+              <textarea
+                ref={textareaRef}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={onKeyDown}
+                onPaste={onPaste}
+                rows={Math.min(5, Math.max(1, text.split('\n').length))}
+                placeholder={t('sidechatPlaceholder')}
+                className={`no-scrollbar block max-h-32 min-h-[3.25rem] w-full resize-none overflow-y-auto bg-transparent ${COMPOSER_INPUT_PX} pb-1 pt-3 text-body outline-none placeholder:text-ink-faint`}
               />
-              <PermissionPicker
-                sessionId={sessionId}
-                align="right"
-                buttonClassName="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-              />
-              <div className="flex-1" />
-              <ModelPicker sessionId={sessionId} portal />
-              {busy ? (
-                <Tip content={cancelling ? t('stopping') : t('stop')}>
+              <div className="flex items-center gap-1.5 px-2 pb-2">
+                <Tip content={t('addImage')}>
                   <button
-                    onClick={() => void useChatStore.getState().cancelSession(sessionId)}
-                    disabled={cancelling}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80 disabled:opacity-80"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink"
                   >
-                    {cancelling ? <BrandSpinner size={14} color="var(--bg)" /> : <Square size={13} fill="currentColor" />}
+                    <ImageIcon size={15} />
                   </button>
                 </Tip>
-              ) : (
-                <button
-                  onClick={send}
-                  disabled={!text.trim() && attachments.length === 0}
-                  aria-label={t('send')}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90 disabled:opacity-30"
-                >
-                  <ArrowUp size={15} />
-                </button>
-              )}
+                {/* 隐藏的系统文件选择器（仅图片） */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const list = Array.from(e.target.files ?? []);
+                    if (list.length) addImageFiles(list);
+                    e.target.value = '';
+                  }}
+                />
+                {policy.modeMutable && (
+                  <PermissionPicker
+                    sessionId={sessionId}
+                    align="right"
+                    buttonClassName="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+                  />
+                )}
+                {readOnlyBadge && (
+                  <Tip content={readOnlyBadge.tip}>
+                    <span
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line/70 bg-bg/60 px-2 text-[11px] text-ink-faint"
+                      aria-label={readOnlyBadge.tip}
+                    >
+                      <Lock size={11} className="shrink-0" />
+                      <span className="truncate max-w-[120px]">{readOnlyBadge.label}</span>
+                    </span>
+                  </Tip>
+                )}
+                <div className="flex-1" />
+                <ModelPicker sessionId={sessionId} portal />
+                {busy ? (
+                  <Tip content={cancelling ? t('stopping') : t('stop')}>
+                    <button
+                      onClick={() => void useChatStore.getState().cancelSession(sessionId)}
+                      disabled={cancelling}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80 disabled:opacity-80"
+                    >
+                      {cancelling ? <BrandSpinner size={14} color="var(--bg)" /> : <Square size={13} fill="currentColor" />}
+                    </button>
+                  </Tip>
+                ) : (
+                  <button
+                    onClick={send}
+                    disabled={!text.trim() && attachments.length === 0}
+                    aria-label={t('send')}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90 disabled:opacity-30"
+                  >
+                    <ArrowUp size={15} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <Lightbox
-        srcs={draftLightboxSlots(attachments)}
-        index={lightbox}
-        onIndexChange={setLightbox}
-        onClose={() => setLightbox(null)}
-      />
-    </aside>
+        <Lightbox
+          srcs={draftLightboxSlots(attachments)}
+          index={lightbox}
+          onIndexChange={setLightbox}
+          onClose={() => setLightbox(null)}
+        />
+        </aside>
+      </ConversationColumnShell>
+    </LayerScopeProvider>
   );
 }
 

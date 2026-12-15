@@ -10,36 +10,44 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { formatPinnedQuestionDocuments, formatPinnedQuestionSelections, isPinnableQuestion } from '@shared/questionPin';
+import { escapeCssAttrValue } from '@shared/turnOutline';
 import { formatSessionLinkPlainText } from '@shared/sessionLinkChips';
 import type { UnifiedMessage } from '@shared/types';
 
 import { useChatStore } from '../store/chatStore';
 import { useT } from '../i18n';
-import { CHAT_CONTENT_COLUMN, CHAT_SCROLL_OVERLAY_GUTTER } from './chatColumnLayout';
+import { resolveChatColumnLayout, type ChatColumnMode } from './chatColumnLayout';
+import { useConversationSurfaceState } from './stream/ConversationColumnShell';
+import { SURFACE_PROFILES } from './stream/conversationSurface';
 import { uploadedDocumentNames } from './UserDocumentChips';
 
 const RESIZE_THROTTLE_MS = 200;
-
-function escapeAttrValue(id: string): string {
-  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-    ? CSS.escape(id)
-    : id.replace(/["\\]/g, '\\$&');
-}
 
 function QuestionPin({
   sessionId,
   scrollRef,
   messages: messagesProp,
+  columnLayout: columnLayoutProp,
   onBeforeJump,
 }: {
   sessionId: string;
   scrollRef: React.RefObject<HTMLDivElement>;
   /** 可选显式消息源（供 SideChatPanel 传入跳过 forkSeedCount 且含 pending 的可见切片）。 */
   messages?: readonly UnifiedMessage[];
+  /** 列宽几何宿主（缺省时自动读取 ConversationColumnShell；独立单测无壳时回落 chat）。 */
+  columnLayout?: ChatColumnMode;
   /** 跳转前回调：置粘性打断，防止落点被在途推流（drip + ResizeObserver）拽回底部。 */
   onBeforeJump?: () => void;
 }): JSX.Element | null {
   const t = useT();
+  const { surface, isPortalReset } = useConversationSurfaceState();
+  if (isPortalReset && !columnLayoutProp) {
+    throw new Error(
+      'QuestionPin cannot read an inherited surface across a portal boundary; wrap this portal subtree in <ConversationColumnShell>',
+    );
+  }
+  const columnLayout: ChatColumnMode =
+    columnLayoutProp ?? (surface ? SURFACE_PROFILES[surface].columnMode : 'chat');
   const storeMessages = useChatStore((s) => (messagesProp ? undefined : s.ui[sessionId]?.messages));
   const messages = messagesProp ?? storeMessages;
   const [pinned, setPinned] = useState<{ id: string; text: string } | null>(null);
@@ -85,7 +93,7 @@ function QuestionPin({
     let cur: { id: string; text: string } | null = null;
     let nextTop: number | undefined; // 下一条提问顶缘相对视口的 y
     for (const m of userMsgs) {
-      const node = scroller.querySelector(`[data-msg-id="${escapeAttrValue(m.id)}"]`);
+      const node = scroller.querySelector(`[data-msg-id="${escapeCssAttrValue(m.id)}"]`);
       if (!(node instanceof HTMLElement)) continue;
       if (node.offsetTop + node.offsetHeight < line) {
         const label = formatSessionLinkPlainText(m.text, m.sessionLinks).replace(/\s+/g, ' ').trim();
@@ -153,7 +161,7 @@ function QuestionPin({
 
   const jump = (): void => {
     const scroller = scrollRef.current;
-    const node = scroller?.querySelector(`[data-msg-id="${escapeAttrValue(pinned.id)}"]`);
+    const node = scroller?.querySelector(`[data-msg-id="${escapeCssAttrValue(pinned.id)}"]`);
     if (scroller && node instanceof HTMLElement) {
       // 先打断跟随再跳：回看本轮提问是「用户明确要看历史」的意图，落点不得被拽回。
       onBeforeJump?.();
@@ -161,16 +169,18 @@ function QuestionPin({
     }
   };
 
+  const layout = resolveChatColumnLayout(columnLayout);
+
   return (
-    // 与消息列同轴：外层 pl-6 pr-5 + right: sbw 与 scrollRef 客户区包络完全同构，
-    // 内层 max-w-3xl px-6 与 contentRef 完全同构，宽/窄列下胶囊右缘均严格对齐用户气泡右缘。
+    // 与消息列同轴：外层 scrollOverlayGutter + right: sbw 与 scrollRef 客户区包络完全同构，
+    // 内层 contentColumn 与 contentRef 完全同构，宽/窄列及 Quick Zoom 下胶囊右缘均严格对齐用户气泡右缘。
     // overflow-hidden 裁掉上推时露出顶缘的部分（推出 = 滑出视口）。
-    <div style={{ right: sbw }} className={`pointer-events-none absolute left-0 top-0 z-10 flex justify-center overflow-hidden ${CHAT_SCROLL_OVERLAY_GUTTER}`}>
+    <div data-question-pin="" style={{ right: sbw }} className={`pointer-events-none absolute left-0 top-0 z-10 flex justify-center overflow-hidden ${layout.scrollOverlayGutter}`}>
       {/* push===0（常态钉住）不输出 transform——常驻 transform 会让胶囊进合成层、
           文字丢 LCD 亚像素抗锯齿发虚（dpr=1）；上推接棒是瞬态，保留 transform 并取整
           （scrollTop/offsetTop 本即整数，round 仅防平滑滚动中途的分数位移残影）。 */}
       <div
-        className={`flex justify-end ${CHAT_CONTENT_COLUMN}`}
+        className={`flex justify-end ${layout.contentColumn}`}
         style={push ? { transform: `translateY(${Math.round(push)}px)` } : undefined}
       >
         <button

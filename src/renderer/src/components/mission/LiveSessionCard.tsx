@@ -39,6 +39,8 @@ import { useSessionLinkStore } from '../../store/sessionLinkStore';
 import { SessionLinkCardBar } from '../sessionLink/SessionLinkCardBar';
 import { SessionLinkPopover } from '../sessionLink/SessionLinkPopover';
 import { useMissionCardSessionLink } from '../sessionLink/useMissionCardSessionLink';
+import { ConversationColumnShell } from '../stream/ConversationColumnShell';
+import { resolveComposerHostForSurface } from '../stream/conversationSurface';
 import { SessionStreamBody } from './SessionStreamBody';
 import { useSessionCardModel, type MissionCardColumn } from './useSessionCardModel';
 import { useCardLeaseHandlers } from './useCardLeaseHandlers';
@@ -236,8 +238,9 @@ function LiveSessionCardInner({
   );
 
   return (
-    <div
-      ref={setCardRef}
+    <ConversationColumnShell surface="mission-card">
+      <div
+        ref={setCardRef}
       data-mc-card={meta.id}
       onDragEnter={leaseHandlers.onDragEnter}
       onDragOver={onSessionLinkDragOver}
@@ -499,14 +502,13 @@ function LiveSessionCardInner({
       {/* 实时消息流：默认展示最近 2 轮，上滑到顶自动在卡内续加载更早轮次；组合态至少保留 72px。 */}
       <div data-mc-stream-frame="" className="flex min-h-[72px] flex-1 flex-col">
         <SessionStreamBody
+          surface="mission-card"
           sessionId={meta.id}
           messages={model.messages ?? EMPTY_MESSAGES}
           maxTurns={turnLimit}
           fetchTurnCosts={false}
           disableTranscriptHost={true}
-          showPermissionSheet={!quickZoomActive}
-          permissionHostMode="mission-card"
-          containOverscroll={false}
+          suppressPermissionSheet={quickZoomActive}
           omittedTurnsOverride={model.liveTailOmittedTurns}
           hasEarlierOverride={model.liveTailHasEarlier}
           onLoadEarlier={handleLoadEarlier}
@@ -541,7 +543,7 @@ function LiveSessionCardInner({
       {/* 嵌入式 Composer：全局同刻最多一个宿主挂载 */}
       {composerActive && (
         <Composer
-          hostMode="mission-card"
+          hostMode={resolveComposerHostForSurface('mission-card')}
           allowSwarmModalHost={false}
           sessionId={meta.id}
           initialGoalMode={initialComposerState?.goalMode ?? false}
@@ -596,7 +598,8 @@ function LiveSessionCardInner({
           />
         </>
       )}
-    </div>
+      </div>
+    </ConversationColumnShell>
   );
 }
 

@@ -14,7 +14,7 @@ vi.mock('../rpc/client', async (importOriginal) =>
 import type { RemoteMessage } from '../rpc/protocol';
 import { useI18nStore } from '../i18n';
 import { client } from '../store/remoteStore';
-import { TurnOutlineSheet } from './TurnOutlineSheet';
+import { mergeTurnOutlineItems, TurnOutlineSheet } from './TurnOutlineSheet';
 
 const callMock = vi.spyOn(client, 'call');
 
@@ -186,5 +186,170 @@ describe('TurnOutlineSheet · 移动端回合目录抽屉', () => {
     });
     const filtered = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-turn-outline-row]'));
     expect(filtered.map((r) => r.getAttribute('data-turn-outline-row'))).toEqual(['u-4']);
+  });
+
+  it('hasOlder=true 时：历史同文提问后的新 pending 与在途 steer- 不被误去重，同 ID 剥前缀去重', async () => {
+    const tailLocal: RemoteMessage[] = [
+      { id: 'u-8', turnId: 8, kind: 'user', text: '继续', createdAt: 80 },
+      { id: 't-8', turnId: 8, kind: 'text', text: '第 8 轮回复', streaming: false, createdAt: 81 },
+      { id: 'u-pend-new', turnId: -1, kind: 'user', text: '继续', createdAt: 90 },
+      { id: 'disp-u-8', turnId: -1, kind: 'user', text: '不同文也同 ID', createdAt: 91 },
+      { id: 'steer-live', turnId: -1, kind: 'user', text: '检查', createdAt: 92 },
+    ];
+    callMock.mockImplementation((method: string) => {
+      if (method === 'session.getTurnOutline') {
+        return Promise.resolve({
+          totalMessages: 16,
+          items: [
+            { id: 'u-1', turnIndex: 0, msgIndex: 0, question: '继续', snippet: '第 1 轮已回答' },
+            { id: 'u-2', turnIndex: 1, msgIndex: 2, question: '检查', snippet: '第 2 轮已回答' },
+            { id: 'u-8', turnIndex: 2, msgIndex: 14, question: '继续', snippet: '第 8 轮回复' },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    await act(async () => {
+      root.render(
+        <TurnOutlineSheet
+          open
+          onClose={() => undefined}
+          sessionId="s-outline-dedup"
+          localMessages={tailLocal}
+          hasOlder
+          scrollRef={{ current: scroller }}
+          onJump={() => undefined}
+        />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const rows = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-turn-outline-row]'));
+    // u-1/u-2/u-8 来自远端，u-pend-new 与 steer-live 不被历史同文吞掉，disp-u-8 按剥前缀同 ID 去重
+    expect(rows.map((r) => r.getAttribute('data-turn-outline-row'))).toEqual([
+      'u-1',
+      'u-2',
+      'u-8',
+      'u-pend-new',
+      'steer-live',
+    ]);
+  });
+
+  it('合并跨过中间已持久化回合时不误吞同文 pending、特殊字符 ID 可定位激活行、流式增量不重置列表滚动', async () => {
+    // 1. 远端末轮 u-8（无 snippet）后，本地出现新持久化回合 u-9 与同文 pending p-10：p-10 不得越过 u-9 匹配 u-8 被吞
+    const tailLocal: RemoteMessage[] = [
+      { id: 'u-8', turnId: 8, kind: 'user', text: '继续', createdAt: 80 },
+      { id: 'u-9', turnId: 9, kind: 'user', text: '新问题', createdAt: 85 },
+      { id: 'p-10', turnId: -1, kind: 'user', text: '继续', createdAt: 90 },
+    ];
+    callMock.mockImplementation((method: string) => {
+      if (method === 'session.getTurnOutline') {
+        return Promise.resolve({
+          totalMessages: 10,
+          items: [{ id: 'u-8', turnIndex: 0, msgIndex: 7, question: '继续' }],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const specialId = 'msg-"q"[1]\\x';
+    const specialNode = document.createElement('div');
+    specialNode.setAttribute('data-msg-id', specialId);
+    Object.defineProperty(specialNode, 'offsetTop', { value: 20, configurable: true });
+
+    await act(async () => {
+      root.render(
+        <TurnOutlineSheet
+          open
+          onClose={() => undefined}
+          sessionId="s-outline-persisted-gap"
+          localMessages={tailLocal}
+          hasOlder
+          scrollRef={{ current: scroller }}
+          onJump={() => undefined}
+        />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-turn-outline-row]')).map((r) =>
+        r.getAttribute('data-turn-outline-row'),
+      ),
+    ).toEqual(['u-8', 'u-9', 'p-10']);
+
+    // 2. 特殊字符 ID 定位激活行不抛错，且流式 text.delta 更新时不重置用户手动上滚位置
+    scroller.appendChild(specialNode);
+    Object.defineProperty(scroller, 'scrollTop', { value: 80, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 300, configurable: true });
+    Object.defineProperty(scroller, 'scrollHeight', { value: 900, configurable: true });
+    const streamLocal: RemoteMessage[] = [
+      { id: specialId, turnId: 1, kind: 'user', text: '特殊问题', createdAt: 10 },
+      { id: 't-1', turnId: 1, kind: 'text', text: '第一段', streaming: true, createdAt: 11 },
+      { id: 'u-2', turnId: 2, kind: 'user', text: '第二问', createdAt: 20 },
+    ];
+    const streamScrollRef = { current: scroller };
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    try {
+      await act(async () => {
+        root.render(
+          <TurnOutlineSheet
+            open
+            onClose={() => undefined}
+            sessionId="s-outline-stream"
+            localMessages={streamLocal}
+            hasOlder={false}
+            scrollRef={streamScrollRef}
+            onJump={() => undefined}
+          />,
+        );
+      });
+      const activeRow = document.body.querySelector<HTMLButtonElement>('[data-turn-active="1"]');
+      expect(activeRow?.getAttribute('data-turn-outline-row')).toBe(specialId);
+
+      const listBox = activeRow!.parentElement!;
+      listBox.scrollTop = 123;
+      const nextStreamLocal: RemoteMessage[] = [
+        streamLocal[0]!,
+        { id: 't-1', turnId: 1, kind: 'text', text: '第一段\n追加流式输出', streaming: true, createdAt: 11 },
+        streamLocal[2]!,
+      ];
+      await act(async () => {
+        root.render(
+          <TurnOutlineSheet
+            open
+            onClose={() => undefined}
+            sessionId="s-outline-stream"
+            localMessages={nextStreamLocal}
+            hasOlder={false}
+            scrollRef={streamScrollRef}
+            onJump={() => undefined}
+          />,
+        );
+      });
+      expect(listBox.scrollTop).toBe(123);
+    } finally {
+      rafSpy.mockRestore();
+    }
+
+    // 3. mergeTurnOutlineItems 面对未去重同 ID（turnId >= 0 与后置 turnId: -1 共存）时，不误按 tail echo 吞掉已持久化条目
+    const dupMixed = [
+      { id: 'u-9', kind: 'user', turnId: 9, text: '继续' },
+      { id: 'u-9', kind: 'user', turnId: -1, text: '继续' },
+    ];
+    const mergedMixed = mergeTurnOutlineItems(
+      [{ id: 'u-8', turnIndex: 0, msgIndex: 7, question: '继续' }],
+      [{ id: 'u-9', turnIndex: 0, msgIndex: 0, question: '继续' }],
+      dupMixed,
+    );
+    expect(mergedMixed.map((x) => x.id)).toEqual(['u-8', 'u-9']);
   });
 });

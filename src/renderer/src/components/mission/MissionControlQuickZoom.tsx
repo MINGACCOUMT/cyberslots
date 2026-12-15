@@ -17,6 +17,7 @@ import { MOTION_MODAL, resolveMotionMs } from '../../lib/motionTokens';
 import { useChatStore } from '../../store/chatStore';
 import { worktreeDisplayRoot } from '../../workspaceContext';
 import { BrandSpinner } from '../brand';
+import { ChatStreamEmptyState } from '../ChatStreamEmptyState';
 import Composer, { type ComposerHandoverState } from '../Composer';
 import DialogFrame from '../DialogFrame';
 import { EngineIcon } from '../EngineIcon';
@@ -24,6 +25,8 @@ import { IconButton } from '../IconButton';
 import { RowIconSlot } from '../RowIconSlot';
 import { WorkspaceFoldersTip } from '../Sidebar';
 import { Tip } from '../Tip';
+import { ConversationColumnShell } from '../stream/ConversationColumnShell';
+import { resolveComposerHostForSurface } from '../stream/conversationSurface';
 import { SessionStreamBody } from './SessionStreamBody';
 import { useSessionCardModel } from './useSessionCardModel';
 
@@ -41,6 +44,7 @@ export interface MissionControlQuickZoomProps {
 
 function QuickZoomContent({
   meta,
+  open,
   composerActive,
   initialComposerState,
   handoverRef,
@@ -49,6 +53,7 @@ function QuickZoomContent({
   onSentSuccess,
 }: {
   meta: SessionMeta;
+  open: boolean;
   composerActive: boolean;
   initialComposerState?: { goalMode: boolean; swarmMode: boolean; caretOffset: number | null } | null;
   handoverRef?: MutableRefObject<(() => ComposerHandoverState) | null>;
@@ -64,7 +69,8 @@ function QuickZoomContent({
   );
 
   return (
-    <>
+    <ConversationColumnShell surface="mission-zoom">
+      <>
       <div className="flex shrink-0 items-center gap-3 border-b border-line/60 px-5 pb-3 pt-4">
         <RowIconSlot>
           <EngineIcon engine={meta.engine} size={15} className="shrink-0 text-ink-soft" />
@@ -184,17 +190,25 @@ function QuickZoomContent({
 
       <SessionStreamBody
         sessionId={meta.id}
+        surface="mission-zoom"
         messages={model.messages ?? EMPTY_MESSAGES}
         fetchTurnCosts={true}
         disableTranscriptHost={true}
-        showPermissionSheet={true}
-        showQuestionPin={true}
+        hidePermissionSheet={!open}
+        emptyContent={
+          <ChatStreamEmptyState
+            sessionId={meta.id}
+            hydrated={model.uiHydrated}
+            hydrateError={model.hydrateError ?? model.liveLoadError}
+            status={meta.status}
+          />
+        }
         onNavigateToSession={onNavigateToSession}
       />
 
       {composerActive && (
         <Composer
-          hostMode="mission-zoom"
+          hostMode={resolveComposerHostForSurface('mission-zoom')}
           allowSwarmModalHost={false}
           sessionId={meta.id}
           autoFocus={Boolean(initialComposerState)}
@@ -209,7 +223,8 @@ function QuickZoomContent({
           }}
         />
       )}
-    </>
+      </>
+    </ConversationColumnShell>
   );
 }
 
@@ -269,6 +284,7 @@ export function MissionControlQuickZoom({
       {displayMeta && (
         <QuickZoomContent
           meta={displayMeta}
+          open={activeOpen}
           composerActive={activeOpen && composerActive}
           initialComposerState={initialComposerState}
           handoverRef={handoverRef}

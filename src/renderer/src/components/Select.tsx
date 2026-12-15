@@ -49,6 +49,7 @@ import {
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { ModelList } from './ModelList';
+import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
 interface SelectBase {
   value: string;
@@ -374,90 +375,92 @@ export function Select(props: SelectProps): JSX.Element {
       </button>
       {menuOpen &&
         createPortal(
-          <>
-            <div
-              data-airspace-safe="select-popup"
-              className={`fixed inset-0 z-[60] ${leaving ? 'overlay-out' : 'overlay-in'}`}
-              onClick={() => setOpen(false)}
-            />
-            <div
-              ref={popRef}
-              id={listId}
-              role="listbox"
-              style={box ?? undefined}
-              className={
-                items
-                  ? `z-[70] flex w-max max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl ${
-                      leaving ? 'pop-out pointer-events-none' : 'pop-in'
-                    }`
-                  : `z-[70] w-max max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain scroll-quiet rounded-xl border border-line/70 bg-bg-input py-1 shadow-xl ${
-                      leaving ? 'pop-out pointer-events-none' : 'pop-in'
-                    }`
-              }
-            >
-              {items ? (
-                <>
-                  {/* 搜索行在滚动容器之外（吸顶）：列表滚到任何位置它都留在视口内。 */}
-                  {searchMode ? (
-                    <div className="flex shrink-0 items-center gap-2 border-b border-line/60 px-1 pb-1.5 pt-0.5">
-                      <Search size={12} className="shrink-0 text-ink-faint" />
-                      <input
-                        ref={inputRef}
-                        type="text"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        placeholder={searchPlaceholder}
-                        role="combobox"
-                        aria-expanded={open}
-                        aria-controls={listId}
-                        aria-activedescendant={activeItem ? `${listId}-${active}` : undefined}
-                        onKeyDown={onKeyDown}
-                        className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-faint"
+          <ConversationSurfaceReset>
+            <>
+              <div
+                data-airspace-safe="select-popup"
+                className={`fixed inset-0 z-[60] ${leaving ? 'overlay-out' : 'overlay-in'}`}
+                onClick={() => setOpen(false)}
+              />
+              <div
+                ref={popRef}
+                id={listId}
+                role="listbox"
+                style={box ?? undefined}
+                className={
+                  items
+                    ? `z-[70] flex w-max max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl ${
+                        leaving ? 'pop-out pointer-events-none' : 'pop-in'
+                      }`
+                    : `z-[70] w-max max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain scroll-quiet rounded-xl border border-line/70 bg-bg-input py-1 shadow-xl ${
+                        leaving ? 'pop-out pointer-events-none' : 'pop-in'
+                      }`
+                }
+              >
+                {items ? (
+                  <>
+                    {/* 搜索行在滚动容器之外（吸顶）：列表滚到任何位置它都留在视口内。 */}
+                    {searchMode ? (
+                      <div className="flex shrink-0 items-center gap-2 border-b border-line/60 px-1 pb-1.5 pt-0.5">
+                        <Search size={12} className="shrink-0 text-ink-faint" />
+                        <input
+                          ref={inputRef}
+                          type="text"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                          placeholder={searchPlaceholder}
+                          role="combobox"
+                          aria-expanded={open}
+                          aria-controls={listId}
+                          aria-activedescendant={activeItem ? `${listId}-${active}` : undefined}
+                          onKeyDown={onKeyDown}
+                          className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-faint"
+                        />
+                      </div>
+                    ) : null}
+                    <div
+                      ref={scrollRef}
+                      className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-quiet"
+                    >
+                      <ModelList
+                        items={filtered}
+                        current={value}
+                        onPick={commit}
+                        emptyText={emptyText}
+                        keyboard={{ activeValue: activeItem?.value, rowIdPrefix: listId }}
                       />
                     </div>
-                  ) : null}
-                  <div
-                    ref={scrollRef}
-                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-quiet"
-                  >
-                    <ModelList
-                      items={filtered}
-                      current={value}
-                      onPick={commit}
-                      emptyText={emptyText}
-                      keyboard={{ activeValue: activeItem?.value, rowIdPrefix: listId }}
-                    />
-                  </div>
-                </>
-              ) : (
-                options.map((o, i) => (
-                  <div
-                    key={o.value}
-                    id={`${listId}-${i}`}
-                    data-idx={i}
-                    data-value={o.value}
-                    role="option"
-                    aria-selected={o.value === value}
-                    aria-disabled={o.disabled || undefined}
-                    onMouseEnter={() => {
-                      if (!o.disabled) setActive(i);
-                    }}
-                    onClick={() => {
-                      if (!o.disabled) commit(o.value);
-                    }}
-                    className={`flex items-center gap-2 px-3 py-1.5 text-ui transition ${
-                      o.disabled
-                        ? 'cursor-not-allowed text-ink-faint/50'
-                        : `cursor-pointer ${i === active ? 'bg-bg-hover' : ''}`
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                    {o.value === value && <Check size={13} className="shrink-0 self-center text-accent" />}
-                  </div>
-                ))
-              )}
-            </div>
-          </>,
+                  </>
+                ) : (
+                  options.map((o, i) => (
+                    <div
+                      key={o.value}
+                      id={`${listId}-${i}`}
+                      data-idx={i}
+                      data-value={o.value}
+                      role="option"
+                      aria-selected={o.value === value}
+                      aria-disabled={o.disabled || undefined}
+                      onMouseEnter={() => {
+                        if (!o.disabled) setActive(i);
+                      }}
+                      onClick={() => {
+                        if (!o.disabled) commit(o.value);
+                      }}
+                      className={`flex items-center gap-2 px-3 py-1.5 text-ui transition ${
+                        o.disabled
+                          ? 'cursor-not-allowed text-ink-faint/50'
+                          : `cursor-pointer ${i === active ? 'bg-bg-hover' : ''}`
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                      {o.value === value && <Check size={13} className="shrink-0 self-center text-accent" />}
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          </ConversationSurfaceReset>,
           document.body,
         )}
     </>

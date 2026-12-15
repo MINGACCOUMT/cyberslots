@@ -24,6 +24,7 @@ import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll'
 import { useLayerParentScope, useLayerRoots } from '../layers/LayerScope';
 import { nextLayerSeq, zPriorityOf } from '../layers/layerStore';
 import { useSidebarOverlay, useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
+import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
 const activePopoverKeys = new Set<object>();
 
@@ -299,33 +300,35 @@ export default function PopoverSurface({
   // 原语自身就是合规路径：遮罩/面板的 airspace 由 useAirspaceIntersection 按真实
   // 相交自动登记；声明 safe 让 DEV 现场审计只盯运行期拼出来的裸 fixed 层。
   return createPortal(
-    <>
-      {onDismiss ? (
+    <ConversationSurfaceReset>
+      <>
+        {onDismiss ? (
+          <div
+            data-airspace-safe="popover-surface"
+            style={backdropStyle}
+            className={`fixed inset-0 ${backdropZ} ${backdropMotion} ${backdropClassName}`}
+            onClick={
+              inWindowScope
+                ? (e) => {
+                    e.stopPropagation();
+                    onDismiss();
+                  }
+                : onDismiss
+            }
+          />
+        ) : null}
         <div
+          ref={popRef}
+          data-airspace-popover
           data-airspace-safe="popover-surface"
-          style={backdropStyle}
-          className={`fixed inset-0 ${backdropZ} ${backdropMotion} ${backdropClassName}`}
-          onClick={
-            inWindowScope
-              ? (e) => {
-                  e.stopPropagation();
-                  onDismiss();
-                }
-              : onDismiss
-          }
-        />
-      ) : null}
-      <div
-        ref={popRef}
-        data-airspace-popover
-        data-airspace-safe="popover-surface"
-        style={panelStyle}
-        onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
-        className={`fixed ${z} ${panelMotion} ${className}`}
-      >
-        {children}
-      </div>
-    </>,
+          style={panelStyle}
+          onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
+          className={`fixed ${z} ${panelMotion} ${className}`}
+        >
+          {children}
+        </div>
+      </>
+    </ConversationSurfaceReset>,
     portalTarget,
   );
 }

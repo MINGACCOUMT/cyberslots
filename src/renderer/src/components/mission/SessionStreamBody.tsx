@@ -4,12 +4,9 @@ import { sliceRecentTurns, type TurnSliceResult } from '@shared/turnSlice';
 import type { UnifiedMessage } from '@shared/types';
 import { useStickToBottom } from '../../hooks/useStickToBottom';
 import { useT } from '../../i18n';
-import { BackToBottom } from '../BackToBottom';
 import { BrandSpinner } from '../brand';
-import MessageList from '../MessageList';
-import PermissionSheet, { type PermissionSheetHostMode } from '../PermissionSheet';
-import QuestionPin from '../QuestionPin';
 import { StreamNavigateContext } from '../stream/StreamFoldContext';
+import { StreamViewport } from '../stream/StreamViewport';
 import {
   applyPrependSnapshot,
   capturePrependSnapshot,
@@ -77,13 +74,13 @@ class PrependAnchorGuard extends Component<PrependAnchorGuardProps> {
 export interface SessionStreamBodyProps {
   sessionId: string;
   messages: UnifiedMessage[];
+  /** 流区宿主语义档：'mission-card' 实况网格紧凑卡片；'mission-zoom' 对齐详情弹窗内嵌输入框/TopRails 列边界。 */
+  surface: 'mission-card' | 'mission-zoom';
   maxTurns?: number;
   fetchTurnCosts?: boolean;
   disableTranscriptHost?: boolean;
-  showPermissionSheet?: boolean;
-  permissionHostMode?: PermissionSheetHostMode;
-  showQuestionPin?: boolean;
-  containOverscroll?: boolean;
+  suppressPermissionSheet?: boolean;
+  hidePermissionSheet?: boolean;
   onNavigateToSession?: (sessionId: string) => void;
   onOpenQuickZoom?: () => void;
   /** 滚到卡片顶部或点击顶部提示时在卡内原地续加载更早轮次；返回 false 记入退避冷却。 */
@@ -92,6 +89,8 @@ export interface SessionStreamBodyProps {
   earlierError?: string;
   emptyText?: string;
   emptyAction?: ReactNode;
+  /** 替换默认空态占位（供 Quick Zoom 复用 ChatStreamEmptyState）。 */
+  emptyContent?: ReactNode;
   omittedTurnsOverride?: number | null;
   hasEarlierOverride?: boolean;
   footerOverlay?: ReactNode;
@@ -110,13 +109,12 @@ export interface SessionStreamBodyProps {
 export function SessionStreamBody({
   sessionId,
   messages,
+  surface,
   maxTurns,
   fetchTurnCosts = true,
   disableTranscriptHost = true,
-  showPermissionSheet = false,
-  permissionHostMode = 'chat',
-  showQuestionPin = false,
-  containOverscroll = true,
+  suppressPermissionSheet = false,
+  hidePermissionSheet = false,
   onNavigateToSession,
   onOpenQuickZoom,
   onLoadEarlier,
@@ -124,6 +122,7 @@ export function SessionStreamBody({
   earlierError,
   emptyText,
   emptyAction,
+  emptyContent,
   omittedTurnsOverride,
   hasEarlierOverride,
   footerOverlay,
@@ -145,7 +144,6 @@ export function SessionStreamBody({
   stickInterruptRef.current = stick.interrupt;
   const stickAckPrependRef = useRef(stick.acknowledgePrependScroll);
   stickAckPrependRef.current = stick.acknowledgePrependScroll;
-  const onBeforeJump = useCallback(() => stickInterruptRef.current(), []);
 
   const effectiveOmittedTurns =
     omittedTurnsOverride === undefined
@@ -293,104 +291,88 @@ export function SessionStreamBody({
     triggerLoadEarlier('scroll');
   };
 
+  const earlierHintNode = showEarlierHint ? (
+    <div className="flex justify-center">
+      {onLoadEarlier ? (
+        <button
+          type="button"
+          disabled={loadingEarlier}
+          data-mc-load-earlier=""
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerLoadEarlier('manual');
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition disabled:cursor-default disabled:opacity-80 ${
+            earlierError
+              ? 'border-err/40 bg-err/10 text-err hover:bg-err/15'
+              : 'border-line/70 bg-bg-canvas/80 text-ink-faint hover:border-line hover:bg-bg-hover hover:text-ink'
+          }`}
+        >
+          {loadingEarlier && <BrandSpinner size={11} className="shrink-0 text-accent" />}
+          <span>{earlierHintLabel}</span>
+        </button>
+      ) : onOpenQuickZoom ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenQuickZoom();
+          }}
+          className="inline-flex items-center gap-1 rounded-full border border-line/70 bg-bg-canvas/80 px-2.5 py-1 text-[11px] text-ink-faint transition hover:border-line hover:bg-bg-hover hover:text-ink"
+        >
+          {earlierHintLabel}
+        </button>
+      ) : (
+        <span className="inline-flex items-center rounded-full border border-line/70 bg-bg-canvas/80 px-2.5 py-1 text-[11px] text-ink-faint">
+          {earlierHintLabel}
+        </span>
+      )}
+    </div>
+  ) : null;
+
+  const resolvedEmptyContent = emptyContent ?? (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center text-[12px] text-ink-faint">
+      <span>{emptyText ?? t('mcEmptyLiveStream')}</span>
+      {emptyAction}
+    </div>
+  );
+
+  const wrapList = useCallback(
+    (list: ReactNode) => (
+      <PrependAnchorGuard
+        enabled={Boolean(onLoadEarlier)}
+        sessionId={sessionId}
+        messages={sliced.messages}
+        scrollRef={stick.scrollRef}
+        contentRef={stick.contentRef}
+        onAfterPrepend={handleAfterPrepend}
+      >
+        {list}
+      </PrependAnchorGuard>
+    ),
+    [onLoadEarlier, sessionId, sliced.messages, stick.scrollRef, stick.contentRef, handleAfterPrepend],
+  );
+
   return (
     <StreamNavigateContext.Provider value={onNavigateToSession}>
       <div className={`flex min-h-0 flex-1 flex-col ${className ?? ''}`.trim()}>
-        <div
-          className={`relative min-h-0 flex-1 ${
-            showPermissionSheet && permissionHostMode === 'mission-card' ? 'min-h-[72px]' : ''
-          }`.trim()}
-        >
-          <div
-            ref={stick.scrollRef}
-            onScroll={handleScroll}
-            style={onLoadEarlier ? { overflowAnchor: 'none' } : undefined}
-            className={`scroll-quiet relative h-full overflow-x-hidden overflow-y-auto px-3.5 py-2.5 ${
-              containOverscroll ? 'overscroll-contain' : ''
-            }`.trim()}
-          >
-            <div ref={stick.contentRef} className="isolate flex min-h-full min-w-0 flex-col gap-3">
-              {showEarlierHint && (
-                <div className="flex justify-center">
-                  {onLoadEarlier ? (
-                    <button
-                      type="button"
-                      disabled={loadingEarlier}
-                      data-mc-load-earlier=""
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        triggerLoadEarlier('manual');
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition disabled:cursor-default disabled:opacity-80 ${
-                        earlierError
-                          ? 'border-err/40 bg-err/10 text-err hover:bg-err/15'
-                          : 'border-line/70 bg-bg-canvas/80 text-ink-faint hover:border-line hover:bg-bg-hover hover:text-ink'
-                      }`}
-                    >
-                      {loadingEarlier && <BrandSpinner size={11} className="shrink-0 text-accent" />}
-                      <span>{earlierHintLabel}</span>
-                    </button>
-                  ) : onOpenQuickZoom ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenQuickZoom();
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border border-line/70 bg-bg-canvas/80 px-2.5 py-1 text-[11px] text-ink-faint transition hover:border-line hover:bg-bg-hover hover:text-ink"
-                    >
-                      {earlierHintLabel}
-                    </button>
-                  ) : (
-                    <span className="inline-flex items-center rounded-full border border-line/70 bg-bg-canvas/80 px-2.5 py-1 text-[11px] text-ink-faint">
-                      {earlierHintLabel}
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {sliced.messages.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center text-[12px] text-ink-faint">
-                  <span>{emptyText ?? t('mcEmptyLiveStream')}</span>
-                  {emptyAction}
-                </div>
-              ) : (
-                <PrependAnchorGuard
-                  enabled={Boolean(onLoadEarlier)}
-                  sessionId={sessionId}
-                  messages={sliced.messages}
-                  scrollRef={stick.scrollRef}
-                  contentRef={stick.contentRef}
-                  onAfterPrepend={handleAfterPrepend}
-                >
-                  <MessageList
-                    sessionId={sessionId}
-                    messages={sliced.messages}
-                    fetchTurnCosts={fetchTurnCosts}
-                    disableTranscriptHost={disableTranscriptHost}
-                  />
-                </PrependAnchorGuard>
-              )}
-            </div>
-          </div>
-
-          {showQuestionPin && (
-            <QuestionPin sessionId={sessionId} scrollRef={stick.scrollRef} onBeforeJump={onBeforeJump} />
-          )}
-          <BackToBottom
-            show={sliced.messages.length > 0 && !stick.atBottom}
-            onClick={stick.scrollToBottom}
-          />
-          {footerOverlay}
-        </div>
-
-        {showPermissionSheet && (
-          <PermissionSheet
-            sessionId={sessionId}
-            hostMode={permissionHostMode}
-            fallbackMessages={messages}
-          />
-        )}
+        <StreamViewport
+          surface={surface}
+          sessionId={sessionId}
+          messages={sliced.messages}
+          stick={stick}
+          onScroll={handleScroll}
+          scrollerStyle={onLoadEarlier ? { overflowAnchor: 'none' } : undefined}
+          fetchTurnCosts={fetchTurnCosts}
+          disableTranscriptHost={disableTranscriptHost}
+          prependBefore={earlierHintNode}
+          emptyContent={resolvedEmptyContent}
+          wrapList={wrapList}
+          footerOverlay={footerOverlay}
+          suppressPermissionSheet={suppressPermissionSheet}
+          hidePermissionSheet={hidePermissionSheet}
+          permissionFallbackMessages={messages}
+        />
       </div>
     </StreamNavigateContext.Provider>
   );

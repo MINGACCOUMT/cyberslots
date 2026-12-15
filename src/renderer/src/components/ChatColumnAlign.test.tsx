@@ -21,12 +21,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import { useChatStore } from '../store/chatStore';
-import { tokenPx } from '../test-utils/spacing';
+import { SCROLLBAR_W, resolveElementBoxes, type HBox } from '../test-utils/columnGeometry';
 import ChatView from './ChatView';
 import { COMPOSER_TOP_RAILS_EXTRA_INSET_PX, COMPOSER_VISUAL_TANGENT_PX } from './chatColumnLayout';
 
 const SID = 's-column-align';
-const SCROLLBAR_W = 4; // index.css `*::-webkit-scrollbar { width: 4px }`
 
 class FakeResizeObserver {
   observe(): void {}
@@ -34,112 +33,6 @@ class FakeResizeObserver {
   disconnect(): void {}
 }
 globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
-
-interface HBox {
-  left: number;
-  right: number;
-}
-
-function parseBoxTokens(tokens: string[]): {
-  pl: number;
-  pr: number;
-  mx: number;
-  borderX: number;
-  maxW?: number;
-  mxAuto: boolean;
-  stableGutter: boolean;
-  radius: number;
-} {
-  let pl = 0;
-  let pr = 0;
-  let mx = 0;
-  let borderX = 0;
-  let maxW: number | undefined;
-  let mxAuto = false;
-  let stableGutter = false;
-  let radius = 0;
-
-  for (const t of tokens) {
-    if (t.startsWith('px-')) {
-      const v = tokenPx(t.slice(3));
-      pl = v;
-      pr = v;
-    } else if (t.startsWith('pl-')) {
-      pl = tokenPx(t.slice(3));
-    } else if (t.startsWith('pr-')) {
-      pr = tokenPx(t.slice(3));
-    } else if (t === 'mx-auto') {
-      mxAuto = true;
-    } else if (t.startsWith('mx-')) {
-      mx = tokenPx(t.slice(3));
-    } else if (t === 'border') {
-      borderX = 1;
-    } else if (t === 'max-w-3xl') {
-      maxW = 768;
-    } else if (t === '[scrollbar-gutter:stable]') {
-      stableGutter = true;
-    } else if (t === 'rounded-modal') {
-      radius = 24;
-    } else if (t === 'rounded-2xl') {
-      radius = 16;
-    }
-  }
-  return { pl, pr, mx, borderX, maxW, mxAuto, stableGutter, radius };
-}
-
-/**
- * 沿真实挂载的 DOM 祖先链（从列根 `ancestor` 到 `target`）逐层解算 border-box 与 content-box 横向区间。
- * 模拟 CSS border-box 盒模型、`mx-auto`、`max-w-*` 与纵向滚动条槽位（溢出或 `scrollbar-gutter: stable` 均占 4px）。
- */
-function resolveElementBoxes(
-  ancestor: HTMLElement,
-  target: HTMLElement,
-  colWidth: number,
-  hasOverflow: boolean,
-): { borderBox: HBox; contentBox: HBox; radius: number } {
-  const chain: HTMLElement[] = [];
-  let cur: HTMLElement | null = target;
-  while (cur && cur !== ancestor) {
-    chain.unshift(cur);
-    cur = cur.parentElement;
-  }
-  if (cur !== ancestor) throw new Error('target is not inside ancestor');
-
-  let avail: HBox = { left: 0, right: colWidth };
-  let lastBorder: HBox = avail;
-  let lastRadius = 0;
-  let parentRowCenter = false;
-  for (const el of chain) {
-    const tokens = el.className.split(/\s+/).filter(Boolean);
-    const { pl, pr, mx, borderX, maxW, mxAuto, stableGutter, radius } = parseBoxTokens(tokens);
-
-    // absolute 浮层（如 QuestionPin 外壳 `left-0` + `style.right`）
-    if (tokens.includes('absolute')) {
-      const rightInset = el.style.right ? parseFloat(el.style.right) : 0;
-      avail = { left: avail.left, right: avail.right - rightInset };
-    }
-
-    const marginBox: HBox = { left: avail.left + mx, right: avail.right - mx };
-    const availW = marginBox.right - marginBox.left;
-    const boxW = maxW !== undefined ? Math.min(availW, maxW) : availW;
-    const centered = mxAuto || parentRowCenter;
-    const left = centered ? marginBox.left + (availW - boxW) / 2 : marginBox.left;
-    const borderBox: HBox = { left, right: left + boxW };
-
-    const isChatScroller = el.hasAttribute('data-chat-scroll');
-    const sbw = isChatScroller && (hasOverflow || stableGutter) ? SCROLLBAR_W : 0;
-
-    avail = {
-      left: borderBox.left + borderX + pl,
-      right: borderBox.right - borderX - sbw - pr,
-    };
-    lastBorder = borderBox;
-    lastRadius = radius;
-    parentRowCenter = tokens.includes('flex') && !tokens.includes('flex-col') && tokens.includes('justify-center');
-  }
-
-  return { borderBox: lastBorder, contentBox: avail, radius: lastRadius };
-}
 
 const roots: Root[] = [];
 
@@ -313,5 +206,65 @@ describe('ChatView × Composer × QuestionPin 16px 内容基准与 TopRails 绝�
     expect(permInner).not.toBeNull();
     const permGeom = resolveElementBoxes(columnHost, permInner, colWidth, hasOverflow);
     expect(permGeom.contentBox).toEqual(outerStraight);
+  });
+
+  it('ChatView >= 2 轮时保持 TurnRail 静息命中宽 w-9（不因 Quick Zoom 紧凑档位缩窄主对话热区）', async () => {
+    const messages: UnifiedMessage[] = [
+      { kind: 'user', id: 'u-1', turnId: 1, text: '第一问', createdAt: 1 },
+      { kind: 'text', id: 'a-1', turnId: 1, text: '第一答', streaming: false, createdAt: 2 },
+      { kind: 'user', id: 'u-2', turnId: 2, text: '第二问', createdAt: 3 },
+      { kind: 'text', id: 'a-2', turnId: 2, text: '第二答', streaming: false, createdAt: 4 },
+    ];
+    useChatStore.setState({
+      sessions: [
+        {
+          id: SID,
+          engine: 'omp',
+          title: '刻度热区回归',
+          cwd: '/ws',
+          chatMode: 'work',
+          modelId: 'default',
+          permissionMode: 'default',
+          planMode: false,
+          status: 'idle',
+          createdAt: 0,
+          updatedAt: 0,
+          pinned: false,
+        } as SessionMeta,
+      ],
+      activeSessionId: SID,
+      settings: { language: 'zh', sendKey: 'enter', workspaces: [] } as never,
+      ui: {
+        [SID]: {
+          hydrated: true,
+          messages,
+          models: { current: 'default', available: [] },
+          modes: { current: 'default', available: ['default'], planMode: false },
+          commands: [],
+        },
+      } as never,
+      rightPanels: { [SID]: { open: false, activeTab: 'files' } },
+      drafts: {},
+      draftAttachments: {},
+      draftSegments: {},
+      selections: {},
+      queues: {},
+      goals: {},
+      snoozedDecisions: {},
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(<ChatView sessionId={SID} />);
+    });
+
+    const ticks = host.querySelectorAll<HTMLButtonElement>('[data-turn-rail] button[title="跳转到这一轮问答"]');
+    expect(ticks).toHaveLength(2);
+    expect(ticks[0]!.className).toContain('w-9');
+    expect(ticks[0]!.className).not.toContain('w-5');
   });
 });

@@ -36,6 +36,7 @@ import { isPointInRect, pickAnchorRectIndex, type AnchorPointLike, type AnchorRe
 import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
 import { useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
+import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
 type Align = 'start' | 'center' | 'end';
@@ -844,74 +845,76 @@ export function Tip({
       {trigger}
       {mounted && effectiveInteractive && <InteractiveTipAirspace tipRef={tipRef} active={visible} />}
       {mounted && createPortal(
-        <div
-          ref={tipRef}
-          role="tooltip"
-          data-airspace-safe="tip-primitive-tracked-via-InteractiveTipAirspace"
-          className={leaving ? 'tip-out' : 'tip-in'}
-          {...(effectiveInteractive
-            ? {
-                onPointerEnter: () => {
-                  panelHoveredRef.current = true;
-                  clearTimeout(graceTimer.current);
-                  graceTimer.current = undefined;
-                },
-                onPointerMove: (e) => {
-                  // 只刷新指针坐标（几何判据用），刻意不重锚：浮层在指针下移动会立刻
-                  // 触发 pointerleave 把用户正在滚动的内容闪收。
-                  pointerRef.current = { x: e.clientX, y: e.clientY };
-                },
-                onPointerLeave: () => {
-                  panelHoveredRef.current = false;
-                  hide();
-                },
-                onPointerCancel: () => {
-                  panelHoveredRef.current = false;
-                  if (!pinnedRef.current) hideImmediate();
-                },
-              }
-            : null)}
-          style={{
-            position: 'fixed',
-            zIndex: 9999,
-            top: pos?.top ?? -9999,
-            left: pos?.left ?? -9999,
-            // 浮层主轴可用空间（interactive 浮层内部滚动区按它夹紧 max-height）
-            ['--tip-avail-h' as string]: pos ? `${Math.round(pos.availH)}px` : undefined,
-            // 动画原点方向 = tooltip 朝向触发元素的方向
-            ['--tip-dy' as string]:
-              pos?.actualSide === 'bottom' ? '-2px' :
-              pos?.actualSide === 'top' ? '2px' :
-              '0px',
-            ['--tip-dx' as string]:
-              pos?.actualSide === 'right' ? '-2px' :
-              pos?.actualSide === 'left' ? '2px' :
-              '0px',
-            // 普通提示不拦截点击；interactive 浮层必须可滚动/可点选，改 auto 接管指针。
-            // 离场动画期间一律放行（否则正在淡出的浮层会吞掉下方元素的点击）。
-            pointerEvents: leaving ? 'none' : effectiveInteractive ? 'auto' : 'none',
-            maxWidth: maxWidth ?? (nowrap ? 'none' : 280),
-            whiteSpace: nowrap ? 'nowrap' : undefined,
-            wordBreak: nowrap ? 'normal' : 'break-word',
-            padding: variant === 'card' ? '8px 12px' : '4px 8px',
-            fontSize: 12,
-            lineHeight: variant === 'card' ? 1.55 : 1.4,
-            borderRadius: 6,
-            background: 'var(--bg-panel)',
-            color: 'var(--ink)',
-            border: '1px solid var(--line)',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.12)',
-          }}
-        >
-          {content}
-          {pos && (
-            <Arrow
-              side={pos.actualSide}
-              left={pos.arrowLeft}
-              top={pos.arrowTop}
-            />
-          )}
-        </div>,
+        <ConversationSurfaceReset>
+          <div
+            ref={tipRef}
+            role="tooltip"
+            data-airspace-safe="tip-primitive-tracked-via-InteractiveTipAirspace"
+            className={leaving ? 'tip-out' : 'tip-in'}
+            {...(effectiveInteractive
+              ? {
+                  onPointerEnter: () => {
+                    panelHoveredRef.current = true;
+                    clearTimeout(graceTimer.current);
+                    graceTimer.current = undefined;
+                  },
+                  onPointerMove: (e) => {
+                    // 只刷新指针坐标（几何判据用），刻意不重锚：浮层在指针下移动会立刻
+                    // 触发 pointerleave 把用户正在滚动的内容闪收。
+                    pointerRef.current = { x: e.clientX, y: e.clientY };
+                  },
+                  onPointerLeave: () => {
+                    panelHoveredRef.current = false;
+                    hide();
+                  },
+                  onPointerCancel: () => {
+                    panelHoveredRef.current = false;
+                    if (!pinnedRef.current) hideImmediate();
+                  },
+                }
+              : null)}
+            style={{
+              position: 'fixed',
+              zIndex: 9999,
+              top: pos?.top ?? -9999,
+              left: pos?.left ?? -9999,
+              // 浮层主轴可用空间（interactive 浮层内部滚动区按它夹紧 max-height）
+              ['--tip-avail-h' as string]: pos ? `${Math.round(pos.availH)}px` : undefined,
+              // 动画原点方向 = tooltip 朝向触发元素的方向
+              ['--tip-dy' as string]:
+                pos?.actualSide === 'bottom' ? '-2px' :
+                pos?.actualSide === 'top' ? '2px' :
+                '0px',
+              ['--tip-dx' as string]:
+                pos?.actualSide === 'right' ? '-2px' :
+                pos?.actualSide === 'left' ? '2px' :
+                '0px',
+              // 普通提示不拦截点击；interactive 浮层必须可滚动/可点选，改 auto 接管指针。
+              // 离场动画期间一律放行（否则正在淡出的浮层会吞掉下方元素的点击）。
+              pointerEvents: leaving ? 'none' : effectiveInteractive ? 'auto' : 'none',
+              maxWidth: maxWidth ?? (nowrap ? 'none' : 280),
+              whiteSpace: nowrap ? 'nowrap' : undefined,
+              wordBreak: nowrap ? 'normal' : 'break-word',
+              padding: variant === 'card' ? '8px 12px' : '4px 8px',
+              fontSize: 12,
+              lineHeight: variant === 'card' ? 1.55 : 1.4,
+              borderRadius: 6,
+              background: 'var(--bg-panel)',
+              color: 'var(--ink)',
+              border: '1px solid var(--line)',
+              boxShadow: '0 2px 8px rgba(0,0,0,0.12)',
+            }}
+          >
+            {content}
+            {pos && (
+              <Arrow
+                side={pos.actualSide}
+                left={pos.arrowLeft}
+                top={pos.arrowTop}
+              />
+            )}
+          </div>
+        </ConversationSurfaceReset>,
         document.body,
       )}
     </>

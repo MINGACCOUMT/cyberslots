@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react';
 import type { DragEventHandler, ReactNode, RefObject } from 'react';
 
 import { useT } from '../../i18n';
+import { resolveChatColumnLayout } from '../chatColumnLayout';
 import { Tip } from '../Tip';
 import type { ComposerHostMode } from './composerHostPolicy';
 
@@ -36,20 +37,21 @@ export function ComposerEmbeddedShell({
 }): JSX.Element {
   const t = useT();
   const isCard = hostMode === 'mission-card';
+  const layout = resolveChatColumnLayout(hostMode);
 
   return (
     <div
       className={
         isCard
-          ? 'flex min-h-0 shrink flex-col bg-bg-panel/80 px-1.5 pb-1.5 pt-1'
-          : 'shrink-0 bg-bg px-3 pb-3 pt-2'
+          ? `flex min-h-0 shrink flex-col bg-bg-panel/80 ${layout.outerGutter} pb-1.5 pt-1`
+          : `shrink-0 bg-bg ${layout.outerGutter} pb-3 pt-2`
       }
       data-composer-embedded={hostMode}
     >
       <div
         ref={cardRef}
         data-composer-frame=""
-        className={isCard ? 'relative mx-auto flex min-h-0 w-full flex-1 flex-col' : 'relative mx-auto w-full'}
+        className={isCard ? `relative ${layout.cardFrame} flex min-h-0 flex-1 flex-col` : `relative ${layout.cardFrame}`}
       >
         {topRails}
         <div
@@ -60,7 +62,7 @@ export function ComposerEmbeddedShell({
           onDragEnter={onDragEnter}
           onDragLeave={onDragLeave}
           className={`group/composer relative flex flex-col border border-line/70 bg-bg-input shadow-sm ${
-            isCard ? 'min-h-0 shrink-0 rounded-md' : 'rounded-xl'
+            isCard ? `min-h-0 shrink-0 ${layout.cardRadiusClass}` : layout.cardRadiusClass
           }`}
         >
           {isCard && onCollapse && (

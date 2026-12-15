@@ -11,7 +11,6 @@ import {
   Archive,
   ArchiveRestore,
   Bug,
-  CircleAlert,
   CalendarClock,
   CalendarPlus,
   FileDiff,
@@ -50,23 +49,22 @@ import { useT } from '../i18n';
 import { rlog } from '../log/logger';
 import { activeFirstRoots, sessionWorkspaceRoots, worktreeDisplayRoot } from '../workspaceContext';
 import { formatShortcutText, inCodeMirror } from '../shortcuts';
-import MessageList from './MessageList';
-import { BackToBottom } from './BackToBottom';
 import Composer from './Composer';
-import PermissionSheet from './PermissionSheet';
-import QuestionPin from './QuestionPin';
 import RightDock, { SIDE_PENDING, SIDE_PREFIX, TERM_PREFIX } from './RightDock';
 import { RaceHorse } from './RaceHorse';
 import OpenInRail from './OpenInRail';
-import TurnRail from './TurnRail';
 import DotMenu from './DotMenu';
+import { ConversationColumnShell } from './stream/ConversationColumnShell';
+import { resolveComposerHostForSurface } from './stream/conversationSurface';
+import { StreamViewport } from './stream/StreamViewport';
 import SessionWorkspaceDialog from './workspace/SessionWorkspaceDialog';
 import WorktreeMigrateDialog from './WorktreeMigrateDialog';
 import WorktreeBranchChip from './WorktreeBranchChip';
 import DshModeChip from './DshModeChip';
 import { SessionUsageChip } from './SessionUsageChip';
 import { nextRunAtAny } from './mission/cronNext';
-import { BrandHero, BrandSpinner } from './brand';
+import { ChatStreamEmptyState } from './ChatStreamEmptyState';
+import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
 import PlanetOrbit from './PlanetOrbit';
 import { useOverlayHostStore } from '../store/overlayHostStore';
@@ -81,7 +79,6 @@ import {
 import { chatViewScrollCache, useStickToBottom } from '../hooks/useStickToBottom';
 import { IconButton } from './IconButton';
 import PopoverSurface from './PopoverSurface';
-import { CHAT_CONTENT_COLUMN, CHAT_SCROLLER_GUTTER } from './chatColumnLayout';
 import {
   DEFAULT_CHAT_HEADER_LAYOUT,
   resolveChatHeaderLayout,
@@ -305,7 +302,7 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
     restoreRatio: () => chatViewScrollCache.restoreRatio(sessionId),
     onPersist: (el, atBottom) => chatViewScrollCache.save(sessionId, el, atBottom),
   });
-  const { scrollRef, contentRef, atBottom } = stick;
+  const { scrollRef } = stick;
 
   // 搜索高亮定位 — searchHighlight 是一次性信号：滚动到目标消息并闪烁后
   // 必须清掉。否则信号残留 → 用户切到别的会话再切回时旧锚点重放「跳闪」，
@@ -487,14 +484,6 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
       ),
     }));
   }, [viewingSidechatId, viewingSidechatNeedsRead, sidechatIds]);
-
-  const onScroll = stick.onScroll;
-
-  const scrollToBottom = stick.scrollToBottom;
-  // 稳定化 onBeforeJump 回调引用：避免 stick.interrupt 每帧换闭包击穿 memo(TurnRail) / memo(QuestionPin)。
-  const stickInterruptRef = useRef(stick.interrupt);
-  stickInterruptRef.current = stick.interrupt;
-  const onBeforeJump = useCallback(() => stickInterruptRef.current(), []);
 
   const openTab = (tab: string): void => {
     setRightPanel(sessionId, { activeTab: tab, open: true });
@@ -1010,62 +999,33 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
         </header>
 
         {/* 宿主容器（ColumnOverlay portal 目标）：位于 header 下方，弹窗遮罩从标题栏下方起跑，保留对话标题清晰 */}
-        <div ref={columnHostRef} className="relative flex min-h-0 flex-1 flex-col">
-          {/* 赛马角色会话不在侧栏，落进来后靠面包屑标明归属与回路 */}
-          {meta?.raceId && <RaceCrumb raceId={meta.raceId} />}
+        <ConversationColumnShell surface="main">
+          <div ref={columnHostRef} className="relative flex min-h-0 flex-1 flex-col">
+            {/* 赛马角色会话不在侧栏，落进来后靠面包屑标明归属与回路 */}
+            {meta?.raceId && <RaceCrumb raceId={meta.raceId} />}
 
-          {/* 消息滚动区 — relative 供刻度条测量锚点；左缘叠加 codex 同款回合导航刻度 */}
-          <div className="relative min-h-0 flex-1">
-            {/* tabIndex 使键盘可聚焦（Esc 焦点乒乓落点）：聚焦后原生方向键/PgUp/PgDn 滚动；
-                pl-6 pr-5 + [scrollbar-gutter:stable]：右侧恒留 4px 滚动条槽 + 20px = 24px，与左侧 pl-6 及下方 Composer 外层 px-6 完全对称同构。 */}
-            <div ref={scrollRef} onScroll={onScroll} tabIndex={0} data-chat-scroll={sessionId} className={`relative h-full overflow-x-hidden overflow-y-auto outline-none ${CHAT_SCROLLER_GUTTER}`}>
-              <div ref={contentRef} className={`isolate ${CHAT_CONTENT_COLUMN} flex min-h-full min-w-0 flex-col gap-4 py-6`}>
-                {messages.length === 0 && (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-3 text-ink-faint">
-                    {!hydrated && hydrateError ? (
-                      <>
-                        <CircleAlert size={24} className="text-err" />
-                        <span className="max-w-md text-center text-[14px] text-err">{hydrateError}</span>
-                        <button
-                          type="button"
-                          onClick={() => useChatStore.getState().hydrateSession(sessionId, { force: true })}
-                          className="rounded-md border border-line bg-bg-panel px-3 py-1.5 text-[12px] text-ink transition hover:bg-bg-hover"
-                        >
-                          {t('retry')}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        {/* 大场面拉霸仪式：未水合=持续加载；启动中=等开奖；空会话=拉一把开聊 */}
-                        <BrandHero size={64} />
-                        {!hydrated ? (
-                          <span className="text-[14px]">{t('loading')}</span>
-                        ) : meta?.status === 'starting' ? (
-                          /* 启动不阻塞输入 — 消息会在引擎就绪后自动投递 */
-                          <span className="text-[14px]">{t('chatStartingBanner')}</span>
-                        ) : (
-                          <span className="text-[14px]">{t('chatFirstMessage')}</span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-                {(hydrated || messages.length > 0) && <MessageList sessionId={sessionId} messages={messages} />}
-              </div>
-            </div>
-            <TurnRail sessionId={sessionId} scrollRef={scrollRef} onBeforeJump={onBeforeJump} />
-            {/* 当前提问滚出上缘后钉在顶部的提问胶囊（点击回跳） */}
-            <QuestionPin sessionId={sessionId} scrollRef={scrollRef} onBeforeJump={onBeforeJump} />
-            {/* 离底时悬浮在滚动区底缘中央的「回到底部」（Composer 上方，与 QuestionPin 同款胶囊样式） */}
-            <BackToBottom show={!atBottom} onClick={scrollToBottom} />
+            <StreamViewport
+              surface="main"
+              sessionId={sessionId}
+              messages={messages}
+              stick={stick}
+              showList={hydrated || messages.length > 0}
+              emptyContent={
+                <ChatStreamEmptyState
+                  sessionId={sessionId}
+                  hydrated={hydrated}
+                  hydrateError={hydrateError}
+                  status={meta?.status}
+                />
+              }
+            />
+
+            <Composer sessionId={sessionId} hostMode={resolveComposerHostForSurface('main')} />
+            {/* 列内浮层的持久 scope root：必须是 columnHost 的最后一个子节点，
+                zIndex 55 高于 Composer 内 z-50 的 hover 卡，低于 window root 60。 */}
+            <LayerRoot scope="column" />
           </div>
-
-          <PermissionSheet sessionId={sessionId} />
-          <Composer sessionId={sessionId} />
-          {/* 列内浮层的持久 scope root：必须是 columnHost 的最后一个子节点，
-              zIndex 55 高于 Composer 内 z-50 的 hover 卡，低于 window root 60。 */}
-          <LayerRoot scope="column" />
-        </div>
+        </ConversationColumnShell>
       </div>
 
       {/* 右侧 dock：统一 tab 化的辅助面板（文件/变更/Agents/终端/sidechat/plan）。

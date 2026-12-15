@@ -25,6 +25,7 @@ export function BackToBottom({ show, onClick }: { show: boolean; onClick: () => 
   return (
     <Tip content={t('scrollToBottom')}>
       <button
+        data-back-to-bottom=""
         aria-label={t('scrollToBottom')}
         onClick={onClick}
         className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-line bg-bg-active p-2 text-ink-soft shadow-md transition-colors hover:text-ink"

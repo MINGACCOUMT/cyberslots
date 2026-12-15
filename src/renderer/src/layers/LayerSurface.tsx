@@ -37,6 +37,7 @@ import {
   zPriorityOf,
   type LayerScope,
 } from './layerStore';
+import { ConversationSurfaceReset } from '../components/stream/ConversationColumnShell';
 import { LayerScopeProvider, useResolvedLayerScope } from './LayerScope';
 import { useLayerEscape } from './useLayerEscape';
 
@@ -203,8 +204,8 @@ export default function LayerSurface({
     </div>
   );
 
-  if (rootPath) return createPortal(content, placement.root!);
-  if (legacyWindow) return createPortal(content, document.body);
-  if (legacyColumnHost) return createPortal(content, host!);
+  if (rootPath) return createPortal(<ConversationSurfaceReset>{content}</ConversationSurfaceReset>, placement.root!);
+  if (legacyWindow) return createPortal(<ConversationSurfaceReset>{content}</ConversationSurfaceReset>, document.body);
+  if (legacyColumnHost) return createPortal(<ConversationSurfaceReset>{content}</ConversationSurfaceReset>, host!);
   return content;
 }

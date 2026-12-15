@@ -367,13 +367,13 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     ];
 
     const { root } = await mount(
-      <SessionStreamBody sessionId="s-memo" messages={stableMsgs} maxTurns={2} emptyText="a" />,
+      <SessionStreamBody surface="mission-card" sessionId="s-memo" messages={stableMsgs} maxTurns={2} emptyText="a" />,
     );
     expect(sliceSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       root.render(
-        <SessionStreamBody sessionId="s-memo" messages={stableMsgs} maxTurns={2} emptyText="b" />,
+        <SessionStreamBody surface="mission-card" sessionId="s-memo" messages={stableMsgs} maxTurns={2} emptyText="b" />,
       );
     });
     expect(sliceSpy).toHaveBeenCalledTimes(1);
@@ -381,7 +381,7 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     const nextMsgs = [...stableMsgs, userMsg('u4', 4, 'turn4')];
     await act(async () => {
       root.render(
-        <SessionStreamBody sessionId="s-memo" messages={nextMsgs} maxTurns={2} emptyText="b" />,
+        <SessionStreamBody surface="mission-card" sessionId="s-memo" messages={nextMsgs} maxTurns={2} emptyText="b" />,
       );
     });
     expect(sliceSpy).toHaveBeenCalledTimes(2);
@@ -3591,6 +3591,7 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
       await act(async () => {
         shortRoot.render(
           <SessionStreamBody
+            surface="mission-card"
             sessionId="s-short-wheel"
             messages={buildTurns(4)}
             maxTurns={2}
@@ -3646,5 +3647,100 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     expect(updatedEntry?.maxTurns).toBe(10);
     expect(updatedEntry?.messages.map((m) => m.id)).toContain('auto-a-2');
     expect(updatedEntry?.messages.map((m) => m.id)).toContain('ops-u-11');
+  });
+
+  it('Quick Zoom 关闭离场动画窗口内立即隐藏并 inert 弹窗内 PermissionSheet，同时保活重开输入草稿', async () => {
+    vi.useFakeTimers();
+    const askMsg: UnifiedMessage = {
+      kind: 'ask_user',
+      id: 'ask-leave-1',
+      turnId: 1,
+      requestId: 'req-leave-1',
+      question: '允许执行测试命令？',
+      allowFreeText: true,
+      options: [
+        { optionId: 'allow_once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'deny', name: '跳过', kind: 'reject_once' },
+      ],
+      createdAt: 100,
+    };
+    const msgs = [userMsg('u-leave-1', 1, '运行检查'), askMsg];
+    useChatStore.setState({
+      sessions: [mockMeta('s-zoom-leave', { status: 'awaiting', title: '离场单卡验证' })],
+      ui: {
+        's-zoom-leave': makeUi(msgs, { hydrated: true }),
+      },
+    });
+
+    const visibleSheets = (): HTMLElement[] =>
+      Array.from(document.body.querySelectorAll<HTMLElement>('[data-permission-sheet]')).filter(
+        (el) => !el.hasAttribute('hidden') && !el.hasAttribute('inert'),
+      );
+
+    const { container } = await mount(
+      <>
+        <LayerRoot scope="window" />
+        <MissionControl />
+      </>,
+    );
+
+    const card = container.querySelector('[data-mc-card="s-zoom-leave"]')!;
+    expect(visibleSheets()).toHaveLength(1);
+    expect(card.querySelector('[data-permission-sheet="mission-card"]')).not.toBeNull();
+
+    // 打开 Quick Zoom：底层卡片让渡，仅弹窗内挂载并可见 PermissionSheet，并录入草稿文本
+    const zoomBtn = card.querySelector<HTMLButtonElement>('button[aria-label="放大视图"]')!;
+    await act(async () => {
+      zoomBtn.click();
+    });
+    const windowRoot = document.body.querySelector('[data-layer-root="window"]')!;
+    const zoomSurface = windowRoot.querySelector<HTMLElement>('[data-layer-source="mission.quickZoom"]')!;
+    expect(zoomSurface).not.toBeNull();
+    expect(visibleSheets()).toHaveLength(1);
+    expect(zoomSurface.querySelector('[data-permission-sheet="chat"]')).not.toBeNull();
+    expect(card.querySelector('[data-permission-sheet]')).toBeNull();
+
+    const noteInput = zoomSurface.querySelector<HTMLInputElement>('[data-permission-sheet] input')!;
+    expect(noteInput).not.toBeNull();
+    const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      setInputValue?.call(noteInput, '离场重开草稿保活');
+      noteInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(noteInput.value).toBe('离场重开草稿保活');
+
+    // 按 Escape 关闭 Quick Zoom：离场动画期间弹窗内 PermissionSheet 保持挂载但立即 hidden + inert，可见交互卡唯一且落回卡片
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(useChatStore.getState().missionZoomSessionId).toBeNull();
+    expect(windowRoot.querySelector('[data-layer-source="mission.quickZoom"]')).not.toBeNull();
+    const hidingZoomSheet = zoomSurface.querySelector<HTMLElement>('[data-permission-sheet]');
+    expect(hidingZoomSheet).not.toBeNull();
+    expect(hidingZoomSheet?.hasAttribute('hidden')).toBe(true);
+    expect(hidingZoomSheet?.hasAttribute('inert')).toBe(true);
+    expect(hidingZoomSheet?.getAttribute('aria-hidden')).toBe('true');
+    expect(card.querySelector('[data-permission-sheet="mission-card"]')).not.toBeNull();
+    expect(visibleSheets()).toHaveLength(1);
+
+    // 在离场动画窗口内（100ms）再次打开 Quick Zoom：草稿保留完整
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      zoomBtn.click();
+    });
+    const reopenedZoomSheet = windowRoot.querySelector<HTMLElement>('[data-layer-source="mission.quickZoom"] [data-permission-sheet]');
+    expect(reopenedZoomSheet?.hasAttribute('hidden')).toBe(false);
+    expect(reopenedZoomSheet?.hasAttribute('inert')).toBe(false);
+    expect(reopenedZoomSheet?.querySelector<HTMLInputElement>('input')?.value).toBe('离场重开草稿保活');
+
+    // 再次 Escape 并等待离场动画结束后彻底卸载，卡片继续保持唯一 1 张审批卡
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(resolveMotionMs(MOTION_MODAL, 200) + 100);
+    });
+    expect(windowRoot.querySelector('[data-layer-source="mission.quickZoom"]')).toBeNull();
+    expect(visibleSheets()).toHaveLength(1);
   });
 });

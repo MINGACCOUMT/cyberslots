@@ -14,7 +14,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ArrowUpDown, Search, X } from 'lucide-react';
 
-import { collectTurnOutline, type TurnOutlineItem } from '@shared/turnOutline';
+import {
+  collectTurnOutline,
+  escapeCssAttrValue,
+  isTurnProgressMessage,
+  isTurnQuestionMessage,
+  normalizePendingEchoId,
+  type TurnOutlineItem,
+  type TurnOutlineSourceMessage,
+} from '@shared/turnOutline';
 import type { RemoteMessage, RemoteTurnOutlineItem, RemoteTurnOutlineResult } from '../rpc/protocol';
 import { client } from '../store/remoteStore';
 import { useBackIntercept } from '../hooks/useBackIntercept';
@@ -42,24 +50,74 @@ export interface TurnOutlineSheetProps {
   onJump: (msgId: string) => void;
 }
 
-/** 合并服务端全量回合大纲与本地尚未落账的乐观提问（去重保序，重排 0-based turnIndex）。 */
+/** 合并服务端全量回合大纲与本地尚未落账的乐观提问（仅 ID/剥前缀精确去重与相邻未输出尾轮去重，重排 0-based turnIndex）。 */
 export function mergeTurnOutlineItems(
   remoteItems: readonly RemoteTurnOutlineItem[] | null,
   localItems: readonly TurnOutlineItem[],
+  localMessages?: readonly TurnOutlineSourceMessage[],
 ): TurnOutlineItem[] {
   if (!remoteItems) return [...localItems];
   const seenIds = new Set<string>();
-  const seenTexts = new Set<string>();
   const merged: TurnOutlineItem[] = [];
 
   for (const item of remoteItems) {
     seenIds.add(item.id);
-    if (item.question) seenTexts.add(item.question);
+    const normRemote = normalizePendingEchoId(item.id);
+    if (normRemote.length > 0) seenIds.add(normRemote);
     merged.push({ ...item, turnIndex: merged.length });
   }
+
+  const msgById = localMessages ? new Map<string, TurnOutlineSourceMessage>() : undefined;
+  if (localMessages && msgById) {
+    for (const m of localMessages) {
+      const prev = msgById.get(m.id);
+      if (!prev || (prev.turnId < 0 && m.turnId >= 0)) {
+        msgById.set(m.id, m);
+      }
+    }
+  }
+  const lastRemote = remoteItems.length > 0 ? remoteItems[remoteItems.length - 1] : undefined;
+  const hasRemoteTailProgress = Boolean(
+    lastRemote &&
+      (lastRemote.heading ||
+        lastRemote.snippet ||
+        (localMessages &&
+          (() => {
+            const normLast = normalizePendingEchoId(lastRemote.id);
+            const idx = localMessages.findIndex(
+              (m) => m.id === lastRemote.id || (normLast.length > 0 && normalizePendingEchoId(m.id) === normLast),
+            );
+            if (idx < 0) return false;
+            return localMessages
+              .slice(idx + 1)
+              .some((m) => isTurnProgressMessage(m) || (isTurnQuestionMessage(m) && m.turnId >= 0));
+          })())),
+  );
+  let consumedTailTextEcho = false;
+
   for (const local of localItems) {
-    if (seenIds.has(local.id)) continue;
-    if (local.question && seenTexts.has(local.question)) continue;
+    const normId = normalizePendingEchoId(local.id);
+    if (seenIds.has(local.id) || (normId.length > 0 && seenIds.has(normId))) continue;
+    const localMsg =
+      (localMessages?.[local.msgIndex]?.id === local.id ? localMessages[local.msgIndex] : undefined) ??
+      msgById?.get(local.id);
+    const isPendingTailEcho =
+      !consumedTailTextEcho &&
+      lastRemote != null &&
+      localMsg?.turnId === -1 &&
+      !hasRemoteTailProgress &&
+      local.question.length > 0 &&
+      lastRemote.question === local.question;
+    if (isPendingTailEcho) {
+      consumedTailTextEcho = true;
+      continue;
+    }
+    if (localMsg && localMsg.turnId >= 0) {
+      // 跨过任意已持久化局部回合后，后续 pending 不再配对远端未回复尾轮（与 collectTurnOutline 不越过 turnId >= 0 同口径）。
+      consumedTailTextEcho = true;
+    }
+    seenIds.add(local.id);
+    if (normId.length > 0) seenIds.add(normId);
     merged.push({ ...local, turnIndex: merged.length });
   }
   return merged;
@@ -86,7 +144,7 @@ export function resolveActiveTurnId(
   if (nearBottom) {
     for (let i = turns.length - 1; i >= 0; i--) {
       const turn = turns[i]!;
-      const node = scroller.querySelector(`[data-msg-id="${turn.id}"]`);
+      const node = scroller.querySelector(`[data-msg-id="${escapeCssAttrValue(turn.id)}"]`);
       if (node instanceof HTMLElement && turnNodeTopInScroller(scroller, node) <= scroller.scrollTop + scroller.clientHeight - 16) {
         return turn.id;
       }
@@ -97,7 +155,7 @@ export function resolveActiveTurnId(
   let candidate: string | null = null;
   let firstLoadedId: string | null = null;
   for (const turn of turns) {
-    const node = scroller.querySelector(`[data-msg-id="${turn.id}"]`);
+    const node = scroller.querySelector(`[data-msg-id="${escapeCssAttrValue(turn.id)}"]`);
     if (!(node instanceof HTMLElement)) continue;
     if (firstLoadedId === null) firstLoadedId = turn.id;
     if (turnNodeTopInScroller(scroller, node) <= readingLine) {
@@ -172,14 +230,18 @@ export function TurnOutlineSheet({
   }, [open, hasOlder, sessionId]);
 
   const turns = useMemo(
-    () => mergeTurnOutlineItems(hasOlder ? remoteItems : null, localTurns),
-    [hasOlder, remoteItems, localTurns],
+    () => mergeTurnOutlineItems(hasOlder ? remoteItems : null, localTurns, localMessages),
+    [hasOlder, remoteItems, localTurns, localMessages],
   );
 
-  // 打开瞬间（及全量目录返回后）采样当前视口所在轮次，并把列表自动居中到当前轮。
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+
+  // 打开瞬间（及全量目录返回后、正倒序切换）采样当前视口所在轮次，并把列表自动居中到当前轮；
+  // 刻意不把流式增量产生新引用的 turns 放进依赖，避免用户在流式输出期上翻目录时 scrollTop 被反复重置。
   useEffect(() => {
     if (!open) return;
-    const id = resolveActiveTurnId(scrollRef.current, turns);
+    const id = resolveActiveTurnId(scrollRef.current, turnsRef.current);
     setActiveId(id);
     const raf = requestAnimationFrame(() => {
       const box = listContainerRef.current;
@@ -189,7 +251,7 @@ export function TurnOutlineSheet({
       box.scrollTop = Math.max(0, targetTop);
     });
     return () => cancelAnimationFrame(raf);
-  }, [open, turns, desc, scrollRef]);
+  }, [open, desc, remoteItems, hasOlder, sessionId, scrollRef]);
 
   const displayed = useMemo(() => {
     const q = query.trim().toLowerCase();

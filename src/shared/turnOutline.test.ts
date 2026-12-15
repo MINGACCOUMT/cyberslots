@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { collectTurnOutline, isTurnQuestionMessage, MIN_TURNS, type TurnOutlineSourceMessage } from './turnOutline';
+import {
+  collectTurnOutline,
+  escapeCssAttrValue,
+  isTurnQuestionMessage,
+  MIN_TURNS,
+  type TurnOutlineSourceMessage,
+} from './turnOutline';
 
 describe('turnOutline — 跨端回合目录单一真源', () => {
   it('显示门槛常量固定为 2 轮（与桌面 TurnRail 对齐）', () => {
@@ -53,6 +59,32 @@ describe('turnOutline — 跨端回合目录单一真源', () => {
     ];
     const out = collectTurnOutline(msgs);
     expect(out.map((x) => x.id)).toEqual(['u-server', 'u-opt-new']);
+  });
+
+  it('再次发送与历史提问同文的 pending 消息（隔着回复或隔着其他回合）不被误去重', () => {
+    // 1. 隔着上一轮回答重复发送同一句话（如「继续」）：新 pending 回合必须计入目录
+    const afterReply: TurnOutlineSourceMessage[] = [
+      { id: 'u-1', kind: 'user', turnId: 1, text: '继续' },
+      { id: 'a-1', kind: 'text', turnId: 1, text: '已执行第一步' },
+      { id: 'u-2-pending', kind: 'user', turnId: -1, text: '继续' },
+    ];
+    expect(collectTurnOutline(afterReply).map((x) => x.id)).toEqual(['u-1', 'u-2-pending']);
+
+    // 2. 隔着另一轮提问再重复历史第一问：新 pending 回合必须计入目录
+    const afterOtherTurn: TurnOutlineSourceMessage[] = [
+      { id: 'u-1', kind: 'user', turnId: 1, text: '继续' },
+      { id: 'u-2', kind: 'user', turnId: 2, text: '换个问题' },
+      { id: 'u-3-pending', kind: 'user', turnId: -1, text: '继续' },
+    ];
+    expect(collectTurnOutline(afterOtherTurn).map((x) => x.id)).toEqual(['u-1', 'u-2', 'u-3-pending']);
+
+    // 3. 流式输出期间同文 steer（turnId=-1）不误去重，而同 id 回显始终去重
+    const sameIdOverlap: TurnOutlineSourceMessage[] = [
+      { id: 'u-same', kind: 'user', turnId: 1, text: '继续' },
+      { id: 'a-1', kind: 'text', turnId: 1, text: '输出中' },
+      { id: 'u-same', kind: 'user', turnId: -1, text: '继续' },
+    ];
+    expect(collectTurnOutline(sameIdOverlap).map((x) => x.id)).toEqual(['u-same']);
   });
 
   it('排除赛马结果汇报（raceResult），保留纯图片与纯文档无文字提问并标 imageOnly', () => {
@@ -142,5 +174,80 @@ describe('turnOutline — 跨端回合目录单一真源', () => {
     ];
     expect(isTurnQuestionMessage(msgs[2]!)).toBe(false);
     expect(collectTurnOutline(msgs).map((x) => x.id)).toEqual(['u-real', 'u-real-2']);
+  });
+
+  it('乐观重复去重覆盖 steer-/disp- 前缀、连续批队列、turnId=0 回答窗口及非实质消息边界', () => {
+    // 1. turnId=0 首轮后紧跟被消掉的 pending 重复与真实回复：不得截断首轮回答摘要
+    const zeroTurnAnswerMsgs: TurnOutlineSourceMessage[] = [
+      { id: 'u-0', kind: 'user', turnId: 0, text: '继续检查' },
+      { id: 'disp-u-0', kind: 'user', turnId: -1, text: '继续检查' },
+      { id: 'a-0', kind: 'text', turnId: 0, text: '## 根因定位\n这是完整回答摘要' },
+      { id: 'u-2', kind: 'user', turnId: 2, text: '第二轮问题' },
+    ];
+    expect(collectTurnOutline(zeroTurnAnswerMsgs)).toEqual([
+      {
+        id: 'u-0',
+        turnIndex: 0,
+        msgIndex: 0,
+        question: '继续检查',
+        heading: '根因定位',
+        snippet: '这是完整回答摘要',
+      },
+      { id: 'u-2', turnIndex: 1, msgIndex: 3, question: '第二轮问题' },
+    ]);
+
+    // 2. 跨过 sibling pending（无进展隔断）匹配最近 turnId >= 0 回显且只配对一次；不同 ID 但已有 live 输出的 steer 保留
+    const queuedAndSteerMsgs: TurnOutlineSourceMessage[] = [
+      { id: 'u-q1', kind: 'user', turnId: 1, text: '批队列 A' },
+      { id: 'p-q2', kind: 'user', turnId: -1, text: '批队列 B' },
+      { id: 'sys-1', kind: 'system', turnId: 0, text: '系统提示' },
+      { id: 'plan-sess', kind: 'plan', turnId: 0, text: '会话计划', sessionLevel: true },
+      { id: 'p-q1', kind: 'user', turnId: -1, text: '批队列 A' },
+      { id: 'u-live', kind: 'user', turnId: 3, text: '继续' },
+      { id: 't-live', kind: 'text', turnId: 3, text: '正在执行...' },
+      { id: 'steer-live-dup-text', kind: 'user', turnId: -1, text: '继续' },
+    ];
+    expect(collectTurnOutline(queuedAndSteerMsgs).map((x) => x.id)).toEqual([
+      'u-q1',
+      'p-q2',
+      'u-live',
+      'steer-live-dup-text',
+    ]);
+
+    // 3. raceResult / <session_link_return> 视作中间进展，隔断同名 pending 误消重
+    const progressBreakMsgs: TurnOutlineSourceMessage[] = [
+      { id: 'u-r1', kind: 'user', turnId: 1, text: '总结结果' },
+      { id: 'u-race', kind: 'user', turnId: 1, text: '', raceResult: { id: 'r1' } },
+      { id: 'p-r2', kind: 'user', turnId: -1, text: '总结结果' },
+      {
+        id: 'u-ret-only',
+        kind: 'user',
+        turnId: 2,
+        text: '<session_link_return link_id="sl_2" from_session="C">\nok\n</session_link_return>',
+      },
+      { id: 'p-r3', kind: 'user', turnId: -1, text: '总结结果' },
+    ];
+    expect(collectTurnOutline(progressBreakMsgs).map((x) => x.id)).toEqual(['u-r1', 'p-r2', 'p-r3']);
+
+    // 4. 纯空白正文附带不同图片的 pending 不得因 rawText === '  ' 误吞
+    const wsImgs: TurnOutlineSourceMessage[] = [
+      { id: 'img-1', kind: 'user', turnId: 1, text: '  ', attachments: ['/a.png'] },
+      { id: 'img-2', kind: 'user', turnId: -1, text: '  ', attachments: ['/b.png'] },
+    ];
+    expect(collectTurnOutline(wsImgs).map((x) => x.id)).toEqual(['img-1', 'img-2']);
+  });
+
+  it('escapeCssAttrValue 在 CSS.escape 存在与缺失时均能安全转义引号与反斜杠', () => {
+    const raw = 'msg-"q"[1]\\x';
+    const g = globalThis as { CSS?: { escape?: (s: string) => string } };
+    const origCss = g.CSS;
+    try {
+      g.CSS = undefined;
+      expect(escapeCssAttrValue(raw)).toBe('msg-\\"q\\"[1]\\\\x');
+      g.CSS = { escape: (s) => `esc:${s}` };
+      expect(escapeCssAttrValue(raw)).toBe(`esc:${raw}`);
+    } finally {
+      g.CSS = origCss;
+    }
   });
 });
