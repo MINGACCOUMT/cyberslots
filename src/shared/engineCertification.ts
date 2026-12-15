@@ -51,12 +51,11 @@ export const ENGINE_CERTIFIED_VERSIONS: Partial<Record<EngineId, readonly string
   // opencode：2.3.2 经 onSseTap 接缝真机录制 18 个场景（probe 证据，含 todowrite / compact / resume）
   // 后先入观察期（2.3.1「shell 超时转后台 + 后台压缩默认开」+ 2.3.2 补丁，event/session 契约零变化）。
   // 2.3.0 与 2.2.7 已归档（`test/snapshots/_archive/opencode/**`）。
-  opencode: [],
+  opencode: ['2.5.1'],
 };
 
 /** 观察期版本清单（晋级先入观察期，自动开启 FlightRecorder 取证，零事故后再转正）。 */
 export const ENGINE_PROBATION_VERSIONS: Partial<Record<EngineId, readonly string[]>> = {
-  opencode: ['2.4.4'],
 };
 
 let probationEnabledOverride: boolean | undefined;

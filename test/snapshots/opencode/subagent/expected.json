@@ -5,19 +5,89 @@
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=150>",
+    "text": "<text:length=126>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=96>",
+    "text": "<text:length=93>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=42>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=92>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=37>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=31>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=21>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=44>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=19>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=17>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=38>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=119>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=35>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=12>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=7>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
     "status": "in_progress",
     "title": "subagent",
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "toolKind": "task",
     "toolName": "subagent",
     "turnId": 1,
@@ -26,7 +96,7 @@
   {
     "status": "in_progress",
     "title": "<text:length=17>",
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "toolKind": "task",
     "toolName": "subagent",
     "turnId": 1,
@@ -37,12 +107,12 @@
       "subagent": {
         "agentType": "general"
       },
-      "taskPrompt": "<text:length=143>",
+      "taskPrompt": "<text:length=180>",
       "taskPromptTruncated": false
     },
     "status": "in_progress",
     "title": "<text:length=17>",
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "toolKind": "task",
     "toolName": "subagent",
     "turnId": 1,
@@ -55,7 +125,7 @@
         "modelSource": "engine"
       }
     },
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "turnId": 1,
     "type": "tool.upsert"
   },
@@ -78,7 +148,7 @@
     },
     "status": "in_progress",
     "title": "<text:length=17>",
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "toolKind": "task",
     "toolName": "subagent",
     "turnId": 1,
@@ -87,15 +157,51 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13364
+    "used": 12028
   },
   {
     "content": {
       "progress": {
-        "line": "<text:length=11>"
+        "line": "<text:length=3>"
       }
     },
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=3>",
+        "transcript": [
+          {
+            "kind": "think",
+            "seq": 1,
+            "text": "<text:length=3>",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=11>",
+        "transcript": [
+          {
+            "kind": "think",
+            "seq": 1,
+            "text": "<text:length=3><text:length=54><text:length=35><text:length=6>",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "turnId": 1,
     "type": "tool.upsert"
   },
@@ -106,14 +212,14 @@
         "transcript": [
           {
             "kind": "text",
-            "seq": 1,
+            "seq": 2,
             "text": "<text:length=11>",
             "ts": "<ts>"
           }
         ]
       }
     },
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "turnId": 1,
     "type": "tool.upsert"
   },
@@ -132,7 +238,7 @@
         "transcript": [
           {
             "kind": "text",
-            "seq": 1,
+            "seq": 2,
             "text": "<text:length=11>",
             "ts": "<ts>"
           }
@@ -144,85 +250,135 @@
         "model": "<text:length=8>/deepseek-v4.1-flash-free",
         "modelSource": "engine",
         "stats": {
-          "totalTokens": 12245
+          "totalTokens": 10814
         }
       },
-      "taskPrompt": "<text:length=143>",
+      "taskPrompt": "<text:length=180>",
       "taskPromptTruncated": false,
       "text": "子代理已结束（结果随后自动汇报）"
     },
     "status": "completed",
     "title": "<text:length=17>",
-    "toolCallId": "call_00_pGuJhgcDs3MznbDcuNCE4119",
+    "toolCallId": "call_8b38fae4a25a40628883d9bd",
     "toolKind": "task",
     "toolName": "subagent",
     "turnId": 1,
     "type": "tool.upsert"
   },
   {
-    "text": "<text:length=12>",
+    "text": "<text:length=37>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=46>",
+    "text": "<text:length=27>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=85>",
+    "text": "<text:length=50>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=51>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=22>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=4>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=19>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=25>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=24>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=20>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=18>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=16>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=26>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=71>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=31>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=29>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13538
+    "used": 12268
   },
   {
-    "text": "<text:length=3>",
+    "text": "<text:length=26>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=169>",
+    "text": "<text:length=49>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=114>",
+    "text": "<text:length=7>",
     "turnId": 1,
-    "type": "thinking.delta"
+    "type": "text.delta"
   },
   {
-    "text": "<text:length=284>",
+    "text": "<text:length=6>",
     "turnId": 1,
-    "type": "thinking.delta"
+    "type": "text.delta"
   },
   {
-    "text": "<text:length=176>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=132>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=102>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=11>",
+    "text": "<text:length=22>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13820
+    "used": 12353
   },
   {
     "backgroundPending": false,
@@ -231,13 +387,13 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 4,
-      "cachedInputTokens": 38912,
-      "contextUsed": 13820,
-      "inputTokens": 52522,
-      "outputTokens": 445,
-      "totalTokens": 52967,
-      "untimedOutputTokens": 445,
-      "untimedSubagentOutputTokens": 6
+      "cachedInputTokens": 25600,
+      "contextUsed": 12353,
+      "inputTokens": 47003,
+      "outputTokens": 460,
+      "totalTokens": 47463,
+      "untimedOutputTokens": 460,
+      "untimedSubagentOutputTokens": 31
     }
   }
 ]

@@ -1,10 +1,5 @@
 [
   {
-    "text": "<text:length=89>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
     "text": "<text:length=1>",
     "turnId": 1,
     "type": "text.delta"
@@ -17,7 +12,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13183
+    "used": 11638
   },
   {
     "backgroundPending": false,
@@ -26,12 +21,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 8192,
-      "contextUsed": 13183,
-      "inputTokens": 13156,
-      "outputTokens": 27,
-      "totalTokens": 13183,
-      "untimedOutputTokens": 27
+      "cachedInputTokens": 6144,
+      "contextUsed": 11638,
+      "inputTokens": 11634,
+      "outputTokens": 4,
+      "totalTokens": 11638,
+      "untimedOutputTokens": 4
     }
   }
 ]

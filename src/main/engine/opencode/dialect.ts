@@ -87,6 +87,11 @@ export const OPENCODE_SSE_CATALOG = defineDialectCatalog({
     'session.reasoning.ended': 'reasoning delimiter superseded by session.reasoning.delta',
     'session.tool.input.delta': 'tool argument chunk delta superseded by session.tool.called',
     'session.tool.input.ended': 'tool argument delimiter superseded by session.tool.called',
+    // v2.5.x 新增：durable execute（full_codemode 下 Code Mode 工具续跑的持久化数据）只服务引擎重启/挂起恢复，
+    // 工具卡外观仍走 session.tool.called / progress / success。
+    'session.tool.durable': 'durable execute resume payload has no adapter projection',
+    // v2.5.x 新增：env_secret 特性（默认关闭、需显式开关）的写入元数据事件，无会话投影需求。
+    'env_secret.updated': 'env-secret feature telemetry (opt-in flag) has no adapter projection',
     'server.connected': 'SSE stream handshake telemetry',
     'global.disposed': 'server disposal marker',
     'location.shutdown': 'location shutdown marker',

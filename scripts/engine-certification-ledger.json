@@ -1819,7 +1819,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "probation"
     },
     {
@@ -2927,6 +2927,100 @@
           "contradiction": 0
         }
       }
+    },
+    {
+      "engine": "opencode",
+      "version": "2.5.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "steer-ack",
+        "steer-cancel",
+        "subagent",
+        "todowrite"
+      ],
+      "evidenceSha256": "6d4614c743fa47bde38b85bd6fc998a6843627b1336d5c8c5eea1df8b6f87fbb",
+      "recordedAt": "2026-12-15T11:33:52.338Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: opencode 2.4.4→2.5.1 结构变更已逐条核对（background 16 处 / cancel 12 处）：background 两遍录制方差=0，模型改走 subagent 直连（子会话内 shell），不再经 Code Mode execute，故 in:ws:session.tool.called 的 $.data.input.code 与 in:ws:session.tool.progress / in:ws:session.tool.success 的 $.data.metadata.toolCalls 未出现，属工具路由差异而非协议删除——同版上游 schema 仍保留 execute 与 ToolStateRunning；subagent 卡、background.status alive=1→0 与 turn.ended(background) 不变量完整保留。cancel 两遍方差=0，新增 in:ws:session.usage.updated（标题生成记账，$.data.cost / $.data.tokens），该帧 2.4.4 已在 dialect 目录 handled 且解码器只作会话累计兜底，expected 仅 $[0]._mergedLength 等文本长度值变化，steerTrace 顺序与关联字段校验一致。steer 重录后与基线结构差异归零（$.data.files[] 为工作区快照文件列表的非确定性内容，基线/重录均为空数组），故不再列为结构变更。 (background:16, cancel:12)",
+        "accepted-review: 已逐条审阅 opencode 2.5.1 全 19 场景 staging expected 与真实回放：approval、background、basic-turn、cancel、capability-probe、compact、edit、plan、question、question-free-text、question-multi、resume、shell、shell-error、steer、steer-ack、steer-cancel、subagent、todowrite 全部 drive=ok 且 runtimeInvariantViolations=0、unclassifiedFrames 为空；cancel 为 VALUE_ONLY（仅 $[0]._mergedLength 等文本长度值波动），其余 18 场景 SEMANTIC_CHANGED 均可归因为三类非协议破坏：(1) 上游 system prompt 收紧导致步内 input tokens 与 usage.update 的 used 数值整体下移（如 approval 13386→11712、steer/steer-ack/steer-cancel 的 used 下移），并带来 thinking.delta 与 text.delta 块次序/有无的模型非确定性（approval 首帧 thinking.delta→text.delta、basic-turn/todowrite 少一段 thinking 合并块、question/question-multi/question-free-text/subagent 仅 reasoning 块位置与 toolCallId/requestId 字面量变化）；(2) background 由 Code Mode execute 两张卡改为 direct subagent + 子会话 shell 卡，subagent 卡 receipt/background/content.progress.transcript 与 stats.totalTokens 完整，background.status alive=1→0 与 turn.ended stopReason=background 均保留；(3) edit 由 write 两次+read 一次收敛为单次 write completed，shell/shell-error 工具卡与 metadata.exit=1 失败映射保持，approval 仍保留 permission.request+permission.resolved，question 三场景仍保留 form 流程与 tool.upsert 提问卡。用户可见的卡片/提问/审批/子代理外观与状态机无退化。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "a1054dc64be92c094ce268ecae0f03ab4ee13bec6c0c951b0ce1d2d899875fb8"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-15T11:39:16.440Z",
+        "reason": "S1b-Delta（上游 anomalyco/opencode v2.4.4..v2.5.1 schema/events/protocol 只读 diff）+ S1b-Reality（engine-capability-evidence --check 与 doctor --capability-audit）：v2.5.x 仅新增 session.tool.durable（full_codemode 下 durable execute 恢复数据，已在方言目录登记 known-ignored）、env_secret.updated（默认关闭特性）与可选 ToolStateRunning.data，另新增实验性 HTTP 端点 /api/experimental/session/:id/context/usage 与 /context/raw（本端未消费，不构成 setContextWindow 接缝）；goal、goalLiveEdit、swarm、tower、builtinAgentSwitches、builtinAgentTakeovers、nativeSkillPrompt、contextWindowPush、goalState、swarmState、towerState、thinkingTier、contextLostSignal 维持 unsupported，subagentRoles 维持 emulated，子代理卡字段 bgTracking、name 维持 unsupported；subagent.stats 对账 proven=1（opencode.totalTokens）、opencode.totalToolUseCount 维持 deferred [client-not-connected]、totalDurationMs 维持 unobserved [protocol-absent]，contradiction=0、regressions=0、sideChannelErrors=0、capabilityEvidenceDiff 无新增观测源与 sourceDropped。无能力解锁，无需转 engine-onboard。",
+        "triggerLevel": "recommended",
+        "counts": {
+          "unsupportedFaces": 13,
+          "emulatedFaces": 1,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 2,
+          "deferredSubagentStats": 1,
+          "waivedParityFaces": 5,
+          "unrecordableScenarios": 0,
+          "total": 23
+        }
+      }
+    },
+    {
+      "engine": "opencode",
+      "version": "2.5.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "steer-ack",
+        "steer-cancel",
+        "subagent",
+        "todowrite"
+      ],
+      "evidenceSha256": "6d4614c743fa47bde38b85bd6fc998a6843627b1336d5c8c5eea1df8b6f87fbb",
+      "recordedAt": "2026-12-15T11:33:52.338Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "7dc4f23baa874b9c3c9cc27d8c8d66be3ea63e3d2dcbce222bc471d5d5681063"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
     }
   ]
 }

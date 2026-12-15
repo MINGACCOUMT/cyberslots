@@ -7,7 +7,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13163
+    "used": 11641
   },
   {
     "backgroundPending": false,
@@ -16,11 +16,11 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 8192,
-      "contextUsed": 13163,
-      "inputTokens": 13157,
+      "cachedInputTokens": 6144,
+      "contextUsed": 11641,
+      "inputTokens": 11635,
       "outputTokens": 6,
-      "totalTokens": 13163,
+      "totalTokens": 11641,
       "untimedOutputTokens": 6
     }
   },
@@ -42,7 +42,7 @@
   },
   {
     "content": {
-      "text": "已压缩上下文：13163 → ?"
+      "text": "已压缩上下文：11641 → ?"
     },
     "status": "completed",
     "title": "已压缩上下文",
@@ -59,12 +59,12 @@
     "turnId": 2,
     "type": "turn.ended",
     "usage": {
-      "cachedInputTokens": 13440,
-      "contextUsed": 14444,
-      "inputTokens": 14212,
-      "outputTokens": 232,
-      "totalTokens": 14444,
-      "untimedOutputTokens": 232
+      "cachedInputTokens": 11347,
+      "contextUsed": 12348,
+      "inputTokens": 12210,
+      "outputTokens": 138,
+      "totalTokens": 12348,
+      "untimedOutputTokens": 138
     }
   },
   {

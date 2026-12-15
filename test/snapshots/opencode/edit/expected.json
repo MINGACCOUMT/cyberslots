@@ -1,72 +1,23 @@
 [
   {
-    "status": "in_progress",
-    "title": "write",
-    "toolCallId": "call_00_2tciml8zeg3k1neb0iy0nbk9",
-    "toolKind": "edit",
-    "toolName": "write",
-    "turnId": 1,
-    "type": "tool.upsert"
-  },
-  {
-    "content": {
-      "text": "<text:length=13>"
-    },
-    "locations": [
-      "<cwd>/WIRE_EDIT.txt"
-    ],
-    "status": "in_progress",
-    "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_00_2tciml8zeg3k1neb0iy0nbk9",
-    "toolKind": "edit",
-    "toolName": "write",
-    "turnId": 1,
-    "type": "tool.upsert"
-  },
-  {
-    "content": {
-      "text": "<text:length=40>"
-    },
-    "locations": [
-      "<cwd>/WIRE_EDIT.txt"
-    ],
-    "status": "completed",
-    "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_00_2tciml8zeg3k1neb0iy0nbk9",
-    "toolKind": "edit",
-    "toolName": "write",
-    "turnId": 1,
-    "type": "tool.upsert"
-  },
-  {
-    "size": 0,
-    "type": "usage.update",
-    "used": 13267
-  },
-  {
-    "text": "<text:length=109>",
+    "text": "<text:length=57>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=21>",
+    "text": "<text:length=350>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=202>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=21>",
+    "text": "<text:length=29>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
     "status": "in_progress",
     "title": "write",
-    "toolCallId": "call_71fae6f55cac466b9bb696f4",
+    "toolCallId": "call_9b7aaa11771d4678b880b4f0",
     "toolKind": "edit",
     "toolName": "write",
     "turnId": 1,
@@ -81,7 +32,7 @@
     ],
     "status": "in_progress",
     "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_71fae6f55cac466b9bb696f4",
+    "toolCallId": "call_9b7aaa11771d4678b880b4f0",
     "toolKind": "edit",
     "toolName": "write",
     "turnId": 1,
@@ -89,14 +40,14 @@
   },
   {
     "content": {
-      "text": "<text:length=38>"
+      "text": "<text:length=40>"
     },
     "locations": [
       "<cwd>/WIRE_EDIT.txt"
     ],
     "status": "completed",
     "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_71fae6f55cac466b9bb696f4",
+    "toolCallId": "call_9b7aaa11771d4678b880b4f0",
     "toolKind": "edit",
     "toolName": "write",
     "turnId": 1,
@@ -105,68 +56,27 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13454
+    "used": 11860
   },
   {
-    "status": "in_progress",
-    "title": "read",
-    "toolCallId": "call_703491f7dcac48e48f6cb208",
-    "toolKind": "read",
-    "toolName": "read",
+    "text": "<text:length=40>",
     "turnId": 1,
-    "type": "tool.upsert"
+    "type": "thinking.delta"
   },
   {
-    "locations": [
-      "<cwd>/WIRE_EDIT.txt"
-    ],
-    "status": "in_progress",
-    "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_703491f7dcac48e48f6cb208",
-    "toolKind": "read",
-    "toolName": "read",
+    "text": "<text:length=1>",
     "turnId": 1,
-    "type": "tool.upsert"
+    "type": "thinking.delta"
   },
   {
-    "content": {
-      "text": "<text:length=127>"
-    },
-    "locations": [
-      "<cwd>/WIRE_EDIT.txt"
-    ],
-    "status": "completed",
-    "title": "<cwd>/WIRE_EDIT.txt",
-    "toolCallId": "call_703491f7dcac48e48f6cb208",
-    "toolKind": "read",
-    "toolName": "read",
-    "turnId": 1,
-    "type": "tool.upsert"
-  },
-  {
-    "size": 0,
-    "type": "usage.update",
-    "used": 13541
-  },
-  {
-    "text": "<text:length=82>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=21>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=28>",
+    "text": "<text:length=135>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13633
+    "used": 11934
   },
   {
     "backgroundPending": false,
@@ -174,13 +84,13 @@
     "turnId": 1,
     "type": "turn.ended",
     "usage": {
-      "apiCalls": 4,
-      "cachedInputTokens": 38784,
-      "contextUsed": 13633,
-      "inputTokens": 53540,
-      "outputTokens": 355,
-      "totalTokens": 53895,
-      "untimedOutputTokens": 355
+      "apiCalls": 2,
+      "cachedInputTokens": 1494,
+      "contextUsed": 11934,
+      "inputTokens": 23541,
+      "outputTokens": 253,
+      "totalTokens": 23794,
+      "untimedOutputTokens": 253
     }
   }
 ]

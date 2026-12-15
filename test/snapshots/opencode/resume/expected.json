@@ -7,7 +7,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13173
+    "used": 11652
   },
   {
     "backgroundPending": false,
@@ -16,12 +16,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 8192,
-      "contextUsed": 13173,
-      "inputTokens": 13167,
-      "outputTokens": 6,
-      "totalTokens": 13173,
-      "untimedOutputTokens": 6
+      "cachedInputTokens": 7808,
+      "contextUsed": 11652,
+      "inputTokens": 11645,
+      "outputTokens": 7,
+      "totalTokens": 11652,
+      "untimedOutputTokens": 7
     }
   },
   {
@@ -40,7 +40,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13213
+    "used": 11692
   },
   {
     "backgroundKind": "task",
@@ -52,12 +52,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 13056,
-      "contextUsed": 13213,
-      "inputTokens": 13205,
-      "outputTokens": 8,
-      "totalTokens": 13213,
-      "untimedOutputTokens": 8
+      "cachedInputTokens": 11648,
+      "contextUsed": 11692,
+      "inputTokens": 11683,
+      "outputTokens": 9,
+      "totalTokens": 11692,
+      "untimedOutputTokens": 9
     }
   },
   {

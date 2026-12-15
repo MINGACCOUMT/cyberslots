@@ -1,0 +1,96 @@
+[
+  {
+    "status": "in_progress",
+    "title": "question",
+    "toolCallId": "call_00_ET_Jq4QxuSjOYxjjD5PXXLP1666",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "status": "in_progress",
+    "title": "question",
+    "toolCallId": "call_00_ET_Jq4QxuSjOYxjjD5PXXLP1666",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "allowFreeText": true,
+    "body": "<text:length=15>\n• <text:length=24> — <text:length=56>",
+    "canBack": false,
+    "isQuestion": true,
+    "options": [
+      {
+        "kind": "allow_once",
+        "name": "<text:length=24>",
+        "optionId": "<text:length=24>"
+      },
+      {
+        "kind": "reject_once",
+        "name": "跳过",
+        "optionId": "skip"
+      }
+    ],
+    "requestId": "frm_23aeba811001Wfq2TNolY8c5iq#0",
+    "title": "<text:length=80>",
+    "turnId": 1,
+    "type": "permission.request"
+  },
+  {
+    "status": "awaiting",
+    "type": "session.status"
+  },
+  {
+    "requestId": "frm_23aeba811001Wfq2TNolY8c5iq#0",
+    "type": "permission.resolved"
+  },
+  {
+    "status": "running",
+    "type": "session.status"
+  },
+  {
+    "content": {
+      "text": "<text:length=195>"
+    },
+    "status": "completed",
+    "title": "question",
+    "toolCallId": "call_00_ET_Jq4QxuSjOYxjjD5PXXLP1666",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13298
+  },
+  {
+    "text": "<text:length=17>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13361
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 16000,
+      "contextUsed": 13361,
+      "inputTokens": 26556,
+      "outputTokens": 103,
+      "totalTokens": 26659,
+      "untimedOutputTokens": 103
+    }
+  }
+]

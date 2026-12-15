@@ -1,0 +1,61 @@
+[
+  {
+    "entries": [
+      {
+        "content": "<text:length=29>",
+        "status": "in_progress"
+      },
+      {
+        "content": "<text:length=34>",
+        "status": "pending"
+      }
+    ],
+    "turnId": 1,
+    "type": "plan.update"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13267
+  },
+  {
+    "text": "<text:length=38>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=69>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=20>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=12>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13346
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 11008,
+      "contextUsed": 13346,
+      "inputTokens": 26495,
+      "outputTokens": 118,
+      "totalTokens": 26613,
+      "untimedOutputTokens": 118
+    }
+  }
+]

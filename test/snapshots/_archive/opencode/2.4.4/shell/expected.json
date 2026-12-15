@@ -1,0 +1,65 @@
+[
+  {
+    "status": "in_progress",
+    "title": "shell",
+    "toolCallId": "chatcmpl-tool-8113eed44f928340",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "text": "<text:length=18>"
+    },
+    "status": "in_progress",
+    "title": "<text:length=18>",
+    "toolCallId": "chatcmpl-tool-8113eed44f928340",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "text": "<text:length=14>"
+    },
+    "status": "completed",
+    "title": "<text:length=18>",
+    "toolCallId": "chatcmpl-tool-8113eed44f928340",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13217
+  },
+  {
+    "text": "<text:length=31>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13248
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 16000,
+      "contextUsed": 13248,
+      "inputTokens": 26408,
+      "outputTokens": 57,
+      "totalTokens": 26465,
+      "untimedOutputTokens": 57
+    }
+  }
+]

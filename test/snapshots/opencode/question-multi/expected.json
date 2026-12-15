@@ -1,8 +1,13 @@
 [
   {
+    "text": "<text:length=82>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_00_zbaf0kasgs3blpnal80udhpa",
+    "toolCallId": "call_d6151e775b554e6c84b42a7d",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -11,7 +16,7 @@
   {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_00_zbaf0kasgs3blpnal80udhpa",
+    "toolCallId": "call_d6151e775b554e6c84b42a7d",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -19,7 +24,7 @@
   },
   {
     "allowFreeText": true,
-    "body": "<text:length=5>\n• <text:length=3> — <text:length=3>\n• <text:length=4> — <text:length=4>",
+    "body": "<text:length=5>\n• <text:length=3> — <text:length=8>\n• <text:length=4> — <text:length=9>",
     "canBack": false,
     "isQuestion": true,
     "options": [
@@ -39,7 +44,7 @@
         "optionId": "skip"
       }
     ],
-    "requestId": "frm_23aebfffd001dgViMTbVotHBLJ#0",
+    "requestId": "frm_27968b6d10017Y08S92tdFFIEq#0",
     "title": "(1/2) <text:length=26>",
     "turnId": 1,
     "type": "permission.request"
@@ -49,7 +54,7 @@
     "type": "session.status"
   },
   {
-    "requestId": "frm_23aebfffd001dgViMTbVotHBLJ#0",
+    "requestId": "frm_27968b6d10017Y08S92tdFFIEq#0",
     "type": "permission.resolved"
   },
   {
@@ -62,7 +67,7 @@
     },
     "status": "completed",
     "title": "question",
-    "toolCallId": "call_00_zbaf0kasgs3blpnal80udhpa",
+    "toolCallId": "call_d6151e775b554e6c84b42a7d",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -71,27 +76,17 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13369
+    "used": 11868
   },
   {
-    "text": "<text:length=25>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=27>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=41>",
+    "text": "<text:length=14>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 13449
+    "used": 11924
   },
   {
     "backgroundPending": false,
@@ -100,12 +95,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 22656,
-      "contextUsed": 13449,
-      "inputTokens": 26658,
-      "outputTokens": 160,
-      "totalTokens": 26818,
-      "untimedOutputTokens": 160
+      "cachedInputTokens": 12416,
+      "contextUsed": 11924,
+      "inputTokens": 23633,
+      "outputTokens": 159,
+      "totalTokens": 23792,
+      "untimedOutputTokens": 159
     }
   }
 ]

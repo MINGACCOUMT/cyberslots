@@ -1,0 +1,27 @@
+[
+  {
+    "text": "<text:length=13>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 13216
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 1,
+      "cachedInputTokens": 2816,
+      "contextUsed": 13216,
+      "inputTokens": 13209,
+      "outputTokens": 7,
+      "totalTokens": 13216,
+      "untimedOutputTokens": 7
+    }
+  }
+]

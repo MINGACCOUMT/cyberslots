@@ -1,86 +1,76 @@
 [
   {
-    "text": "<text:length=24>",
+    "text": "<text:length=155>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=176>",
+    "text": "<text:length=54>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=86>",
+    "text": "<text:length=26>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=43>",
+    "text": "<text:length=27>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=78>",
+    "text": "<text:length=38>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=81>",
+    "text": "<text:length=35>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=159>",
+    "text": "<text:length=6>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=317>",
+    "text": "<text:length=59>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=166>",
+    "text": "<text:length=36>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=325>",
+    "text": "<text:length=36>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=51>",
+    "text": "<text:length=27>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=123>",
+    "text": "<text:length=40>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=48>",
+    "text": "<text:length=76>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=159>",
+    "text": "<text:length=6>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
   },
   {
-    "text": "<text:length=128>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=107>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=111>",
+    "text": "<text:length=91>",
     "turnId": 1,
     "type": "text.delta"
   },
@@ -90,102 +80,62 @@
     "type": "text.delta"
   },
   {
-    "text": "<text:length=59>",
+    "text": "<text:length=20>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=25>",
+    "text": "<text:length=81>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=33>",
+    "text": "<text:length=24>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=235>",
+    "text": "<text:length=23>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=35>",
+    "text": "<text:length=41>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=217>",
+    "text": "<text:length=47>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=65>",
+    "text": "<text:length=39>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=63>",
+    "text": "<text:length=101>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=220>",
+    "text": "<text:length=26>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=139>",
+    "text": "<text:length=11>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=100>",
+    "text": "<text:length=125>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=284>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=121>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=202>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=4>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=195>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=331>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=51>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=57>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=53>",
+    "text": "<text:length=7>",
     "turnId": 1,
     "type": "text.delta"
   },
@@ -195,157 +145,7 @@
     "type": "text.delta"
   },
   {
-    "text": "<text:length=48>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=249>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=104>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=56>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=82>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=184>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=111>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=274>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=10>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=350>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=35>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=181>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=202>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=143>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=239>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=197>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=145>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=137>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=66>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=220>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=267>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=322>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=52>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=56>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=169>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=163>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=230>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=102>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=115>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=141>",
-    "turnId": 1,
-    "type": "text.delta"
-  },
-  {
-    "text": "<text:length=118>",
+    "text": "<text:length=38>",
     "turnId": 1,
     "type": "text.delta"
   },
@@ -355,152 +155,362 @@
     "type": "text.delta"
   },
   {
-    "text": "<text:length=381>",
+    "text": "<text:length=37>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=88>",
+    "text": "<text:length=25>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=146>",
+    "text": "<text:length=191>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=157>",
+    "text": "<text:length=33>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=177>",
+    "text": "<text:length=121>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=105>",
+    "text": "<text:length=6>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=265>",
+    "text": "<text:length=72>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=85>",
+    "text": "<text:length=31>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=74>",
+    "text": "<text:length=22>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=10>",
+    "text": "<text:length=45>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=193>",
+    "text": "<text:length=30>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=124>",
+    "text": "<text:length=9>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=93>",
+    "text": "<text:length=115>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=322>",
+    "text": "<text:length=33>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=66>",
+    "text": "<text:length=118>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=100>",
+    "text": "<text:length=94>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=239>",
+    "text": "<text:length=47>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=112>",
+    "text": "<text:length=23>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=85>",
+    "text": "<text:length=22>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=57>",
+    "text": "<text:length=21>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=426>",
+    "text": "<text:length=24>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=1>",
+    "text": "<text:length=54>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=62>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=11>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=38>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=54>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=33>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=151>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=26>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=18>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=61>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=23>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=46>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=18>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=740>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=836>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 15590
+    "used": 12546
   },
   {
-    "text": "<text:length=3>",
+    "text": "<text:length=21>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=173>",
+    "text": "<text:length=156>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=64>",
+    "text": "<text:length=40>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=16>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=40>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=98>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=85>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=28>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=129>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=52>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=22>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=131>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=36>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=31>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=150>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=23>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=11>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=131>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=221>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=21>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=56>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=6>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=124>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=2>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=69>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=78>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=179>",
+    "text": "<text:length=39>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=189>",
+    "text": "<text:length=7>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=201>",
+    "text": "<text:length=101>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=159>",
+    "text": "<text:length=61>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=15>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=46>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=103>",
     "turnId": 1,
     "type": "text.delta"
   },
@@ -510,34 +520,159 @@
     "type": "text.delta"
   },
   {
-    "text": "<text:length=210>",
+    "text": "<text:length=408>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=13>",
+    "text": "<text:length=23>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=153>",
+    "text": "<text:length=35>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=171>",
+    "text": "<text:length=125>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=178>",
+    "text": "<text:length=80>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=164>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=33>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=72>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=29>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=29>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=61>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=46>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=51>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=26>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=21>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=52>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=43>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=71>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=35>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=18>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=31>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=35>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=30>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=27>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=97>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=71>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=8>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=59>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 15951
+    "used": 13313
   },
   {
     "backgroundPending": false,
@@ -546,12 +681,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 12160,
-      "contextUsed": 15951,
-      "inputTokens": 28770,
-      "outputTokens": 2771,
-      "totalTokens": 31541,
-      "untimedOutputTokens": 2771
+      "cachedInputTokens": 12928,
+      "contextUsed": 13313,
+      "inputTokens": 24272,
+      "outputTokens": 1587,
+      "totalTokens": 25859,
+      "untimedOutputTokens": 1587
     }
   }
 ]
