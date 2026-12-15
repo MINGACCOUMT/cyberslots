@@ -149,6 +149,9 @@ export type DshNormalizedEvent =
   | { kind: 'agentError'; sessionId: string; message: string }
   | { kind: 'todoWrite'; sessionId: string; todos: DshTodoProjectionItem[]; seq?: number; time?: number }
   | { kind: 'planMode'; sessionId: string; active: boolean; seq?: number; time?: number }
+  | { kind: 'permissionPreset'; sessionId: string; preset?: string; seq?: number; time?: number }
+  | { kind: 'sandboxMode'; sessionId: string; mode?: string; seq?: number; time?: number }
+  | { kind: 'approvalPolicy'; sessionId: string; policy?: string; seq?: number; time?: number }
   | { kind: 'compactionStart'; sessionId: string; compactionId: string; sourceCommandId?: string; seq?: number; time?: number }
   | { kind: 'compactionEnd'; sessionId: string; compactionId: string; sourceCommandId?: string; error?: string; seq?: number; time?: number }
   | { kind: 'workflowRunStart'; sessionId: string; runId: string; name: string; seq?: number; time?: number }

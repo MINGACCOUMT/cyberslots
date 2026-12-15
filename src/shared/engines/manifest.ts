@@ -12,7 +12,6 @@ import type { HiddenModelField, ModelVisibilitySpec } from '../modelCatalog';
 import type { ModelSwitchEffect } from '../modelSwitchEffect';
 import type { PermissionSwitchEffect } from '../permissionSwitchEffect';
 import type { RaceRoleMode } from '../race';
-import type { SidechatIsolation } from '../sidechat';
 import type { SubagentCapability } from '../subagentCapabilities';
 import type { EngineBuiltinAgent } from '../subagentPresets';
 import type { EngineConfigsSnapshot, EngineId, McpToolSupport, PermissionMode, SubagentRole } from '../types';
@@ -80,6 +79,28 @@ export type EngineModelCatalogSource =
   | 'pi-probe'
   | 'antigravity-probe'
   | 'claude-aliases';
+
+export type ReadOnlyEnforcement =
+  | 'native-tool-fence'
+  | 'os-sandbox'
+  | 'permission-ruleset'
+  | 'approval-veto';
+
+export type ReadOnlyGuarantee = 'hard' | 'best-effort';
+
+export type ReadOnlyDisclosure = 'upstream-policy-prelock' | 'acp-plan-artifacts' | 'windows-partial' | 'pi-tools-disabled';
+
+/** 引擎只读保障声明（编译期穷举，替代旧 sidechatIsolation）。 */
+export interface EngineReadOnlySpec {
+  readonly enforcement: ReadOnlyEnforcement;
+  readonly guarantee: ReadOnlyGuarantee;
+  /** 是否需要每回合瞬态只读约束（L3 turn guard）辅助。 */
+  readonly requiresTurnGuard: boolean;
+  /** UI Tooltip 需如实披露的上游边界/平台说明键。 */
+  readonly disclosures?: readonly ReadOnlyDisclosure[];
+  /** 未知引擎兜底标记：任何只读断言失败一律 fail-closed。 */
+  readonly failClosed?: boolean;
+}
 
 export type OnboardingEngineStatus = 'checking' | 'ready' | 'needs-auth' | 'missing';
 
@@ -155,7 +176,7 @@ export interface EngineManifest<Id extends EngineId = EngineId> {
   readonly builtinSubagentRoles?: readonly SubagentRole[];
   readonly builtinRoleInheritPattern?: Readonly<Record<string, string>>;
   readonly engineBuiltinAgents?: readonly EngineBuiltinAgent[];
-  readonly sidechatIsolation: SidechatIsolation;
+  readonly readOnlySpec: EngineReadOnlySpec;
   readonly raceReadOnlyMode: RaceRoleMode;
   readonly fiveImageLimit: boolean;
   readonly toolTerminalSemantics: ToolTerminalSemantics;

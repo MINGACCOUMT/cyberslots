@@ -204,6 +204,22 @@ describe('worktree 合流 RPC', () => {
     expect(await codeOf(dispatching.svc.rpc.handle('worktree.mergeApply', { sessionId: 's1' }, ctx))).toBe(4009);
   });
 
+  it('只读 sidechat：全部 worktree/workspace 写 RPC 统一 4030（不落 4004/4009/4000）', async () => {
+    const { svc } = makeService([meta({ id: 's-side', sidechat: true, worktree: WT, status: 'running' })]);
+    for (const [method, params] of [
+      ['worktree.mergeApply', { sessionId: 's-side' }],
+      ['worktree.mergeAbort', { sessionId: 's-side' }],
+      ['worktree.mergeFinalize', { sessionId: 's-side', cleanup: false }],
+      ['worktree.quickCommit', { sessionId: 's-side', title: 'x' }],
+      ['worktree.mergeDispatch', { sessionId: 's-side', kind: 'commit' }],
+      ['worktree.branchToWorktree', { sessionId: 's-side' }],
+      ['worktree.implementPlanInWorktree', { sessionId: 's-side' }],
+      ['session.workspaceUpdate', { sessionId: 's-side', members: ['C:\\proj'] }],
+    ] as const) {
+      expect(await codeOf(svc.rpc.handle(method, params, ctx)), method).toBe(4030);
+    }
+  });
+
   it('precheck 复合包：无共享 → lastRef=true；有共享会话 → lastRef=false', async () => {
     const solo = makeService([meta({ worktree: WT })]);
     const r1 = (await solo.svc.rpc.handle('worktree.mergePrecheck', { sessionId: 's1' }, ctx)) as { precheck: WorktreeMergePrecheck; lastRef: boolean };

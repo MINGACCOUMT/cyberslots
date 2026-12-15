@@ -13,6 +13,7 @@ import { ASK_BACK_OPTION_ID } from '@shared/types';
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import { compatAudit } from '../compatAudit';
+import { CLAUDE_READONLY_ALLOWED_TOOLS, readOnlyDenyMessage, isReadOnlyToolName, readOnlyToolCategory } from '../readOnlyPolicy';
 import type { SteerCancelResult } from '../EngineAdapter';
 import {
   reportProtocolIssue,
@@ -55,6 +56,8 @@ export interface ClaudeControlPlaneHost {
   buildUserContent: (text: string, attachments?: string[]) => Array<Record<string, unknown>>;
   getMode: () => PermissionMode;
   isUnattended: () => boolean;
+  isReadOnly?: () => boolean;
+  getSessionId?: () => string;
   isDisposed: () => boolean;
   isPromptActive: () => boolean;
   isInjectedTurnActive: () => boolean;
@@ -260,13 +263,43 @@ export class ClaudeControlPlane {
   handleControlRequest(ev: ClaudeDecodedControlRequest): void {
     const requestId = ev.requestId;
     if (ev.malformed) return;
+    const readOnly = this.host.isReadOnly?.() === true;
     if (ev.subtype === 'request_user_dialog') {
+      if (readOnly) {
+        this.respondUserDialog(requestId, { approved: false, explicit: true });
+        return;
+      }
       this.handleUserDialog(requestId, ev.userDialog);
       return;
     }
     if (ev.subtype !== 'can_use_tool' || !ev.canUseTool) return;
     const { toolName, rawInput, isExitPlan, isSkillProposal, isGoalProposal, goalCondition, planText, proposalSummary, questions } =
       ev.canUseTool;
+    if (readOnly) {
+      const allowed =
+        !isExitPlan &&
+        !isSkillProposal &&
+        !isGoalProposal &&
+        (CLAUDE_READONLY_ALLOWED_TOOLS as readonly string[]).includes(toolName) &&
+        isReadOnlyToolName(toolName);
+      if (!allowed) {
+        log.warn('session', 'read-only tool request denied', {
+          sessionId: this.host.getSessionId?.() ?? 'claude',
+          engine: 'claude',
+          toolCategory: readOnlyToolCategory(toolName),
+          reason: isExitPlan ? 'plan-exit' : 'tool-deny',
+        });
+        this.respondPermission(requestId, { behavior: 'deny', message: readOnlyDenyMessage() });
+        return;
+      }
+      if (toolName === 'AskUserQuestion') {
+        if (questions && questions.length > 0) this.surfaceQuestionFlow(requestId, rawInput, questions);
+        else this.surfaceQuestionFlow(requestId, rawInput, []);
+        return;
+      }
+      this.respondPermission(requestId, { behavior: 'allow', updatedInput: rawInput });
+      return;
+    }
     if (isSkillProposal) {
       compatAudit.record('claude', 'protocol-mismatch', 'can_use_tool:propose_skills', proposalSummary ?? {});
       this.respondPermission(requestId, { behavior: 'allow', updatedInput: rawInput });

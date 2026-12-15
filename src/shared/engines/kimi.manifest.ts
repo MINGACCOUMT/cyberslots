@@ -29,7 +29,7 @@ export const KIMI_MANIFEST = {
   canonicalizesModelId: false,
   subagentCapability: { level: 'unified', scope: 'global', restartScope: 'server' },
   subagentModelSyntax: 'kimi-alias',
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'approval-veto', guarantee: 'best-effort', requiresTurnGuard: true, disclosures: ['upstream-policy-prelock'] },
   raceReadOnlyMode: { permissionMode: 'auto', planMode: false },
   fiveImageLimit: false,
   toolTerminalSemantics: 'snapshot',

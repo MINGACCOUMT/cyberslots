@@ -40,7 +40,7 @@ export const OMP_MANIFEST = {
     { slug: 'security-reviewer', displayName: 'Security Reviewer', icon: '🛡', description: 'omp 内置安全审查代理。', prompt: '', model: 'inherit' },
   ],
   builtinRoleInheritPattern: { scout: '@smol', sonic: '@smol', reviewer: '@slow' },
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'native-tool-fence', guarantee: 'hard', requiresTurnGuard: false },
   raceReadOnlyMode: { permissionMode: 'auto', planMode: false },
   fiveImageLimit: true,
   toolTerminalSemantics: 'snapshot',

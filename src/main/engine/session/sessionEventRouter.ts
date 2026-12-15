@@ -22,6 +22,7 @@ import type {
   UnifiedMessage,
 } from '@shared/types';
 import { planModeSupported } from '@shared/types';
+import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { IPC } from '@shared/ipc';
 import { buildFoldCtx } from '@shared/foldContext';
 import type { FoldCtx } from '@shared/messageFold';
@@ -280,6 +281,24 @@ export class SessionEventRouter {
     this.host.trackUsageCheckpoint(sessionId, event);
 
     const s = this.host.sessions.get(sessionId);
+    if (
+      s &&
+      event.type === 'modes.update' &&
+      sessionPolicyFor(s.meta).accessMode === 'read-only' &&
+      s.readOnlyAttested === true &&
+      (event.current !== 'default' || event.planMode !== false)
+    ) {
+      s.readOnlyDrift = `modes:${event.current}:plan=${event.planMode ? 1 : 0}`;
+      s.readOnlyAttested = false;
+      log.warn('session', 'read-only runtime drift detected', {
+        sessionId,
+        engine: s.meta.engine,
+        phase: 'runtime',
+        reason: 'mode-drift',
+      });
+      void this.host.cancelSession?.(sessionId).catch(() => undefined);
+      return;
+    }
     const eventEpoch = adapterEpoch ?? s?.adapterEpoch ?? 0;
     const agyObservedInHandler = Boolean(s && event.type === 'turn.ended');
     if (event.type === 'turn.started') {

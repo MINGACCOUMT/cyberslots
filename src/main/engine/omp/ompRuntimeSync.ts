@@ -120,6 +120,7 @@ export class OmpRuntimeSync {
   modelValues: string[] = [];
   modelEfforts: string[] | undefined;
   currentThinkingLevel = '';
+  lastDumpTools: string[] | undefined;
   engineContextWindow = 0;
   fallbackContextWindow = 0;
   lastUsage: { used: number; size: number } | undefined;
@@ -169,8 +170,29 @@ export class OmpRuntimeSync {
     }
   }
 
+  /** 重新读取权威 `get_state.dumpTools`；失败/缺字段返回 undefined（不得回退旧缓存）。 */
+  async refreshReadOnlyToolFace(): Promise<string[] | undefined> {
+    let state: Record<string, unknown>;
+    try {
+      state = await this.getState();
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(state.dumpTools)) return undefined;
+    const tools = state.dumpTools
+      .map((tool) => (tool && typeof tool === 'object' ? str((tool as Record<string, unknown>).name) : undefined))
+      .filter((name): name is string => !!name);
+    this.lastDumpTools = tools;
+    return tools;
+  }
+
   async postSpawnHandshake(): Promise<void> {
     const state = await this.getState();
+    if (Array.isArray(state.dumpTools)) {
+      this.lastDumpTools = state.dumpTools
+        .map((tool) => (tool && typeof tool === 'object' ? str((tool as Record<string, unknown>).name) : undefined))
+        .filter((name): name is string => !!name);
+    }
     const sessionFile = str(state.sessionFile);
     if (sessionFile) {
       this.host.setEngineSessionId(sessionFile);

@@ -37,6 +37,8 @@ export interface CodexInteractionsHost {
   isTurnRunning(): boolean;
   isDisposed(): boolean;
   isUnattended(): boolean;
+  isReadOnly?: () => boolean;
+  getSessionId?: () => string;
   feedWatchdog(): void;
   pauseWatchdog(): void;
   resumeWatchdog(): void;
@@ -147,6 +149,15 @@ export class CodexInteractions {
     this.host.feedWatchdog();
     const rpcKey = rpcRequestId == null ? '' : String(rpcRequestId);
     if (req.kind === 'approval') {
+      if (this.host.isReadOnly?.() === true) {
+        log.warn('session', 'read-only tool request denied', {
+          sessionId: this.host.getSessionId?.() ?? 'codex',
+          engine: 'codex',
+          toolCategory: req.approvalKind === 'commandExecution' ? 'execute' : 'write-file',
+          reason: 'tool-deny',
+        });
+        return Promise.resolve({ decision: 'decline' });
+      }
       const requestId = randomUUID();
       const agentTag = this.host.subagentTagForThread(req.threadId);
       const title =
@@ -160,6 +171,15 @@ export class CodexInteractions {
       return this.enqueueApproval(requestId, rpcKey, title, req.itemId, (resolve) => (decision) => resolve({ decision }));
     }
     if (req.kind === 'permissions') {
+      if (this.host.isReadOnly?.() === true) {
+        log.warn('session', 'read-only permissions request declined', {
+          sessionId: this.host.getSessionId?.() ?? 'codex',
+          engine: 'codex',
+          toolCategory: 'permissions',
+          reason: 'tool-deny',
+        });
+        return Promise.resolve({ permissions: {}, scope: 'turn' });
+      }
       const requestId = randomUUID();
       const title = `${this.host.subagentTagForThread(req.threadId)}${L('请求额外权限', 'Request additional permissions')}${req.reason ? `（${req.reason}）` : ''}`;
       if (this.host.isUnattended()) {

@@ -32,7 +32,7 @@ vi.mock('../../src/renderer/src/log/logger', () => ({
 }));
 
 import { annotationCache } from '@shared/planAnnotation';
-import { SIDECHAT_GUARD, sidechatNeedsGuard } from '@shared/sidechat';
+import { LEGACY_SIDECHAT_GUARD, readOnlySpecOf } from '@shared/sidechat';
 import { buildCommitPrompt } from '@shared/worktreeMergePrompt';
 import type { RemoteFsListing, RemoteProjectEntry } from '@shared/remote';
 import type { AppSettings, CronTask, SessionMeta, SessionWorktree, UnifiedMessage, WorktreeMergePrecheck } from '@shared/types';
@@ -380,9 +380,10 @@ describe('appCommandParity — Phase 0 跨端命令与 UI 等价性契约', () =
     expect(host!.textContent).toContain('根据批注重审方案 (2)');
   });
 
-  it('Sidechat 取消只读护栏与 Worktree 合流 AI 派发提示词双端同源', async () => {
-    expect(sidechatNeedsGuard('kimi')).toBe(false);
-    expect(SIDECHAT_GUARD).toContain('只读');
+  it('Sidechat 全引擎只读声明与 Worktree 合流 AI 派发提示词双端同源', async () => {
+    expect(readOnlySpecOf('kimi').guarantee).toBe('best-effort');
+    expect(readOnlySpecOf('claude').guarantee).toBe('hard');
+    expect(LEGACY_SIDECHAT_GUARD).toContain('只读');
 
     const sent: Array<{ id: string; text: string }> = [];
     const precheck: WorktreeMergePrecheck = {

@@ -109,6 +109,8 @@ import { OpencodeSteerController } from './opencodeSteer';
 import { OpencodeSubagents } from './opencodeSubagents';
 import { OpencodeToolEvents } from './opencodeToolEvents';
 import { splitOpencodeAttachments } from './opencodeAttachments';
+import { buildOpencodeReadOnlyRules } from './subagentConfig';
+import { readOnlyDenyMessage } from '../readOnlyPolicy';
 import { buildPermissionAskedFrameFromDecoded } from './opencodePermissionCard';
 import { opencodeFetchWithTimeoutBody } from './opencodeHttp';
 import { EngineRetryTracker } from './engineRetry';
@@ -164,6 +166,8 @@ export interface OpencodeAdapterOptions {
   onSseTap?: (event: { type: string; data: Json }) => void;
   /** 无人值守（赛马角色会话）：自动批准权限、取消表单，防无人应答死锁。 */
   unattended?: boolean;
+  /** 只读 sidechat：构造期冻结会话级 permissions 只读规则集。 */
+  readOnly?: boolean;
   /** 回合活性看门狗（分钟）：连续无 SSE 事件判僵死并中止；0 = 关，缺省 = 默认 30。 */
   turnTimeoutMin?: number;
   /** 多根工作区的其余根目录（走会话级 permission ruleset 预放行）。 */
@@ -211,6 +215,21 @@ function internalDirRules(): Json[] {
     { action: 'external_directory', resource: `${slash(configRoot)}/*`, effect: 'allow' },
   ];
   return internalDirRuleCache;
+}
+
+/** 权限规则结构化指纹（忽略对象键序，保留数组顺序）；非规则数组返回 undefined。 */
+function readOnlyRuleFingerprint(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const triples: string[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.action !== 'string' || typeof rec.resource !== 'string' || typeof rec.effect !== 'string') {
+      return undefined;
+    }
+    triples.push(JSON.stringify([rec.action, rec.resource, rec.effect]));
+  }
+  return JSON.stringify(triples);
 }
 
 /** 既有导出名保持稳定（`ir/protocolProfile.test`、`opencodeWireDecoder.test` 从这里取）。 */
@@ -297,6 +316,13 @@ export class OpencodeAdapter
   private set lastStepTokens(v: OpencodeTokenBucket | undefined) {
     this.usage.lastStepTokens = v;
   }
+  private readonly readOnly: boolean;
+  private readOnlyRulesApplied = false;
+  private readOnlyRulesInFlight: Promise<void> | undefined;
+  private readOnlySettlementFailed = false;
+  private readOnlyArmed = false;
+  private readOnlyDriftSeen = false;
+  private readOnlyDriftReason: string | undefined;
   private readonly pendingPermissions = new Set<string>();
   /**
    * 子会话发起的权限请求路由表：`per_…` requestId → **子会话 id**。
@@ -437,8 +463,9 @@ export class OpencodeAdapter
     });
     this.currentDirectory = opts.cwd;
     this.modelId = opts.modelId ?? '';
-    this.mode = opts.permissionMode ?? 'default';
-    this.plan = opts.planMode === true;
+    this.readOnly = opts.readOnly === true;
+    this.mode = this.readOnly ? 'default' : (opts.permissionMode ?? 'default');
+    this.plan = this.readOnly ? false : opts.planMode === true;
     this.usage = new OpencodeCompactionUsage({
       getSessionId: () => this.sessionID,
       getTurnId: () => this.turnId,
@@ -555,6 +582,13 @@ export class OpencodeAdapter
   }
 
   private async startInner(): Promise<{ engineSessionId: string }> {
+    if (this.readOnly) {
+      this.readOnlyRulesApplied = false;
+      this.readOnlyArmed = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+      this.readOnlySettlementFailed = false;
+    }
     this.resetBackgroundLedger();
     // 新会话/新 server 代 = 新工具卡 id 空间：状态机随 spawn 作废（对齐 claude/kimi/
     // codex/dsh/antigravity 的 start() 清账点）。跨代迟到终态走 openAndSettle 单帧兜底，
@@ -591,6 +625,7 @@ export class OpencodeAdapter
     if (!sid) sid = await this.createSession();
     this.sessionID = sid;
     if (resumed) await this.grantExtraDirs(sid, resumedPermissions);
+    else if (this.readOnly) this.readOnlyRulesApplied = true;
     this.subscribe();
 
     // 模型合法性兜底：合法 slug 必含 '/'（providerID/modelID）——跨引擎 fork
@@ -695,6 +730,17 @@ export class OpencodeAdapter
   // ------------------------------------------------------------- actions
 
   async prompt(text: string, attachments?: string[], effort?: string): Promise<void> {
+    if (this.readOnly) {
+      const att = await this.assertReadOnlyEnforced();
+      if (!att.active) {
+        throw new Error(
+          L(
+            `只读分支投递前断言失败（${att.detail ?? 'unknown'}）`,
+            `Read-only attestation failed before dispatch (${att.detail ?? 'unknown'})`,
+          ),
+        );
+      }
+    }
     await this.ensureLive();
     // 服务端已知命令拦截：server 不解析 prompt 文本里的斜杠（TUI 职责），
     // 命中清单即改走原生命令端点（命令名回贴清单原始名 — 服务端精确匹配）。
@@ -1051,6 +1097,7 @@ export class OpencodeAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     this.mode = mode;
     this.kernel.applyIntent({ kind: 'modes.update', current: mode, available: ['default', 'auto', 'yolo'], planMode: this.plan });
     // 切到 auto/yolo 时自动应答所有挂起的权限请求（纯权限轴行为）。
@@ -1064,6 +1111,7 @@ export class OpencodeAdapter
 
   /** plan 轴独立开关：下条 prompt 前的 syncSessionSelection 生效；权限档原样保留。 */
   async setPlanMode(active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     this.plan = active;
     this.kernel.applyIntent({ kind: 'modes.update', current: this.mode, available: ['default', 'auto', 'yolo'], planMode: active });
   }
@@ -1144,6 +1192,26 @@ export class OpencodeAdapter
   private handlePermissionAsked(sessionId: string, permission: OpencodeDecodedPermissionAsked): void {
     const id = permission.id;
     if (!id) return;
+    if (this.readOnly) {
+      log.warn('session', 'read-only permission request rejected', {
+        sessionId: sessionId || this.sessionID,
+        engine: 'opencode',
+        toolCategory: String((permission as { action?: unknown }).action ?? 'unknown').slice(0, 40),
+        reason: 'tool-deny',
+      });
+      this.pendingPermissions.delete(id);
+      this.childSessionByPermission.delete(id);
+      const routeSession = sessionId || this.sessionID;
+      void this.api(ocV2SessionRoute(routeSession, `permission/${encodeURIComponent(id)}/reply`), {
+        method: 'POST',
+        body: JSON.stringify({ decision: 'reject', message: readOnlyDenyMessage() }),
+      })
+        .then((res) => {
+          if (!res.ok) this.failReadOnlyPermissionSettlement('respond-failed');
+        })
+        .catch(() => this.failReadOnlyPermissionSettlement('transport-error'));
+      return;
+    }
     if (sessionId !== this.sessionID) this.childSessionByPermission.set(id, sessionId);
     if (this.mode === 'auto' || this.mode === 'yolo' || this.opts.unattended) {
       this.pendingPermissions.add(id);
@@ -1156,6 +1224,69 @@ export class OpencodeAdapter
     this.kernel.setStatus('awaiting');
     this.turnWatchdog.pause();
   }
+  private failReadOnlyPermissionSettlement(reason: string): void {
+    if (!this.readOnly || this.readOnlySettlementFailed) return;
+    this.readOnlySettlementFailed = true;
+    log.warn('session', 'opencode read-only permission settlement failed', {
+      sessionId: this.sessionID || 'opencode',
+      engine: 'opencode',
+      phase: 'permission',
+      reason,
+    });
+    void this.cancel().catch(() => undefined);
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'permission-ruleset'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    if (!this.readOnly) return { enforcement: 'permission-ruleset', active: false, detail: 'not-read-only' };
+    if (!this.sessionID || this.disposed) return { enforcement: 'permission-ruleset', active: false, detail: 'not-live' };
+    if (this.readOnlySettlementFailed) return { enforcement: 'permission-ruleset', active: false, detail: 'interaction-settlement-failed' };
+    if (this.readOnlyDriftSeen) {
+      return {
+        enforcement: 'permission-ruleset',
+        active: false,
+        toolMode: 'read-only-tools',
+        detail: this.readOnlyDriftReason ?? 'rules-drift',
+      };
+    }
+    // 每次投递前重新 GET 权威会话权限；禁止用 PATCH 目标规则掩盖已发生的漂移。
+    try {
+      await this.host.ensure(undefined, this.currentDirectory);
+    } catch {
+      return { enforcement: 'permission-ruleset', active: false, toolMode: 'read-only-tools', detail: 'rules-unverified' };
+    }
+    const res = await this.api(ocV2SessionRoute(this.sessionID));
+    if (!res.ok) {
+      this.readOnlyRulesApplied = false;
+      return { enforcement: 'permission-ruleset', active: false, toolMode: 'read-only-tools', detail: 'rules-unverified' };
+    }
+    const data = (res.json as Json | undefined)?.data as Json | undefined;
+    const expected = buildOpencodeReadOnlyRules(
+      this.opts.extraDirs,
+      internalDirRules() as unknown as Parameters<typeof buildOpencodeReadOnlyRules>[1],
+    );
+    const expectedFingerprint = readOnlyRuleFingerprint(expected);
+    const actualFingerprint = readOnlyRuleFingerprint(data?.permissions);
+    if (!actualFingerprint || actualFingerprint !== expectedFingerprint) {
+      const detail = actualFingerprint === undefined ? 'rules-missing' : 'rules-drift';
+      this.readOnlyRulesApplied = false;
+      if (this.readOnlyArmed) {
+        this.readOnlyDriftSeen = true;
+        this.readOnlyDriftReason = detail;
+        log.warn('session', 'opencode read-only runtime rules drift detected', {
+          sessionId: this.sessionID || 'opencode',
+          engine: 'opencode',
+          phase: 'runtime',
+          reason: detail,
+        });
+        void this.cancel().catch(() => undefined);
+      }
+      return { enforcement: 'permission-ruleset', active: false, toolMode: 'read-only-tools', detail };
+    }
+    this.readOnlyRulesApplied = true;
+    this.readOnlyArmed = true;
+    return { enforcement: 'permission-ruleset', active: true, toolMode: 'read-only-tools' };
+  }
+
   /** Native fork（服务端复制历史）— sidechat 直接续接。
    *  v2 路径同名但**响应换了信封**（`{data:{id}}`，v1 是裸 `{id}`）。 */
   async fork(): Promise<{ engineSessionId: string } | null> {
@@ -1367,6 +1498,13 @@ export class OpencodeAdapter
       if (dir) this.applyDirectoryMove(dir);
     }
     this.subscribe();
+    if (this.readOnly) {
+      this.readOnlyRulesApplied = false;
+      this.readOnlyArmed = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+      await this.ensureReadOnlyRules();
+    }
   }
 
   /** 重拉目录；**只在结果确有改善时**覆盖并广播（避免用残缺集顶掉已有值）。 */
@@ -1687,13 +1825,18 @@ export class OpencodeAdapter
    * `currentDirectory` 会跟随 `session.moved` 更新（引擎可把会话搬到 worktree）。
    */
   private async createSession(): Promise<string> {
-    const rules = this.extraDirRules();
+    const rules = this.readOnly ? buildOpencodeReadOnlyRules(this.opts.extraDirs, internalDirRules() as unknown as Parameters<typeof buildOpencodeReadOnlyRules>[1]) : this.extraDirRules();
     const body = JSON.stringify({
       location: { directory: this.currentDirectory },
       ...(rules.length ? { permissions: rules } : {}),
     });
     let res = await this.api(OC_V2_ROUTES.sessions, { method: 'POST', body });
-    // 仅当服务端**明确拒绝 permissions 字段**（400/422）时才无权限重发。对 5xx/401
+    // 只读分支服务端拒收 permissions 字段（400/422）必须 fail-closed：严禁无权限重试。
+    if (this.readOnly && !res.ok && (res.status === 400 || res.status === 422)) {
+      compatAudit.record('opencode', 'rejected-method', 'POST /api/session permissions', `HTTP ${res.status}`);
+      throw new Error(L(`opencode 拒绝只读权限规则集 (HTTP ${res.status})`, `opencode rejected the read-only permissions ruleset (HTTP ${res.status})`));
+    }
+    // 仅当服务端**明确拒绝 permissions 字段**（400/422）时才无权限重发（非只读会话）。对 5xx/401
     // 重发会重复建会话（服务端不传 id 时每次生成新 id → 孤儿会话）。
     if (!res.ok && rules.length && (res.status === 400 || res.status === 422)) {
       res = await this.api(OC_V2_ROUTES.sessions, {
@@ -1706,11 +1849,35 @@ export class OpencodeAdapter
     // v2 信封：`{data:{id}}`（v1 裸 `{id}`）。
     const sid = String((j?.data as Json | undefined)?.id ?? j?.id ?? '');
     if (!sid) throw new Error(L('opencode 建会话未返回 id', 'opencode session creation returned no id'));
+    if (this.readOnly) this.readOnlyRulesApplied = true;
     return sid;
   }
 
-  /** 已存会话（resume）补预放行：PATCH `/api/session/{id}` 的 permissions 合并。 */
+  /** 只读规则 PATCH（fail-closed：失败/拒收原样抛错）。 */
+  private async applyReadOnlyRules(sid: string, current?: unknown): Promise<void> {
+    const rules = buildOpencodeReadOnlyRules(this.opts.extraDirs, internalDirRules() as unknown as Parameters<typeof buildOpencodeReadOnlyRules>[1]);
+    if (Array.isArray(current) && JSON.stringify(current) === JSON.stringify(rules)) {
+      this.readOnlyRulesApplied = true;
+      return;
+    }
+    const res = await this.api(ocV2SessionRoute(sid), {
+      method: 'PATCH',
+      body: JSON.stringify({ permissions: rules }),
+    });
+    if (!res.ok) {
+      compatAudit.record('opencode', 'rejected-method', 'PATCH /api/session/:id permissions', `HTTP ${res.status}`);
+      this.readOnlyRulesApplied = false;
+      throw new Error(L(`opencode 只读权限规则下发失败 (HTTP ${res.status})`, `opencode read-only permissions update failed (HTTP ${res.status})`));
+    }
+    this.readOnlyRulesApplied = true;
+  }
+
+  /** 已存会话（resume/fork 首启）补权限规则：只读走 fail-closed PATCH；常规补 extraDirs 预放行。 */
   private async grantExtraDirs(sid: string, current?: unknown): Promise<void> {
+    if (this.readOnly) {
+      await this.applyReadOnlyRules(sid, current);
+      return;
+    }
     const rules = this.extraDirRules();
     if (!rules.length) return;
     // 引擎 `setPermissions` 是**整表替换**：已是同一份规则时不重复 PATCH，
@@ -1723,6 +1890,19 @@ export class OpencodeAdapter
     if (res && !res.ok) {
       compatAudit.record('opencode', 'rejected-method', 'PATCH /api/session/:id permissions', `HTTP ${res.status}`);
     }
+  }
+
+  /** 幂等确保会话只读规则已生效（重连 / server 换代 / attestation 用）。 */
+  private ensureReadOnlyRules(): Promise<void> {
+    if (!this.readOnly || !this.sessionID) return Promise.resolve();
+    if (this.readOnlyRulesApplied) return Promise.resolve();
+    const existing = this.readOnlyRulesInFlight;
+    if (existing) return existing;
+    const run = this.applyReadOnlyRules(this.sessionID).finally(() => {
+      if (this.readOnlyRulesInFlight === run) this.readOnlyRulesInFlight = undefined;
+    });
+    this.readOnlyRulesInFlight = run;
+    return run;
   }
 
   /** 控制类短请求（统一超时 + **HTML 假成功防御**）。 */

@@ -1179,8 +1179,16 @@ export function createFakeCodexSession(
                   return { userAgent: 'fake-codex' };
                 case 'thread/start':
                 case 'thread/resume':
-                case 'thread/fork':
-                  return { thread: { id: defaultThreadId } };
+                case 'thread/fork': {
+                  const params = (msg.params ?? {}) as Json;
+                  const sandboxRaw = typeof params.sandbox === 'string' ? params.sandbox : undefined;
+                  const sandboxEcho = sandboxRaw === 'read-only' ? 'readOnly' : sandboxRaw === 'workspace-write' ? 'workspaceWrite' : sandboxRaw === 'danger-full-access' ? 'dangerFullAccess' : undefined;
+                  return {
+                    thread: { id: defaultThreadId },
+                    ...(typeof params.approvalPolicy === 'string' ? { approvalPolicy: params.approvalPolicy } : {}),
+                    ...(sandboxEcho ? { sandbox: { type: sandboxEcho, networkAccess: false } } : {}),
+                  };
+                }
                 case 'turn/start': {
                   const tid = `turn-${++turnSeq}`;
                   if (autoCompleteTurn) {
@@ -1366,8 +1374,12 @@ export function createFakeKimiSession(
       } else if (method === 'POST' && path === `/sessions/${sessionId}:fork`) {
         data = { id: 'forked-1' };
       } else if (method === 'POST' && path === `/sessions/${sessionId}/profile`) {
-        goalCreated = Boolean((body?.agent_config as Json | undefined)?.goal_objective) || goalCreated;
-        data = {};
+        const cfg = (body?.agent_config as Json | undefined) ?? {};
+        goalCreated = Boolean(cfg.goal_objective) || goalCreated;
+        const hasReadOnlyProfile = cfg.permission_mode === 'manual' && cfg.plan_mode === false;
+        data = hasReadOnlyProfile
+          ? { session: { id: sessionId }, agent: { permission_mode: 'manual', plan_mode: false } }
+          : {};
       } else if (method === 'GET' && path === `/sessions/${sessionId}/goal`) {
         data = goalCreated ? { objective: '修好登录', status: 'active', tokensUsed: 0, wallClockMs: 0 } : null;
       } else if (method === 'GET' && path === `/sessions/${sessionId}/skills`) {
@@ -1527,6 +1539,7 @@ export interface FakeOpencodeSession {
   headerDirs: Array<string | undefined>;
   ensureDirs: Array<string | undefined>;
   setGen(gen: number): void;
+  setSessionPermissions(permissions: Json[] | undefined): void;
   hasListener(sid: string): boolean;
   start(): Promise<{ engineSessionId: string }>;
   pushSse(type: string, data?: Json, sessionID?: string): void;
@@ -1557,6 +1570,7 @@ export function createFakeOpencodeSession(
   const sessionListeners = new Map<string, Set<(evt: OpencodeSseEvent) => void>>();
   const dirListeners = new Set<(evt: OpencodeSseEvent) => void>();
   const exitListeners = new Set<() => void>();
+  let sessionPermissions: Json[] | undefined;
 
   const host: OpencodeServerHostLike & { gen: number } = {
     url: 'http://127.0.0.1:9',
@@ -1613,6 +1627,23 @@ export function createFakeOpencodeSession(
     }
     let responseData: unknown = {};
     if (parsedUrl.pathname === '/api/session' && (init?.method ?? 'GET') === 'POST') {
+      if (Array.isArray(parsedBody?.permissions)) {
+        sessionPermissions = parsedBody.permissions as Json[];
+      }
+      responseData = { data: { id: sessionID } };
+    } else if (parsedUrl.pathname === `/api/session/${sessionID}` && (init?.method ?? 'GET') === 'GET') {
+      responseData = {
+        data: {
+          id: sessionID,
+          ...(sessionPermissions === undefined ? {} : { permissions: sessionPermissions }),
+        },
+      };
+    } else if (parsedUrl.pathname === `/api/session/${sessionID}` && init?.method === 'PATCH') {
+      if (parsedBody && 'permissions' in parsedBody) {
+        sessionPermissions = Array.isArray(parsedBody.permissions)
+          ? (parsedBody.permissions as Json[])
+          : undefined;
+      }
       responseData = { data: { id: sessionID } };
     } else if (parsedUrl.pathname === `/api/session/${sessionID}/fork`) {
       responseData = { data: { id: 'forked-1' } };
@@ -1638,6 +1669,9 @@ export function createFakeOpencodeSession(
     ensureDirs,
     setGen: (gen) => {
       host.gen = gen;
+    },
+    setSessionPermissions: (permissions) => {
+      sessionPermissions = permissions;
     },
     hasListener: (sid) => (sessionListeners.get(sid)?.size ?? 0) > 0,
     start: () => adapter.start(),
@@ -1676,6 +1710,8 @@ export interface FakeDshSession {
   events: EngineEvent[];
   rpcCalls: Array<{ endpoint: string; payload: Json }>;
   start(): Promise<{ engineSessionId: string }>;
+  setReadOnlyProjection(projection: { preset?: string; planActive?: boolean }): void;
+  setGen(gen: number): void;
   pushNormalized(evt: DshNormalizedEvent): void;
   pushFollowWire(frame: Json, streamSessionId?: string): void;
   pushSubagentWire(childId: string, frame: Json): void;
@@ -1687,12 +1723,15 @@ export function createFakeDshSession(
     onRpc?: (endpoint: string, payload: Json) => unknown;
     sessionId?: string;
     skipInitialStubFetch?: boolean;
+    initialReadOnlyPlanActive?: boolean;
   } = {},
 ): FakeDshSession {
   const events: EngineEvent[] = [];
   const rpcCalls: Array<{ endpoint: string; payload: Json }> = [];
   const sessionId = options.sessionId ?? 'app-ses1';
   const host = new FakeDshHost();
+  let readOnlyPreset = 'workspace-write';
+  let readOnlyPlanActive = options.initialReadOnlyPlanActive === true;
 
   if (!options.skipInitialStubFetch) {
     globalThis.fetch = createFakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
@@ -1709,10 +1748,27 @@ export function createFakeDshSession(
         if (endpoint.includes('session/create')) {
           result = { ok: true, value: { sessionId, agentPreset: options.agentPreset ?? 'standard' } };
         } else if (endpoint.includes('session/projections')) {
-          result = { ok: true, value: { asOfSeq: 1, values: {} } };
+          result = {
+            ok: true,
+            value: {
+              kind: 'sequenced',
+              asOfSeq: 1,
+              values: options.readOnly
+                ? {
+                    permissions: { currentValue: readOnlyPreset },
+                    plan: { active: readOnlyPlanActive },
+                  }
+                : {},
+            },
+          };
         } else if (endpoint.includes('commands/list')) {
           result = { ok: true, value: [] };
         } else if (endpoint.includes('commands/execute')) {
+          const args = (payload.args ?? {}) as Json;
+          const line = typeof args.line === 'string' ? args.line : '';
+          if (line.startsWith('/permission ')) readOnlyPreset = line.slice('/permission '.length).trim();
+          if (line === '/plan off') readOnlyPlanActive = false;
+          else if (line === '/plan') readOnlyPlanActive = true;
           result = { ok: true, value: { commandId: 'c1', result: { kind: 'success', text: 'ok' } } };
         } else if (endpoint.includes('session/fork')) {
           result = { ok: true, value: { sessionId: 'dsh-forked-1' } };
@@ -1724,7 +1780,7 @@ export function createFakeDshSession(
     });
   }
 
-  const { onRpc: _onRpc, skipInitialStubFetch: _skip, ...adapterOpts } = options;
+  const { onRpc: _onRpc, skipInitialStubFetch: _skip, initialReadOnlyPlanActive: _initPlan, ...adapterOpts } = options;
   const adapter = new DshAdapter(
     { sessionId, cwd: '.', modelId: 'deepseek-chat', permissionMode: 'default', turnTimeoutMin: 0, ...adapterOpts },
     host,
@@ -1737,6 +1793,11 @@ export function createFakeDshSession(
     events,
     rpcCalls,
     start: () => adapter.start(),
+    setReadOnlyProjection: (projection) => {
+      if (projection.preset !== undefined) readOnlyPreset = projection.preset;
+      if (projection.planActive !== undefined) readOnlyPlanActive = projection.planActive;
+    },
+    setGen: (gen) => host.setGen(gen),
     pushNormalized: (evt) => {
       host.emitSessionEvent(sessionId, evt);
     },

@@ -23,6 +23,7 @@ import { canonicalizeEngineModelId, resolveEngineThinkingFallback } from './engi
 import { filterHiddenSlugs, visibleProviderNames } from './modelCatalog';
 import { normalizePermissionMode, permissionModesFor } from './permissionModes';
 import type { RemoteBackgroundTask, SessionRuntimeView } from './remote';
+import { sessionReadOnlyPolicyView, type ReadOnlyToolMode } from './engines/readOnlySpec';
 import type { SessionRuntimeFoldState } from './sessionRuntimeFold';
 import type { PermissionMode, SessionMeta, ShadowRefusal, SwarmSnapshot, TowerSnapshot } from './types';
 
@@ -77,6 +78,8 @@ export interface SelectRuntimeViewCtx {
   turnClock?: { ms: number; id: string };
   /** Pre-projected XAgent runtime fields. */
   xagentFields?: XAgentRuntimeFields;
+  /** 只读 sidechat 实际工具模式（Pi 回落全关工具等）。 */
+  readOnlyToolMode?: ReadOnlyToolMode;
   /** Wall clock timestamp for task elapsed/settled derivations. Defaults to `Date.now()`. */
   now?: number;
 }
@@ -277,6 +280,13 @@ export function selectRuntimeView(
     : undefined;
 
   return {
+    readOnlyPolicy: sessionReadOnlyPolicyView({
+      engine: meta.engine,
+      sidechat: meta.sidechat,
+      raceId: meta.raceId,
+      derivedKind: meta.derivedKind,
+      toolMode: ctx.readOnlyToolMode ?? meta.readOnlyToolMode,
+    }),
     models,
     thinking,
     modes: fold.modes ?? snap?.modes ?? {

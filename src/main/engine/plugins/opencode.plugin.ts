@@ -98,12 +98,12 @@ export const OPENCODE_PLUGIN: MainEnginePlugin<'opencode'> = {
     return hit.entry.contextWindow === undefined ? 'window-not-declared' : undefined;
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, sink, hosts, effectiveResumeSessionId, quietResumeFallback, extraRoots, builtinMcp, runtimeWire } = ctx;
+    const { meta, settings, sink, hosts, effectiveResumeSessionId, quietResumeFallback, extraRoots, builtinMcp, runtimeWire, readOnly } = ctx;
     const [{ createOpencodeRuntimeTap }, { OpencodeAdapter }] = await Promise.all([
       import('../runtimeWire/opencodeTap'),
       import('../opencode/OpencodeAdapter'),
     ]);
-    builtinMcp.logDegraded('opencode');
+    if (!readOnly) builtinMcp.logDegraded('opencode');
     return new OpencodeAdapter(
       {
         cwd: meta.cwd,
@@ -113,6 +113,7 @@ export const OPENCODE_PLUGIN: MainEnginePlugin<'opencode'> = {
         resumeSessionId: effectiveResumeSessionId,
         quietResumeFallback,
         unattended: sessionPolicyFor(meta).unattended,
+        readOnly,
         ...(runtimeWire ? createOpencodeRuntimeTap(runtimeWire) : {}),
         turnTimeoutMin: settings.engineTurnTimeoutMin,
         extraDirs: extraRoots,

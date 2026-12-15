@@ -36,7 +36,8 @@ import { assertInside, gitBaseContent, gitStatusWithIgnored, listTree, pathExist
 import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
 import { DIFF_REMOTE_MAX_CHARS, FS_EDIT_MAX_BYTES, FS_TREE_MAX_ENTRIES, GIT_STATUS_MAX_ENTRIES, IMAGE_INLINE_MAX_BYTES, remoteFsError, resolveRemoteSessionPath, resolveSessionFs, sessionRootsOf } from './remoteFs';
 import { toRemoteWorkspaceEntry, toSafeMeta, toSessionSummary } from './settingsProjection';
-import { SCOPE, type RpcCtx, requireRemoteSession, assertNotUndoing, str, type RpcDeps, wrapAppRpc } from './rpcShared';
+import { SCOPE, type RpcCtx, requireRemoteSession, requireRemoteSessionOrSidechat, assertNotUndoing, str, type RpcDeps, wrapAppRpc, wrapAppRpcSync } from './rpcShared';
+import { assertSessionWriteControlAllowed } from '../engine/session/sessionAccessGuard';
 
 export interface RpcWorktreeFsHost {
   readonly deps: RpcDeps;
@@ -481,7 +482,8 @@ export async function sessionUndo(host: RpcWorktreeFsHost, params: Record<string
  *  ambiguous/untrusted 原样透传由手机端交互处理。 */
 export async function sessionWorkspaceUpdate(host: RpcWorktreeFsHost, params: Record<string, unknown>): Promise<RemoteSessionWorkspaceUpdateResult> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
+  wrapAppRpcSync(() => assertSessionWriteControlAllowed(meta, 'worktreeMigrate'));
   assertNotUndoing(sessions, meta);
   // busy 预检与桌面同口径（sessionWorkspaceUpdate 内也再查一道）。
   const busy = meta.status === 'starting' || meta.status === 'running' || meta.status === 'awaiting';

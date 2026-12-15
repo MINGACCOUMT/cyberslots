@@ -98,10 +98,17 @@ export class WorktreeAppService {
 
   private requireSession(sessionId: string, enforceRemoteVisible?: boolean): SessionMeta {
     const meta = this.findMeta(sessionId);
-    if (!meta || (enforceRemoteVisible && !isRemoteVisible(meta))) {
+    if (!meta || (enforceRemoteVisible && !isRemoteVisible(meta) && !meta.sidechat)) {
       throw new AppCodedError('not-found', 'session_not_found');
     }
     return meta;
+  }
+
+  /** 远端只读 sidechat 的 worktree 写控制面统一拒绝（4030 / sidechat-guard）。 */
+  private assertSidechatWritable(meta: SessionMeta | undefined, action = 'worktree'): void {
+    if (meta?.sidechat) {
+      throw new AppCodedError('sidechat-guard', 'Read-only Sidechat does not allow worktree operations', { action });
+    }
   }
 
   private assertMergeIdle(meta: SessionMeta): void {
@@ -144,7 +151,8 @@ export class WorktreeAppService {
 
   async mergeApply(sessionId: string, opts?: { enforceRemoteVisible?: boolean }): Promise<WorktreeMergeApplyResult> {
     const meta = opts?.enforceRemoteVisible ? this.requireSession(sessionId, true) : this.findMeta(sessionId);
-    if (opts?.enforceRemoteVisible && !meta?.worktree) {
+    this.assertSidechatWritable(meta, 'worktreeMerge');
+    if (opts?.enforceRemoteVisible && !meta?.worktree && !meta?.sidechat) {
       throw new AppCodedError('invalid-params', 'not a worktree session');
     }
     if (meta) this.assertMergeIdle(meta);
@@ -153,7 +161,8 @@ export class WorktreeAppService {
 
   async mergeAbort(sessionId: string, opts?: { enforceRemoteVisible?: boolean }): Promise<void> {
     const meta = opts?.enforceRemoteVisible ? this.requireSession(sessionId, true) : this.findMeta(sessionId);
-    if (opts?.enforceRemoteVisible && !meta?.worktree) {
+    this.assertSidechatWritable(meta, 'worktreeMerge');
+    if (opts?.enforceRemoteVisible && !meta?.worktree && !meta?.sidechat) {
       // 非 worktree 静默成功（与桌面面板及 RPC 既定语义一致）。
       return;
     }
@@ -166,7 +175,8 @@ export class WorktreeAppService {
     opts?: { enforceRemoteVisible?: boolean },
   ): Promise<WorktreeMergeFinalizeResult> {
     const meta = opts?.enforceRemoteVisible ? this.requireSession(req.sessionId, true) : this.findMeta(req.sessionId);
-    if (opts?.enforceRemoteVisible && !meta?.worktree) {
+    this.assertSidechatWritable(meta, 'worktreeMerge');
+    if (opts?.enforceRemoteVisible && !meta?.worktree && !meta?.sidechat) {
       throw new AppCodedError('invalid-params', 'not a worktree session');
     }
     if (meta) this.assertMergeIdle(meta);
@@ -189,9 +199,10 @@ export class WorktreeAppService {
       throw new AppCodedError('invalid-params', 'invalid_params: kind');
     }
     const meta = this.findMeta(req.sessionId);
-    if (!meta || (opts?.enforceRemoteVisible && !isRemoteVisible(meta))) {
+    if (!meta || (opts?.enforceRemoteVisible && !isRemoteVisible(meta) && !meta.sidechat)) {
       throw new AppCodedError('not-found', 'session_not_found');
     }
+    this.assertSidechatWritable(meta, 'worktreeMerge');
     if (!meta.worktree) {
       throw new AppCodedError('invalid-params', 'not a worktree session');
     }
@@ -263,7 +274,8 @@ export class WorktreeAppService {
     const title = typeof req.title === 'string' ? req.title.trim() : '';
     if (!title) throw new AppCodedError('invalid-params', 'invalid_params: title');
     const meta = opts?.enforceRemoteVisible ? this.requireSession(req.sessionId, true) : this.findMeta(req.sessionId);
-    if (opts?.enforceRemoteVisible && !meta?.worktree) {
+    this.assertSidechatWritable(meta, 'quickCommit');
+    if (opts?.enforceRemoteVisible && !meta?.worktree && !meta?.sidechat) {
       throw new AppCodedError('invalid-params', 'not a worktree session');
     }
     if (meta) this.assertMergeIdle(meta);
@@ -297,7 +309,8 @@ export class WorktreeAppService {
   ): Promise<WorktreeBranchToWorktreeResult> {
     const sessionId = typeof req?.sessionId === 'string' ? req.sessionId.trim() : '';
     if (!sessionId) throw new AppCodedError('invalid-params', 'invalid_params: sessionId');
-    if (opts?.enforceRemoteVisible) this.requireSession(sessionId, true);
+    const meta = opts?.enforceRemoteVisible ? this.requireSession(sessionId, true) : this.findMeta(sessionId);
+    this.assertSidechatWritable(meta, 'worktreeIsolate');
     if (typeof this.deps.sessions.worktreeBranchToWorktree !== 'function') {
       throw new AppCodedError('internal', 'worktree isolate unsupported');
     }
@@ -313,7 +326,8 @@ export class WorktreeAppService {
   ): Promise<WorktreeImplementPlanResult> {
     const sessionId = typeof req?.sessionId === 'string' ? req.sessionId.trim() : '';
     if (!sessionId) throw new AppCodedError('invalid-params', 'invalid_params: sessionId');
-    if (opts?.enforceRemoteVisible) this.requireSession(sessionId, true);
+    const meta = opts?.enforceRemoteVisible ? this.requireSession(sessionId, true) : this.findMeta(sessionId);
+    this.assertSidechatWritable(meta, 'worktreeIsolate');
     if (typeof this.deps.sessions.worktreeImplementPlanInWorktree !== 'function') {
       throw new AppCodedError('internal', 'worktree isolate unsupported');
     }

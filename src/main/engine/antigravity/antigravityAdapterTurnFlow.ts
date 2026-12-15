@@ -184,6 +184,7 @@ export interface AntigravityTurnFlowHost {
   announceModels(): void;
   announceThinking(): void;
   announceModes(): void;
+  onModeOptionObserved?(mode: string | undefined): void;
   emitUsageUpdate(): void;
   markCommandsReady(): void;
   finishTurn(stopReason: string): void;
@@ -437,6 +438,10 @@ export function dispatchAntigravitySessionUpdate(
       host.core.setConfigOptions(Array.isArray(raw) ? (raw as SessionConfigOption[]) : []);
       const modelOption = host.core.findConfigOption('model');
       const thoughtOption = host.core.findConfigOption('thought_level');
+      const modeOption = host.core.findConfigOption('mode');
+      host.onModeOptionObserved?.(
+        typeof modeOption?.currentValue === 'string' ? modeOption.currentValue : undefined,
+      );
       const available = configValues(modelOption);
       const rawCurrent = typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined;
       const resolved = resolveAntigravityModelId(

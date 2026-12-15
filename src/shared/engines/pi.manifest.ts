@@ -29,7 +29,7 @@ export const PI_MANIFEST = {
   subagentModelSyntax: 'default',
   hiddenModelField: 'piHiddenModels',
   modelVisibilitySpec: { field: 'piHiddenModels', deltaField: 'piHiddenModelsDelta', hintKey: 'piHideHint' },
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'native-tool-fence', guarantee: 'hard', requiresTurnGuard: false, disclosures: ['pi-tools-disabled'] },
   raceReadOnlyMode: { permissionMode: 'default', planMode: false },
   fiveImageLimit: false,
   toolTerminalSemantics: 'fold-merged',

@@ -11,6 +11,7 @@
  */
 
 import type { ErrorRetryRateLimitPolicy, GoalControlAction, PermissionMode, ResolvedSubagentDef, SteerCancelResult, UsageInfo, WorkflowAgentTranscript } from '@shared/types';
+import type { ReadOnlyEnforcement } from '@shared/engines/manifest';
 import type { DialectCensusSnapshot } from './ir/dialectCatalog';
 import type { UsageInFlightSnapshot } from './ir/usageKernel';
 import type { SteerTurnTopology } from '@shared/steerPolicy';
@@ -69,6 +70,27 @@ export interface EngineAdapter {
 }
 
 // ------------------------------------------------------------------ 独立 Facet 接口（契约 486）
+
+/**
+ * 只读执行策略生效证明 facet（契约 486 独立可选 facet，不得平铺进核心 8 成员）。
+ * 只读 sidechat 适配器必须实现；缺失或断言失败时宿主 fail-closed 阻断 prompt 投递。
+ */
+export interface ReadOnlyAttestation {
+  /** 生效的强制面类型（与 manifest.readOnlySpec.enforcement 对齐）。 */
+  readonly enforcement: ReadOnlyEnforcement;
+  /** 断言是否确认当前适配器处于只读锁定态。 */
+  readonly active: boolean;
+  /** 运行时实际工具能力（如 Pi 回落全关工具时为 'tools-disabled'）。 */
+  readonly toolMode?: 'read-only-tools' | 'tools-disabled' | 'unknown';
+  /** 诊断摘要（不含敏感内容 / 完整路径）。 */
+  readonly detail?: string;
+}
+
+export interface ReadOnlyAttestable {
+  /** 校验原生只读围栏已生效；未生效 / 漂移时抛出错误（fail-closed）。 */
+  assertReadOnlyEnforced(): Promise<ReadOnlyAttestation>;
+}
+
 
 /**
  * 取消引擎侧在途自动重试（omp `abort_retry`）。引擎在自己 agent loop 内
@@ -390,7 +412,8 @@ export type EngineAdapterFacets = Partial<
     DialectCensusAware &
     EffortSyncable &
     RateLimitPolicyAware &
-    BlockedRetryAbortable
+    BlockedRetryAbortable &
+    ReadOnlyAttestable
 >;
 /** 宿主持有的适配器完整句柄（核心必选面 + 可选能力 facets）。 */
 export type FacetedEngineAdapter = EngineAdapter & EngineAdapterFacets;
@@ -516,4 +539,8 @@ export function asRateLimitPolicyAware(adapter: FacetedEngineAdapter | undefined
 
 export function asBlockedRetryAbortable(adapter: FacetedEngineAdapter | undefined): BlockedRetryAbortable | undefined {
   return hasMethod(adapter, 'abortBlockedRetry') ? adapter : undefined;
+}
+
+export function asReadOnlyAttestable(adapter: FacetedEngineAdapter | undefined): ReadOnlyAttestable | undefined {
+  return hasMethod(adapter, 'assertReadOnlyEnforced') ? adapter : undefined;
 }

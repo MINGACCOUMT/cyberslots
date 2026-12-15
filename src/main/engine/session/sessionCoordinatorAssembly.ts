@@ -678,6 +678,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     forward: deps.forward,
     onEngineEvent: deps.onEngineEvent,
     prompt: deps.prompt,
+    cancelSession: deps.cancel,
   });
 
   const switchCoordinator = new SessionSwitchCoordinator({

@@ -140,6 +140,8 @@ export class FakePiChannel implements PiChannel {
   responder: FakeResponder | undefined;
   /** `get_state` 之后的会话文件（fork/clone 场景由测试改写）。 */
   stateOverride: Partial<typeof DEFAULT_STATE> | undefined;
+  /** 是否自动模拟只读实际工具面握手（缺省 true；负例可关掉以验证 fail-closed）。 */
+  autoReadOnlyHandshake = true;
   private onFrameCb: ((frame: PiFrame) => void) | undefined;
   private onExitCb: ((exit: PiExit) => void) | undefined;
 
@@ -162,6 +164,22 @@ export class FakePiChannel implements PiChannel {
 
   request(command: PiCommand, _opts?: { timeoutMs?: number | null }): Promise<PiResponseFrame> {
     this.sent.push(command);
+    const args = this.transportOptions?.args ?? [];
+    if (this.autoReadOnlyHandshake && command.type === 'prompt' && command.message === ' ' && args.includes('--no-mcp')) {
+      const toolsIdx = args.indexOf('--tools');
+      const rawTools = toolsIdx >= 0 ? (args[toolsIdx + 1] ?? '') : '';
+      const names = rawTools ? rawTools.split(',').map((t) => t.trim()).filter(Boolean) : [];
+      queueMicrotask(() => {
+        this.emit({ type: 'message_start', message: { role: 'system', content: '', toolsAdded: names.map((name) => ({ name })) } });
+      });
+      return Promise.resolve({ type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+    }
+    if (command.type === 'abort' && args.includes('--no-mcp')) {
+      queueMicrotask(() => {
+        this.emit({ type: 'turn_end', message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+      });
+      return Promise.resolve({ type: 'response', command: 'abort', success: true });
+    }
     const custom = this.responder?.(command);
     const reply = custom ?? defaultPiResponder(command) ?? { success: true };
     if (command.type === 'get_state' && this.stateOverride) {

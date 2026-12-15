@@ -6,6 +6,8 @@ import { isXAgentDispatchUnavailableError } from '@shared/xagentDispatch';
 import { hasDispatchSessionLinkItems, sanitizeSessionLinkDraftItems } from '@shared/sessionLink';
 import { canCompactSession } from '@shared/sessionActivity';
 import { type EngineSwitchPlan, type GoalControlAction, type SessionMeta, type SteerCancelResult, type SwarmBoardView, type SwarmSnapshot, type TowerInboxView, type TowerSnapshot, coerceEngineId } from '@shared/types';
+import { sessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
+import { assertSessionModeMutable, assertSessionWriteControlAllowed } from '../engine/session/sessionAccessGuard';
 import { isRemoteVisible, type EngineInfo, type RemoteQueuedItem, type RemoteRemoveQueuedResult, type RemoteSteerQueuedOutcome, type RemoteSteerQueuedResult, type SidechatOpenResult, type SessionSummary, type SessionRuntimeView } from '@shared/remote';
 import type { ApplicationServices } from '../composition/application';
 import {
@@ -16,6 +18,7 @@ import { log } from '../log/logger';
 import { mainLang } from '../i18n';
 import { trustService } from '../trust/trustService';
 import { RemoteError } from './deviceRegistry';
+import { throwAsRemoteError } from './rpcShared';
 import { sessionAttachmentLimits } from './attachmentStore';
 import { serializeSelections } from '@shared/selectionChips';
 import { toSafeMeta, toSessionSummary } from './settingsProjection';
@@ -37,16 +40,19 @@ export interface RpcSessionControlHost {
  *  就是给执行中的 goal 用的。 */
 export async function sessionGoalControl(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<Record<string, never>> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, meta);
   const action = str(params.action, 'action', 16) as GoalControlAction;
   if (action !== 'pause' && action !== 'resume' && action !== 'clear') {
     throw new RemoteError(-32602, 'invalid_params: action');
   }
   try {
+    assertSessionWriteControlAllowed(meta, 'goalControl');
     await host.apps.sessionDispatch.controlGoal(meta.id, action);
   } catch (err) {
-    throw err instanceof RemoteError ? err : new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 160));
+    if (err instanceof RemoteError) throw err;
+    if ((err as { code?: string }).code === 'sidechat-guard') throwAsRemoteError(err);
+    throw new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 160));
   }
   log.info(SCOPE, 'goal control via remote', { sessionId: meta.id, action });
   return {};
@@ -365,17 +371,29 @@ export async function sessionSetMode(host: RpcSessionControlHost, params: Record
   assertNotUndoing(sessions, meta);
   const mode = str(params.mode, 'mode', 32);
   if (mode !== 'default' && mode !== 'auto' && mode !== 'yolo') throw new RemoteError(-32602, 'invalid_params: mode');
-  const effective = await sessions.setMode(meta.id, mode);
+  let effective: string;
+  try {
+    assertSessionModeMutable(meta, 'setMode');
+    effective = await sessions.setMode(meta.id, mode);
+  } catch (err) {
+    throwAsRemoteError(err);
+  }
   host.pushRuntime(meta.id);
   return { mode: effective };
 }
 
 export async function sessionSetPlanMode(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<{ planMode: boolean }> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, meta);
   if (typeof params.active !== 'boolean') throw new RemoteError(-32602, 'invalid_params: active');
-  const planMode = await sessions.setPlanMode(meta.id, params.active);
+  let planMode: boolean;
+  try {
+    assertSessionModeMutable(meta, 'setPlanMode');
+    planMode = await sessions.setPlanMode(meta.id, params.active);
+  } catch (err) {
+    throwAsRemoteError(err);
+  }
   host.pushRuntime(meta.id);
   return { planMode };
 }
@@ -407,13 +425,16 @@ export async function sessionSwitchAntigravityAccount(
 
 export async function sessionSetSwarm(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<null> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, meta);
   if (typeof params.active !== 'boolean') throw new RemoteError(-32602, 'invalid_params: active');
   try {
+    assertSessionWriteControlAllowed(meta, 'setSwarm');
     await sessions.setSwarm(meta.id, params.active);
   } catch (err) {
-    throw err instanceof RemoteError ? err : new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 500));
+    if (err instanceof RemoteError) throw err;
+    if ((err as { code?: string }).code === 'sidechat-guard') throwAsRemoteError(err);
+    throw new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 500));
   }
   host.pushRuntime(meta.id);
   return null;
@@ -435,13 +456,16 @@ export async function sessionSetSwarm(host: RpcSessionControlHost, params: Recor
  */
 export async function sessionSetTower(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<null> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   if (typeof params.active !== 'boolean') throw new RemoteError(-32602, 'invalid_params: active');
   try {
+    assertSessionWriteControlAllowed(meta, 'setTower');
     await sessions.setTower(meta.id, params.active);
   } catch (err) {
     // 塔的占用 / 实验开关 / 前置校验错误必须到达手机，不能落入统一的 internal_error 掩码。
-    throw err instanceof RemoteError ? err : new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 500));
+    if (err instanceof RemoteError) throw err;
+    if ((err as { code?: string }).code === 'sidechat-guard') throwAsRemoteError(err);
+    throw new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 500));
   }
   host.pushRuntime(meta.id);
   return null;
@@ -512,12 +536,20 @@ export async function sidechatOpen(host: RpcSessionControlHost, params: Record<s
   );
   await host.hydrateEngineCatalog(meta);
   host.pushRuntime(meta.id);
-  return { ...toSafeMeta(meta), forkSeedCount: meta.forkSeedCount, forkAnchorText: meta.forkAnchorText };
+  return {
+    ...toSafeMeta(meta),
+    forkSeedCount: meta.forkSeedCount,
+    forkAnchorText: meta.forkAnchorText,
+    readOnlyPolicy: sessionReadOnlyPolicyView({
+      ...meta,
+      toolMode: host.deps.sessions.readOnlyToolModeFor?.(meta.id),
+    }),
+  };
 }
 
 export async function sessionFork(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<{ sessionId: string; session: SessionSummary }> {
   const sessions = host.deps.sessions;
-  const parent = requireRemoteSession(sessions, params.sessionId);
+  const parent = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, parent);
   const created = await wrapAppRpc(() => host.apps.sessionDispatch.forkSession(parent.id));
   const session = toSessionSummary(created);
@@ -529,7 +561,7 @@ export async function sessionFork(host: RpcSessionControlHost, params: Record<st
 
 export async function sessionEngineSwitchPlan(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<EngineSwitchPlan> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, meta);
   const engineId = coerceEngineId(str(params.engineId, 'engineId', 64));
   const engines = await host.engineList(false);
@@ -544,7 +576,7 @@ export async function sessionEngineSwitchPlan(host: RpcSessionControlHost, param
 
 export async function sessionForkToEngine(host: RpcSessionControlHost, params: Record<string, unknown>): Promise<{ newSessionId: string; session: SessionSummary; inPlace: boolean }> {
   const sessions = host.deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   assertNotUndoing(sessions, meta);
   const prevEngine = meta.engine;
   const prevSlot = meta.antigravityAccountSlot;

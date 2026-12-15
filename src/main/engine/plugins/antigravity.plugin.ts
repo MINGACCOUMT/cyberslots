@@ -199,7 +199,7 @@ export const ANTIGRAVITY_PLUGIN: MainEnginePlugin<'antigravity'> = {
   },
   reconcileToolHistory: (messages, sessionId) => reconcileAntigravityToolHistory(messages, sessionId),
   createAdapter: async (ctx) => {
-    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, quietResumeFallback, extraRoots, builtinMcp, mcpEntries, runtimeWire } = ctx;
+    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, quietResumeFallback, extraRoots, builtinMcp, mcpEntries, runtimeWire, readOnly } = ctx;
     const [
       { mcpInjectedToolHint },
       { resolveAntigravitySessionAccount },
@@ -235,9 +235,9 @@ export const ANTIGRAVITY_PLUGIN: MainEnginePlugin<'antigravity'> = {
         if (clamped) meta.effort = clamped;
       }
     }
-    const antigravityMcpServers = [...builtinMcp.acpMcpServers, ...registryAcpServers(mcpEntries, 'antigravity')];
-    const toolHint = mcpInjectedToolHint(builtinMcp.hintFlags);
-    builtinMcp.prewarm();
+    const antigravityMcpServers = readOnly ? [] : [...builtinMcp.acpMcpServers, ...registryAcpServers(mcpEntries, 'antigravity')];
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    if (!readOnly) builtinMcp.prewarm();
     return new AntigravityAdapter({
       cwd: meta.cwd,
       modelId: meta.modelId,
@@ -252,6 +252,7 @@ export const ANTIGRAVITY_PLUGIN: MainEnginePlugin<'antigravity'> = {
       systemPrompt: mergeSystemPrompt(engineSysPrompt, toolHint),
       contextWindow: meta.contextWindow,
       unattended: sessionPolicyFor(meta).unattended,
+      readOnly,
       turnTimeoutMin: settings.engineTurnTimeoutMin,
       cliPath,
       acpArgs: account.acpArgs,

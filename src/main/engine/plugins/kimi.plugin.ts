@@ -164,7 +164,7 @@ export const KIMI_PLUGIN: MainEnginePlugin<'kimi'> = {
     }
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, sink, hosts, resumeSessionId, quietResumeFallback, builtinMcp, mcpEntries, runtimeWire } = ctx;
+    const { meta, settings, sink, hosts, resumeSessionId, quietResumeFallback, builtinMcp, mcpEntries, runtimeWire, readOnly } = ctx;
     const [{ logRegistryMcpDegraded }, { createKimiRuntimeTap }, { KimiKapAdapter }] = await Promise.all([
       import('../builtinMcp'),
       import('../runtimeWire/kimiTap'),
@@ -179,11 +179,14 @@ export const KIMI_PLUGIN: MainEnginePlugin<'kimi'> = {
       towerRetainFromSessionId: meta.towerRetainFromEngineSessionId,
       quietResumeFallback,
       unattended: sessionPolicyFor(meta).unattended,
+      readOnly,
       turnTimeoutMin: settings.engineTurnTimeoutMin,
     };
     await hosts.kapHost.ensure();
-    builtinMcp.logDegraded('kimi');
-    logRegistryMcpDegraded('kimi', mcpEntries);
+    if (!readOnly) {
+      builtinMcp.logDegraded('kimi');
+      logRegistryMcpDegraded('kimi', mcpEntries);
+    }
     return new KimiKapAdapter(
       {
         ...kimiOpts,

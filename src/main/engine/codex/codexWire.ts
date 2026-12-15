@@ -117,6 +117,8 @@ export interface CodexAdapterOptions {
   quietResumeFallback?: boolean;
   turnTimeoutMin?: number;
   unattended?: boolean;
+  /** 只读 sidechat：构造期冻结原生 read-only 沙箱（与 Plan 解耦）。 */
+  readOnly?: boolean;
   cliEntry?: string;
   configOverrideArgs?: string[];
   extraWritableRoots?: string[];

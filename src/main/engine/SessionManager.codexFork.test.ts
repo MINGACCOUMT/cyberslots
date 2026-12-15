@@ -271,7 +271,7 @@ describe('SessionManager.fork · 源会话进行中', () => {
     expect(messages.length).toBe(branch.forkSeedCount);
   });
 
-  it('★ 运行中开 sidechat + worktree：同样不写忙源公告', async () => {
+  it('★ 运行中开 sidechat + worktree：共享父 worktree（不新建检出）、不写忙源公告', async () => {
     const sm = makeSM();
     const parent = injectParent(sm, {
       forkSource: async () => {
@@ -281,16 +281,12 @@ describe('SessionManager.fork · 源会话进行中', () => {
     });
     parent.sessions.get('p1')!.meta.status = 'running';
     parent.sessions.get('p1')!.meta.worktree = { branch: 'cs/source', entries: [] };
-    const forkFrom = vi.spyOn(worktreeService, 'forkFrom').mockResolvedValue({
-      worktree: { branch: 'cs/branch', entries: [] },
-      warnings: [],
-      pathMap: [],
-    });
+    const forkFrom = vi.spyOn(worktreeService, 'forkFrom');
 
     try {
       const branch = await sm.fork('p1', { sidechat: true });
-      expect(forkFrom).toHaveBeenCalledTimes(1);
-      expect(branch.worktree?.branch).toBe('cs/branch');
+      expect(forkFrom).not.toHaveBeenCalled();
+      expect(branch.worktree?.branch).toBe('cs/source');
       expect(branch.contextSeed).toBeTruthy();
       expect(branchNotes(sm, branch.id)).toEqual([]);
       expect(sm.getMessages(branch.id).length).toBe(branch.forkSeedCount);

@@ -6,6 +6,7 @@
  * 落在 ./types（AppSettings 所在文件），此处只做类型再导出，避免循环依赖。
  */
 
+import type { SessionReadOnlyPolicyView } from './engines/readOnlySpec';
 import type {
   AntigravityWarmupAccountStatus,
   AntigravityWarmupChannelConfig,
@@ -805,6 +806,7 @@ export interface SessionSummary {
    *  worktreeSource 表达不了）。 */
   worktreeEntries?: { path: string; sourceRepo: string }[];
   lastMessagePreview?: string; // MVP 留空（Phase 2 尾消息缓存）
+  readOnlyPolicy?: SessionReadOnlyPolicyView;
 }
 
 /** 白名单投影；新增 SessionMeta 内部字段默认不外泄（Pick 的 key 不写 ?，可选性由原类型保留） */
@@ -841,6 +843,8 @@ export type SafeSessionMeta = Pick<
   /** 隔离检出 → 源仓库映射（非 worktree 会话缺省）：同 SessionSummary.worktreeEntries，
    *  getMeta/workspaceUpdate 返回路径也要带（手机端工作区管理展示源项目名）。 */
   worktreeEntries?: { path: string; sourceRepo: string }[];
+  /** 只读策略视图（sidechat 分支锁定只读；普通会话 read-write）。 */
+  readOnlyPolicy?: SessionReadOnlyPolicyView;
 };
 
 /** sidechat.open 响应：分支 meta 投影 + fork 锚点信息（手机端据此切片种子
@@ -848,6 +852,8 @@ export type SafeSessionMeta = Pick<
 export type SidechatOpenResult = SafeSessionMeta & {
   forkSeedCount?: number;
   forkAnchorText?: string;
+  /** 只读策略视图（含引擎保障等级与实际工具模式 / Pi 回落全关工具）。 */
+  readOnlyPolicy?: SessionReadOnlyPolicyView;
 };
 
 /** 历史消息中的工具审批预览：剥 previewImage（历史截图体积大且手机回看价值低） */
@@ -1598,6 +1604,8 @@ export interface RemoteBackgroundTask {
 }
 
 export interface SessionRuntimeView {
+  /** 只读策略视图（sidechat 锁定只读 + 引擎保障等级 + 实际工具模式）。 */
+  readOnlyPolicy?: SessionReadOnlyPolicyView;
   /** labels：`模型 id/slug → 展示名`。claude 为别名槽位映射（缺省时客户端使用
    *  友好别名，不猜版本）；目录型引擎（codex/omp/opencode/dsh）为引擎目录的
    *  displayName —— 展示名只在目录里，不投影则客户端只能显示原始 slug。

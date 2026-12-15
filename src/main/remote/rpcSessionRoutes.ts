@@ -51,6 +51,7 @@ import {
   type RpcDeps,
 } from './rpcShared';
 import { toSessionSummary } from './settingsProjection';
+import { assertSessionWriteControlAllowed } from '../engine/session/sessionAccessGuard';
 import { dispatchXAgentRpc } from './xagentRpc';
 
 interface SendInFlightEntry {
@@ -192,7 +193,7 @@ async function remoteSessionGoalSet(
 ): Promise<{ accepted: true; messageId: string }> {
   const { deps } = host;
   const sessions = deps.sessions;
-  const meta = requireRemoteSession(sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(sessions, params.sessionId);
   const objective = str(params.text, 'text', MAX_SEND_TEXT_CHARS);
   const goalSelections = ingestSelections(deps, params.selections, meta);
   if (!objective.trim() && !goalSelections.length) throw new RemoteError(-32602, 'invalid_params: text');
@@ -210,6 +211,7 @@ async function remoteSessionGoalSet(
   const promise = (async (): Promise<{ accepted: true; messageId: string }> => {
     const messageId = randomUUID();
     try {
+      assertSessionWriteControlAllowed(meta, 'setGoal');
       await host.apps.sessionDispatch.setGoal({
         sessionId: meta.id,
         objective: engineObjective,
@@ -221,7 +223,7 @@ async function remoteSessionGoalSet(
         fileRefPaths: goalFileRefPaths,
       });
     } catch (err) {
-      if (err instanceof AppCodedError && err.code === 'busy') throwAsRemoteError(err);
+      if (err instanceof AppCodedError && (err.code === 'busy' || err.code === 'sidechat-guard')) throwAsRemoteError(err);
       throw err instanceof RemoteError ? err : new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 160));
     }
     log.info(SCOPE, 'session goal set via remote', { sessionId: meta.id, chars: objective.length, attachments: attachmentPaths.length });

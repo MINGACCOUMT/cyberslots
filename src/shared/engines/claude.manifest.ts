@@ -54,7 +54,7 @@ export const CLAUDE_MANIFEST = {
       modelPolicy: { kind: 'inherit' },
     },
   ],
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'native-tool-fence', guarantee: 'hard', requiresTurnGuard: false },
   raceReadOnlyMode: { permissionMode: 'default', planMode: true },
   fiveImageLimit: false,
   toolTerminalSemantics: 'fold-merged',

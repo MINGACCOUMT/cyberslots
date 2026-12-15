@@ -27,7 +27,7 @@ import { hoistLateQuestionPreamble } from '@shared/messageOrder';
 import { isKimiDuplicateEmptyTurnEnd } from '@shared/messageFoldHelpers';
 import { isEngineBookkeepingText, isFenceOnlyText } from '@shared/mdFence';
 import { stripSelectionEnvelope } from '@shared/selectionChips';
-import { SIDECHAT_GUARD } from '@shared/sidechat';
+import { LEGACY_SIDECHAT_GUARD } from '@shared/sidechat';
 import { isLegacyShadowRefusalNote } from '@shared/shadowGitNotice';
 import { raceOutcome, type RaceGroup, type RaceOutcome } from '@shared/race';
 import { rewriteRaceResultReportDelivery, type RaceResultReportInput } from '@shared/raceResultReport';
@@ -1078,7 +1078,7 @@ export function reconcilePersistedMessages(
 
 function stripUserDisplayPrefix(text: string, selections?: ChatSelection[]): string {
   let out = text;
-  const guardPrefix = `${SIDECHAT_GUARD}\n\n`;
+  const guardPrefix = `${LEGACY_SIDECHAT_GUARD}\n\n`;
   if (out.startsWith(guardPrefix)) out = out.slice(guardPrefix.length);
   return stripSelectionEnvelope(out, selections);
 }

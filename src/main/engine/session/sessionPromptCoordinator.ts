@@ -64,6 +64,8 @@ import { isUnfinishedSubagentCard } from '../subagentHandoverProgress';
 import { requestNativeContinue } from '../nativeContinue';
 import { withWorkspaceFacts, workspaceFactsText } from '../workspaceFacts';
 import type { RuntimeSnap } from './sessionEventRouter';
+import { attestReadOnlySession, assertSessionWriteControlAllowed, assertReadOnlyPromptNotSlash } from './sessionAccessGuard';
+import { readOnlyTurnConstraintFor, withReadOnlyTurnConstraint } from '../sessionConstraints';
 import { assertTowerBaseSafe } from './sessionPersistenceHelpers';
 import type { SteerLifecycleCoordinator } from './steerLifecycleCoordinator';
 import type { SteerPolicy } from '@shared/steerPolicy';
@@ -883,6 +885,7 @@ export class SessionPromptCoordinator {
         routeSlashPrompt(s.meta.cwd, s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands, { expandForFacts }).catch(() => null),
       );
     }
+    assertReadOnlyPromptNotSlash(s.meta, Boolean(route) || nativeSlash);
     const expandedEngineBase = pruneAndExpandSessionLinkText(text, userMsgExtras?.sessionLinks);
     let linkPrefix = '';
     if (userMsgExtras?.sessionLinks?.length && this.host.materializeSessionLinks) {
@@ -1018,6 +1021,7 @@ export class SessionPromptCoordinator {
         try {
           await runtime;
           await runPreparePrompt();
+          await attestReadOnlySession(s, 'prompt');
           break;
         } catch (err) {
           cleanupPreparedPrompt();
@@ -1121,6 +1125,7 @@ export class SessionPromptCoordinator {
       throwIfAborted(signal);
       this.host.touch(s.meta);
       engineText = withWorkspaceFacts(engineText, facts);
+      engineText = withReadOnlyTurnConstraint(engineText, readOnlyTurnConstraintFor(s.meta));
       const promptStart = Date.now();
       log.info('session', 'prompt dispatched', {
         sessionId,
@@ -1397,6 +1402,8 @@ export class SessionPromptCoordinator {
     if (this.host.userStopPending.has(sessionId) || this.host.isCancelling?.(sessionId) === true) {
       return false;
     }
+    assertReadOnlyPromptNotSlash(s.meta, text.startsWith('/'));
+    await this.abortable(signal, attestReadOnlySession(s, 'steer'));
     const steerable = asSteerable(s.adapter);
     if (!steerable) return false;
     const confirmable = this.host.steerPolicyOf
@@ -1446,6 +1453,7 @@ export class SessionPromptCoordinator {
         if (this.host.userStopPending.has(sessionId) || this.host.isCancelling?.(sessionId) === true) {
           return false;
         }
+        sendText = withReadOnlyTurnConstraint(sendText, readOnlyTurnConstraintFor(s.meta));
         markDispatched();
         const acceptTurnId = this.host.activeTurnIdForCancel(sessionId);
         this.host.onSteerDispatching?.(
@@ -1585,6 +1593,7 @@ export class SessionPromptCoordinator {
     skipAccountRecoveryWait = false,
   ): Promise<void> {
     const s = this.host.require(sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'setGoal');
     if (s.meta.archived) {
       throw new Error(L('已归档不能继续输入，若需要输入请还原归档', 'This chat is archived — restore it before setting goals'));
     }
@@ -1709,6 +1718,7 @@ export class SessionPromptCoordinator {
 
   async controlGoal(sessionId: string, action: GoalControlAction): Promise<void> {
     const s = this.host.require(sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'goalControl');
     await this.host.ensureRuntime(s);
     const goalable = asGoalable(s.adapter);
     if (!goalable?.controlGoal) throw new Error(L(`引擎 ${s.meta.engine} 不支持原生 Goal`, `Engine ${s.meta.engine} does not support native Goal`));
@@ -1717,6 +1727,7 @@ export class SessionPromptCoordinator {
 
   async setSwarm(sessionId: string, active: boolean): Promise<void> {
     const s = this.host.require(sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'setSwarm');
     await this.host.ensureRuntime(s);
     const swarmable = asSwarmable(s.adapter);
     if (!swarmable) throw new Error(L(`引擎 ${s.meta.engine} 不支持原生 Swarm`, `Engine ${s.meta.engine} does not support native Swarm`));
@@ -1725,6 +1736,7 @@ export class SessionPromptCoordinator {
 
   async setTower(sessionId: string, active: boolean, base?: string): Promise<void> {
     const s = this.host.require(sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'setTower');
     await this.host.ensureRuntime(s);
     const towerable = asTowerable(s.adapter);
     if (!towerable) throw new Error(L(`引擎 ${s.meta.engine} 不支持原生塔模式`, `Engine ${s.meta.engine} does not support native tower mode`));

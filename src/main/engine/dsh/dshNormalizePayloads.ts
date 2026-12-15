@@ -233,6 +233,18 @@ export function normalizeSessionEvent(
       return normalizeTodoWrite(sessionId, event, data);
     case 'plan/mode':
       return { kind: 'planMode', sessionId, active: data.active === true };
+    case 'permission/preset': {
+      const preset = strOr(data.preset);
+      return { kind: 'permissionPreset', sessionId, ...(preset === undefined ? {} : { preset }) };
+    }
+    case 'sandbox/mode': {
+      const mode = strOr(data.mode);
+      return { kind: 'sandboxMode', sessionId, ...(mode === undefined ? {} : { mode }) };
+    }
+    case 'approval/policy': {
+      const policy = strOr(data.policy);
+      return { kind: 'approvalPolicy', sessionId, ...(policy === undefined ? {} : { policy }) };
+    }
     case 'compaction/start':
     case 'compaction/end': {
       const compactionId = strOr(data.compactionId) ?? '';

@@ -526,6 +526,14 @@ export interface MobileOnlyTranslations {
   sidechatOpenFailed: string;
   sidechatOpening: string;
   sidechatDeleted: string;
+  sidechatReadOnly: string;
+  sidechatReadOnlyToolsDisabled: string;
+  sidechatReadOnlyTipHard: string;
+  sidechatReadOnlyTipBestEffort: string;
+  sidechatReadOnlyTipToolsDisabled: string;
+  sidechatReadOnlyBoundaryPrelock: string;
+  sidechatReadOnlyBoundaryAcpPlan: string;
+  sidechatReadOnlyBoundaryWindows: string;
   forkChat: string;
   forkChatCreated: string;
   forkChatFailed: string;

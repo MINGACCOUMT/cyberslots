@@ -71,7 +71,7 @@ export const PI_PLUGIN: MainEnginePlugin<'pi'> = {
     },
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, quietResumeFallback, builtinMcp, mcpEntries, runtimeWire } = ctx;
+    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, quietResumeFallback, builtinMcp, mcpEntries, runtimeWire, readOnly } = ctx;
     const [{ projectPiMcpServers }, { mcpInjectedToolHint }, { createPiRuntimeTap }, { PiAdapter }] = await Promise.all([
       import('../builtinMcp'),
       import('../mcpToolHints'),
@@ -79,9 +79,9 @@ export const PI_PLUGIN: MainEnginePlugin<'pi'> = {
       import('../pi/PiAdapter'),
     ]);
     const engineSysPrompt = settings.engineDefaults?.[meta.engine]?.systemPrompt;
-    const toolHint = mcpInjectedToolHint(builtinMcp.hintFlags);
-    const mcpServers = projectPiMcpServers(meta.id, builtinMcp.acpMcpServers, mcpEntries);
-    builtinMcp.prewarm();
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    const mcpServers = readOnly ? [] : projectPiMcpServers(meta.id, builtinMcp.acpMcpServers, mcpEntries);
+    if (!readOnly) builtinMcp.prewarm();
     return new PiAdapter(
       {
         cwd: meta.cwd,
@@ -97,6 +97,7 @@ export const PI_PLUGIN: MainEnginePlugin<'pi'> = {
         extensionDir: join(userDataDir, 'pi-extensions'),
         mcpServers: mcpServers.length ? mcpServers : undefined,
         unattended: sessionPolicyFor(meta).unattended,
+        readOnly,
         turnTimeoutMin: settings.engineTurnTimeoutMin,
         protocolProfile: resolveProtocolProfile(PI_PLUGIN.protocolProfile),
         ...(runtimeWire ? { createChannel: createPiRuntimeTap(runtimeWire) } : {}),

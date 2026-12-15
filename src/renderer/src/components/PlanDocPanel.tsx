@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, Copy, Download, GitBranch, NotebookText, Play, RefreshCw, Trash2, X } from 'lucide-react';
 
+import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { useChatStore } from '../store/chatStore';
 import {
   computeContentSignature,
@@ -77,6 +78,10 @@ export default function PlanDocPanel({
   // 批注重审/实施都不该出现入口（与手机端 canReviewPlan: !effectiveArchivedView 同口径）。
   const archived = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.archived === true);
   const hasWorktree = useChatStore((s) => Boolean(s.sessions.find((m) => m.id === sessionId)?.worktree));
+  const allowWriteOps = useChatStore((s) => {
+    const m = s.sessions.find((x) => x.id === sessionId);
+    return m ? sessionPolicyFor(m).allowWriteControlOps : true;
+  });
   const isRaceRole = useRaceStore((s) =>
     Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
   );
@@ -109,7 +114,7 @@ export default function PlanDocPanel({
   });
   const planWt = usePlanWorktreeIsolate({
     sessionId,
-    enabled: !archived && !implemented && !hasWorktree && !isRaceRole,
+    enabled: allowWriteOps && !archived && !implemented && !hasWorktree && !isRaceRole,
     messageId: previewMsgId,
     planRequestId: planExitRequestId,
   });
@@ -269,6 +274,7 @@ export default function PlanDocPanel({
   };
 
   const implement = (): void => {
+    if (!allowWriteOps) return;
     if (isPlanWorktreeIsolateBusy(sessionId) || isPlanImplementing(sessionId)) return;
     const startedSession = sessionId;
     const startedMsgId = previewMsgId;
@@ -311,6 +317,7 @@ export default function PlanDocPanel({
   };
 
   const reviewWithAnnotations = async (): Promise<void> => {
+    if (!allowWriteOps) return;
     if (planWt.busy || isPlanWorktreeIsolateBusy(sessionId) || reviewingRef.current) return;
     const pending = footInput.trim();
     const submittedById = new Map(
@@ -589,7 +596,7 @@ export default function PlanDocPanel({
       {/* ── Footer ──（实施按钮为一次性：planImplemented 后不再渲染） */}
       <div className="flex shrink-0 flex-col gap-2 p-2.5">
         {/* 默认展开的自由批注输入框：选中文字批注走上方弹窗，这里直接写总体意见也行 */}
-        <textarea
+        {allowWriteOps && (<textarea
           value={footInput}
           onChange={(e) => setFootInput(e.target.value)}
           onKeyDown={(e) => {
@@ -601,8 +608,8 @@ export default function PlanDocPanel({
           placeholder={t('planAnnotatePlaceholder')}
           rows={2}
           className="w-full resize-none rounded-md border border-line bg-bg px-2 py-1.5 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-accent"
-        />
-        {!archived && (annotations.length > 0 || footInput.trim()) && (
+        />)}
+        {!archived && allowWriteOps && (annotations.length > 0 || footInput.trim()) && (
           <button
             disabled={planWt.busy || reviewing}
             onClick={() => void reviewWithAnnotations()}
@@ -612,7 +619,7 @@ export default function PlanDocPanel({
             {annotations.length > 0 ? ` (${annotations.length + (footInput.trim() ? 1 : 0)})` : ''}
           </button>
         )}
-        {!archived && !implemented && (
+        {!archived && allowWriteOps && !implemented && (
           <div className={planWt.eligible ? 'flex flex-wrap gap-2' : undefined}>
             {planWt.eligible && (
               <button

@@ -1481,7 +1481,13 @@ export const useRemoteStore = create<RemoteStore>()(
           const race = await client.call<RemoteRaceGroup>('race.overrideAudit', { raceId }, 15_000);
           set((s) => applyRacePullSingle({ races: s.races ?? [], raceViewModels: s.raceViewModels ?? {}, raceCursors: s.raceCursors ?? {} }, race));
           return true;
-        } catch {
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const rpcCode = (err as { code?: number })?.code;
+          const tag = `${rpcCode ?? ''}\u0000${msg}`;
+          if (/^(?:4009\u0000|\u0000[\s\S]*(?:race_override_blocked_by_repair|race_invalid_state))/.test(tag)) {
+            await get().loadRace(raceId);
+          }
           return false;
         }
       },

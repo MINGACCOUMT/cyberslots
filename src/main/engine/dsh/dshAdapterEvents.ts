@@ -64,6 +64,9 @@ const DSH_WIRE_TYPE_BY_KIND: Partial<Record<DshNormalizedEvent['kind'], string>>
   retryScheduled: 'llm/retry',
   todoWrite: 'todo/write',
   planMode: 'plan/mode',
+  permissionPreset: 'permission/preset',
+  sandboxMode: 'sandbox/mode',
+  approvalPolicy: 'approval/policy',
   compactionStart: 'compaction/start',
   compactionEnd: 'compaction/end',
   workflowRunStart: 'tool-workflow/run-start',
@@ -99,6 +102,7 @@ export interface DshEventHost {
   replayEvent(evt: DshNormalizedEvent): void;
   applyGoalSnapshot(goal: GoalInfo | null): void;
   applyPlanState(active: boolean): void;
+  observeReadOnlyEcho(kind: 'permission' | 'sandbox' | 'approval', value: string | undefined): void;
   adoptSelection(sel: DshModelSelection): void;
   emitModels(): void;
   applyContextPressure(used: number, size: number): void;
@@ -485,6 +489,15 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
       // `plan/mode` 事件 = 引擎权威 Plan 态（/plan、/plan off、exit_plan_mode
       // 审批通过都会落一条）。与 setPlanMode 的乐观写本地是同一份模式（先本地后校准）。
       host.applyPlanState(evt.active);
+      return;
+    case 'permissionPreset':
+      host.observeReadOnlyEcho('permission', evt.preset);
+      return;
+    case 'sandboxMode':
+      host.observeReadOnlyEcho('sandbox', evt.mode);
+      return;
+    case 'approvalPolicy':
+      host.observeReadOnlyEcho('approval', evt.policy);
       return;
     // 自动压缩的卡面（手动 /compact 的卡由 compact() 收，事件按 sourceCommandId 跳过）。
     case 'compactionStart':

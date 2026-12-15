@@ -28,7 +28,7 @@ export const DSH_MANIFEST = {
   stripsModelPrefix: true,
   canonicalizesModelId: false,
   subagentModelSyntax: 'default',
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'os-sandbox', guarantee: 'hard', requiresTurnGuard: true, disclosures: ['windows-partial'] },
   raceReadOnlyMode: { permissionMode: 'auto', planMode: false },
   fiveImageLimit: false,
   toolTerminalSemantics: 'snapshot',

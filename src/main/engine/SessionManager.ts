@@ -50,6 +50,7 @@ import type {
 import { antigravityAccountPoolSupported, type AntigravityAccountSlotId } from '@shared/antigravity';
 import type { SessionFamilyNode } from '@shared/sessionFamily';
 import { sessionPolicyFor, type SessionPolicy } from '@shared/sessionPolicy';
+import { assertSessionWriteControlAllowed, resolveAdapterMcpAccess } from './session/sessionAccessGuard';
 import { type RaceBuilderChangeSummary, type RaceBuilderRevertResult, type RaceGroup } from '@shared/race';
 import type {
   CancelSessionResult,
@@ -435,6 +436,11 @@ export class SessionManager implements SessionPort {
     return this.bgTasksFor(sessionId)?.snapshot() ?? null;
   }
 
+  /** 只读 sidechat 实际生效工具模式（Pi 回落全关工具等）：供远程 runtime 视图透出。 */
+  readOnlyToolModeFor(sessionId: string): 'read-only-tools' | 'tools-disabled' | 'unknown' | undefined {
+    return this.sessions.get(sessionId)?.readOnlyToolMode;
+  }
+
   private bgTasksFor(sessionId: string): BackgroundTaskRegistry | undefined {
     return ensureSessionBgTasks(
       this.sessions,
@@ -530,6 +536,10 @@ export class SessionManager implements SessionPort {
   }
   isCompacting(sessionId: string): boolean {
     return this.compactingSessions.has(sessionId);
+  }
+  /** 会话是否正在执行会改动工作区文件的事务（undo / worktree 操作，不含仅调上下文的 compacting）。 */
+  isWorkspaceBusy(sessionId: string): boolean {
+    return this.undoingSessions.has(sessionId) || this.worktreeOpsBusy.has(sessionId);
   }
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly BATCH_WINDOW_MS = 16;
@@ -2686,6 +2696,8 @@ export class SessionManager implements SessionPort {
   /** 远程（手机端）标记计划消息「已实施」：主进程直写后立即同步渲染层内存
    * （sessionPlanImplemented 推送），渲染层视图经推送按 id 定格。 */
   async markPlanImplemented(sessionId: string, messageId: string): Promise<boolean> {
+    const meta = this.sessions.get(sessionId)?.meta;
+    if (meta) assertSessionWriteControlAllowed(meta, 'planImplement');
     return this.persistenceCoordinator.markPlanImplemented(sessionId, messageId);
   }
 
@@ -2919,13 +2931,16 @@ export class SessionManager implements SessionPort {
     }
     const settings = this.settings.get();
     const extraRoots = this.extraRootsOf(meta.id);
-    const builtinMcp = collectBuiltinMcp(this.builtinMcpProviders.values(), {
-      sessionId: meta.id,
-      meta,
-      settings,
-      engine: meta.engine,
-    });
-    const mcpEntries = settings.mcpManager ? settings.mcpServers : [];
+    const adapterAccess = resolveAdapterMcpAccess(meta, settings, () =>
+      collectBuiltinMcp(this.builtinMcpProviders.values(), {
+        sessionId: meta.id,
+        meta,
+        settings,
+        engine: meta.engine,
+      }),
+    );
+    const builtinMcp = adapterAccess.builtinMcp;
+    const mcpEntries = adapterAccess.mcpEntries;
     const effectiveResumeSessionId = engineDescriptorOf(meta.engine).isResumeBlockedByCwd(meta, resumeSessionId)
       ? undefined
       : resumeSessionId;
@@ -2951,6 +2966,7 @@ export class SessionManager implements SessionPort {
       quietResumeFallback,
       startupFacts,
       extraRoots,
+      readOnly: adapterAccess.readOnly,
       builtinMcp,
       mcpEntries,
       runtimeWire,

@@ -72,7 +72,7 @@ export const CLAUDE_PLUGIN: MainEnginePlugin<'claude'> = {
       : { parentOverflowing: false, forkPendingFromId: sid, claudeForkKind: 'lazy', ompForkFile: false };
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, userDataDir, sink, resumeSessionId, quietResumeFallback, extraRoots, builtinMcp, mcpEntries, runtimeWire, subagentDefs } = ctx;
+    const { meta, settings, userDataDir, sink, resumeSessionId, quietResumeFallback, extraRoots, builtinMcp, mcpEntries, runtimeWire, subagentDefs, readOnly } = ctx;
     const [{ spawn }, { mergeClaudeMcpConfigs }, { mcpInjectedToolHint }, { createRuntimeRecordingProcess }, { ClaudeAdapter }] =
       await Promise.all([
         import('node:child_process'),
@@ -82,15 +82,17 @@ export const CLAUDE_PLUGIN: MainEnginePlugin<'claude'> = {
         import('../claude/ClaudeAdapter'),
       ]);
     const engineSysPrompt = settings.engineDefaults?.[meta.engine]?.systemPrompt;
-    const toolHint = mcpInjectedToolHint(builtinMcp.hintFlags);
-    const claudeMcp = mergeClaudeMcpConfigs({
-      sessionId: meta.id,
-      providers: builtinMcp.active,
-      mcpEntries,
-      legacyPath: settings.claudeMcpConfig || undefined,
-      userDataDir,
-    });
-    builtinMcp.prewarm();
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    const claudeMcp = readOnly
+      ? { path: undefined, serverNames: undefined }
+      : mergeClaudeMcpConfigs({
+          sessionId: meta.id,
+          providers: builtinMcp.active,
+          mcpEntries,
+          legacyPath: settings.claudeMcpConfig || undefined,
+          userDataDir,
+        });
+    if (!readOnly) builtinMcp.prewarm();
     return new ClaudeAdapter({
       ...(runtimeWire ? { createProcess: createRuntimeRecordingProcess(spawn, runtimeWire) } : {}),
       cwd: meta.cwd,
@@ -102,10 +104,11 @@ export const CLAUDE_PLUGIN: MainEnginePlugin<'claude'> = {
       quietResumeFallback,
       extraDirs: extraRoots,
       unattended: sessionPolicyFor(meta).unattended,
-      subagentRoles: subagentDefs,
+      readOnly,
+      subagentRoles: readOnly ? [] : subagentDefs,
       builtinAgentSwitches: settings.builtinAgentSwitches,
       builtinAgentTakeovers: settings.builtinAgentTakeovers,
-      skillProposals: settings.claudeSkillProposals === true,
+      skillProposals: !readOnly && settings.claudeSkillProposals === true,
       forkFromSessionId: meta.forkPendingFromId,
       mcpConfigPath: claudeMcp.path,
       mcpServerNames: claudeMcp.serverNames,

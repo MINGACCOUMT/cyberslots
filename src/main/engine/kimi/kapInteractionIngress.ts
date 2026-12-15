@@ -200,6 +200,14 @@ export class KapInteractionIngress {
     return { staleIds };
   }
 
+  /** 自动应答传输失败时释放本地挂起（不写 tombstone），让重放帧可重新裁决；由 fail-closed 取消回合兜底。 */
+  releasePending(interactionId: string): void {
+    if (this.disposed || interactionId.length === 0) return;
+    this.approvals.delete(interactionId);
+    this.kinds.delete(interactionId);
+    this.frameCounts.delete(interactionId);
+  }
+
   /** 本地已收卡：写带来源的 tombstone，防止重订阅/重连把同一 interaction 再开出来。 */
   markResolved(
     interactionId: string,

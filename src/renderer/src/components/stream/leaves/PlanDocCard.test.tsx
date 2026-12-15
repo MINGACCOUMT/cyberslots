@@ -813,6 +813,8 @@ describe('PlanDocCard 1A 并排按钮', () => {
     });
     try {
       const host = await mountNode(<PlanDocCard msg={msg} sessionId={sid} />);
+      expect(findButton(host, '在 Worktree 中实施'), '只读 sidechat 不得显示实施按钮').toBeUndefined();
+      expect(findButton(host, '按此计划实施'), '只读 sidechat 不得显示按计划实施按钮').toBeUndefined();
       expect(document.querySelector('.modal-scale-in')).toBeNull();
       const card = host.querySelector('.cursor-pointer') as HTMLElement | null;
       expect(card).toBeTruthy();

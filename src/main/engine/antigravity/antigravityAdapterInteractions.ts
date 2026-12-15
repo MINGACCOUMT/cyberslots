@@ -12,6 +12,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 
 import { L } from '../../i18n';
+import { decideReadOnlyPermissionRequest, readOnlyToolCategory } from '../readOnlyPolicy';
 import { log } from '../../log/logger';
 import type { AcpSessionCore } from '../acp/acpSessionCore';
 import { acpPermissionOptions } from '../acp/acpWire';
@@ -38,7 +39,7 @@ import { str } from './antigravityProtocol';
 import { elicitationAnswersOf } from './antigravityToolViews';
 import { decodeAntigravityPermissionRequestFrame } from './antigravityWireDecoder';
 import { classifyAntigravityAcpMethod } from './dialect';
-import { extractAcpPermissionBody } from './dialect/wireParse';
+import { agyRecord, extractAcpPermissionBody } from './dialect/wireParse';
 
 export interface PendingPermission {
   requestId: string;
@@ -64,6 +65,8 @@ export interface AntigravityInteractionHost {
   isTurnActive(): boolean;
   isUnattended(): boolean;
   isYolo(): boolean;
+  isReadOnly?: () => boolean;
+  getSessionId?: () => string;
   adoptSelfResumedTurn(reason: string): void;
   markTurnVisibleOutput(): void;
   nextElicitationId(): string;
@@ -204,6 +207,36 @@ export class AntigravityInteractionCoordinator {
     const options = acpPermissionOptions(params.options);
     const requestId = str(params.toolCall.toolCallId) ?? `permission-${randomUUID()}`;
     const title = str(params.toolCall.title) ?? L('需要授权', 'Permission required');
+    if (this.host.isReadOnly?.() === true) {
+      const toolCall = agyRecord(params.toolCall) ?? {};
+      const rawKind = typeof toolCall.kind === 'string' ? toolCall.kind : undefined;
+      const rawName = typeof toolCall.name === 'string' ? toolCall.name : undefined;
+      const rawTitle = typeof toolCall.title === 'string' ? toolCall.title : undefined;
+      const decision = decideReadOnlyPermissionRequest({
+        ...(rawName === undefined ? {} : { toolName: rawName }),
+        ...(rawKind === undefined ? {} : { kind: rawKind }),
+        ...(rawTitle === undefined ? {} : { title: rawTitle }),
+      });
+      if (decision.allow) {
+        const allowOption =
+          options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') ??
+          options.find((o) => /allow|approve/i.test(`${o.optionId} ${o.name}`));
+        return allowOption
+          ? { outcome: { outcome: 'selected', optionId: allowOption.optionId } }
+          : { outcome: { outcome: 'cancelled' } };
+      }
+      log.warn('session', 'read-only permission request denied', {
+        sessionId: this.host.getSessionId?.() ?? requestId.slice(0, 24),
+        engine: 'antigravity',
+        toolCategory: readOnlyToolCategory(rawName ?? rawTitle ?? title),
+        reason: 'tool-deny',
+      });
+      const reject = options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') ??
+        options.find((o) => /reject|deny|cancel/i.test(`${o.optionId} ${o.name}`));
+      return reject
+        ? { outcome: { outcome: 'selected', optionId: reject.optionId } }
+        : { outcome: { outcome: 'cancelled' } };
+    }
     const body = extractAcpPermissionBody(params.toolCall.rawInput, params.toolCall.content);
     const planText = this.host.core.planTextByTool.get(requestId);
     if (!this.host.isTurnActive()) this.host.adoptSelfResumedTurn('permission');

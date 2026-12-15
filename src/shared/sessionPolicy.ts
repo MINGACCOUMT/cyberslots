@@ -13,8 +13,10 @@
  *    同时禁止回合自动重试、空闲挂起、归档与迁移到隔离 worktree —— 它们由
  *    赛马编排器驱动，生命周期必须随赛马收官自然结束。
  *  - sidechat 分支：可见（只活在右侧面板）且可重试/归档/迁移，但**不可空闲
- *    挂起**（阅后即焚的临时分支，进程不应被配置变更或空闲 sweep 杀掉）。
- *  - 其余普通会话：全部放行。
+ *    挂起**（阅后即焚的临时分支，进程不应被配置变更或空闲 sweep 杀掉），并且
+ *    固定为只读侧聊分支（访问控制位全部锁定为只读；运行期不可通过权限档 / 父会话
+ *    auto/yolo/unattended / IPC / RPC / 热配置放宽）。
+ *  - 其余普通会话：全部放行（行为与此前完全一致）。
  */
 
 export type DerivedSessionKind = 'raceRole' | 'xagent';
@@ -25,7 +27,21 @@ export interface SessionPolicyInput {
   derivedKind?: DerivedSessionKind;
 }
 
+export type SessionAccessMode = 'read-only' | 'read-write';
+
 export interface SessionPolicy {
+  /** 访问模式：sidechat 分支固定只读，其余普通会话/赛马/派生会话保持可写。 */
+  accessMode: SessionAccessMode;
+  /** 是否允许切换权限档 / Plan 开关（只读分支不可变）。 */
+  modeMutable: boolean;
+  /** 是否允许注入内置 MCP 宿主工具（browser/computer/agents/sessions）。 */
+  allowBuiltinMcp: boolean;
+  /** 是否允许挂载用户外部 MCP 服务器。 */
+  allowExternalMcp: boolean;
+  /** 是否允许计划实施 / 批注重审 / 写控制面操作（goal/swarm/tower/worktree/commit）。 */
+  allowWriteControlOps: boolean;
+  /** 是否允许文件级回退/接受（纯消息回退不受限）。 */
+  allowFileRollback: boolean;
   /** 列表/侧栏隐藏（赛马角色或跨引擎派生会话）。 */
   hidden: boolean;
   /** 自动放行权限/计划审批。 */
@@ -50,10 +66,19 @@ export function sessionPolicyFor(input: SessionPolicyInput): SessionPolicy {
   const raceRole = !!input.raceId || input.derivedKind === 'raceRole';
   const xagent = !raceRole && input.derivedKind === 'xagent';
   const derived = raceRole || xagent;
+  const sidechat = input.sidechat === true;
+  const readOnly = sidechat;
   return {
+    accessMode: readOnly ? 'read-only' : 'read-write',
+    modeMutable: !readOnly,
+    allowBuiltinMcp: !readOnly,
+    allowExternalMcp: !readOnly,
+    allowWriteControlOps: !readOnly,
+    allowFileRollback: !readOnly,
     hidden: derived,
     // xagent 子代理继承宿主权限档，通过 ApprovalRelay 把审批转发给宿主（非无人值守）。
-    unattended: raceRole,
+    // sidechat 只读分支永不自动放行（只读优先级高于 auto/yolo/unattended）。
+    unattended: raceRole && !sidechat,
     retryable: !derived,
     // sidechat / 派生会话均不参与空闲挂起；其余普通会话放行。
     suspendable: !derived && !input.sidechat,

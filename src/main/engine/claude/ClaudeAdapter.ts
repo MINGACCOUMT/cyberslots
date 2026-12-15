@@ -51,6 +51,7 @@ import {
 } from '../../platform/processOwnership';
 import { isolateLinuxChildProcess } from '../../platform/linuxChildIsolation';
 import type { ToolCardController } from '../lifecycle/toolCardController';
+import { CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_READONLY_DISALLOWED_TOOLS, readOnlySystemInstruction } from '../readOnlyPolicy';
 import {
   DialectCensusTracker,
   EngineSessionPipeline,
@@ -190,6 +191,17 @@ export class ClaudeAdapter
   private readonly pendingInterruptIds = new Set<string>();
   private lastInterruptSent = true;
   private readonly stderrTail: string[] = [];
+  private readonly readOnly: boolean;
+  private readOnlyInitMode: string | undefined;
+  private readOnlyInitSeen = false;
+  private readOnlyInitViolation: string | undefined;
+  private readOnlySpawnArgs: string[] = [];
+  private readOnlyHandshakeActive = false;
+  private readOnlyHandshakeGotInit = false;
+  private readOnlyHandshakeTimer: NodeJS.Timeout | undefined;
+  private readOnlyHandshakeResolve: (() => void) | undefined;
+  private readOnlyHandshakeReject: ((err: Error) => void) | undefined;
+  private readOnlyHandshakePromise: Promise<void> | undefined;
 
   private readonly stdoutReader = createStdioLineReader({
     maxBufferedBytes: MAX_STDOUT_BUFFER_CHARS,
@@ -230,6 +242,7 @@ export class ClaudeAdapter
     emit: EmittedEventSink,
   ) {
     this.modelId = opts.modelId || 'default';
+    this.readOnly = opts.readOnly === true;
     this.skillProposals = opts.skillProposals === true;
     this.quietResumeFallback = opts.quietResumeFallback === true;
     this.sessionId = opts.resumeSessionId ? opts.resumeSessionId : opts.forkFromSessionId ? '' : randomUUID();
@@ -328,6 +341,8 @@ export class ClaudeAdapter
       buildUserContent: (t, a) => this.buildUserContent(t, a),
       getMode: () => this.goalRuntime.mode,
       isUnattended: () => this.opts.unattended === true,
+      isReadOnly: () => this.readOnly,
+      getSessionId: () => this.sessionId,
       isDisposed: () => this.disposed,
       isPromptActive: () => this.promptActive,
       isInjectedTurnActive: () => this.goalRuntime.injectedTurnActive,
@@ -360,8 +375,8 @@ export class ClaudeAdapter
       },
       {
         effort: opts.effort || undefined,
-        mode: opts.permissionMode ?? 'default',
-        plan: opts.planMode === true,
+        mode: this.readOnly ? 'default' : (opts.permissionMode ?? 'default'),
+        plan: this.readOnly ? false : opts.planMode === true,
       },
     );
 
@@ -403,6 +418,7 @@ export class ClaudeAdapter
         this.resolvedModel = m;
         if (this.modelId) claudeModelWindows().recordAlias(this.modelId, m);
       },
+      onInitFrame: (init) => this.handleReadOnlyInit(init),
       beginInjectedTurn: (userMessageUuids?: readonly string[]) => this.beginInjectedTurn(userMessageUuids),
       getTurnId: () => this.turnId,
       isPromptActive: () => this.promptActive,
@@ -650,6 +666,8 @@ export class ClaudeAdapter
       this.hasSpawnedOnce = true;
     }
     const args = this.buildSpawnArgs();
+    this.readOnlySpawnArgs = [...args];
+    this.resetReadOnlyInitState();
     const spec = resolveClaudeCli(args, this.opts.cliEntry);
     const spawnEnv = claudeSpawnEnvWithBuiltinSwitches(spec, this.agentInit.builtinSwitches, this.skillProposals);
     const child = this.opts.createProcess
@@ -730,7 +748,7 @@ export class ClaudeAdapter
       if (this.disposed || this.child !== child) return;
       this.handleProcessExit(code, signal);
     });
-    this.syncAgentsInit();
+    if (!this.readOnly) this.syncAgentsInit();
     this.pullContextUsageOnResume();
   }
 
@@ -748,12 +766,22 @@ export class ClaudeAdapter
     if (forwardSubagentText) args.push('--forward-subagent-text');
     const model = this.resolveModelId();
     if (model) args.push('--model', model);
-    args.push('--permission-mode', effectiveClaudeMode(this.goalRuntime.mode, this.goalRuntime.plan));
-    args.push('--allow-dangerously-skip-permissions');
+    if (this.readOnly) {
+      args.push('--permission-mode', 'default');
+      args.push('--tools', CLAUDE_READONLY_ALLOWED_TOOLS.join(','));
+      args.push('--disallowedTools', ...CLAUDE_READONLY_DISALLOWED_TOOLS);
+      args.push('--strict-mcp-config');
+    } else {
+      args.push('--permission-mode', effectiveClaudeMode(this.goalRuntime.mode, this.goalRuntime.plan));
+      args.push('--allow-dangerously-skip-permissions');
+    }
     const spawnEffort = claudeSpawnEffortLevel(this.goalRuntime.effort);
     if (spawnEffort) args.push('--effort', spawnEffort);
-    if (this.opts.mcpConfigPath) args.push('--mcp-config', this.opts.mcpConfigPath);
-    if (this.opts.systemPrompt) args.push('--append-system-prompt', this.opts.systemPrompt);
+    if (this.opts.mcpConfigPath && !this.readOnly) args.push('--mcp-config', this.opts.mcpConfigPath);
+    const systemPrompt = this.readOnly
+      ? [readOnlySystemInstruction(), this.opts.systemPrompt?.trim()].filter(Boolean).join('\n\n')
+      : this.opts.systemPrompt;
+    if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
     if (this.opts.forkFromSessionId) {
       args.push('--resume', this.opts.forkFromSessionId, '--fork-session');
     } else if (this.ownSessionId && this.sessionId) {
@@ -993,11 +1021,172 @@ export class ClaudeAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     await this.goalRuntime.setMode(mode);
   }
 
   async setPlanMode(active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     await this.goalRuntime.setPlanMode(active);
+  }
+
+  private resetReadOnlyInitState(): void {
+    this.readOnlyInitMode = undefined;
+    this.readOnlyInitSeen = false;
+    this.readOnlyInitViolation = undefined;
+    this.readOnlyHandshakeGotInit = false;
+    if (this.readOnlyHandshakeTimer !== undefined) {
+      clearTimeout(this.readOnlyHandshakeTimer);
+      this.readOnlyHandshakeTimer = undefined;
+    }
+    const reject = this.readOnlyHandshakeReject;
+    this.readOnlyHandshakeActive = false;
+    this.readOnlyHandshakeResolve = undefined;
+    this.readOnlyHandshakeReject = undefined;
+    this.readOnlyHandshakePromise = undefined;
+    reject?.(new Error('read-only init reset'));
+  }
+
+  private finishReadOnlyHandshake(error?: Error): void {
+    if (this.readOnlyHandshakeTimer !== undefined) {
+      clearTimeout(this.readOnlyHandshakeTimer);
+      this.readOnlyHandshakeTimer = undefined;
+    }
+    const resolve = this.readOnlyHandshakeResolve;
+    const reject = this.readOnlyHandshakeReject;
+    const gotInit = this.readOnlyHandshakeGotInit;
+    this.readOnlyHandshakeActive = false;
+    this.readOnlyHandshakeResolve = undefined;
+    this.readOnlyHandshakeReject = undefined;
+    this.readOnlyHandshakePromise = undefined;
+    if (error || !gotInit) reject?.(error ?? new Error('read-only init not received'));
+    else resolve?.();
+  }
+
+  private runReadOnlyInitHandshake(): Promise<void> {
+    if (this.readOnlyInitSeen) return Promise.resolve();
+    if (this.readOnlyHandshakePromise) return this.readOnlyHandshakePromise;
+    if (!this.child) return Promise.reject(new Error('not-spawned'));
+    const timeoutMs = Math.max(1, this.opts.readOnlyInitTimeoutMs ?? 4000);
+    const promise = new Promise<void>((resolve, reject) => {
+      this.readOnlyHandshakeActive = true;
+      this.readOnlyHandshakeGotInit = false;
+      this.readOnlyHandshakeResolve = resolve;
+      this.readOnlyHandshakeReject = reject;
+      this.readOnlyHandshakeTimer = setTimeout(() => {
+        this.readOnlyInitViolation = 'init-timeout';
+        log.warn('session', 'claude read-only init handshake timed out', {
+          sessionId: this.sessionId,
+          engine: 'claude',
+          phase: 'init',
+          reason: 'init-timeout',
+        });
+        this.finishReadOnlyHandshake(new Error('init timeout'));
+      }, timeoutMs);
+      this.readOnlyHandshakeTimer.unref?.();
+      const sent = this.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '/status' }] } });
+      if (!sent) {
+        this.readOnlyInitViolation = 'init-handshake-send-failed';
+        this.finishReadOnlyHandshake(new Error('handshake send failed'));
+      }
+    });
+    this.readOnlyHandshakePromise = promise;
+    void promise.then(
+      () => {
+        if (this.readOnlyHandshakePromise === promise) this.readOnlyHandshakePromise = undefined;
+      },
+      () => {
+        if (this.readOnlyHandshakePromise === promise) this.readOnlyHandshakePromise = undefined;
+      },
+    );
+    return promise;
+  }
+
+  private handleReadOnlyInit(init: { tools?: readonly string[]; permissionMode?: string }): void {
+    if (!this.readOnly) return;
+    this.readOnlyInitSeen = true;
+    this.readOnlyHandshakeGotInit = true;
+    this.readOnlyInitMode = init.permissionMode;
+    const disallowed = new Set<string>(CLAUDE_READONLY_DISALLOWED_TOOLS);
+    const allowed = new Set<string>(CLAUDE_READONLY_ALLOWED_TOOLS);
+    const tools = Array.isArray(init.tools) ? init.tools : undefined;
+    const leaked = (tools ?? []).filter((tool) => disallowed.has(tool));
+    const mcpLeaked = (tools ?? []).filter((tool) => /^mcp__/i.test(tool));
+    const notAllowed = (tools ?? []).filter((tool) => !allowed.has(tool) && !disallowed.has(tool) && !/^mcp__/i.test(tool));
+    if (tools === undefined) this.readOnlyInitViolation = 'init-tools-missing';
+    else if (mcpLeaked.length > 0) this.readOnlyInitViolation = 'mcp-tools-present';
+    else if (leaked.length > 0) this.readOnlyInitViolation = 'disallowed-tools-present';
+    else if (notAllowed.length > 0) this.readOnlyInitViolation = 'tools-outside-allowlist';
+    if (init.permissionMode === undefined) {
+      this.readOnlyInitViolation = this.readOnlyInitViolation ?? 'init-permission-mode-missing';
+    }
+    const modeDrift = init.permissionMode !== undefined && init.permissionMode !== 'default';
+    if (leaked.length === 0 && mcpLeaked.length === 0 && notAllowed.length === 0 && tools !== undefined && !modeDrift && init.permissionMode !== undefined) return;
+    log.warn('session', 'claude read-only init drift detected', {
+      sessionId: this.sessionId,
+      engine: 'claude',
+      phase: 'init',
+      reason: modeDrift ? 'init-permission-mode-drift' : leaked.length > 0 ? 'init-tools-drift' : mcpLeaked.length > 0 ? 'init-mcp-tools' : notAllowed.length > 0 ? 'tools-outside-allowlist' : 'init-mode-or-tools-missing',
+    });
+    const current: PermissionMode =
+      init.permissionMode === 'bypassPermissions'
+        ? 'yolo'
+        : init.permissionMode === 'acceptEdits' || init.permissionMode === 'auto'
+          ? 'auto'
+          : 'default';
+    this.kernel.applyIntent({
+      kind: 'modes.update',
+      current,
+      available: ['default', 'auto', 'yolo'],
+      planMode: init.permissionMode === 'plan' || leaked.length > 0 || mcpLeaked.length > 0,
+    });
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'native-tool-fence'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    if (!this.readOnly) {
+      return { enforcement: 'native-tool-fence', active: false, detail: 'not-read-only' };
+    }
+    if (this.child && !this.readOnlyInitSeen) {
+      await this.runReadOnlyInitHandshake().catch(() => undefined);
+    }
+    const args = this.readOnlySpawnArgs;
+    const hasDisallow = args.includes('--disallowedTools');
+    const toolsIdx = args.indexOf('--tools');
+    const toolsArg = toolsIdx >= 0 ? (args[toolsIdx + 1] ?? '') : '';
+    const toolsAllowlisted =
+      toolsArg.length > 0 &&
+      toolsArg.split(',').every((name) => (CLAUDE_READONLY_ALLOWED_TOOLS as readonly string[]).includes(name.trim()));
+    const defaultMode = args.some((a, i) => a === '--permission-mode' && args[i + 1] === 'default');
+    const noSkip = !args.includes('--allow-dangerously-skip-permissions');
+    const mcpFree = !args.includes('--mcp-config') && args.includes('--strict-mcp-config');
+    const initOk = this.readOnlyInitSeen && this.readOnlyInitMode === 'default';
+    const active = !!this.child && hasDisallow && toolsAllowlisted && defaultMode && noSkip && mcpFree && initOk && !this.readOnlyInitViolation;
+    return {
+      enforcement: 'native-tool-fence',
+      active,
+      toolMode: 'read-only-tools',
+      ...(active
+        ? {}
+        : {
+            detail: !this.child
+              ? 'not-spawned'
+              : !hasDisallow
+                ? 'missing-disallowed-tools'
+                : !toolsAllowlisted
+                  ? 'tools-args-invalid'
+                : !defaultMode
+                  ? 'mode-not-default'
+                  : !noSkip
+                    ? 'skip-permissions-enabled'
+                    : !mcpFree
+                      ? 'mcp-present'
+                      : !this.readOnlyInitSeen
+                        ? this.readOnlyInitViolation ?? 'init-not-received'
+                        : this.readOnlyInitMode !== 'default'
+                          ? 'init-mode-drift'
+                          : this.readOnlyInitViolation ?? 'init-tools-drift',
+          }),
+    };
   }
 
   setSubagentModels(defs: ResolvedSubagentDef[]): void {
@@ -1078,9 +1267,21 @@ export class ClaudeAdapter
       if (line.startsWith('{')) compatAudit.record('claude', 'parse-error', 'stdout-malformed-json', line);
       return;
     }
+    if (this.readOnlyHandshakeActive) {
+      if (ev.type === 'system' && ev.subtype === 'init') {
+        // 让 init 帧走正常路由（handleReadOnlyInit 校验并记回显）；其余握手副本帧全部吞掉。
+      } else if (ev.type === 'result') {
+        this.finishReadOnlyHandshake();
+        return;
+      } else {
+        return;
+      }
+    }
     if (this.stopKilling || this.watchdogKilling || this.resumeMismatchAborted) return;
-    this.lastActivityAt = Date.now();
-    this.armTurnWatchdog();
+    if (!this.readOnlyHandshakeActive) {
+      this.lastActivityAt = Date.now();
+      this.armTurnWatchdog();
+    }
     const decoded = decodeClaudeInboundObject(ev, {
       census: this.dialectCensus,
       cwd: this.opts.cwd,

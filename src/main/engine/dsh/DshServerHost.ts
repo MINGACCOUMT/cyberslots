@@ -25,6 +25,8 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import WebSocket from 'ws';
 import { parseDshJsonUnknown } from './dialect/wireParse';
@@ -268,6 +270,20 @@ export class DshServerHost {
     return this.starting;
   }
 
+  private async writePresetPatch(): Promise<string | undefined> {
+    const dir = this.input.presetPatchDir?.trim();
+    if (!dir) return undefined;
+    try {
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, 'cs-presets.patch.yml');
+      await writeFile(path, DSH_READ_ONLY_PATCH_YAML, 'utf8');
+      return path;
+    } catch (err) {
+      log.warn('dsh.host', 'failed to write read-only preset patch file', { reason: err instanceof Error ? err.name : 'unknown' });
+      return undefined;
+    }
+  }
+
   private async start(): Promise<DshServerInfo> {
     await this.reclaimOrphanedServers(true);
     if (!(await isDshLaunchAvailable(this.input))) {
@@ -293,10 +309,25 @@ export class DshServerHost {
     // assistant/message settlement、斜杠错误码、submittedAttachments）——
     // 更旧的 server 会在 follow 与 commands 上直接失败，提前给可读错误。
     await assertDshProtocolVersion(this.input);
+    const patchPath = await this.writePresetPatch();
+    try {
+      return await this.spawnOnce(patchPath ? ['--patch', patchPath] : []);
+    } catch (err) {
+      if (!patchPath) throw err;
+      // overlay 失败不毒害共享宿主：记 compatAudit 并无 patch 重启保普通会话；
+      // 只读 sidechat 若随后 `/permission read-only` 失败会自动 fail-closed。
+      compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
+      log.warn('dsh.host', 'dsh web failed with read-only preset overlay; restarting without patch', {
+        overlayFailed: true,
+      });
+      return await this.spawnOnce([]);
+    }
+  }
 
+  private async spawnOnce(extraLauncherArgs: string[]): Promise<DshServerInfo> {
     // 托管 spawn：显式传自选空闲端口（不抢默认 3080），--no-open 免弹浏览器。
     const port = await findFreePort();
-    const spec = resolveDshLaunch(this.input, ['web', '--port', String(port), '--no-open']);
+    const spec = resolveDshLaunch(this.input, ['web', ...extraLauncherArgs, '--port', String(port), '--no-open']);
     // 源码树形态：系统 Node 版本闸口（0.2.1-rc.2 起 engines >=24.9；不达标抛可读错）。
     if (spec.requiresNodeCheck) await assertDshNodeRuntime(spec.command, spec.env);
     const child = spawn(spec.command, spec.args, {
@@ -1025,5 +1056,21 @@ export class DshServerHost {
 }
 
 function keyOf(input: DshResolveInput): string {
-  return `${input.cliPath ?? ''}|${input.sourceDir ?? ''}`;
+  return `${input.cliPath ?? ''}|${input.sourceDir ?? ''}|${input.presetPatchDir ?? ''}`;
 }
+
+/** Sidechat 只读预设 overlay 内容：新增/锁定 read-only 预设为 sandbox read-only + approval never（保留其余预设）。 */
+export const DSH_READ_ONLY_PATCH_YAML = `- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: never
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+`;

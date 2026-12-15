@@ -1,7 +1,6 @@
 /**
- * Chat store — 消息视图 = 主进程权威消息库（messageStore）的渲染侧投影：
- * 每条 EngineEvent 信封携带主进程折叠产出的 ops（@shared/messageOps），本 store
- * 只做 applyOpsTolerant 应用与 UI 副作用（状态/队列/用量），不再折叠、不再落盘。
+ * Chat store — 主进程权威消息库（messageStore）的渲染侧投影：
+ * 只做 applyOpsTolerant 与 UI 副作用（状态/队列/用量），不再折叠、不再落盘。
  */
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
@@ -1516,16 +1515,9 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     } catch (err) {
       // 弹窗确认后可能已切走：这里显性化错误，不依赖确认弹窗仍挂载。
       const emsg = stripIpcError(err);
-      // 主进程库里该提问已不存在 = 本端视图持陈旧历史（另一端回退过、本端截断
-      // 通知漏收/被吞），**或**该气泡是渲染层本地构造、从未落库的幽灵
-      //（投递期中止/引擎启动失败 → 主进程 appendUser 从未执行）。
-      // 这是一次**视图与库分叉**的证据，不只是「回退失败」：不收敛的话幽灵会
-      // 一直留着、用户反复点它反复失败。两步收口：
-      //  ① 就地按 id 移除该气泡 —— 主进程已**权威否定**这条消息的存在，
-      //     不是启发式判断（同 applySessionMessagesTruncated 的按 id 截断口径）；
-      //  ② 强制重水合对齐 —— 收敛同 id 之外的其它陈旧段（turnId>=0 的跨端幽灵）。
-      // 顺序有讲究：先移除再水合，水合合并时该 id 已不在 live 里，不会被
-      // mergeHydratedMessages 的「保留 turnId===-1 本地消息」规则再放行一次。
+      // 主进程库里该提问已不存在 = 视图持陈旧历史（另一端回退或截断通知漏收），
+      // 或渲染层幽灵（投递期中止/启动失败从未落库）。先按 id 移除该气泡，再强制
+      // 重水合对齐；顺序不可反（否则 mergeHydratedMessages 会按本地消息再放行）。
       if (/未找到该提问|Question message not found/i.test(emsg)) {
         mutateUi(set, sessionId, (ui) => ({
           ...ui,

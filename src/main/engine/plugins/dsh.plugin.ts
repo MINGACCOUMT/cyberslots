@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engineCapabilities';
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
 import { ENGINE_TIER } from '@shared/engineTiers';
@@ -116,10 +117,14 @@ export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
     };
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, sink, hosts, effectiveResumeSessionId, quietResumeFallback, builtinMcp } = ctx;
+    const { meta, settings, userDataDir, sink, hosts, effectiveResumeSessionId, quietResumeFallback, builtinMcp, readOnly } = ctx;
     const { DshAdapter } = await import('../dsh/DshAdapter');
-    builtinMcp.logDegraded('dsh');
-    await hosts.dshHost.ensure({ cliPath: settings.dshCliPath, sourceDir: settings.dshSourceDir });
+    if (!readOnly) builtinMcp.logDegraded('dsh');
+    await hosts.dshHost.ensure({
+      cliPath: settings.dshCliPath,
+      sourceDir: settings.dshSourceDir,
+      presetPatchDir: join(userDataDir, 'dsh'),
+    });
     return new DshAdapter({
       cwd: meta.cwd,
       sessionId: meta.id,
@@ -130,6 +135,7 @@ export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
       resumeSessionId: effectiveResumeSessionId,
       quietResumeFallback,
       unattended: sessionPolicyFor(meta).unattended,
+      readOnly,
       turnTimeoutMin: settings.engineTurnTimeoutMin,
       protocolProfile: resolveProtocolProfile(DSH_PLUGIN.protocolProfile),
     }, hosts.dshHost, sink, hosts.dshCatalog);

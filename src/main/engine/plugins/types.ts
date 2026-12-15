@@ -58,6 +58,8 @@ export interface EngineAdapterBuildContext {
   quietResumeFallback?: boolean;
   startupFacts?: MessageStartupFacts;
   extraRoots: string[];
+  /** 只读 sidechat 构造期冻结（策略真源 sessionPolicyFor，运行期不可放宽）。 */
+  readonly readOnly: boolean;
   builtinMcp: CollectedBuiltinMcp;
   mcpEntries: McpServerEntry[];
   runtimeWire?: RuntimeWireRecorder;

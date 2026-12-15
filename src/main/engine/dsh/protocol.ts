@@ -413,6 +413,21 @@ export function parseSessionProjections(value: unknown): DshContextPressure | nu
   return 'contextPressure' in values ? parseContextPressure(values.contextPressure) : null;
 }
 
+/** `session/projections` 的只读回显：权限 preset 与 plan.active（缺键/非对象 → undefined）。 */
+export function parseSessionPermissionPreset(value: unknown): string | undefined {
+  if (!isObj(value)) return undefined;
+  const values = isObj(value.values) ? value.values : undefined;
+  const permissions = values && isObj(values.permissions) ? values.permissions : undefined;
+  return permissions ? strOr(permissions.currentValue) : undefined;
+}
+
+export function parseSessionPlanActive(value: unknown): boolean | undefined {
+  if (!isObj(value)) return undefined;
+  const values = isObj(value.values) ? value.values : undefined;
+  const plan = values && isObj(values.plan) ? values.plan : undefined;
+  return plan && typeof plan.active === 'boolean' ? plan.active : undefined;
+}
+
 /** 子代理**子会话**的明细（父流上拿不到的那些）。 */
 export interface DshSubagentDetail {
   /** 引擎**实际路由**的模型（`provider/model`）。 */

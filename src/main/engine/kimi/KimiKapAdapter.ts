@@ -66,6 +66,8 @@ export { DEFAULT_KIMI_FALLBACK_PROFILE } from '../plugins/kimi.plugin';
 
 import { QuestionFlowController, questionAnswerInputFrom, questionResolvedEventFromState, type QuestionState } from '../lifecycle/questionFlowController';
 import { L } from '../../i18n';
+import { readOnlyToolCategory } from '../readOnlyPolicy';
+import { applyKimiStartupModes, assertKimiReadOnlyModeMutable, attestKimiReadOnly, enforceKimiReadOnlyProfile, failKimiReadOnlySettlement, handleKimiReadOnlyModeEcho, kimiInitialMode, kimiInitialPlan, kimiOpenAgentConfig, kimiReadOnlyApprovalDecision, relockKimiReadOnlyProfile, settleKimiReadOnlyApproval } from './kimiReadOnly';
 import { compatAudit } from '../compatAudit';
 import { log } from '../../log/logger';
 import type { KapServerHost, KapServerInfo } from './KapServerHost';
@@ -194,6 +196,8 @@ export interface KimiKapAdapterOptions {
   /** 无人值守（赛马角色会话）：自动批准权限/计划请求，防无人应答死锁
    * （对齐 ClaudeAdapter unattended；只读约束由 READONLY_GUARD 提示词承载）。 */
   unattended?: boolean;
+  /** 只读 sidechat：锁定独立会话 profile（manual + plan_mode:false）与审批秒拒。 */
+  readOnly?: boolean;
   /** 回合活性看门狗（分钟）：连续无 WS 事件判僵死并中止；0 = 关，缺省 = 默认 30。 */
   turnTimeoutMin?: number;
   /** REST 传输接缝（默认全局 fetch）：运行期 wire 采集/测试注入用，语义与 fetch 同。 */
@@ -251,6 +255,15 @@ export class KimiKapAdapter
   private set turnId(n: number) {
     this.turnSettlement.syncNextTurnId(n);
   }
+  private readonly readOnly: boolean;
+  /** 首次 attestation 成功后启用漂移判死（未成功前滞后回声不得误判漂移）。 */
+  private readOnlyProfileApplied = false;
+  private readOnlyProfileVerified = false;
+  private readOnlyVerifiedGeneration = -1;
+  private readOnlyDriftSeen = false;
+  private readOnlyRelockPromise: Promise<boolean> | undefined;
+  private readonly readOnlyAutoSettling = new Set<string>();
+  private readOnlySettlementFailed = false;
   private mode: PermissionMode;
   private plan: boolean;
   /** desired* 是客户端目标，mode/plan 是引擎回声。权限强制档与尚未生效的
@@ -410,9 +423,10 @@ export class KimiKapAdapter
       audit: (kind, summary) => this.audit(kind, summary),
       resolve: (id, answer, source) => this.resolveInteraction(id, answer, source),
     });
-    this.mode = opts.permissionMode ?? 'default';
+    this.readOnly = opts.readOnly === true;
+    this.mode = kimiInitialMode(this.readOnly, opts.permissionMode);
     this.desiredMode = this.mode;
-    this.plan = opts.planMode === true;
+    this.plan = kimiInitialPlan(this.readOnly, opts.planMode);
     this.desiredPlan = this.plan;
     // 传输接缝默认取全局实现（生产零改动）；采集/测试需要时才注入。
     // 延迟解析全局 fetch：测试/宿主可能在构造之后才替换 globalThis.fetch（stub 顺序无关）。
@@ -618,6 +632,13 @@ export class KimiKapAdapter
         onContextFrame: (frame) => this.syncUsageContext({ source: 'context-frame', frame }),
         onSessionTerminated: (archived) => this.onSessionTerminatedByEngine(archived),
         onGenerationChanged: () => {
+          if (this.readOnly) {
+            this.readOnlyProfileVerified = false;
+            this.readOnlyVerifiedGeneration = -1;
+            this.readOnlyProfileApplied = false;
+            this.readOnlyDriftSeen = false;
+            this.scheduleReadOnlyRelock();
+          }
           this.cancelAllPendingSteers();
           this.transcriptIngress.resetAll();
           this.interactionIngress.resetAll();
@@ -657,6 +678,13 @@ export class KimiKapAdapter
   async start(): Promise<{ engineSessionId: string }> {
     // 新建/恢复一代：清掉上一代引擎侧归档留下的终态闩锁（restoreSession 也会清）。
     this.terminatedByEngine = false;
+    this.readOnlyProfileApplied = false;
+    this.readOnlyProfileVerified = false;
+    this.readOnlyVerifiedGeneration = -1;
+    this.readOnlyDriftSeen = false;
+    this.readOnlySettlementFailed = false;
+    this.readOnlyAutoSettling.clear();
+    this.readOnlyRelockPromise = undefined;
     // 新一代引擎的 toolCallId 空间与旧代无关：工具卡状态机随 spawn 作废（同 claude）。
     this.toolCards.clear();
     // 提问卡 / flow 同样按代作废：旧代 requestId 不会再有事件能收卡，残留的
@@ -730,35 +758,28 @@ export class KimiKapAdapter
         });
       });
     }
-    // Apply the client-desired mode (opts.permissionMode), not just the engine
-    // status read by refreshStatus: old/resumed sessions may be manual, and this
-    // is the only startup path that applies the default YOLO to a KAP session.
-    const desiredMode = this.opts.permissionMode;
-    if (desiredMode && desiredMode !== 'default') {
-      // 失败必须留痕（此前静默 catch）：丢档零痕迹，只能直连 KAP 实测排查。
-      await this.setMode(desiredMode).catch((err) => {
-        const detail = isKapApiError(err) ? `${err.msg} (code ${err.code})` : errorMessage(err);
-        log.warn('engine.kimi', 'startup setMode failed — session stays engine-side manual', { sessionId: this.sessionId, mode: desiredMode, detail });
-        compatAudit.record('kimi', 'rejected-method', 'kap startup setMode', detail);
-        this.kernel.applyIntent({
-          kind: 'system.notice',
-          turnId: -1,
-          text: L(`启动时应用权限模式失败：${detail}`, `Failed to apply permission mode at startup: ${detail}`),
-        });
-      });
-    }
-    // plan 轴同权限档：恢复客户端期望的 plan 开关（失败必须留痕）。
-    if (this.plan) {
-      await this.setPlanMode(true).catch((err) => {
-        const detail = isKapApiError(err) ? `${err.msg} (code ${err.code})` : errorMessage(err);
-        log.warn('engine.kimi', 'startup setPlanMode failed — session stays engine-side non-plan', { sessionId: this.sessionId, detail });
-        compatAudit.record('kimi', 'rejected-method', 'kap startup setPlanMode', detail);
-        this.kernel.applyIntent({
-          kind: 'system.notice',
-          turnId: -1,
-          text: L(`启动时应用计划模式失败：${detail}`, `Failed to apply plan mode at startup: ${detail}`),
-        });
-      });
+    await applyKimiStartupModes({
+      readOnly: this.readOnly,
+      desiredMode: this.opts.permissionMode,
+      plan: this.plan,
+      enforceReadOnly: () => enforceKimiReadOnlyProfile((m, path, body) => this.api(m, path, body), this.sessionId),
+      setMode: (mode) => this.setMode(mode),
+      setPlanMode: (active) => this.setPlanMode(active),
+      notice: (text) => this.kernel.applyIntent({ kind: 'system.notice', turnId: -1, text }),
+      audit: (summary, detail) => compatAudit.record('kimi', 'rejected-method', summary, detail),
+      sessionId: this.sessionId,
+    });
+    if (this.readOnly) {
+      this.mode = 'default';
+      this.plan = false;
+      this.desiredMode = 'default';
+      this.desiredPlan = false;
+      this.planActiveAck = false;
+      this.readOnlyProfileVerified = true;
+      this.readOnlyVerifiedGeneration = this.wireGen;
+      this.readOnlyProfileApplied = false;
+      this.readOnlyDriftSeen = false;
+      this.kernel.applyIntent({ kind: 'modes.update', current: 'default', available: ['default', 'auto', 'yolo'], planMode: false });
     }
 
     if (!this.terminatedByEngine) this.kernel.setStatus('idle');
@@ -768,10 +789,12 @@ export class KimiKapAdapter
   /** Resume the persisted engine session when possible, else start fresh. */
   private async openSession(): Promise<string> {
     const body: Json = { metadata: { cwd: this.opts.cwd } };
-    const agentConfig: Json = {};
-    if (this.opts.modelId) agentConfig.model = this.opts.modelId;
-    if (this.mode !== 'default') agentConfig.permission_mode = mapModeToKap(this.mode);
-    if (this.plan) agentConfig.plan_mode = true;
+    const agentConfig: Json = kimiOpenAgentConfig({
+      readOnly: this.readOnly,
+      ...(this.opts.modelId ? { modelId: this.opts.modelId } : {}),
+      mode: this.mode,
+      plan: this.plan,
+    });
     if (Object.keys(agentConfig).length) body.agent_config = agentConfig;
     if (this.opts.resumeSessionId) {
       try {
@@ -803,6 +826,8 @@ export class KimiKapAdapter
       const sess = await this.api<Json>('POST', '/sessions', body);
       return String(sess.id ?? '');
     } catch (err) {
+      // 只读分支 profile 下发失败必须 fail-closed，绝不裸建降级为默认可写会话。
+      if (this.readOnly) throw err;
       // agent_config 可能因模型别名不合法被整体拒 — 裸建兜底。
       if (!body.agent_config) throw err;
       const sess = await this.api<Json>('POST', '/sessions', { metadata: { cwd: this.opts.cwd } });
@@ -1162,6 +1187,7 @@ export class KimiKapAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    assertKimiReadOnlyModeMutable(this.readOnly, '权限模式');
     // 权限轴：只写 permission_mode，不碰 plan_mode（两轴正交，进/出 plan
     // 走 setPlanMode）。写路径是 profile 的 agent_config（按 key merge）。
     // 先记客户端权威档：POST 飞行期间的引擎回声不再把档位弹回手动。
@@ -1183,6 +1209,7 @@ export class KimiKapAdapter
   }
 
   async setPlanMode(active: boolean): Promise<void> {
+    assertKimiReadOnlyModeMutable(this.readOnly, 'Plan 模式');
     // plan 轴：KAP 独立开关 plan_mode，与 permission_mode 正交 —— 只写
     // plan_mode，不动权限档（进/出 plan 不得改变权限档）。
     this.desiredPlan = active;
@@ -1197,6 +1224,27 @@ export class KimiKapAdapter
   /** 引擎回声同步权限/plan；plan 仅在开启未确认时重断言，
    *  planActiveAck 只认引擎 true 回声，其后的退出是权威事实。 */
   private syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean }): boolean {
+    if (this.readOnly) {
+      this.mode = 'default';
+      this.plan = false;
+      this.desiredMode = 'default';
+      this.desiredPlan = false;
+      return handleKimiReadOnlyModeEcho(
+        {
+          sessionId: this.sessionId || 'kimi',
+          readOnlyProfileApplied: this.readOnlyProfileApplied,
+          setDriftSeen: (v) => {
+            this.readOnlyDriftSeen = v;
+          },
+          emitDriftModes: (current, planMode) =>
+            this.kernel.applyIntent({ kind: 'modes.update', current, available: ['default', 'auto', 'yolo'], planMode }),
+          reassert: () => {
+            void this.relockReadOnlyProfile();
+          },
+        },
+        reported,
+      );
+    }
     const decision = decideModeSync({
       reported,
       desiredPlan: this.desiredPlan,
@@ -1240,6 +1288,72 @@ export class KimiKapAdapter
           text: L(`重新应用权限/计划模式失败：${detail}`, `Failed to re-apply permission/plan mode: ${detail}`),
         });
       }
+    });
+  }
+
+  private scheduleReadOnlyRelock(): void {
+    if (!this.readOnly || this.disposed || this.readOnlyRelockPromise) return;
+    const p = this.relockReadOnlyProfile().finally(() => {
+      if (this.readOnlyRelockPromise === p) this.readOnlyRelockPromise = undefined;
+    });
+    this.readOnlyRelockPromise = p;
+  }
+
+  private relockReadOnlyProfile(): Promise<boolean> {
+    return relockKimiReadOnlyProfile({
+      sessionId: this.sessionId,
+      generation: this.wireGen,
+      disposed: this.disposed,
+      armed: this.readOnlyProfileApplied,
+      api: (m, path, body) => this.api(m, path, body),
+      onVerified: (generation) => {
+        this.readOnlyProfileVerified = true;
+        this.readOnlyVerifiedGeneration = generation;
+      },
+      onFailed: () => {
+        this.readOnlyProfileVerified = false;
+        this.readOnlyVerifiedGeneration = -1;
+      },
+      onArmedFailure: () => {
+        this.readOnlyDriftSeen = true;
+        this.kernel.applyIntent({
+          kind: 'modes.update',
+          current: 'auto',
+          available: ['default', 'auto', 'yolo'],
+          planMode: true,
+        });
+      },
+    });
+  }
+
+  private failReadOnlyInteractionSettlement(): void {
+    failKimiReadOnlySettlement({
+      alreadyFailed: this.readOnlySettlementFailed,
+      sessionId: this.sessionId,
+      onFail: () => {
+        this.readOnlySettlementFailed = true;
+      },
+      cancel: () => {
+        void this.cancel().catch(() => undefined);
+      },
+    });
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'approval-veto'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    return attestKimiReadOnly({
+      readOnly: this.readOnly,
+      disposed: this.disposed,
+      sessionId: this.sessionId,
+      settlementFailed: this.readOnlySettlementFailed,
+      driftSeen: this.readOnlyDriftSeen,
+      verified: this.readOnlyProfileVerified,
+      verifiedGeneration: this.readOnlyVerifiedGeneration,
+      generation: this.wireGen,
+      relockPending: this.readOnlyRelockPromise,
+      relock: () => this.relockReadOnlyProfile(),
+      onActive: () => {
+        this.readOnlyProfileApplied = true;
+      },
     });
   }
 
@@ -1757,19 +1871,29 @@ export class KimiKapAdapter
     if (this.terminatedByEngine) return;
     const requestId = String(item.approval_id ?? '');
     if (!requestId || this.pendingApprovals.has(requestId)) return;
-    this.pendingApprovals.add(requestId);
-    this.rememberInteractionAgent(requestId, this.agentIdOf(item.agentId));
-    this.flushReconcileNeeded(requestId);
     const toolName = String(item.tool_name ?? L('工具', 'tool'));
     const action = item.action == null ? '' : String(item.action);
-    // tool_input_display 是结构化 display 块（非纯文本）— 按 kind 摘要，
-    // 直接 String() 会变 [object Object]。
     const display = displaySummary(item.tool_input_display);
-    // display 块原始 kind — plan_review 需标记给渲染层（计划全文落 planDoc 卡）。
     const displayKind =
       item.tool_input_display != null && typeof item.tool_input_display === 'object'
         ? String((item.tool_input_display as Json).kind ?? '')
         : '';
+    if (this.readOnly) {
+      const decision = kimiReadOnlyApprovalDecision({ readOnly: true, toolName, displayKind });
+      if (decision === 'reject') {
+        log.warn('session', 'read-only tool request rejected', {
+          sessionId: this.sessionId || 'kimi',
+          engine: 'kimi',
+          toolCategory: readOnlyToolCategory(toolName),
+          reason: 'tool-deny',
+        });
+      }
+      this.settleReadOnlyApproval(requestId, decision === 'allow');
+      return;
+    }
+    this.pendingApprovals.add(requestId);
+    this.rememberInteractionAgent(requestId, this.agentIdOf(item.agentId));
+    this.flushReconcileNeeded(requestId);
     const planChoices = displayKind === 'plan_review' ? planReviewChoices(item.tool_input_display) : undefined;
     if (displayKind === 'plan_review') this.planOptionLabels.set(requestId, planChoices?.labels ?? new Map());
     // 无人值守（赛马角色会话）：自动批准，防角色会话死锁（对齐 claude
@@ -1823,6 +1947,19 @@ export class KimiKapAdapter
       planReview: displayKind === 'plan_review',
       toolCallId: item.tool_call_id == null ? undefined : String(item.tool_call_id),
       options,
+    });
+  }
+
+  private settleReadOnlyApproval(requestId: string, allow: boolean): void {
+    settleKimiReadOnlyApproval({
+      requestId,
+      allow,
+      pendingApprovals: this.pendingApprovals,
+      autoSettling: this.readOnlyAutoSettling,
+      planOptionLabels: this.planOptionLabels,
+      respondStrict: (id, payload) => this.interactionResponder.respondApprovalStrict(id, payload),
+      releasePending: (id) => this.interactionIngress.releasePending(id),
+      onFailure: () => this.failReadOnlyInteractionSettlement(),
     });
   }
 

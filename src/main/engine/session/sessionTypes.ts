@@ -57,6 +57,12 @@ export interface LiveSession {
   bgTasks?: BackgroundTaskRegistry;
   /** 同一模型连续失败次数：防止无效 slug 无限重试 spawn。 */
   modelFailureCount?: Map<string, number>;
+  /** 只读 sidechat 运行时状态（瞬态、不落盘）：启动/恢复断言是否通过。 */
+  readOnlyAttested?: boolean;
+  /** 断言后确认发生只读模式/沙箱漂移的摘要原因（命中后阻断后续 prompt）。 */
+  readOnlyDrift?: string;
+  /** 只读适配器实际生效工具模式（Pi 回落全关工具等场景透出 UI）。 */
+  readOnlyToolMode?: 'read-only-tools' | 'tools-disabled' | 'unknown';
 }
 
 /** 每会话最近一次 error 事件（turn.ended(error) 时作为重试判定输入）。 */

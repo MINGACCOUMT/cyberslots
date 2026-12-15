@@ -26,6 +26,7 @@ import type {
 import type { ErrorRetryRateLimitPolicy, PermissionMode, SessionCapabilities, SubagentRole, DeviceMonitorSettings, UsageBucket, ModelUsageRow, ShadowRefusal as RemoteShadowRefusal } from '@shared/types';
 import type { PublicSTTSettings } from '@shared/stt';
 import type { ComposerLayout } from '@shared/composerLayout';
+import type { SessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
 import type {
   SessionLinkDraftItem,
   SessionLinkPromptMeta,
@@ -286,6 +287,8 @@ export interface PermissionOptionViewLite {
 }
 
 export interface SessionRuntimeView {
+  /** 只读策略视图（sidechat 锁定只读 + 引擎保障等级 + 运行时实际工具模式）。 */
+  readOnlyPolicy?: SessionReadOnlyPolicyView;
   models: {
     current: string;
     available: string[];

@@ -55,6 +55,8 @@ export interface DshResolveInput {
   cliPath?: string;
   /** 本机 deepseek-harness 源码树根（开发期形态；存在 apps/cli/src/bin.ts 才生效）。 */
   sourceDir?: string;
+  /** 只读预设 overlay 目录（userData/dsh）：存在时写 cs-presets.patch.yml 并作为 --patch 下发。 */
+  presetPatchDir?: string;
 }
 
 /** 托管 spawn 的启动规格。 */

@@ -17,7 +17,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GitFork, CircleAlert, Image as ImageIcon, Mic, Paperclip, Square, Trash2 } from 'lucide-react';
+import { GitFork, CircleAlert, Image as ImageIcon, Lock, Mic, Paperclip, Square, Trash2 } from 'lucide-react';
 
 import type { RemoteMessage, SidechatOpenResult } from '../rpc/protocol';
 import { RpcError } from '../rpc/client';
@@ -37,7 +37,7 @@ import { MobilePermissionTrigger } from './MobilePermissionTrigger';
 import { QuestionPin } from './QuestionPin';
 import { Ic, renderToolStandalone, useTurnTexts } from './TurnParts';
 import { RenderItemNode, buildRenderItems, renderItemKey, type StreamRenderContext } from './StreamItems';
-import { usePreSwitchErrorIds } from './streamContext';
+import { StreamRenderCtxContext, usePreSwitchErrorIds } from './streamContext';
 import { OverlayScrollThumb } from './OverlayScrollThumb';
 import { RowIconSlot } from './RowIconSlot';
 import { SessionIdContext } from './sessionScope';
@@ -54,6 +54,7 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useTurnCosts } from '../hooks/useTurnCosts';
 import { useDocumentDrafts } from '../hooks/useDocumentDrafts';
 import { useT, useI18nStore, translate } from '../i18n';
+import { readOnlyDisclosureKeys, sessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
 import { haptics } from '../services/haptics';
 import { copyText } from '../services/clipboard';
 import { addImageFiles, cacheUserImages, getCachedUserImages, sendTimeoutMs, triggerImagePicker } from '../services/images';
@@ -314,6 +315,7 @@ export default function SideChatOverlay({
   const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [readOnlyTipOpen, setReadOnlyTipOpen] = useState(false);
   const [input, setInput] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const adjustInputHeight = useCallback(() => {
@@ -1175,6 +1177,7 @@ export default function SideChatOverlay({
       onCopyUserPrompt: handleCopy,
       onOpenApproval: openApprovalFor,
       hideUndo: true,
+      allowWriteControlOps: branch?.readOnlyPolicy?.allowWriteControlOps ?? false,
       busy,
       awaiting,
       bgActive,
@@ -1184,7 +1187,7 @@ export default function SideChatOverlay({
       // 折叠默认值：分支会话自己的引擎 × 手机端独立开关。
       fold: foldDefaults(resolveFoldProfile(settings?.mobileVerboseTranscript, branch?.engine), 'mobile'),
     }),
-    [branch?.engine, branch?.modelId, turnTexts, turnConclusions, turnMetrics, turnCosts, preSwitchErrorIds, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, settings?.mobileVerboseTranscript],
+    [branch?.engine, branch?.modelId, branch?.readOnlyPolicy?.allowWriteControlOps, turnTexts, turnConclusions, turnMetrics, turnCosts, preSwitchErrorIds, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, settings?.mobileVerboseTranscript],
   );
   // 键盘避让：整屏浮层根节点按系统输入法占高让出底部空间（resizes-content 生效时恒 0，零介入），
   // 让列尾 shrink-0 的 composer 抬到键盘上方；不依赖内核是否自动平移可视视口。
@@ -1268,6 +1271,40 @@ export default function SideChatOverlay({
     );
   }
 
+  const branchReadOnlyPolicy = branch.readOnlyPolicy ?? sessionReadOnlyPolicyView({ sidechat: true, engine: branch.engine });
+  const runtimeReadOnlyPolicy = runtime?.readOnlyPolicy;
+  const mergedToolMode = runtimeReadOnlyPolicy?.toolMode ?? branchReadOnlyPolicy.toolMode;
+  const readOnlyPolicy = runtimeReadOnlyPolicy
+    ? {
+        ...branchReadOnlyPolicy,
+        ...runtimeReadOnlyPolicy,
+        ...(mergedToolMode === undefined ? {} : { toolMode: mergedToolMode }),
+      }
+    : branchReadOnlyPolicy;
+  const readOnlyBadge = readOnlyPolicy && readOnlyPolicy.accessMode === 'read-only'
+    ? (() => {
+        const { tone, boundaries } = readOnlyDisclosureKeys(readOnlyPolicy);
+        const lines = [
+          t(
+            tone === 'tools-disabled'
+              ? 'sidechatReadOnlyTipToolsDisabled'
+              : tone === 'hard'
+                ? 'sidechatReadOnlyTipHard'
+                : 'sidechatReadOnlyTipBestEffort',
+          ),
+        ];
+        if (boundaries.includes('upstream-policy-prelock')) lines.push(t('sidechatReadOnlyBoundaryPrelock'));
+        if (boundaries.includes('acp-plan-artifacts')) lines.push(t('sidechatReadOnlyBoundaryAcpPlan'));
+        if (boundaries.includes('windows-partial')) lines.push(t('sidechatReadOnlyBoundaryWindows'));
+        return {
+          label: t(tone === 'tools-disabled' ? 'sidechatReadOnlyToolsDisabled' : 'sidechatReadOnly'),
+          tip: lines.join('\n'),
+          lines,
+        };
+      })()
+    : undefined;
+  const canMutateMode = readOnlyPolicy?.modeMutable === true;
+
   const workingRow = (
     <div className="flex items-center gap-2 text-[13px]">
       <RowIconSlot>
@@ -1312,6 +1349,37 @@ export default function SideChatOverlay({
             </span>
           )}
         </div>
+        {readOnlyBadge && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                haptics.selection();
+                setReadOnlyTipOpen((v) => !v);
+              }}
+              aria-label={readOnlyBadge.tip}
+              aria-expanded={readOnlyTipOpen}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] active:scale-95"
+              style={{ background: 'var(--bg-panel)', color: 'var(--ink-soft)', border: '1px solid var(--line)' }}
+            >
+              <Lock size={11} />
+              <span>{readOnlyBadge.label}</span>
+            </button>
+            {readOnlyTipOpen && (
+              <div
+                role="tooltip"
+                className="absolute right-0 top-full z-50 mt-1 w-64 rounded-xl px-3 py-2 text-[11px] leading-relaxed shadow-lg"
+                style={{ background: 'var(--bg-panel)', color: 'var(--ink-soft)', border: '1px solid var(--line)' }}
+              >
+                {readOnlyBadge.lines.map((line) => (
+                  <p key={line} className="m-0">
+                    {line}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {/* 删除分支（阅后即焚；主对话不受影响） */}
         <button
           onClick={() => void onDelete()}
@@ -1387,6 +1455,7 @@ export default function SideChatOverlay({
                 </div>
               )
             ) : (
+              <StreamRenderCtxContext.Provider value={streamCtx}>
               <div className="view-enter space-y-2">
                 {visibleItems.map((it) => {
                   const key = renderItemKey(it);
@@ -1408,6 +1477,7 @@ export default function SideChatOverlay({
                   );
                 })}
               </div>
+              </StreamRenderCtxContext.Provider>
             )}
             {/* 回合进行中指示：流尾已有可见活动则静默，防同词重复（同 SessionPage）；
                 并同样要求「流尾确有未收尾回合」——分支的回合状态投影也可能晚于消息流
@@ -1532,13 +1602,15 @@ export default function SideChatOverlay({
               >
                 <Paperclip size={16} />
               </button>
-              <MobilePermissionTrigger
-                sessionId={sessionId}
-                engine={branch.engine}
-                runtime={runtime}
-                fallbackMode={branch.permissionMode}
-                busy={turnActive}
-              />
+              {canMutateMode && (
+                <MobilePermissionTrigger
+                  sessionId={sessionId}
+                  engine={branch.engine}
+                  runtime={runtime}
+                  fallbackMode={branch.permissionMode}
+                  busy={turnActive}
+                />
+              )}
             </div>
             {/* 弹性空位：把模型/思考深度/上下文/语音/发送推到右侧 */}
             <div className="min-w-0 flex-1" />

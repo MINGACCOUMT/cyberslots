@@ -99,7 +99,7 @@ export const OMP_PLUGIN: MainEnginePlugin<'omp'> = {
     return false;
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, extraRoots, builtinMcp, mcpEntries, runtimeWire, subagentDefs } = ctx;
+    const { meta, settings, userDataDir, sink, effectiveResumeSessionId, extraRoots, builtinMcp, mcpEntries, runtimeWire, subagentDefs, readOnly } = ctx;
     const [{ projectOmpHostMcpServers }, { mcpInjectedToolHint }, { createRuntimeRecordingOmpTransport }, { OmpAdapter, OMP_GOAL_OVERLAY_YAML }, { OmpTransport }] =
       await Promise.all([
         import('../builtinMcp'),
@@ -109,20 +109,22 @@ export const OMP_PLUGIN: MainEnginePlugin<'omp'> = {
         import('../omp/rpcTransport'),
       ]);
     const engineSysPrompt = settings.engineDefaults?.[meta.engine]?.systemPrompt;
-    const hostMcpServers = projectOmpHostMcpServers(meta.id, builtinMcp.ompHostMcpServers, mcpEntries);
-    const toolHint = mcpInjectedToolHint(builtinMcp.hintFlags);
-    builtinMcp.prewarm();
+    const hostMcpServers = readOnly ? [] : projectOmpHostMcpServers(meta.id, builtinMcp.ompHostMcpServers, mcpEntries);
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    if (!readOnly) builtinMcp.prewarm();
     return new OmpAdapter(
       {
         ...(runtimeWire ? { createTransport: createRuntimeRecordingOmpTransport(OmpTransport, runtimeWire) } : {}),
         cwd: meta.cwd,
+        sessionId: meta.id,
         modelId: meta.modelId,
         permissionMode: meta.permissionMode,
         resumeSessionId: resolveOmpResumeTarget(meta.cwd, effectiveResumeSessionId),
         systemPrompt: mergeSystemPrompt(engineSysPrompt, toolHint),
         extraDirs: extraRoots,
         unattended: sessionPolicyFor(meta).unattended,
-        configFiles: ompConfigFilesFor(userDataDir, subagentDefs, OMP_GOAL_OVERLAY_YAML),
+        readOnly,
+        configFiles: readOnly ? [] : ompConfigFilesFor(userDataDir, subagentDefs, OMP_GOAL_OVERLAY_YAML),
         hostMcpServers: hostMcpServers.length ? hostMcpServers : undefined,
         turnTimeoutMin: settings.engineTurnTimeoutMin,
         protocolProfile: resolveProtocolProfile(OMP_PLUGIN.protocolProfile),

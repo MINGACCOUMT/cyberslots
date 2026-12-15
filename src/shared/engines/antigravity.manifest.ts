@@ -29,7 +29,7 @@ export const ANTIGRAVITY_MANIFEST = {
   canonicalizesModelId: true,
   subagentModelSyntax: 'default',
   subagentTranscriptFileLayout: 'antigravity-brain',
-  sidechatIsolation: 'none',
+  readOnlySpec: { enforcement: 'approval-veto', guarantee: 'best-effort', requiresTurnGuard: true, disclosures: ['acp-plan-artifacts'] },
   raceReadOnlyMode: { permissionMode: 'default', planMode: true },
   fiveImageLimit: false,
   toolTerminalSemantics: 'fold-merged',

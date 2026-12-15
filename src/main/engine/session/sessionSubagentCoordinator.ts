@@ -30,6 +30,7 @@ import {
 import type { EngineCliUpdateBlocker } from '../engineCliUpdate';
 import { cliUpdateBlockersOf, type CliUpdateBusyFacts } from '../cliUpdateBusyGate';
 import type { MessageStore } from '../messageStore';
+import { assertSessionModeMutable } from './sessionAccessGuard';
 import { persistAskUserAnswer } from './askUserPatch';
 import type { LiveSession } from './sessionTypes';
 
@@ -676,6 +677,7 @@ export class SessionSubagentCoordinator {
 
   async setMode(sessionId: string, mode: PermissionMode): Promise<PermissionMode> {
     const s = this.host.require(sessionId);
+    assertSessionModeMutable(s.meta, 'setMode');
     if (!isPermissionModeSupported(s.meta.engine, mode)) {
       const available = permissionModesFor(s.meta.engine).join('/');
       throw new Error(
@@ -718,6 +720,7 @@ export class SessionSubagentCoordinator {
 
   async setPlanMode(sessionId: string, active: boolean): Promise<boolean> {
     const s = this.host.require(sessionId);
+    assertSessionModeMutable(s.meta, 'setPlanMode');
     if (s.starting) await s.starting;
     const effective = active && planModeSupported(s.meta.engine, s.meta.agentPreset);
     await s.adapter?.setPlanMode(effective);

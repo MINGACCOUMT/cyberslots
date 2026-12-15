@@ -1,7 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { capabilityOf } from '@shared/engineCapabilities';
 import { IPC } from '@shared/ipc';
-import { sidechatIsolation } from '@shared/sidechat';
 import type { BackgroundTaskSnapshot } from '@shared/backgroundTask';
 import type { AppSettings, EngineEvent, EngineId, QueuedMessage, SessionMeta } from '@shared/types';
 import { L } from '../../i18n';
@@ -115,7 +114,7 @@ export function pushAllOutboxSnapshotsToTarget(
   }
 }
 
-/** sidechat 分支初始化（唯一真源）：plan 隔离 + 引擎默认思考档。 */
+/** sidechat 分支初始化（唯一真源）：只读策略锁定（planMode=false / permissionMode=default）+ 引擎默认思考档。 */
 export async function applySidechatSessionDefaults(deps: {
   meta: SessionMeta;
   settings: { get: () => AppSettings };
@@ -123,9 +122,8 @@ export async function applySidechatSessionDefaults(deps: {
   setPlanMode: (sessionId: string, active: boolean) => Promise<boolean>;
   setEffort: (sessionId: string, effort: string | null) => void;
 }): Promise<SessionMeta> {
-  if (sidechatIsolation(deps.meta.engine) === 'plan') {
-    deps.meta.planMode = await deps.setPlanMode(deps.meta.id, true);
-  }
+  deps.meta.planMode = false;
+  deps.meta.permissionMode = 'default';
   const defaultEffort = deps.settings.get().engineDefaults?.[deps.meta.engine]?.effort;
   if (defaultEffort) deps.setEffort(deps.meta.id, defaultEffort);
   return deps.sessions.get(deps.meta.id)?.meta ?? deps.meta;

@@ -68,6 +68,7 @@ export interface ClaudeSystemRouterHost {
   setEngineCapabilities: (caps: Set<string>) => void;
   clearOwnSessionId: () => void;
   setResolvedModel: (model: string) => void;
+  onInitFrame?: (init: { tools?: readonly string[]; permissionMode?: string }) => void;
   beginInjectedTurn: (userMessageUuids?: readonly string[]) => void;
   getTurnId: () => number;
   isPromptActive: () => boolean;
@@ -344,6 +345,7 @@ export class ClaudeSystemRouter {
   private handleInitFrame(ev: Extract<ClaudeDecodedSystemEvent, { subtype: 'init' }>): void {
     this.host.setEngineCapabilities(new Set(ev.capabilities));
     this.host.agentInit.auditInitSurface(ev);
+    this.host.onInitFrame?.({ tools: ev.tools, ...(ev.permissionMode === undefined ? {} : { permissionMode: ev.permissionMode }) });
     if (
       !this.host.isPromptActive() &&
       !this.host.goalRuntime.internalCommandDone &&

@@ -193,6 +193,7 @@ export type CapabilityFaceId =
   | 'contextWindowPush'
   | 'askUserForm'
   | 'askUserFreeText'
+  | 'readOnlyAttestation'
   // —— 事件型 ——
   | 'planStream'
   | 'backgroundLedger'
@@ -447,6 +448,12 @@ export const CAPABILITY_FACE_META: Record<CapabilityFaceId, CapabilityFaceMeta> 
       '不消费 note：桌面提问卡**仍出**自定义回答输入行，提交走**有损降级** —— 取消当前提问（模型收到 dismiss）+ 原文排进本会话发送队列、回合结束后由 store 自动派发（用户以为答了，实际是取消 + 下一回合另起一问）；移动端不受影响（无门控，照常透传 note，引擎忽略）',
   },
 
+  readOnlyAttestation: {
+    seam: 'adapter-method',
+    normalized: 'assertReadOnlyEnforced() → { enforcement, active, toolMode?, detail? }；未确认/断言失败即阻断 prompt（fail-closed）',
+    consumers: ['主进程 sessionAccessGuard（attestReadOnlySession）', '远程/双端只读徽标（SessionReadOnlyPolicyView）'],
+    degradation: '缺少断言或断言失败：只读 sidechat 保持 fail-closed 阻断 prompt，绝不回落可写',
+  },
   planStream: {
     seam: 'event-family',
     normalized: 'plan.update（PlanEntry[]，可带 sessionLevel）/ plan.document（计划全文，可带 questionRequestId）',
@@ -565,6 +572,7 @@ const U = (reason: string, ui: string): Cap => ({ state: 'unsupported', reason, 
 export const ENGINE_CAPABILITIES = {
   // ---------------------------------------------------------------- kimi（KAP）
   kimi: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "Kimi：独立会话锁 manual + plan_mode:false；审批秒拒；初始化滞后回声不误报、断言后漂移阻断"),
     goal: N('test/conformance/capability.anchors.test.ts', 'kimi.goal：setGoal 写 profile agent_config.goal_objective 并归一为 goal.update'),
     goalLiveEdit: N('test/conformance/capability.anchors.test.ts', 'kimi.goalLiveEdit：supportsLiveGoalEdit 为真，busy 时走 goal_control:edit 原地改写不打断在跑回合'),
     steer: N('test/conformance/capability.anchors.test.ts', 'kimi.steer：活跃回合内注入 prompts:steer（返回 true）'),
@@ -657,6 +665,7 @@ export const ENGINE_CAPABILITIES = {
 
   // ---------------------------------------------------------------- codex（app-server）
   codex: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "Codex：read-only 沙箱 + never 审批 + multi_agent=false；L2 command/file/permissions 秒拒且无卡"),
     goal: N('test/conformance/capability.anchors.test.ts', 'codex.goal：thread/goal/set 建目标并归一为 goal.update'),
     goalLiveEdit: N('test/conformance/capability.anchors.test.ts', 'codex.goalLiveEdit：supportsLiveGoalEdit 为真（线程级元数据，busy 不打断）'),
     steer: N('test/conformance/capability.anchors.test.ts', 'codex.steer：活跃回合内 turn/steer 注入（返回 true）'),
@@ -756,6 +765,7 @@ export const ENGINE_CAPABILITIES = {
 
   // ---------------------------------------------------------------- opencode
   opencode: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "OpenCode：会话 permissions deny * + 纯读 allow；permission.asked 秒拒；422 fail-closed"),
     goal: U(
       'opencode 协议无 goal 概念（无目标驱动/续跑语义），无法原生建 goal',
       '桌面/移动端隐藏 goal 入口，goal 提交退回普通 prompt 回合',
@@ -881,6 +891,7 @@ export const ENGINE_CAPABILITIES = {
   // 事实底座 = `.dev/omp-protocol-research/32-RPC-DATA-SUPPORT-REPORT.md`（真机帧级支撑度：
   // 充足 10 / 部分 4 / 不足 1=审批）+ `src/main/engine/omp/` 实现。
   'omp': {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "OMP：--no-tools 读白名单 + always-ask；L2 审批在 upsert 前 Deny 秒拒；工具面断言"),
     goal: N(
       'test/conformance/capability.anchors.test.ts',
       'omp.goal：goal 命令建目标并归一为 goal.update',
@@ -1020,6 +1031,7 @@ export const ENGINE_CAPABILITIES = {
 
   // ---------------------------------------------------------------- claude（CLI stream-json）
   claude: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "Claude：--disallowedTools + 锁 default；L2 写/执行/ExitPlanMode 秒拒且无卡"),
     goal: N('test/conformance/capability.anchors.test.ts', 'claude.goal：setGoal 经 stdin 发 /goal 文本'),
     goalLiveEdit: U(
       'claude setGoal 等引擎静默（CLI 无「busy 时替换目标」语义），supportsLiveGoalEdit 缺省',
@@ -1116,6 +1128,7 @@ export const ENGINE_CAPABILITIES = {
 
   // ---------------------------------------------------------------- dsh
   dsh: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "DSH：/permission read-only fail-closed；审批瀑布秒拒；配置被拒阻断启动"),
     goal: N('test/conformance/capability.anchors.test.ts', 'dsh.goal：goal/change 归一为 goal.update（相位直传）'),
     goalLiveEdit: U(
       'dsh 无「busy 时替换 goal」语义（goal 状态由服务端快照驱动，替换走 clear+set），supportsLiveGoalEdit 缺省',
@@ -1228,6 +1241,7 @@ export const ENGINE_CAPABILITIES = {
   // `/skill:<name>` 展开、图片附件、usage、扩展 UI 对话框、会话级 set_model /
   // set_thinking_level（默认不写全局）。
   pi: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "Pi：读白名单 + 无 MCP/扩展；版本不可证回落全关工具；断言 toolMode 透出"),
     goal: U(
       'Pi 核心无 goal 概念：RPC 命令表（rpc-types.ts 的 RpcCommand）没有 goal 面，扩展也无法把 goal 变成引擎级元数据',
       '双端隐藏 goal 入口；提交退回普通 prompt 回合',
@@ -1362,6 +1376,7 @@ export const ENGINE_CAPABILITIES = {
 
   // ---------------------------------------------------------------- antigravity（ACP；/usage 只读管理查询除外）
   antigravity: {
+    readOnlyAttestation: N('src/main/engine/readOnlyCanary.test.ts', "Antigravity：禁免审 + --sandbox + ACP mode:plan 底层围栏；权限请求秒拒；mode 缺失 fail-closed"),
     goal: U(
       'agy ACP 没有 Goal 创建、控制与状态生命周期方法；按用户决策不再经 headless /goal 补齐（docs/features/04-features/04-340-antigravity-acp-boundary.md）',
       '双端隐藏 Goal 入口，等待官方 ACP 提供完整 Goal 能力后再接',
@@ -2196,6 +2211,7 @@ export const FACE_ADAPTER_MEMBER: Partial<Record<CapabilityFaceId, string>> = {
   modelDocDetection: 'modelDocumentExtensions',
   inFlightUsage: 'snapshotInFlightUsage',
   contextWindowPush: 'setContextWindow',
+  readOnlyAttestation: 'assertReadOnlyEnforced',
 };
 
 /** 取某引擎某面的声明（引擎未知时返回 undefined）。 */

@@ -171,6 +171,7 @@ export interface EventRouterHost {
     | 'onBackgroundIdleTimeout'
   > &
     Partial<Pick<SessionQueueCoordinator, 'onSessionStatus' | 'onGoalSettled'>>;
+  cancelSession?: (sessionId: string) => Promise<unknown>;
   onTurnSettledWithCommand?: (
     sessionId: string,
     event: Extract<EngineStreamEvent, { type: 'turn.ended' }>,

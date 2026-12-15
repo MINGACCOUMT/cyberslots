@@ -23,7 +23,7 @@ import { USER_IMAGE_RETURN_MAX_BYTES } from './attachmentStore';
 import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
 import { toSafeMeta, toSessionDigest, toSessionSummary } from './settingsProjection';
 import { readMessageStampForRemote } from './sessionRuntimeMirror';
-import { SCOPE, requireRemoteSession, requireRemoteSessionOrSidechatAllowArchived, str, type RpcCtx, type RpcDeps, msgLang, messageBodyOf } from './rpcShared';
+import { SCOPE, requireRemoteSessionOrSidechat, requireRemoteSessionOrSidechatAllowArchived, str, throwAsRemoteError, type RpcCtx, type RpcDeps, msgLang, messageBodyOf } from './rpcShared';
 
 /** 运行时目录/思考档位补水合判定已统一收口到 EngineManifest（hydratesRemoteCatalog / hydratesThinkingFallback）。 */
 
@@ -342,10 +342,16 @@ export function sessionGetUserImages(host: RpcSessionReadHost, params: Record<st
 /** session.markPlanImplemented — 标记某计划消息为已实施（一次性按钮状态持久化）。
  *  委托 SessionManager：await 落盘 + 推送渲染层同步内存标记（防陈旧内存回写覆盖）。 */
 export async function sessionMarkPlanImplemented(host: RpcSessionReadHost, params: Record<string, unknown>): Promise<{ ok: boolean }> {
-  const meta = requireRemoteSession(host.deps.sessions, params.sessionId);
+  const meta = requireRemoteSessionOrSidechat(host.deps.sessions, params.sessionId);
   const messageId = typeof params.messageId === 'string' ? params.messageId : undefined;
   if (!messageId) return { ok: false };
-  const changed = await host.deps.sessions.markPlanImplemented(meta.id, messageId);
+  let changed: boolean;
+  try {
+    changed = await host.deps.sessions.markPlanImplemented(meta.id, messageId);
+  } catch (err) {
+    if ((err as { code?: string }).code === 'sidechat-guard') throwAsRemoteError(err);
+    throw err;
+  }
   if (changed) host.deps.service.push('session.invalidate', { sessionId: meta.id });
   return { ok: true };
 }

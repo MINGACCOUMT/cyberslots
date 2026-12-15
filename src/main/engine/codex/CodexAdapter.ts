@@ -76,7 +76,12 @@ type Json = CodexJson;
  *  两轴正交：approvalPolicy 只随权限档（default=on-request，其余 never）；
  *  sandbox 由 plan 与档位合成 —— plan 一律 read-only（优先于 yolo），
  *  否则 yolo=danger-full-access、其余 workspace-write。 */
-export function resolvePolicies(mode: PermissionMode, plan: boolean): { approvalPolicy: string; sandbox: string } {
+export function resolvePolicies(
+  mode: PermissionMode,
+  plan: boolean,
+  readOnly = false,
+): { approvalPolicy: string; sandbox: string } {
+  if (readOnly) return { approvalPolicy: 'never', sandbox: 'read-only' };
   return {
     approvalPolicy: mode === 'default' ? 'on-request' : 'never',
     sandbox: plan ? 'read-only' : mode === 'yolo' ? 'danger-full-access' : 'workspace-write',
@@ -179,6 +184,12 @@ export class CodexAdapter
     return this.turnSettlement.isCancelRequested();
   }
   private readonly stderrTail: string[] = [];
+  private readonly readOnly: boolean;
+  private readOnlyPolicyEchoSeen = false;
+  private readOnlyPolicyEchoSandbox: string | undefined;
+  private readOnlyPolicyEchoApproval: string | undefined;
+  private readOnlyDriftSeen = false;
+  private readOnlySpawnArgs: string[] = [];
   /** 看门狗中止标记（契约 349）在 turnStream 中维护；此处保留薄转发属性供单测桩读/写。 */
   private get turnApiCalls(): number {
     return this.turnStream.turnApiCalls;
@@ -236,8 +247,9 @@ export class CodexAdapter
     this.toolCards = this.kernel.toolCards;
     this.turnSettlement = this.pipeline.settlement;
     this.modelId = opts.modelId ?? '';
-    this.mode = opts.permissionMode ?? 'default';
-    this.plan = opts.planMode === true;
+    this.readOnly = opts.readOnly === true;
+    this.mode = this.readOnly ? 'default' : (opts.permissionMode ?? 'default');
+    this.plan = this.readOnly ? false : opts.planMode === true;
     this.turnWatchdog = new TurnWatchdog(
       () => this.opts.turnTimeoutMin ?? DEFAULT_TURN_WATCHDOG_MIN,
       (min) => this.onTurnWatchdogFire(min),
@@ -284,6 +296,8 @@ export class CodexAdapter
       isTurnRunning: () => this.turnSettlement.isTurnActive(),
       isDisposed: () => this.disposed,
       isUnattended: () => Boolean(this.opts.unattended),
+      isReadOnly: () => this.readOnly,
+      getSessionId: () => this.threadId || 'codex',
       feedWatchdog: () => this.turnWatchdog.feed(),
       pauseWatchdog: () => this.turnWatchdog.pause(),
       resumeWatchdog: () => this.turnWatchdog.resume(),
@@ -371,16 +385,23 @@ export class CodexAdapter
     this.resetBackgroundLedger();
     this.toolCards.clear();
     this.interactions.clearQuestionsOnStart();
+    const readOnlyArgs = this.readOnly
+      ? [
+          ...(this.opts.configOverrideArgs?.some((a) => a.includes('features.multi_agent=')) ? [] : ['-c', 'features.multi_agent=false']),
+        ]
+      : [];
     const spec = resolveCodexCli(
       [
         ...(this.opts.configOverrideArgs ?? []),
+        ...readOnlyArgs,
         '-c',
         'features.default_mode_request_user_input=true',
-        ...this.writableRootsArgs(),
+        ...(this.readOnly ? [] : this.writableRootsArgs()),
         'app-server',
       ],
       this.opts.cliEntry,
     );
+    this.readOnlySpawnArgs = [...spec.args];
     const child = (this.child = this.opts.createProcess
       ? this.opts.createProcess({
           command: spec.command,
@@ -468,13 +489,13 @@ export class CodexAdapter
     }
     this.rpc.notify('initialized');
 
-    const policies = resolvePolicies(this.mode, this.plan);
+    const policies = resolvePolicies(this.mode, this.plan, this.readOnly);
     const threadParams: Json = {
       cwd: this.opts.cwd,
       approvalPolicy: policies.approvalPolicy,
       sandbox: policies.sandbox,
     };
-    const extraRoots = this.opts.extraWritableRoots ?? [];
+    const extraRoots = this.readOnly ? [] : (this.opts.extraWritableRoots ?? []);
     if (extraRoots.length) threadParams.runtimeWorkspaceRoots = [this.opts.cwd, ...extraRoots];
     if (this.modelId) threadParams.model = this.modelId;
 
@@ -505,6 +526,53 @@ export class CodexAdapter
     }
   }
 
+  private normalizeCodexReadOnlySandbox(value: unknown): string | undefined {
+    if (typeof value === 'string') return value.trim();
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const type = (value as Record<string, unknown>).type;
+      return typeof type === 'string' ? type.trim() : undefined;
+    }
+    return undefined;
+  }
+
+  private captureReadOnlyPolicyEcho(res: Json): void {
+    if (!this.readOnly) return;
+    const thread = res.thread && typeof res.thread === 'object' && !Array.isArray(res.thread)
+      ? (res.thread as Record<string, unknown>)
+      : undefined;
+    const sandboxRaw = this.normalizeCodexReadOnlySandbox(res.sandbox ?? thread?.sandbox ?? res.sandboxPolicy ?? thread?.sandboxPolicy);
+    const approvalRaw =
+      typeof res.approvalPolicy === 'string' ? res.approvalPolicy
+      : typeof thread?.approvalPolicy === 'string' ? thread.approvalPolicy
+      : typeof res.approval_policy === 'string' ? res.approval_policy
+      : undefined;
+    if (sandboxRaw) this.readOnlyPolicyEchoSandbox = sandboxRaw;
+    if (approvalRaw) this.readOnlyPolicyEchoApproval = approvalRaw;
+    const sandboxOk = sandboxRaw !== undefined && sandboxRaw.toLowerCase().replace(/[-_]/g, '') === 'readonly';
+    const approvalOk = approvalRaw === undefined || approvalRaw === 'never';
+    if (sandboxRaw !== undefined) {
+      if (sandboxOk && approvalOk) {
+        this.readOnlyPolicyEchoSeen = true;
+      } else {
+        this.readOnlyDriftSeen = true;
+        log.warn('session', 'codex read-only policy echo mismatch', {
+          sessionId: this.threadId || 'codex',
+          engine: 'codex',
+          phase: 'thread',
+          reason: !sandboxOk ? 'sandbox-mismatch' : 'approval-policy-mismatch',
+        });
+      }
+    } else if (approvalRaw !== undefined && !approvalOk) {
+      this.readOnlyDriftSeen = true;
+      log.warn('session', 'codex read-only policy echo mismatch', {
+        sessionId: this.threadId || 'codex',
+        engine: 'codex',
+        phase: 'thread',
+        reason: 'approval-policy-mismatch',
+      });
+    }
+  }
+
   private async openFork(sourceThreadId: string, lastTurnId: string | undefined, threadParams: Json): Promise<string> {
     try {
       return await forkThreadWithRecovery(
@@ -513,7 +581,10 @@ export class CodexAdapter
         lastTurnId,
         threadParams,
         INIT_TIMEOUT_MS,
-        (res) => this.captureThreadModel(res),
+        (res) => {
+          this.captureThreadModel(res);
+          this.captureReadOnlyPolicyEcho(res);
+        },
       );
     } catch (err) {
       const reason = errorMessage(err);
@@ -544,11 +615,12 @@ export class CodexAdapter
     const historyMode = capture.thread?.historyMode == null ? '' : String(capture.thread.historyMode);
     if (historyMode !== 'legacy' || id !== threadId) return id;
     try {
-      await withTimeout(
-        this.requireRpc().request('thread/resume', { threadId: id, ...threadParams }),
+      const full = await withTimeout(
+        this.requireRpc().request<Json>('thread/resume', { threadId: id, ...threadParams }),
         INIT_TIMEOUT_MS,
         timeoutMsg('thread/resume', INIT_TIMEOUT_MS),
       );
+      this.captureReadOnlyPolicyEcho(full);
       log.info('engine.codex', 'legacy thread resumed with full history for usage replay', { threadId: id });
     } catch (err) {
       log.warn('engine.codex', 'legacy thread usage replay resume failed', { threadId: id, reason: errorMessage(err) });
@@ -564,6 +636,7 @@ export class CodexAdapter
       const id = String(thread?.id ?? '');
       if (!id) throw new Error(L(`${method} 未返回 thread id`, `${method} returned no thread id`));
       this.captureThreadModel(res);
+      this.captureReadOnlyPolicyEcho(res);
       return id;
     } catch (err) {
       if (method === 'thread/resume') {
@@ -661,7 +734,7 @@ export class CodexAdapter
     this.kernel.beginPrompt({ turnId, emitFrames: false });
     this.subagents.settleBackgroundLedgerOnTurnStart();
 
-    const policies = resolvePolicies(this.mode, this.plan);
+    const policies = resolvePolicies(this.mode, this.plan, this.readOnly);
     const params: Json = {
       threadId: this.threadId,
       input,
@@ -669,7 +742,7 @@ export class CodexAdapter
     };
     if (this.modelId) params.model = this.modelId;
     if (effort) params.effort = effort;
-    const collaborationMode = collaborationModeParam(this.modelId, this.plan, effort);
+    const collaborationMode = collaborationModeParam(this.modelId, this.readOnly ? false : this.plan, effort);
     if (collaborationMode) params.collaborationMode = collaborationMode;
 
     try {
@@ -778,7 +851,7 @@ export class CodexAdapter
     this.modelId = modelId;
     this.emitModels();
     if (!this.threadId) return;
-    const collaborationMode = collaborationModeParam(modelId, this.plan);
+    const collaborationMode = collaborationModeParam(modelId, this.readOnly ? false : this.plan);
     try {
       await withTimeout(
         this.requireRpc().request('thread/settings/update', {
@@ -798,23 +871,25 @@ export class CodexAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     this.mode = mode;
     await this.syncThreadPolicies();
     this.kernel.applyIntent({ kind: 'modes.update', current: mode, available: ['default', 'auto', 'yolo'], planMode: this.plan });
   }
 
   async setPlanMode(active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     this.plan = active;
     await this.syncThreadPolicies();
     this.kernel.applyIntent({ kind: 'modes.update', current: this.mode, available: ['default', 'auto', 'yolo'], planMode: active });
   }
 
   private async syncThreadPolicies(): Promise<void> {
-    const policies = resolvePolicies(this.mode, this.plan);
+    const policies = resolvePolicies(this.mode, this.plan, this.readOnly);
     const sandboxPolicy: Json = { type: SANDBOX_POLICY_TAG[policies.sandbox] ?? policies.sandbox };
-    const roots = this.opts.extraWritableRoots ?? [];
+    const roots = this.readOnly ? [] : (this.opts.extraWritableRoots ?? []);
     if (policies.sandbox === 'workspace-write' && roots.length) sandboxPolicy.writableRoots = roots;
-    const collaborationMode = collaborationModeParam(this.modelId, this.plan);
+    const collaborationMode = collaborationModeParam(this.modelId, this.readOnly ? false : this.plan);
     try {
       await this.requireRpc().request('thread/settings/update', {
         threadId: this.threadId,
@@ -945,7 +1020,73 @@ export class CodexAdapter
   }
 
   private onNotification(method: string, params: Json): void {
+    if (this.readOnly && method === 'thread/settings/updated') {
+      const settings = (params.threadSettings ?? params) as Json | undefined;
+      const policy = settings?.sandboxPolicy as Json | undefined;
+      const sandbox = this.normalizeCodexReadOnlySandbox(policy ?? settings?.sandbox) ?? '';
+      const approval =
+        typeof settings?.approvalPolicy === 'string' ? settings.approvalPolicy
+        : typeof params.approvalPolicy === 'string' ? params.approvalPolicy
+        : undefined;
+      const collaboration = settings?.collaborationMode as Json | undefined;
+      const modeName = collaboration && typeof collaboration === 'object' ? String(collaboration.mode ?? '') : '';
+      const sandboxSeen = sandbox !== '';
+      const approvalSeen = approval !== undefined;
+      const sandboxOk = !sandboxSeen || sandbox.toLowerCase().replace(/[-_]/g, '') === 'readonly';
+      const approvalOk = !approvalSeen || approval === 'never';
+      const collaborationDrift = modeName !== '' && modeName !== 'default';
+      if (sandboxSeen && sandboxOk && approvalOk) {
+        this.readOnlyPolicyEchoSeen = true;
+      }
+      if (!sandboxOk || !approvalOk || collaborationDrift) {
+        this.readOnlyDriftSeen = true;
+        log.warn('session', 'codex read-only settings drift detected', {
+          sessionId: this.threadId || 'codex',
+          engine: 'codex',
+          phase: 'runtime',
+          reason: !sandboxOk ? 'sandbox-drift' : !approvalOk ? 'approval-policy-drift' : 'collaboration-mode-drift',
+        });
+        this.kernel.applyIntent({
+          kind: 'modes.update',
+          current: 'auto',
+          available: ['default', 'auto', 'yolo'],
+          planMode: collaborationDrift,
+        });
+        return;
+      }
+    }
     this.turnStream.onNotification(method, params);
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'os-sandbox'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    if (!this.readOnly) return { enforcement: 'os-sandbox', active: false, detail: 'not-read-only' };
+    if (this.disposed) return { enforcement: 'os-sandbox', active: false, detail: 'disposed' };
+    const args = this.readOnlySpawnArgs;
+    const noMcp = !args.some((a) => a.includes('mcp_servers'));
+    const multiAgentOff = args.some((a, i) => a === '-c' && args[i + 1] === 'features.multi_agent=false');
+    const active = !!this.child && !!this.threadId && this.readOnlyPolicyEchoSeen && !this.readOnlyDriftSeen && multiAgentOff && noMcp;
+    return {
+      enforcement: 'os-sandbox',
+      active,
+      toolMode: 'read-only-tools',
+      ...(active
+        ? {}
+        : {
+            detail: !this.child
+              ? 'not-spawned'
+              : !this.threadId
+                ? 'no-thread'
+                : this.readOnlyDriftSeen
+                  ? 'settings-drift'
+                  : !this.readOnlyPolicyEchoSeen
+                    ? 'policy-echo-missing'
+                    : !multiAgentOff
+                      ? 'multi-agent-enabled'
+                      : !noMcp
+                        ? 'mcp-present'
+                        : 'policies-not-applied',
+          }),
+    };
   }
 
   private onServerRequest(method: string, params: Json, rpcRequestId?: number | string): Promise<unknown> {

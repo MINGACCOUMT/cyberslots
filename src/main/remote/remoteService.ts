@@ -1280,6 +1280,7 @@ export class RemoteService {
       swarmSnapshotFallback: this.deps.sessions.swarmSnapshotFor?.(meta.id) ?? undefined,
       turnClock: this.deps.sessions.turnElapsedFor?.(meta.id),
       xagentFields: xagentRuntimeFields(this.deps.xagent, this.deps.settings.get(), meta.id),
+      readOnlyToolMode: this.deps.sessions.readOnlyToolModeFor?.(meta.id),
     });
   }
 

@@ -14,6 +14,12 @@ import { sessionPolicyFor, type SessionPolicy } from './sessionPolicy';
 
 /** 普通会话：全部放行。 */
 const ORDINARY: SessionPolicy = {
+  accessMode: 'read-write',
+  modeMutable: true,
+  allowBuiltinMcp: true,
+  allowExternalMcp: true,
+  allowWriteControlOps: true,
+  allowFileRollback: true,
   hidden: false,
   unattended: false,
   retryable: true,
@@ -26,6 +32,7 @@ const ORDINARY: SessionPolicy = {
 
 /** 赛马角色会话：隐藏 + 无人值守 + 生命周期收口 + 归并排除 + 家族挂接。 */
 const RACE_ROLE: SessionPolicy = {
+  ...ORDINARY,
   hidden: true,
   unattended: true,
   retryable: false,
@@ -51,12 +58,30 @@ describe('sessionPolicyFor', () => {
     expect(sessionPolicyFor({ raceId: 'race-1' })).toEqual(RACE_ROLE);
   });
 
-  it('sidechat 分支：可见但不参与挂起，其余与普通会话一致', () => {
-    expect(sessionPolicyFor({ sidechat: true })).toEqual({ ...ORDINARY, suspendable: false });
+  it('sidechat 分支：固定只读（访问控制位全部锁定），可见但不参与挂起', () => {
+    expect(sessionPolicyFor({ sidechat: true })).toEqual({
+      ...ORDINARY,
+      accessMode: 'read-only',
+      modeMutable: false,
+      allowBuiltinMcp: false,
+      allowExternalMcp: false,
+      allowWriteControlOps: false,
+      allowFileRollback: false,
+      suspendable: false,
+    });
   });
 
-  it('赛马角色 + sidechat：以赛马角色语义为准（挂起仍不可用）', () => {
-    expect(sessionPolicyFor({ raceId: 'race-2', sidechat: true })).toEqual(RACE_ROLE);
+  it('赛马角色 + sidechat：只读优先且永不自动放行（unattended=false）', () => {
+    expect(sessionPolicyFor({ raceId: 'race-2', sidechat: true })).toEqual({
+      ...RACE_ROLE,
+      accessMode: 'read-only',
+      modeMutable: false,
+      allowBuiltinMcp: false,
+      allowExternalMcp: false,
+      allowWriteControlOps: false,
+      allowFileRollback: false,
+      unattended: false,
+    });
   });
 
   it('xagent 派生会话：隐藏/禁重试挂起归档迁移/归并排除/家族挂接，但 unattended=false（审批透传宿主）', () => {

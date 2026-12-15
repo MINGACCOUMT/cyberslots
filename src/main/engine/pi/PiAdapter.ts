@@ -30,7 +30,8 @@ import { existsSync, mkdirSync } from 'node:fs';
 import type { PermissionMode } from '@shared/types';
 import { COMPACT_TOO_SMALL_EN, COMPACT_TOO_SMALL_ZH, isPiCompactTooSmallError } from '@shared/compaction';
 import { L } from '../../i18n';
-import { buildPiLaunchArgs } from './piAdapterInputs';
+import { PI_READONLY_TOOLS, classifyReadOnlyToolList } from '../readOnlyPolicy';
+import { buildPiLaunchArgs, supportsPiReadOnlyToolAllowlist } from './piAdapterInputs';
 import { log } from '../../log/logger';
 import { AskFreeTextUnsupportedError } from '../askFreeTextError';
 import { compatAudit } from '../compatAudit';
@@ -82,6 +83,7 @@ import {
   piUsageBuckets,
   parsePiModelSlug,
   type PiExtensionUIResponse,
+  type PiFrame,
   type PiModel,
   type PiSessionState,
   type PiSessionStats,
@@ -147,6 +149,10 @@ export interface PiAdapterOptions {
   extraExtensions?: string[];
   /** 赛马/无人值守：Pi 无审批面，此值不改变行为（保留以对齐统一构造签名）。 */
   unattended?: boolean;
+  /** 只读 sidechat：读白名单 / 版本不足回落全关工具。 */
+  readOnly?: boolean;
+  /** 只读实际工具面握手超时（测试注入；缺省 4000ms）。 */
+  readOnlyToolFaceTimeoutMs?: number;
   turnTimeoutMin: number;
   /** 测试注入：替换真实子进程通道。 */
   createChannel?: (options: PiTransportOptions) => PiChannel;
@@ -178,6 +184,19 @@ export class PiAdapter
   readonly pipeline: EngineSessionPipeline;
   private readonly kernel: TurnLifecycleKernel;
   private channel: PiChannel | undefined;
+  private readonly readOnly: boolean;
+  private readOnlyToolMode: 'read-only-tools' | 'tools-disabled' = 'tools-disabled';
+  private readOnlyToolFace: readonly string[] | undefined;
+  private readOnlyToolFaceObserved = false;
+  private readOnlyDriftSeen = false;
+  private readOnlyHandshakeActive = false;
+  private readOnlyHandshakeGotFace = false;
+  private readOnlyHandshakeAbortSent = false;
+  private readOnlyHandshakeTimer: NodeJS.Timeout | undefined;
+  private readOnlyHandshakeResolve: (() => void) | undefined;
+  private readOnlyHandshakeReject: ((err: Error) => void) | undefined;
+  private readOnlyHandshakePromise: Promise<void> | undefined;
+  private activeArgs: string[] = [];
   private started = false;
   private disposed = false;
   private steeredTurnId: number | undefined;
@@ -249,6 +268,7 @@ export class PiAdapter
 
   constructor(opts: PiAdapterOptions, emit: EmittedEventSink) {
     this.opts = opts;
+    this.readOnly = opts.readOnly === true;
     this.pipeline = new EngineSessionPipeline({
       engine: 'pi',
       sessionId: opts.resumeSessionId ?? `pi:${opts.cwd}#${++PiAdapter.nextKernelSeq}`,
@@ -297,11 +317,16 @@ export class PiAdapter
 
   async start(): Promise<{ engineSessionId: string }> {
     if (this.started) return { engineSessionId: this.engineSessionId };
+    this.resetReadOnlyToolFaceState();
     this.toolCards.clear({ keepSettled: true });
     this.kernel.applyIntent(decodePiSessionStatusFrame('starting'));
 
     const probe = this.opts.probeVersion ?? probePiVersion;
-    assertPiProtocolVersion(probe(this.opts.cliPath));
+    const cliVersion = probe(this.opts.cliPath);
+    assertPiProtocolVersion(cliVersion);
+    if (this.readOnly) {
+      this.readOnlyToolMode = supportsPiReadOnlyToolAllowlist(cliVersion) ? 'read-only-tools' : 'tools-disabled';
+    }
 
     const resumePath = this.opts.resumeSessionId?.trim();
     const canResume = !!resumePath && existsSync(resumePath);
@@ -357,7 +382,7 @@ export class PiAdapter
     }
     const args = this.buildArgs(canResume ? resumePath : undefined, canFork ? forkFrom : undefined);
     const env = piSpawnEnv();
-    const mcp = this.opts.mcpServers ?? [];
+    const mcp = this.readOnly ? [] : (this.opts.mcpServers ?? []);
     if (mcp.length > 0) {
       const dir = this.opts.extensionDir ?? this.opts.sessionDir;
       try {
@@ -379,10 +404,11 @@ export class PiAdapter
       }
     }
 
-    for (const extension of this.opts.extraExtensions ?? []) {
+    for (const extension of this.readOnly ? [] : (this.opts.extraExtensions ?? [])) {
       args.push('--extension', extension);
     }
 
+    this.activeArgs = [...args];
     const resolveSpawn = this.opts.resolveSpawn ?? resolvePiCli;
     const spec = resolveSpawn(args, this.opts.cliPath);
     // 与探针/快照共用同一 CLI 身份键：优先 resolver 产出的实际入口。
@@ -701,6 +727,7 @@ export class PiAdapter
    *  真实错误，而不是本地布尔 + `modes.update` 谎报「已自动放行」）。`modes.update`
    *  的值域恒为 `['default']`，UI 据此不会渲染出假的权限选择。 */
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     if (mode !== 'default') {
       throw new Error(
         L(
@@ -714,10 +741,190 @@ export class PiAdapter
 
   /** Pi 无原生 Plan 模式（核心无 plan 通道）：请求 true 显式失败，绝不本地记 true。 */
   async setPlanMode(active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     if (active) {
       throw new Error(L('Pi 核心没有计划模式（无 plan 通道）', 'Pi has no plan mode (no plan channel)'));
     }
     this.emitModes();
+  }
+
+  private resetReadOnlyToolFaceState(): void {
+    this.readOnlyToolFace = undefined;
+    this.readOnlyToolFaceObserved = false;
+    this.readOnlyDriftSeen = false;
+    this.readOnlyHandshakeGotFace = false;
+    this.readOnlyHandshakeAbortSent = false;
+    if (this.readOnlyHandshakeTimer !== undefined) {
+      clearTimeout(this.readOnlyHandshakeTimer);
+      this.readOnlyHandshakeTimer = undefined;
+    }
+    this.readOnlyHandshakeActive = false;
+    this.readOnlyHandshakeResolve = undefined;
+    this.readOnlyHandshakeReject = undefined;
+    this.readOnlyHandshakePromise = undefined;
+  }
+
+  private finishReadOnlyHandshake(error?: Error): void {
+    if (this.readOnlyHandshakeTimer !== undefined) {
+      clearTimeout(this.readOnlyHandshakeTimer);
+      this.readOnlyHandshakeTimer = undefined;
+    }
+    const resolve = this.readOnlyHandshakeResolve;
+    const reject = this.readOnlyHandshakeReject;
+    const gotFace = this.readOnlyHandshakeGotFace;
+    this.readOnlyHandshakeActive = false;
+    this.readOnlyHandshakeResolve = undefined;
+    this.readOnlyHandshakeReject = undefined;
+    this.readOnlyHandshakePromise = undefined;
+    if (error || !gotFace) reject?.(error ?? new Error('read-only tool face not received'));
+    else resolve?.();
+  }
+
+  private runReadOnlyToolFaceHandshake(): Promise<void> {
+    if (this.readOnlyToolFaceObserved) return Promise.resolve();
+    if (this.readOnlyHandshakePromise) return this.readOnlyHandshakePromise;
+    const channel = this.channel;
+    if (!channel || this.disposed) return Promise.reject(new Error('not-live'));
+    const timeoutMs = Math.max(1, this.opts.readOnlyToolFaceTimeoutMs ?? 4000);
+    const promise = new Promise<void>((resolve, reject) => {
+      this.readOnlyHandshakeActive = true;
+      this.readOnlyHandshakeGotFace = false;
+      this.readOnlyHandshakeAbortSent = false;
+      this.readOnlyHandshakeResolve = resolve;
+      this.readOnlyHandshakeReject = reject;
+      this.readOnlyHandshakeTimer = setTimeout(() => {
+        log.warn('session', 'pi read-only tool face handshake timed out', {
+          sessionId: this.engineSessionId || 'pi',
+          engine: 'pi',
+          phase: 'init',
+          reason: 'tool-face-timeout',
+        });
+        this.finishReadOnlyHandshake(new Error('tool face timeout'));
+      }, timeoutMs);
+      this.readOnlyHandshakeTimer.unref?.();
+      void channel
+        .request({ type: 'prompt', message: ' ' }, { timeoutMs: Math.min(timeoutMs, 5000) })
+        .then((res) => {
+          if (!this.readOnlyHandshakeActive) return;
+          if (!res.success) this.finishReadOnlyHandshake(new Error(res.error ?? 'prompt rejected'));
+        })
+        .catch((err: unknown) => {
+          if (this.readOnlyHandshakeActive) this.finishReadOnlyHandshake(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+    this.readOnlyHandshakePromise = promise;
+    void promise.then(
+      () => {
+        if (this.readOnlyHandshakePromise === promise) this.readOnlyHandshakePromise = undefined;
+      },
+      () => {
+        if (this.readOnlyHandshakePromise === promise) this.readOnlyHandshakePromise = undefined;
+      },
+    );
+    return promise;
+  }
+
+  private systemToolsFaceOf(frame: PiFrame): readonly string[] | undefined {
+    const rec = frame as Record<string, unknown>;
+    if (rec.type !== 'message_start' && rec.type !== 'message_end') return undefined;
+    const message = rec.message;
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return undefined;
+    const msg = message as Record<string, unknown>;
+    if (msg.role !== 'system') return undefined;
+    const added = Array.isArray(msg.toolsAdded) ? msg.toolsAdded : [];
+    const names: string[] = [];
+    for (const item of added) {
+      if (typeof item === 'string' && item.trim()) names.push(item.trim());
+      else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const name = (item as Record<string, unknown>).name;
+        if (typeof name === 'string' && name.trim()) names.push(name.trim());
+      }
+    }
+    return names;
+  }
+
+  private readOnlyFaceMatchesMode(face: readonly string[] | undefined, mode: 'read-only-tools' | 'tools-disabled'): boolean {
+    if (!face) return false;
+    if (mode === 'tools-disabled') return face.length === 0;
+    if (face.length === 0) return false;
+    return (
+      face.every((name) => (PI_READONLY_TOOLS as readonly string[]).includes(name)) &&
+      classifyReadOnlyToolList(face).allowed
+    );
+  }
+
+  private observeReadOnlySystemFace(frame: PiFrame): boolean {
+    if (!this.readOnly) return false;
+    const face = this.systemToolsFaceOf(frame);
+    if (!face) return false;
+    this.readOnlyToolFace = face;
+    this.readOnlyToolFaceObserved = true;
+    const valid = this.readOnlyFaceMatchesMode(face, this.readOnlyToolMode);
+    if (!valid) {
+      this.readOnlyDriftSeen = true;
+      log.warn('session', 'pi read-only tool face drift detected', {
+        sessionId: this.engineSessionId || 'pi',
+        engine: 'pi',
+        phase: this.readOnlyHandshakeActive ? 'init' : 'runtime',
+        reason: 'tool-face-mismatch',
+      });
+      if (!this.readOnlyHandshakeActive) void this.cancel().catch(() => undefined);
+    }
+    if (this.readOnlyHandshakeActive) {
+      this.readOnlyHandshakeGotFace = true;
+      if (!this.readOnlyHandshakeAbortSent) {
+        this.readOnlyHandshakeAbortSent = true;
+        void this.channel?.request({ type: 'abort' }, { timeoutMs: 2000 }).catch(() => undefined);
+      }
+    }
+    return true;
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'native-tool-fence'; active: boolean; toolMode?: 'read-only-tools' | 'tools-disabled'; detail?: string }> {
+    if (!this.readOnly) return { enforcement: 'native-tool-fence', active: false, detail: 'not-read-only' };
+    if (!this.channel || !this.started || this.disposed) {
+      return { enforcement: 'native-tool-fence', active: false, toolMode: this.readOnlyToolMode, detail: 'not-live' };
+    }
+    const args = this.activeArgs;
+    const hasNoMcp = args.includes('--no-mcp');
+    const hasNoExt = args.includes('--no-extensions');
+    const hasNoSkills = args.includes('--no-skills');
+    const toolsIdx = args.indexOf('--tools');
+    const toolsArg = toolsIdx >= 0 ? (args[toolsIdx + 1] ?? '') : '';
+    const toolsList = toolsArg.split(',').map((t) => t.trim()).filter(Boolean);
+    const noTools = args.includes('--no-tools');
+    const allowlistMode = this.readOnlyToolMode === 'read-only-tools' && toolsIdx >= 0 && toolsList.length > 0;
+    const argsOk = allowlistMode
+      ? toolsList.every((t) => (PI_READONLY_TOOLS as readonly string[]).includes(t)) && classifyReadOnlyToolList(toolsList).allowed
+      : this.readOnlyToolMode === 'tools-disabled' && noTools;
+    if (!this.readOnlyToolFaceObserved && !this.readOnlyDriftSeen) {
+      await this.runReadOnlyToolFaceHandshake().catch(() => undefined);
+    }
+    const faceOk = !this.readOnlyDriftSeen && this.readOnlyFaceMatchesMode(this.readOnlyToolFace, this.readOnlyToolMode);
+    const active = hasNoMcp && hasNoExt && hasNoSkills && argsOk && faceOk;
+    const toolMode = allowlistMode && faceOk ? 'read-only-tools' : this.readOnlyToolMode;
+    return {
+      enforcement: 'native-tool-fence',
+      active,
+      toolMode,
+      ...(active
+        ? {}
+        : {
+            detail: !hasNoMcp
+              ? 'mcp-enabled'
+              : !hasNoExt
+                ? 'extensions-enabled'
+                : !hasNoSkills
+                  ? 'skills-enabled'
+                  : !argsOk
+                    ? 'tools-args-invalid'
+                    : this.readOnlyDriftSeen
+                      ? 'tool-face-drift'
+                      : !this.readOnlyToolFaceObserved || !this.readOnlyToolFace
+                        ? 'tool-face-missing'
+                        : 'tools-unverified',
+          }),
+    };
   }
 
   /** 扩展 UI 应答（`select`/`confirm`/`input`/`editor`）。
@@ -1125,6 +1332,7 @@ export class PiAdapter
       ...(this.opts.systemPrompt === undefined ? {} : { systemPrompt: this.opts.systemPrompt }),
       ...(resumePath === undefined ? {} : { resumePath }),
       ...(forkFrom === undefined ? {} : { forkFrom }),
+      ...(this.readOnly ? { readOnly: true, readOnlyToolMode: this.readOnlyToolMode } : {}),
     });
   }
 
@@ -1493,6 +1701,18 @@ export class PiAdapter
   // ---------------------------------------------------------------- 事件投影
 
   private handleFrame(frame: Parameters<typeof handlePiFrame>[1]): void {
+    if (this.readOnly) {
+      const isFaceFrame = this.observeReadOnlySystemFace(frame);
+      if (isFaceFrame) return;
+      if (this.readOnlyHandshakeActive) {
+        const rec = frame as Record<string, unknown>;
+        if (rec.type === 'turn_end' || rec.type === 'agent_end') {
+          this.finishReadOnlyHandshake();
+          return;
+        }
+        return;
+      }
+    }
     handlePiFrame(this.eventHost(), frame);
   }
 

@@ -31,6 +31,7 @@ import type {
 } from '@shared/types';
 
 import { L } from '../../i18n';
+import { announceAntigravityModes, antigravityInitialPermissionMode, antigravityInitialPlanActive, antigravityModeValue, antigravityReadOnlyAttestation, assertAntigravityModeMutable, assertAntigravityReadOnlyPlanAvailable, buildAntigravityLaunchArgs, buildAntigravitySessionParamsFor, observeAntigravityModeOption, reapplyAntigravityReadOnlyModeAfterResume, resolveAntigravitySessionPlanActive, shouldFailMissingAntigravityMode } from './antigravityReadOnly';
 import { log } from '../../log/logger';
 import { withDeadline } from '../../util/async';
 import { sdkChannelFromConnection, type AcpChannel } from '../acp/acpChannel';
@@ -147,7 +148,6 @@ import { AntigravityTurnSuppression, type AntigravitySuppressionTiming } from '.
 import { resolveSessionState } from './antigravitySessionState';
 import {
   buildPromptBlocks,
-  buildSessionParams,
   hasAntigravityNativePdfAttachment,
   preloadAntigravityNativePdfs,
   reconcileAntigravityNativePdfDocs,
@@ -238,6 +238,7 @@ export interface AntigravityAdapterOptions {
   env?: NodeJS.ProcessEnv;
   quota?: AntigravityQuotaClassifier;
   unattended?: boolean;
+  readOnly?: boolean;
   turnTimeoutMin?: number;
   selfResumedQuietMs?: number;
   backgroundPendingTimeoutMs?: number;
@@ -341,6 +342,9 @@ export class AntigravityAdapter
   }
 
   private readonly suppression: AntigravityTurnSuppression;
+  private readonly readOnly: boolean;
+  private readOnlyModeApplied = false;
+  private readOnlyDriftSeen = false;
   private spawnedSkipPermissions = false;
   private pendingPermissionRespawn = false;
   private needsTranscriptCursorSync = false;
@@ -368,10 +372,11 @@ export class AntigravityAdapter
       },
       opts.replayQuietMs,
     );
+    this.readOnly = opts.readOnly === true;
     this.sessionId = opts.resumeSessionId ?? '';
     this.model = opts.modelId ?? '';
-    this.permissionMode = opts.permissionMode ?? 'default';
-    this.planActive = opts.planMode === true;
+    this.permissionMode = antigravityInitialPermissionMode(this.readOnly, opts.permissionMode);
+    this.planActive = antigravityInitialPlanActive(this.readOnly, opts.planMode);
     this.pipeline = new EngineSessionPipeline({
       engine: 'antigravity',
       sessionId: this.sessionId || `antigravity:${opts.cwd}#${++AntigravityAdapter.nextKernelSeq}`,
@@ -700,6 +705,8 @@ export class AntigravityAdapter
       isTurnActive: () => this.turnActive,
       isUnattended: () => this.opts.unattended === true,
       isYolo: () => this.permissionMode === 'yolo',
+      isReadOnly: () => this.readOnly,
+      getSessionId: () => this.sessionId || 'antigravity',
       adoptSelfResumedTurn: (reason) => this.adoptSelfResumedTurn(reason),
       markTurnVisibleOutput: () => {
         this.turnHasVisibleOutput = true;
@@ -791,6 +798,18 @@ export class AntigravityAdapter
       announceModels: () => this.announceModels(),
       announceThinking: () => this.announceThinking(),
       announceModes: () => this.announceModes(),
+      onModeOptionObserved: (mode) => observeAntigravityModeOption(
+        {
+          sessionId: this.sessionId || 'antigravity',
+          readOnly: this.readOnly,
+          modeApplied: this.readOnlyModeApplied,
+          setDriftSeen: (v) => {
+            this.readOnlyDriftSeen = v;
+          },
+          emitDriftModes: () => this.kernel.applyIntent(decodeAntigravityModesFrame('auto', true, false)),
+        },
+        mode,
+      ),
       emitUsageUpdate: () => this.emitUsageUpdate(),
       markCommandsReady: () => {
         this.markCommandsReady?.();
@@ -913,7 +932,9 @@ export class AntigravityAdapter
       if (requestedModel && requestedModel !== this.model) await this.setModel(requestedModel);
       const requestedEffort = this.opts.effort ?? antigravityEffortFromModelId(this.opts.modelId ?? '', this.models);
       if (requestedEffort) await this.applyEffort(requestedEffort);
-      await this.applyMode();
+      await this.applyMode(this.readOnly);
+      this.readOnlyModeApplied = this.readOnly;
+      this.readOnlyDriftSeen = false;
       this.started = true;
       this.resetFailureLogMark();
       this.emitUsageUpdate();
@@ -944,15 +965,14 @@ export class AntigravityAdapter
   }
 
   private sessionParams(): AntigravitySessionParams {
-    return buildSessionParams(
-      {
-        cwd: this.opts.cwd,
-        ...(this.opts.mcpServers === undefined ? {} : { mcpServers: this.opts.mcpServers }),
-        ...(this.opts.extraDirs === undefined ? {} : { extraDirs: this.opts.extraDirs }),
-        ...(this.opts.systemPrompt === undefined ? {} : { systemPrompt: this.opts.systemPrompt }),
-      },
-      this.initializeSystemPrompt,
-    );
+    return buildAntigravitySessionParamsFor({
+      cwd: this.opts.cwd,
+      ...(this.opts.mcpServers === undefined ? {} : { mcpServers: this.opts.mcpServers }),
+      ...(this.opts.extraDirs === undefined ? {} : { extraDirs: this.opts.extraDirs }),
+      ...(this.opts.systemPrompt === undefined ? {} : { systemPrompt: this.opts.systemPrompt }),
+      readOnly: this.readOnly,
+      initializeSystemPrompt: this.initializeSystemPrompt,
+    });
   }
 
   private applyInitializeCapabilities(raw: unknown): void {
@@ -1034,7 +1054,7 @@ export class AntigravityAdapter
     this.core.setConfigOptions(resolved.configOptions);
     this.models = resolved.models;
     this.model = resolved.model;
-    this.planActive = resolved.planActive;
+    this.planActive = resolveAntigravitySessionPlanActive(this.readOnly, resolved.planActive);
     if (this.opts.catalogKey) {
       const extracted = extractAntigravityCatalogFromSession(
         session as Parameters<typeof extractAntigravityCatalogFromSession>[0],
@@ -1083,13 +1103,14 @@ export class AntigravityAdapter
   }
 
   private announceModes(): void {
-    this.kernel.applyIntent(
-      decodeAntigravityModesFrame(
-        this.permissionMode,
-        Boolean(this.core.findConfigOption('mode')),
-        this.planActive,
-      ),
-    );
+    announceAntigravityModes({
+      readOnly: this.readOnly,
+      permissionMode: this.permissionMode,
+      planActive: this.planActive,
+      hasModeOption: Boolean(this.core.findConfigOption('mode')),
+      apply: (mode, hasModeOption, planMode) =>
+        this.kernel.applyIntent(decodeAntigravityModesFrame(mode, hasModeOption, planMode)),
+    });
   }
 
   private acquirePreparedPromptToken(token: string): void {
@@ -1431,6 +1452,15 @@ export class AntigravityAdapter
         this.core.setConfigOptions(session.configOptions ?? this.core.configOptions);
       }
     }
+    await reapplyAntigravityReadOnlyModeAfterResume({
+      readOnly: this.readOnly,
+      applyMode: () => this.applyMode(true),
+      onFailure: () => {
+        this.readOnlyModeApplied = false;
+        this.readOnlyDriftSeen = true;
+        this.kernel.applyIntent(decodeAntigravityModesFrame('auto', true, false));
+      },
+    });
     this.announceModels();
     this.announceThinking();
   }
@@ -1474,6 +1504,7 @@ export class AntigravityAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    assertAntigravityModeMutable(this.readOnly, '权限模式');
     const previous = this.permissionMode;
     this.permissionMode = mode;
     try {
@@ -1492,6 +1523,7 @@ export class AntigravityAdapter
   }
 
   async setPlanMode(active: boolean): Promise<void> {
+    assertAntigravityModeMutable(this.readOnly, 'Plan 模式');
     const previous = this.planActive;
     this.planActive = active;
     try {
@@ -1507,15 +1539,20 @@ export class AntigravityAdapter
     const modeOption = this.core.findConfigOption('mode');
     if (!modeOption) {
       compatAudit.record('antigravity', 'rejected-method', 'session mode config is unavailable');
-      if (required) {
+      if (shouldFailMissingAntigravityMode(required, this.readOnly)) {
         throw new Error(L('当前 Antigravity 会话未提供权限模式配置', 'This Antigravity session does not provide a permission mode config'));
       }
       this.announceModes();
       return;
     }
     const available = configValues(modeOption);
-    const autoValue = available.includes('auto') ? 'auto' : 'accept-edits';
-    const value = this.planActive ? 'plan' : this.permissionMode === 'default' ? 'default' : autoValue;
+    assertAntigravityReadOnlyPlanAvailable(this.readOnly, available);
+    const value = antigravityModeValue({
+      readOnly: this.readOnly,
+      planActive: this.planActive,
+      permissionMode: this.permissionMode,
+      available,
+    });
     const response = await this.connection().setSessionConfigOption({
       sessionId: this.sessionId,
       configId: 'mode',
@@ -1527,6 +1564,19 @@ export class AntigravityAdapter
 
   answerPermission(requestId: string, optionId?: string | string[], note?: string): void {
     this.interactions.answerPermission(requestId, optionId, note);
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'approval-veto'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    const modeOption = this.core.findConfigOption('mode');
+    return antigravityReadOnlyAttestation({
+      readOnly: this.readOnly,
+      live: Boolean(this.process) && this.started && !this.disposed,
+      activeArgs: this.activeAcpArgs,
+      modeValue: typeof modeOption?.currentValue === 'string' ? modeOption.currentValue : undefined,
+      modeApplied: this.readOnlyModeApplied,
+      driftSeen: this.readOnlyDriftSeen,
+      hasModeOption: Boolean(modeOption),
+    });
   }
 
   setContextWindow(size: number): void {
@@ -2086,12 +2136,13 @@ export class AntigravityAdapter
   }
 
   private buildAcpArgs(): string[] {
-    const args = [...(this.opts.acpArgs ?? ['acp'])];
-    for (const dir of this.opts.extraDirs ?? []) args.push('--add-dir', dir);
-    if ((this.permissionMode === 'yolo' || this.opts.unattended === true) && !args.includes('--dangerously-skip-permissions')) {
-      args.push('--dangerously-skip-permissions');
-    }
-    return args;
+    return buildAntigravityLaunchArgs({
+      baseArgs: this.opts.acpArgs ?? ['acp'],
+      ...(this.opts.extraDirs === undefined ? {} : { extraDirs: this.opts.extraDirs }),
+      readOnly: this.readOnly,
+      permissionMode: this.permissionMode,
+      ...(this.opts.unattended === undefined ? {} : { unattended: this.opts.unattended }),
+    });
   }
 
   private adoptTranscriptTurn(): boolean {

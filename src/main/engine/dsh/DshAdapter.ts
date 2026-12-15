@@ -164,6 +164,8 @@ import {
   dshRpcWithTimeoutRetry,
   parseCommandExecution,
   parseSessionForked,
+  parseSessionPermissionPreset,
+  parseSessionPlanActive,
   parseSubagentDetail,
   sessionCancelArgs,
   sessionForkArgs,
@@ -205,6 +207,8 @@ export interface DshAdapterOptions {
    *  只用于 Builder，写盘本就合法。ask_user 提问整批 cancel（不造假答案、
    *  防死锁，opencode 先例）。 */
   unattended?: boolean;
+  /** 只读 sidechat：锁定 `/permission read-only`（fail-closed）与只读审批秒拒。 */
+  readOnly?: boolean;
   /** 回合活性看门狗（分钟）：连续无 follow 事件判僵死并中止；0 = 关。 */
   turnTimeoutMin?: number;
   /** DSH_HOME 覆盖（**仅供测试注入**，与 `codec/dshCodec` 的同名 ctx 字段同义）：
@@ -268,6 +272,14 @@ export class DshAdapter
   private explicitModel: boolean;
   private effort: string | undefined;
   private mode: PermissionMode;
+  private readonly readOnly: boolean;
+  private readOnlyPresetApplied = false;
+  private readOnlyPresetEchoVerified = false;
+  private readOnlyPlanDriftSeen = false;
+  private readOnlyDriftSeen = false;
+  private readOnlyDriftReason: string | undefined;
+  private readOnlyAttestedOnce = false;
+  private readOnlySettlementFailed = false;
   /** `/permission <preset>` 与当前 `this.mode` 是否尚未对齐：失败置真（`default`/`auto`
    *  下不阻断启停，下次 `prompt`/`continueTurn` 前置补发；`yolo` 直接 fail-closed）。 */
   private permissionSyncPending = false;
@@ -431,8 +443,9 @@ export class DshAdapter
     this.modelId = opts.modelId ?? '';
     this.explicitModel = this.modelId.includes('/');
     this.effort = opts.effort;
-    this.mode = opts.permissionMode ?? 'default';
-    this.planMode = opts.planMode === true;
+    this.readOnly = opts.readOnly === true;
+    this.mode = this.readOnly ? 'default' : (opts.permissionMode ?? 'default');
+    this.planMode = this.readOnly ? false : opts.planMode === true;
     this.catalog = catalog ?? new DshCatalogService(host);
     this.turnWatchdog = new TurnWatchdog(
       () => this.opts.turnTimeoutMin ?? DEFAULT_TURN_WATCHDOG_MIN,
@@ -506,6 +519,16 @@ export class DshAdapter
   // ------------------------------------------------------------ lifecycle
 
   async start(): Promise<{ engineSessionId: string }> {
+
+    if (this.readOnly) {
+      this.readOnlyPresetApplied = false;
+      this.readOnlyPresetEchoVerified = false;
+      this.readOnlyPlanDriftSeen = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+      this.readOnlyAttestedOnce = false;
+      this.readOnlySettlementFailed = false;
+    }
     this.kernel.applyIntent(decodeDshSessionStatusFrame('starting'));
     // 外层 deadline 兜底：host.ensure / 建会话 / 目录拉取任一挂起不永卡（超时
     // 杀宿主进程，下次操作懒重启 — opencode 先例）。
@@ -622,13 +645,14 @@ export class DshAdapter
     await this.assertPermissionPreset({
       timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
       retryOnTimeout: true,
-      throwOnFailure: this.mode === 'yolo',
+      throwOnFailure: this.readOnly || this.mode === 'yolo',
     });
+    if (this.readOnly) await this.ensureReadOnlyPlanInactive(DSH_SESSION_LIFECYCLE_TIMEOUT_MS);
 
     // 初始 Plan 态：SessionMeta.planMode 经 opts 带到这里 —— 引擎侧尚未进 Plan，
     // 缺一条 /plan 就会「UI 显示 plan、模型实际未在计划态」。失败只剥离态不阻断
     //（runSlashCommand 已记 compatAudit；minimal 不会到手这一路，见闸口）。
-    if (this.planMode) {
+    if (this.planMode && !this.readOnly) {
       const ok = await this.applyPlanMode(true).catch(() => false);
       if (!ok) this.planMode = false;
     }
@@ -700,6 +724,17 @@ export class DshAdapter
   // ------------------------------------------------------------- actions
 
   async prompt(text: string, attachments?: string[], effort?: string): Promise<void> {
+    if (this.readOnly) {
+      const att = await this.assertReadOnlyEnforced();
+      if (!att.active) {
+        throw new Error(
+          L(
+            `只读分支投递前断言失败（${att.detail ?? 'unknown'}）`,
+            `Read-only attestation failed before dispatch (${att.detail ?? 'unknown'})`,
+          ),
+        );
+      }
+    }
     await this.ensureLive();
     await this.ensurePermissionSynced();
     if (effort && effort !== this.effort) {
@@ -957,6 +992,7 @@ export class DshAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     // 先下发 `/permission <preset>` 再翻本地态（对齐 setModel / setPlanMode）：
     // 失败/被拒时原样上抛，让 SessionManager 回滚 meta，绝不留下「界面新、引擎旧」。
     if (this.sessionID) {
@@ -981,6 +1017,7 @@ export class DshAdapter
    *  静默 return，用户看到的关没发生）。故每次切换链在 `planChain` 上排队，
    *  比较基准是**队首执行时**的本地态。 */
   async setPlanMode(active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     const run = async (): Promise<void> => {
       const want = active === true;
       if (want !== this.planMode) {
@@ -1030,6 +1067,65 @@ export class DshAdapter
     answerDshPermission(this.questionHost(), requestId, optionId, note);
   }
 
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'os-sandbox'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    if (!this.readOnly) return { enforcement: 'os-sandbox', active: false, detail: 'not-read-only' };
+    if (this.disposed || !this.sessionID || !this.host.conn()) {
+      return { enforcement: 'os-sandbox', active: false, detail: 'not-live' };
+    }
+    if (this.readOnlySettlementFailed) {
+      return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: 'interaction-settlement-failed' };
+    }
+    if (this.readOnlyDriftSeen) {
+      return {
+        enforcement: 'os-sandbox',
+        active: false,
+        toolMode: 'read-only-tools',
+        detail: this.readOnlyDriftReason ?? 'permission-preset-drift',
+      };
+    }
+    // 每次投递前重新读取权威 session/projections，绝不信任启动期缓存布尔。
+    const projections = await this.readSessionReadOnlyProjection(DSH_CONTROL_TIMEOUT_MS);
+    if (!projections || projections.permissionPreset === undefined) {
+      this.readOnlyPresetApplied = false;
+      this.readOnlyPresetEchoVerified = false;
+      return {
+        enforcement: 'os-sandbox',
+        active: false,
+        toolMode: 'read-only-tools',
+        detail: 'permission-preset-echo-missing',
+      };
+    }
+    const presetOk = projections.permissionPreset === 'read-only';
+    const planOk = projections.planActive === false;
+    const reason = !presetOk
+      ? 'permission-preset-drift'
+      : !planOk
+        ? projections.planActive === true
+          ? 'plan-drift'
+          : 'plan-echo-missing'
+        : undefined;
+    if (reason) {
+      if (this.readOnlyAttestedOnce) {
+        this.markReadOnlyDrift(reason);
+      } else {
+        this.readOnlyPresetApplied = false;
+        this.readOnlyPresetEchoVerified = false;
+      }
+      return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: reason };
+    }
+    this.readOnlyPresetEchoVerified = true;
+    this.readOnlyPresetApplied = true;
+    this.readOnlyPlanDriftSeen = false;
+    this.readOnlyAttestedOnce = true;
+    const active = !this.permissionSyncPending && !this.readOnlyDriftSeen;
+    return {
+      enforcement: 'os-sandbox',
+      active,
+      toolMode: 'read-only-tools',
+      ...(active ? {} : { detail: this.permissionSyncPending ? 'permission-sync-pending' : this.readOnlyDriftReason }),
+    };
+  }
+
   private questionHost(): DshQuestionHost {
     return {
       pendingApprovals: this.pendingApprovals,
@@ -1038,6 +1134,9 @@ export class DshAdapter
       isTurnActive: () => this.turnActive,
       getMode: () => this.mode,
       isUnattended: () => this.opts.unattended === true,
+      isReadOnly: () => this.readOnly,
+      getSessionId: () => this.sessionID || 'dsh',
+      onReadOnlySettlementFailed: () => this.failReadOnlyInteractionSettlement(),
       respondEvent: (eventId, payload) => this.host.respondEvent(eventId, payload),
       applyIntent: (frame) => this.kernel.applyIntent(frame),
       pauseWatchdog: () => this.turnWatchdog.pause(),
@@ -1066,6 +1165,7 @@ export class DshAdapter
       replayEvent: (e) => this.onEvent(e),
       applyGoalSnapshot: (goal) => this.applyGoalSnapshot(goal),
       applyPlanState: (active) => this.applyPlanState(active),
+      observeReadOnlyEcho: (kind, value) => this.observeReadOnlyEcho(kind, value),
       adoptSelection: (sel) => this.adoptSelection(sel),
       emitModels: () => this.emitModels(),
       applyContextPressure: (used, size) => {
@@ -1183,11 +1283,20 @@ export class DshAdapter
         retryOnTimeout: true,
       }).catch(() => undefined);
     }
+    if (this.readOnly) {
+      this.readOnlyPresetApplied = false;
+      this.readOnlyPresetEchoVerified = false;
+      this.readOnlyPlanDriftSeen = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+      this.readOnlyAttestedOnce = false;
+    }
     await this.assertPermissionPreset({
       timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
       retryOnTimeout: true,
-      throwOnFailure: this.mode === 'yolo',
+      throwOnFailure: this.readOnly || this.mode === 'yolo',
     });
+    if (this.readOnly) await this.ensureReadOnlyPlanInactive(DSH_SESSION_LIFECYCLE_TIMEOUT_MS);
     // 新代 = 新 agent / 新进程拓扑：best-effort 重拉命令目录与插件加载状态（不阻断投递）。
     this.commandsPlugins.refreshAfterReconnect();
   }
@@ -1195,6 +1304,10 @@ export class DshAdapter
   /** 落定 Plan 态并广播（`plan/mode` 事件、follow 快照的 plan 投影、`/plan` 乐观写
    *  共用一条路径）：三条来源语义一致，只有真变化才广播（避免重复帧刷 UI）。 */
   private applyPlanState(active: boolean): void {
+    if (this.readOnly) {
+      if (active && this.readOnlyAttestedOnce) this.markReadOnlyDrift('plan-drift');
+      return;
+    }
     if (active === this.planMode) return;
     this.planMode = active;
     this.kernel.applyIntent(decodeDshModesFrame(this.mode, this.planMode));
@@ -1808,18 +1921,108 @@ export class DshAdapter
     return (await this.createReplacementSessionOutcome(withPreset)).sid;
   }
 
-  private presetForMode(mode: PermissionMode = this.mode): 'danger-full-access' | 'workspace-write' {
+  private observeReadOnlyEcho(kind: 'permission' | 'sandbox' | 'approval', value: string | undefined): void {
+    if (!this.readOnly) return;
+    const expected = kind === 'permission' ? 'read-only' : kind === 'sandbox' ? 'read-only' : 'never';
+    if (value === expected) return;
+    // 首次断言完成前的滞后/旧快照回声不误杀；只在首次核验成功后启用漂移判死。
+    if (!this.readOnlyAttestedOnce) return;
+    this.markReadOnlyDrift(kind === 'permission' ? 'permission-preset-drift' : kind === 'sandbox' ? 'sandbox-drift' : 'approval-drift');
+  }
+
+  private markReadOnlyDrift(reason: string): void {
+    if (this.readOnlyDriftSeen) return;
+    this.readOnlyDriftSeen = true;
+    this.readOnlyDriftReason = reason;
+    this.readOnlyPresetApplied = false;
+    this.readOnlyPresetEchoVerified = false;
+    if (reason === 'plan-drift') this.readOnlyPlanDriftSeen = true;
+    log.warn('session', 'dsh read-only runtime drift detected', {
+      sessionId: this.sessionID || 'dsh',
+      engine: 'dsh',
+      phase: 'runtime',
+      reason,
+    });
+    this.kernel.applyIntent(
+      decodeDshModesFrame(reason === 'plan-drift' ? this.mode : 'auto', reason === 'plan-drift' ? true : this.planMode),
+    );
+    void this.cancel().catch(() => undefined);
+  }
+
+  private presetForMode(mode: PermissionMode = this.mode): 'danger-full-access' | 'workspace-write' | 'read-only' {
+    if (this.readOnly) return 'read-only';
     return mode === 'yolo' ? 'danger-full-access' : 'workspace-write';
   }
 
   /** 若此前 `/permission` 同步未落地，发送前补对齐；`yolo` 失败 fail-closed 阻断回合。 */
   private async ensurePermissionSynced(): Promise<void> {
     if (!this.permissionSyncPending) return;
+    if (this.readOnly) this.readOnlyPresetApplied = false;
     await this.assertPermissionPreset({
       timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
       retryOnTimeout: true,
-      throwOnFailure: this.mode === 'yolo',
+      throwOnFailure: this.readOnly || this.mode === 'yolo',
     });
+  }
+
+  private failReadOnlyInteractionSettlement(): void {
+    if (this.readOnlySettlementFailed) return;
+    this.readOnlySettlementFailed = true;
+    log.warn('session', 'dsh read-only interaction settlement failed', {
+      sessionId: this.sessionID || 'dsh',
+      engine: 'dsh',
+      phase: 'approval',
+      reason: 'respond-failed',
+    });
+    void this.cancel().catch(() => undefined);
+  }
+
+  private async readSessionReadOnlyProjection(
+    timeoutMs: number,
+  ): Promise<{ permissionPreset?: string; planActive?: boolean } | undefined> {
+    const conn = this.host.conn();
+    if (!conn) return undefined;
+    const call = await dshRpc(conn, SESSION_PROJECTIONS_ENDPOINT, sessionProjectionsArgs(this.sessionID), timeoutMs);
+    if (!call.ok) return undefined;
+    return {
+      permissionPreset: parseSessionPermissionPreset(call.value),
+      planActive: parseSessionPlanActive(call.value),
+    };
+  }
+
+  private async ensureReadOnlyPlanInactive(timeoutMs: number): Promise<void> {
+    const sentinel = '__cs_plan_not_mounted__';
+    let unavailable = false;
+    try {
+      await this.runSlashCommand('/plan off', '/plan', { timeoutMs, notFound: sentinel });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === sentinel) unavailable = true;
+      else {
+        this.readOnlyPlanDriftSeen = true;
+        log.warn('session', 'dsh read-only plan exit failed', {
+          sessionId: this.sessionID || 'dsh',
+          engine: 'dsh',
+          phase: 'init',
+          reason: 'plan-exit-failed',
+        });
+        throw new Error(L('只读分支无法退出继承的 Plan 模式', 'Read-only branch failed to exit inherited plan mode'));
+      }
+    }
+    const projections = await this.readSessionReadOnlyProjection(timeoutMs);
+    if (!projections || projections.planActive !== false) {
+      this.readOnlyPlanDriftSeen = true;
+      log.warn('session', 'dsh read-only plan echo verification failed', {
+        sessionId: this.sessionID || 'dsh',
+        engine: 'dsh',
+        phase: 'init',
+        reason: projections?.planActive === true ? 'plan-still-active' : 'plan-echo-missing',
+      });
+      throw new Error(L('只读分支未能确认已退出 Plan 模式', 'Read-only branch could not confirm plan mode is off'));
+    }
+    this.planMode = false;
+    this.readOnlyPlanDriftSeen = false;
+    if (!unavailable) this.applyPlanState(false);
   }
 
   /** 权限档断言：/permission <preset> 经 Typert commands/execute 下发。 */
@@ -1831,8 +2034,13 @@ export class DshAdapter
   }): Promise<boolean> {
     const targetMode = opts?.mode ?? this.mode;
     const preset = this.presetForMode(targetMode);
+    if (this.readOnly) this.readOnlyPresetEchoVerified = false;
     const fail = (message: string): false => {
       this.permissionSyncPending = true;
+      if (this.readOnly) {
+        this.readOnlyPresetApplied = false;
+        this.readOnlyPresetEchoVerified = false;
+      }
       if (opts?.throwOnFailure) throw new Error(message);
       return false;
     };
@@ -1859,7 +2067,7 @@ export class DshAdapter
               sessionId: this.sessionID,
               preset,
               timeoutMs,
-              detail,
+              ...(this.readOnly ? { reason: 'timeout' } : { detail }),
             });
           },
         })
@@ -1874,13 +2082,19 @@ export class DshAdapter
     }
     if (!call.ok) {
       const detail = dshRpcFailureDetail(call);
-      log.warn('dsh', 'permission preset assert failed', { sessionId: this.sessionID, preset, message: detail });
-      compatAudit.record('dsh', 'rejected-method', 'commands/execute(/permission)', detail);
+      const summary = this.readOnly ? 'rpc-failed' : detail;
+      log.warn('dsh', 'permission preset assert failed', { sessionId: this.sessionID, preset, message: summary });
+      compatAudit.record('dsh', 'rejected-method', 'commands/execute(/permission)', summary);
       return fail(
-        L(
-          `权限模式 ${targetMode}（/permission ${preset}）下发失败：${detail}`,
-          `Permission mode ${targetMode} (/permission ${preset}) failed: ${detail}`,
-        ),
+        this.readOnly
+          ? L(
+              `只读权限预设（/permission ${preset}）下发失败`,
+              `Read-only permission preset (/permission ${preset}) failed`,
+            )
+          : L(
+              `权限模式 ${targetMode}（/permission ${preset}）下发失败：${detail}`,
+              `Permission mode ${targetMode} (/permission ${preset}) failed: ${detail}`,
+            ),
       );
     }
     const exec = parseCommandExecution(call.value);
@@ -1896,13 +2110,46 @@ export class DshAdapter
     }
     if (!exec.ok) {
       const reason = exec.text?.trim() || 'refused';
-      log.warn('dsh', 'permission preset refused', { sessionId: this.sessionID, preset, text: exec.text });
+      log.warn('dsh', 'permission preset refused', {
+        sessionId: this.sessionID,
+        preset,
+        ...(this.readOnly ? { reason: 'preset-refused' } : { text: exec.text }),
+      });
       return fail(
-        L(
-          `权限模式 ${targetMode}（/permission ${preset}）被拒绝：${reason}`,
-          `Permission mode ${targetMode} (/permission ${preset}) refused: ${reason}`,
-        ),
+        this.readOnly
+          ? L(
+              `只读权限预设（/permission ${preset}）被拒绝`,
+              `Read-only permission preset (/permission ${preset}) refused`,
+            )
+          : L(
+              `权限模式 ${targetMode}（/permission ${preset}）被拒绝：${reason}`,
+              `Permission mode ${targetMode} (/permission ${preset}) refused: ${reason}`,
+            ),
       );
+    }
+    if (this.readOnly) {
+      const echo = await this.readSessionReadOnlyProjection(timeoutMs);
+      if (!echo || echo.permissionPreset !== preset) {
+        const reason =
+          !echo || echo.permissionPreset === undefined
+            ? 'preset-echo-missing'
+            : 'preset-echo-mismatch';
+        log.warn('session', 'dsh read-only permission preset echo failed', {
+          sessionId: this.sessionID || 'dsh',
+          engine: 'dsh',
+          phase: 'permission',
+          reason,
+        });
+        compatAudit.record('dsh', 'rejected-method', 'commands/execute(/permission)', reason);
+        return fail(
+          L(
+            `只读权限预设（/permission ${preset}）未在引擎投影中生效`,
+            `Read-only permission preset (/permission ${preset}) not reflected by engine projection`,
+          ),
+        );
+      }
+      this.readOnlyPresetEchoVerified = true;
+      this.readOnlyPresetApplied = true;
     }
     this.permissionSyncPending = false;
     return true;

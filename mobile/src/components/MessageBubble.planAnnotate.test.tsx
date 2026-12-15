@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MessageBubble } from './MessageBubble';
 import { SessionIdContext } from './sessionScope';
+import { StreamRenderCtxContext } from './streamContext';
 import { client, useRemoteStore } from '../store/remoteStore';
 import type { RemoteMessage } from '../rpc/protocol';
 
@@ -112,6 +113,31 @@ describe('PlanDocCard 批注重审', () => {
     // 批注原文落回会话草稿（用户回输入框可直接重发）
     expect(useRemoteStore.getState().drafts['ses-plan'] ?? '').toContain('把第二步拆细');
     callSpy.mockRestore();
+    root.unmount();
+    host.remove();
+  });
+
+  it('只读分支（allowWriteControlOps=false）：批注、实施与 Worktree 入口全部隐藏', async () => {
+    const { host, root } = await render(
+      <StreamRenderCtxContext.Provider value={{ allowWriteControlOps: false } as never}>
+        <SessionIdContext.Provider value="ses-plan-ro">
+          <MessageBubble
+            msg={planMsg()}
+            canReviewPlan
+            onImplementPlan={() => undefined}
+            onImplementPlanInWorktree={() => undefined}
+          />
+        </SessionIdContext.Provider>
+      </StreamRenderCtxContext.Provider>,
+    );
+    expect(host.querySelector('textarea'), '只读分支不得渲染批注输入框').toBeNull();
+    expect(
+      Array.from(host.querySelectorAll('button')).some((b) => {
+        const txt = b.textContent ?? '';
+        return txt.includes('根据批注重审方案') || txt.includes('Re-review with annotations') || txt.includes('实施') || txt.includes('Implement');
+      }),
+      '只读分支不得渲染重审/实施入口',
+    ).toBe(false);
     root.unmount();
     host.remove();
   });

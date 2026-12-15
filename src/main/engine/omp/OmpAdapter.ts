@@ -63,6 +63,7 @@ import { TurnUsageAccumulator } from '../turnUsage';
 import { SettledTools } from '../toolCard';
 import { OmpApprovalMode } from './approvalMode';
 import { TOOL_APPROVAL_APPROVE } from './approvalTitle';
+import { isReadOnlyToolName, readOnlyToolCategory } from '../readOnlyPolicy';
 import { OmpCompactCards } from './compactCard';
 import { ompAudit, ompSpawnEnv, resolveOmpCli } from './identity';
 import type { HostToolCallOutcome, OmpHostToolsBridge } from './hostToolsBridge';
@@ -128,6 +129,11 @@ export class OmpAdapter
     SubagentInspectable,
     DialectCensusAware
 {
+  private readonly readOnly: boolean;
+  private readOnlySettlementFailed = false;
+  private readOnlyArmed = false;
+  private readOnlyDriftSeen = false;
+  private readOnlyDriftReason: string | undefined;
   private transport: OmpTransportLike | undefined;
   private engineSessionId = '';
   private disposed = false;
@@ -161,6 +167,7 @@ export class OmpAdapter
     private readonly opts: OmpAdapterOptions,
     emit: EmittedEventSink,
   ) {
+    this.readOnly = opts.readOnly === true;
     const kernelSessionId = opts.resumeSessionId ?? `omp:${opts.cwd}#${++OmpAdapter.nextKernelSeq}`;
     this.pipeline = new EngineSessionPipeline({
       engine: 'omp',
@@ -179,7 +186,7 @@ export class OmpAdapter
       emit: (frame) => this.kernel.applyIntent(frame),
     });
 
-    this.approvalMode = new OmpApprovalMode(opts.permissionMode, {
+    this.approvalMode = new OmpApprovalMode(this.readOnly ? 'default' : opts.permissionMode, {
       hasActiveTurn: () => this.activeTurn !== undefined,
       hasSession: () => this.engineSessionId.length > 0,
       isDisposed: () => this.disposed,
@@ -224,6 +231,7 @@ export class OmpAdapter
         fallback: this.runtimeSync.fallbackContextWindow,
       }),
       refreshUsage: (timeoutMs) => this.refreshContextUsage(undefined, timeoutMs),
+      getLastUsageUsed: () => this.runtimeSync.lastUsage?.used,
       compactionProfile: this.pipeline.profile.compaction,
     });
     this.subagentBatch = new OmpSubagentBatch({
@@ -273,6 +281,9 @@ export class OmpAdapter
       approvalMode: this.approvalMode,
       getCwd: () => this.opts.cwd,
       getUnattended: () => this.opts.unattended === true,
+      getReadOnly: () => this.readOnly,
+      getSessionId: () => this.opts.sessionId ?? 'omp',
+      onReadOnlySettlementFailed: () => this.failReadOnlyInteractionSettlement(),
       getHostMcpServers: () => this.opts.hostMcpServers,
       getTurnId: () => (this.activeTurn ? this.activeTurn.id : this.turnLifecycle.turnId),
       hasActiveTurn: () => this.activeTurn !== undefined,
@@ -405,6 +416,12 @@ export class OmpAdapter
   // ---------------------------------------------------------------- lifecycle
 
   async start(): Promise<{ engineSessionId: string }> {
+    if (this.readOnly) {
+      this.readOnlyArmed = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+      this.readOnlySettlementFailed = false;
+    }
     this.kernel.setStatus('starting');
     this.subagentBatch.subagentUsage.begin();
     this.background.resetBackgroundLedger();
@@ -449,6 +466,11 @@ export class OmpAdapter
 
   private async spawnEngine(): Promise<PermissionMode> {
     this.spawnGen += 1;
+    if (this.readOnly) {
+      this.readOnlyArmed = false;
+      this.readOnlyDriftSeen = false;
+      this.readOnlyDriftReason = undefined;
+    }
     this.toolCards.clear({ keepSettled: true });
     this.controlPlane.clearQuestions();
     const options = this.spawnOptions();
@@ -476,7 +498,8 @@ export class OmpAdapter
       ...this.opts,
       modelId: this.runtimeSync.overrideModelId ?? this.opts.modelId,
       resumeSessionId: this.runtimeSync.overrideResumePath ?? this.opts.resumeSessionId,
-      permissionMode: this.approvalMode.mode,
+      permissionMode: this.readOnly ? 'default' : this.approvalMode.mode,
+      ...(this.readOnly ? { configFiles: undefined, hostMcpServers: undefined } : {}),
     };
   }
 
@@ -513,6 +536,17 @@ export class OmpAdapter
   }
 
   private async promptInner(text: string, attachments?: string[], effort?: string): Promise<void> {
+    if (this.readOnly) {
+      const att = await this.assertReadOnlyEnforced();
+      if (!att.active) {
+        throw new Error(
+          L(
+            `只读分支投递前断言失败（${att.detail ?? 'unknown'}）`,
+            `Read-only attestation failed before dispatch (${att.detail ?? 'unknown'})`,
+          ),
+        );
+      }
+    }
     const transport = this.requireTransport();
     this.turnLifecycle.sessionSettled = false;
     this.turnLifecycle.promptSettled = false;
@@ -598,6 +632,7 @@ export class OmpAdapter
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换权限模式', 'Read-only branch cannot change permission mode'));
     await this.approvalMode.setMode(mode);
   }
 
@@ -614,7 +649,61 @@ export class OmpAdapter
   }
 
   async setPlanMode(_active: boolean): Promise<void> {
+    if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
     this.emitModes();
+  }
+
+  async assertReadOnlyEnforced(): Promise<{ enforcement: 'native-tool-fence'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
+    if (!this.readOnly) return { enforcement: 'native-tool-fence', active: false, detail: 'not-read-only' };
+    if (!this.transport || this.disposed) return { enforcement: 'native-tool-fence', active: false, detail: 'not-live' };
+    if (this.readOnlySettlementFailed) {
+      return { enforcement: 'native-tool-fence', active: false, toolMode: 'read-only-tools', detail: 'interaction-settlement-failed' };
+    }
+    if (this.readOnlyDriftSeen) {
+      return {
+        enforcement: 'native-tool-fence',
+        active: false,
+        toolMode: 'read-only-tools',
+        detail: this.readOnlyDriftReason ?? 'tools-drift',
+      };
+    }
+    // 每次断言前重新读取权威工具面（get_state.dumpTools），不得复用启动缓存。
+    const tools = await this.runtimeSync.refreshReadOnlyToolFace();
+    if (!tools) return { enforcement: 'native-tool-fence', active: false, toolMode: 'read-only-tools', detail: 'tools-unverified' };
+    const denied = tools.filter((name) => !isReadOnlyToolName(name));
+    const args = buildOmpArgs(this.spawnOptions());
+    const hasNoTools = args.includes('--no-tools');
+    const hasAlwaysAsk = args.some((a, i) => a === '--approval-mode' && args[i + 1] === 'always-ask');
+    const active = hasNoTools && hasAlwaysAsk && denied.length === 0;
+    if (!active) {
+      const detail = denied.length > 0 ? `denied:${denied.map((n) => readOnlyToolCategory(n)).join(',')}` : 'args-drift';
+      if (this.readOnlyArmed) {
+        this.readOnlyDriftSeen = true;
+        this.readOnlyDriftReason = detail;
+        log.warn('session', 'omp read-only runtime drift detected', {
+          sessionId: this.opts.sessionId ?? 'omp',
+          engine: 'omp',
+          phase: 'runtime',
+          reason: denied.length > 0 ? 'tools-drift' : 'args-drift',
+        });
+        void this.cancel().catch(() => undefined);
+      }
+      return { enforcement: 'native-tool-fence', active: false, toolMode: 'read-only-tools', detail };
+    }
+    this.readOnlyArmed = true;
+    return { enforcement: 'native-tool-fence', active: true, toolMode: 'read-only-tools' };
+  }
+
+  private failReadOnlyInteractionSettlement(): void {
+    if (!this.readOnly || this.readOnlySettlementFailed) return;
+    this.readOnlySettlementFailed = true;
+    log.warn('session', 'omp read-only interaction settlement failed', {
+      sessionId: this.opts.sessionId ?? 'omp',
+      engine: 'omp',
+      phase: 'approval',
+      reason: 'send-failed',
+    });
+    void this.cancel().catch(() => undefined);
   }
 
   answerPermission(requestId: string, optionId?: string | string[], note?: string): void {
@@ -773,6 +862,11 @@ export class OmpAdapter
         return;
       case 'turn_start':
         return;
+      case 'message_start':
+        if (e.compactionMarker) {
+          this.compactCards.onCompactionMarker(e.compactionMarker);
+        }
+        return;
       case 'message_update':
         if (this.turnLifecycle.dropLateAfterSettle(type)) return;
         this.turnLifecycle.onMessageFrame(frame);
@@ -811,10 +905,10 @@ export class OmpAdapter
         this.turnLifecycle.onSessionSettled();
         return;
       case 'auto_compaction_start':
-        this.compactCards.onAutoStart(frame);
+        this.compactCards.onAutoStart(e);
         return;
       case 'auto_compaction_end':
-        this.compactCards.onAutoEnd(frame);
+        this.compactCards.onAutoEnd(e);
         return;
       case 'extension_ui_request':
         this.controlPlane.onExtensionUiRequest(frame);

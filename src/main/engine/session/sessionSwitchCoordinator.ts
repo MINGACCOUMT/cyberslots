@@ -73,6 +73,7 @@ import {
 import type { RuntimeSnap } from './sessionEventRouter';
 import { freezeTurnModelSnapshots } from './sessionPersistenceHelpers';
 import { prepareRaceHandover, raceSeedWithInitial } from './raceHandover';
+import { assertSessionWriteControlAllowed } from './sessionAccessGuard';
 import type { EngineHandoverReceipt, LiveSession } from './sessionTypes';
 
 function isModelIdHidden(modelId: string | undefined, hiddenSlugs?: ReadonlySet<string>): boolean {
@@ -288,6 +289,7 @@ export class SessionSwitchCoordinator {
 
   async fork(sessionId: string, opts?: { sidechat?: boolean }): Promise<SessionMeta> {
     const src = this.host.require(sessionId);
+    if (!opts?.sidechat) assertSessionWriteControlAllowed(src.meta, 'forkSession');
     const sourceBusyAtEntry = this.handoverSourceBusy(sessionId);
     let runtimeEnsureFailed = false;
     const needsRuntimeForFork =
@@ -337,7 +339,8 @@ export class SessionSwitchCoordinator {
     let forkedWarnings: string[] = [];
     let cwd = src.meta.cwd;
     let workspaceRoots = src.meta.workspaceRoots;
-    if (src.meta.worktree) {
+    // sidechat 临时只读分支共享父会话 cwd / worktree（绝不为其另建 git 检出）。
+    if (src.meta.worktree && !opts?.sidechat) {
       const fk = await this.host.worktree.forkFrom(src.meta.worktree, src.meta.engine);
       forkedWorktree = fk.worktree;
       forkedWarnings = fk.warnings;
@@ -396,7 +399,7 @@ export class SessionSwitchCoordinator {
       effort: branchEffort,
       agentPreset: src.meta.agentPreset,
       subagentOverrides: src.meta.subagentOverrides,
-      permissionMode: normalizePermissionMode(src.meta.engine, src.meta.permissionMode),
+      permissionMode: opts?.sidechat ? 'default' : normalizePermissionMode(src.meta.engine, src.meta.permissionMode),
       planMode: !opts?.sidechat && planModeSupported(src.meta.engine, src.meta.agentPreset) ? src.meta.planMode : false,
       engineSessionId: fileFork?.engineSessionId ?? native?.engineSessionId,
       forkPendingFromId: fileFork?.forkPendingFromId ?? lazyFork?.threadId,
@@ -476,6 +479,8 @@ export class SessionSwitchCoordinator {
     engine: SessionMeta['engine'],
     opts?: EngineSwitchOptions,
   ): Promise<SessionMeta> {
+    const src = this.host.sessions.get(sessionId);
+    if (src) assertSessionWriteControlAllowed(src.meta, 'forkToEngine');
     const ho = opts?.handover;
     const hoKey = ho?.mode ?? 'full';
     const key = `${sessionId}->${engine}:${opts?.modelId ?? ''}:${opts?.effort ?? ''}:${opts?.agentPreset ?? ''}:${hoKey}`;

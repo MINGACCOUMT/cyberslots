@@ -622,9 +622,13 @@ function PlanDocCard({
   const { isCopied, copy: copyText } = useCopyFeedback();
   const sessionId = useSessionId();
   const showToast = useRemoteStore((s) => s.showToast);
-  // 批注能力门控：仅当宿主显式注入 onReview（主会话）才启用 —— 泳道/子代理转录里
-  // session.send 会被 4004 拒，批注只能进不可达草稿，故整块不渲染。
-  const canAnnotate = canReview && !msg.streaming;
+  const streamCtx = useStreamRenderCtx();
+  const allowWriteOps = streamCtx?.allowWriteControlOps !== false;
+  const effectiveImplement = allowWriteOps ? onImplement : undefined;
+  const effectiveImplementInWorktree = allowWriteOps ? onImplementInWorktree : undefined;
+  // 批注能力门控：仅当宿主显式注入 onReview（主会话）且非只读分支才启用 —— 泳道/子代理/只读分支
+  // session.send 会被拒或属写控制面动作，故整块不渲染。
+  const canAnnotate = canReview && !msg.streaming && allowWriteOps;
   // 批注缓存键含消息 id：同会话两张同文卡天然隔离（文本作键会串）。
   const ann = usePlanAnnotation(canAnnotate ? `${sessionId}\0${msg.id}` : '\0disabled', msg.text);
   const {
@@ -769,7 +773,7 @@ function PlanDocCard({
       </div>
 
       {/* 卡片底部操作：批注重审（仅主会话）+ 按此计划实施 */}
-      {!msg.streaming && (canAnnotate || onImplement || (onImplementInWorktree && !msg.planImplemented)) && (
+      {!msg.streaming && (canAnnotate || effectiveImplement || (effectiveImplementInWorktree && !msg.planImplemented)) && (
         <div className="border-t border-line bg-bg/50 px-3.5 py-2.5">
           {canAnnotate && annotations.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1">
@@ -804,13 +808,13 @@ function PlanDocCard({
               <span>{t('planReviewAnnotations')}{annotations.length > 0 ? ` (${annotations.length + (footInput.trim() ? 1 : 0)})` : ''}</span>
             </button>
           )}
-          {(onImplement || (onImplementInWorktree && !msg.planImplemented)) && (
+          {(effectiveImplement || (effectiveImplementInWorktree && !msg.planImplemented)) && (
           <div className="mt-2 flex flex-wrap justify-end gap-2">
-            {onImplementInWorktree && !msg.planImplemented && (
+            {effectiveImplementInWorktree && !msg.planImplemented && (
               <button
                 type="button"
                 disabled={planActionBusy || worktreeBusy}
-                onClick={() => onImplementInWorktree(msg.id, msg.planExitRequestId)}
+                onClick={() => effectiveImplementInWorktree(msg.id, msg.planExitRequestId)}
                 className={`inline-flex items-center gap-1.5 rounded-full border border-line bg-bg px-3.5 py-1.5 text-[12px] font-medium shadow-xs transition ${
                   planActionBusy || worktreeBusy
                     ? 'cursor-not-allowed opacity-40 text-ink-soft'
@@ -821,10 +825,10 @@ function PlanDocCard({
                 <span>{worktreeBusy ? t('worktreeIsolatePlanBusy') : t('worktreeIsolatePlanBtn')}</span>
               </button>
             )}
-            {onImplement && (
+            {effectiveImplement && (
               <button
                 disabled={busy || worktreeBusy || msg.planImplemented}
-                onClick={() => onImplement(msg.id)}
+                onClick={() => effectiveImplement(msg.id)}
                 className={`inline-flex items-center gap-1.5 rounded-full border border-line bg-bg px-3.5 py-1.5 text-[12px] font-medium shadow-xs transition ${
                   msg.planImplemented
                     ? 'cursor-not-allowed opacity-50 text-ink-faint'

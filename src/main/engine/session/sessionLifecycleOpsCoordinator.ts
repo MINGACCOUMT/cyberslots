@@ -50,6 +50,7 @@ import { buildInitialContextSeed } from '../systemPromptSeed';
 import type { LedgerEngineId, UsageLedger, UsageRow } from '../../usage/usageLedger';
 import { asCompactable, asSessionLifecycleFacet } from '../EngineAdapter';
 import { evaluateHostControlCommand, type HostControlState } from '../ir';
+import { assertSessionFileRollbackAllowed } from './sessionAccessGuard';
 import { applyMarkReadMetaPatch, type MarkReadOptions, type MarkReadPatch } from './markReadPatch';
 import { prepareRaceHandover, raceHandoverMetaFields } from './raceHandover';
 import type { SessionQueueCoordinator } from './sessionQueueCoordinator';
@@ -768,6 +769,7 @@ export class SessionLifecycleOpsCoordinator {
 
   async changesRevert(sessionId: string, path?: string, force?: boolean): Promise<SessionRevertResult> {
     const s = this.host.sessions.get(sessionId);
+    if (s) assertSessionFileRollbackAllowed(s.meta, 'fileRollback');
     if (s?.meta.archived) {
       throw new Error(L('已归档会话不能回退变更', 'Archived sessions cannot revert file changes'));
     }
@@ -798,6 +800,7 @@ export class SessionLifecycleOpsCoordinator {
   async changesAccept(sessionId: string, path?: string): Promise<void> {
     const s = this.host.sessions.get(sessionId);
     if (!s) return;
+    assertSessionFileRollbackAllowed(s.meta, 'fileRollback');
     if (path && !this.changePathInsideSession(s.meta, path)) {
       const inLedger = (this.host.changes.touchedPathsFor?.(sessionId, s.meta.cwd) ?? []).some(
         (p) => pathKeyOf(p) === pathKeyOf(path),
@@ -829,6 +832,7 @@ export class SessionLifecycleOpsCoordinator {
 
   async changesUndoRevert(sessionId: string): Promise<string[]> {
     const s = this.host.sessions.get(sessionId);
+    if (s) assertSessionFileRollbackAllowed(s.meta, 'fileRollback');
     if (s?.meta.archived) {
       throw new Error(L('已归档会话不能撤销回退', 'Archived sessions cannot undo a revert'));
     }
@@ -973,7 +977,10 @@ export class SessionLifecycleOpsCoordinator {
         if (m.kind === 'user') retired.add(m.id);
       }
 
-      await this.host.changes.undoRevert(sessionId, s.meta.cwd, messageId);
+      // 只读 sidechat 保留纯消息回退，仅拦截磁盘文件级回退（ChangeTracker 审计快照仍保留）。
+      if (this.host.policyOf(s.meta).allowFileRollback) {
+        await this.host.changes.undoRevert(sessionId, s.meta.cwd, messageId);
+      }
       await this.host.changes.dropMark(sessionId, messageId).catch(() => undefined);
 
       try {
@@ -1399,8 +1406,10 @@ export class SessionLifecycleOpsCoordinator {
     if (!this.host.sessions.has(sessionId)) return;
     const deletedMeta = this.host.sessions.get(sessionId)!.meta;
     const wt = deletedMeta.worktree;
+    // 只读 sidechat 共享父会话 worktree 且从不登记 ownership，删除分支绝不清理检出。
     const wtLastRef =
       !!wt &&
+      !deletedMeta.sidechat &&
       ![...this.host.sessions.values()].some(
         (x) => x.meta.id !== sessionId && this.host.sharesWorktree(x.meta.worktree, wt),
       );

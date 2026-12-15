@@ -11,6 +11,7 @@
  *     其次「写入内容 + path」；两者不全时**宁可不给正文**，不拼半截。
  */
 import type { buildToolCard } from '../toolCard';
+import { PI_READONLY_TOOLS, readOnlySystemInstruction } from '../readOnlyPolicy';
 import { piToolDiff, piToolWriteContent } from './piProtocol';
 
 type PiToolContent = Parameters<typeof buildToolCard>[0]['content'];
@@ -22,6 +23,26 @@ export interface PiLaunchArgsInput {
   systemPrompt?: string;
   resumePath?: string;
   forkFrom?: string;
+  /** 只读 sidechat：本机 CLI 已实证支持读白名单时用 read-only-tools，否则回落全关工具。 */
+  readOnly?: boolean;
+  readOnlyToolMode?: 'read-only-tools' | 'tools-disabled';
+}
+
+/** 经实机探针核验支持 `--tools` 读白名单的最低 Pi CLI 版本（1.10.0 已实证）。 */
+export const PI_READONLY_TOOL_ALLOWLIST_MIN_VERSION = '1.10.0';
+
+export function supportsPiReadOnlyToolAllowlist(version: string | undefined): boolean {
+  if (!version) return false;
+  const m = version.match(/v?(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return false;
+  const [major, minor, patch] = [Number(m[1] ?? 0), Number(m[2] ?? 0), Number(m[3] ?? 0)];
+  const minParts = PI_READONLY_TOOL_ALLOWLIST_MIN_VERSION.split('.').map((v) => Number(v) || 0);
+  const minMajor = minParts[0] ?? 0;
+  const minMinor = minParts[1] ?? 0;
+  const minPatch = minParts[2] ?? 0;
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  return patch >= minPatch;
 }
 
 export function buildPiLaunchArgs(input: PiLaunchArgsInput): string[] {
@@ -32,7 +53,18 @@ export function buildPiLaunchArgs(input: PiLaunchArgsInput): string[] {
   if (model) args.push('--model', model);
   // 用户口径「默认 max」：未显式给档位时以 max 起跑（Pi 按模型 clamp）。
   args.push('--thinking', input.effort?.trim() || 'max');
-  if (input.systemPrompt?.trim()) args.push('--append-system-prompt', input.systemPrompt);
+  if (input.readOnly) {
+    if (input.readOnlyToolMode === 'tools-disabled') {
+      args.push('--no-tools');
+    } else {
+      args.push('--tools', PI_READONLY_TOOLS.join(','));
+    }
+    args.push('--no-mcp', '--no-extensions', '--no-skills');
+  }
+  const systemPrompt = input.readOnly
+    ? [readOnlySystemInstruction(), input.systemPrompt?.trim()].filter(Boolean).join('\n\n')
+    : input.systemPrompt;
+  if (systemPrompt?.trim()) args.push('--append-system-prompt', systemPrompt);
   return args;
 }
 

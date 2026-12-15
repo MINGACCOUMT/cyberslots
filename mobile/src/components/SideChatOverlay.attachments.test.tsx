@@ -292,27 +292,14 @@ describe('SideChatOverlay 非图片附件', () => {
     expect(copyBtn!.disabled).toBe(false);
   });
 
-  it('底栏权限按钮：展示分支权限并可调用 session.setMode 切换；单档引擎（Pi）隐藏', async () => {
+  it('只读 sidechat：底栏隐藏权限按钮并展示只读锁标（不可在分支内解锁写权限）', async () => {
     const host = await renderOverlay();
     const permBtn = host.querySelector('button[aria-label="权限模式"]') as HTMLButtonElement | null;
-    expect(permBtn).not.toBeNull();
+    expect(permBtn).toBeNull();
+    expect(host.textContent).toContain('只读');
+    expect(callMock.mock.calls.some((c) => c[0] === 'session.setMode')).toBe(false);
 
-    await act(async () => {
-      permBtn!.click();
-    });
-    const autoOpt = Array.from(document.body.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('全自动'),
-    );
-    expect(autoOpt).toBeTruthy();
-    await act(async () => {
-      autoOpt!.click();
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    expect(callMock).toHaveBeenCalledWith('session.setMode', { sessionId: BRANCH, mode: 'auto' }, 60_000);
-
-    // 单档引擎（Pi）不渲染权限入口（契约 479）。
+    // 单档引擎（Pi）同样不渲染权限入口（契约 479）；只读视图透出工具模式。
     const piHost = document.createElement('div');
     document.body.appendChild(piHost);
     const piRoot = createRoot(piHost);
@@ -332,5 +319,44 @@ describe('SideChatOverlay 非图片附件', () => {
       await new Promise((r) => setTimeout(r, 40));
     });
     expect(piHost.querySelector('button[aria-label="权限模式"]')).toBeNull();
+  });
+
+  it('只读分支展示只读徽标且不渲染移动端权限入口', async () => {
+    const host = await renderOverlay();
+    expect(host.textContent).toContain('只读分支');
+    expect(host.querySelector('button[aria-label="手动审批"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Manual approval"]')).toBeNull();
+  });
+
+  it('Pi 运行时 readOnlyPolicy 更新为 tools-disabled：徽标跟随运行时且触屏可展开披露', async () => {
+    callMock.mockImplementation((method: string) => {
+      if (method === 'session.getRuntime') {
+        return Promise.resolve({
+          readOnlyPolicy: {
+            accessMode: 'read-only',
+            modeMutable: false,
+            allowBuiltinMcp: false,
+            allowExternalMcp: false,
+            allowWriteControlOps: false,
+            allowFileRollback: false,
+            enforcement: 'native-tool-fence',
+            guarantee: 'hard',
+            requiresTurnGuard: false,
+            disclosures: ['pi-tools-disabled'],
+            toolMode: 'tools-disabled',
+          },
+        });
+      }
+      return defaultCall(method);
+    });
+    const host = await renderOverlay();
+    expect(host.textContent).toContain('只读 · 工具已关闭');
+    const badge = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('只读 · 工具已关闭'));
+    expect(badge).toBeTruthy();
+    expect(host.textContent).not.toContain('当前 Pi CLI 版本未验证');
+    await act(async () => {
+      badge!.click();
+    });
+    expect(host.textContent).toContain('当前 Pi CLI 版本未验证');
   });
 });

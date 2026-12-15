@@ -265,3 +265,33 @@ export function buildOpencodeSubagentConfig(roles: readonly SubagentRole[]): Ope
   const content = JSON.stringify({ agents });
   return { content, key: content };
 }
+
+/**
+ * 只读 sidechat 的会话级 v2 permissions 规则集（deny * 打底 + 仅纯读动作 allow）。
+ * 保留 `.env` 读守卫（ask）与额外根/引擎内部目录的只读 external_directory 放行。
+ */
+export function buildOpencodeReadOnlyRules(
+  extraDirs: readonly string[] = [],
+  internalDirRules: readonly OpencodePermissionRule[] = [],
+): OpencodePermissionRule[] {
+  const rules: OpencodePermissionRule[] = [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: 'read', resource: '*', effect: 'allow' },
+    { action: 'grep', resource: '*', effect: 'allow' },
+    { action: 'glob', resource: '*', effect: 'allow' },
+    { action: 'webfetch', resource: '*', effect: 'allow' },
+    { action: 'websearch', resource: '*', effect: 'allow' },
+    { action: 'read', resource: '*.env', effect: 'ask' },
+    { action: 'read', resource: '*.env.*', effect: 'ask' },
+    { action: 'read', resource: '*.env.example', effect: 'allow' },
+  ];
+  for (const dir of extraDirs) {
+    const clean = dir.replaceAll('\\', '/').replace(/\/+$/, '');
+    if (!clean) continue;
+    rules.push({ action: 'external_directory', resource: `${clean}/*`, effect: 'allow' });
+  }
+  for (const r of internalDirRules) {
+    rules.push({ action: r.action, resource: r.resource, effect: r.effect });
+  }
+  return rules;
+}

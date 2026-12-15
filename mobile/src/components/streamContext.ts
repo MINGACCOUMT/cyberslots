@@ -53,6 +53,8 @@ export interface StreamRenderContext {
   planActionBusy?: boolean;
   /** 计划正文卡是否允许批注重审（仅主会话置 true；泳道/转录缺省 false → 批注 UI 不渲染）。 */
   canReviewPlan?: boolean;
+  /** 只读 sidechat 分支：禁止计划实施/批注重审等写控制面动作。 */
+  allowWriteControlOps?: boolean;
   busy?: boolean;
   /** 活动窗头部的会审状态与后台任务活性（唯一真源 @shared/toolPresentation.resolveActivityWindowHeader）。 */
   awaiting?: boolean;

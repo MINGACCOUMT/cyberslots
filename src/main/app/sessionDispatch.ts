@@ -2,7 +2,7 @@
  * SessionDispatchAppService — 会话消息派发、排队、引导、中止、目标与 sidechat 分支的跨端应用服务。
  *
  * 桌面 IPC 与手机 RPC 共用本服务，收口：
- * - `SIDECHAT_GUARD` 只读护栏前置拼文（不再散落在 SideChatPanel 与 rpcHandler）；
+ * - 只读 sidechat 约束收口（历史护栏已改为主进程 sessionConstraints 瞬态注入）；
  * - `xagent.onParentUserTurn` 通知对齐；
  * - 首条默认标题会话的自动命名（autoTitle）；
  * - sidechat 打开 / 分支创建（非 sidechat 分支统一挂 cronRail）。
@@ -20,7 +20,6 @@ import {
   isTerminalSelection,
   selectionChipLabeler,
 } from '@shared/selectionChips';
-import { SIDECHAT_GUARD, sidechatNeedsGuard } from '@shared/sidechat';
 import type {
   AppSettings,
   ChatSelection,
@@ -347,13 +346,6 @@ export class SessionDispatchAppService {
     if (input.enginePrefix && !effectiveText.startsWith(input.enginePrefix)) {
       if (effectiveDisplayText === undefined) effectiveDisplayText = effectiveText;
       effectiveText = effectiveText ? `${input.enginePrefix}\n\n${effectiveText}` : input.enginePrefix;
-    }
-
-    if (meta?.sidechat && sidechatNeedsGuard(meta.engine)) {
-      if (!effectiveText.startsWith(SIDECHAT_GUARD)) {
-        if (effectiveDisplayText === undefined) effectiveDisplayText = input.text;
-        effectiveText = effectiveText ? `${SIDECHAT_GUARD}\n\n${effectiveText}` : SIDECHAT_GUARD;
-      }
     }
 
     if (input.autoTitle && !input.skipAutoTitle) {

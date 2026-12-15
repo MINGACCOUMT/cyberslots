@@ -7,6 +7,7 @@ import { codexNativeCodec } from '../codec/codexCodec';
 import { resolveCodexCli } from '../codex/resolveCodex';
 import { readCodexCompaction } from '../compactionReaders';
 import { defineProtocolProfile, resolveProtocolProfile, type ProtocolProfile } from '../ir';
+import { readOnlySystemInstruction } from '../readOnlyPolicy';
 import { codexSubagentOverrideArgsForDir, defaultCwdResumeBlocked } from './subagentHelpers';
 import type { MainEnginePlugin } from './types';
 
@@ -76,6 +77,7 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
       mcpEntries,
       runtimeWire,
       subagentDefs,
+      readOnly,
     } = ctx;
     const [
       { spawn },
@@ -106,12 +108,15 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     const catalogDefaultModel = catalog.find((m) => m.isDefault)?.slug;
     const configuredModelId = meta.modelId || codexCfg.model || catalogDefaultModel || '';
     const codexModelInputModalities = codexCfg.catalogModels?.find((m) => m.slug === configuredModelId)?.inputModalities;
-    const toolHint = mcpInjectedToolHint(builtinMcp.hintFlags);
-    const mcpOverrideArgs = [
-      ...builtinMcp.codexConfigArgs,
-      ...registryCodexArgsSafe(mcpEntries),
-    ];
-    builtinMcp.prewarm();
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    const mcpOverrideArgs = readOnly
+      ? []
+      : [
+          ...builtinMcp.codexConfigArgs,
+          ...registryCodexArgsSafe(mcpEntries),
+        ];
+    if (!readOnly) builtinMcp.prewarm();
+    const readOnlySystemPrompt = readOnly ? readOnlySystemInstruction() : '';
     return new CodexAdapter(
       {
         ...(runtimeWire ? { createProcess: createRuntimeRecordingProcess(spawn, runtimeWire) } : {}),
@@ -124,16 +129,20 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
         forkFromThreadId: resumeSessionId ? undefined : meta.forkPendingFromId,
         forkFromLastTurnId: resumeSessionId ? undefined : meta.forkPendingLastTurnId,
         unattended: sessionPolicyFor(meta).unattended,
+        readOnly,
         configOverrideArgs: [
           ...mcpOverrideArgs,
           ...(mcpOverrideArgs.length ? codexDirectCatalogArgs(codexCfg, userDataDir) : []),
-          ...codexDeveloperInstructionsArgs(codexCfg, mergeSystemPromptSafe(engineSysPrompt, toolHint)),
-          ...codexSubagentOverrideArgsForDir(subagentDefs, userDataDir),
+          ...codexDeveloperInstructionsArgs(
+            codexCfg,
+            mergeSystemPromptSafe(engineSysPrompt, toolHint, readOnlySystemPrompt),
+          ),
+          ...(readOnly ? ['-c', 'features.multi_agent=false'] : codexSubagentOverrideArgsForDir(subagentDefs, userDataDir)),
         ],
-        extraWritableRoots: extraRoots,
+        extraWritableRoots: readOnly ? [] : extraRoots,
         availableModels,
         subagentRoleModels: Object.fromEntries(
-          subagentDefs.filter((d) => d.model).map((d) => [d.slug, d.model as string]),
+          (readOnly ? [] : subagentDefs).filter((d) => d.model).map((d) => [d.slug, d.model as string]),
         ),
         modelInputModalities: codexModelInputModalities,
         turnTimeoutMin: settings.engineTurnTimeoutMin,
@@ -144,7 +153,7 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
   },
 };
 
-function mergeSystemPromptSafe(userPrompt: string | undefined, toolHint: string): string {
-  const parts = [userPrompt?.trim(), toolHint.trim()].filter(Boolean) as string[];
+function mergeSystemPromptSafe(userPrompt: string | undefined, toolHint: string, readOnlyInstruction = ''): string {
+  const parts = [userPrompt?.trim(), toolHint.trim(), readOnlyInstruction.trim()].filter(Boolean) as string[];
   return parts.length ? parts.join('\n\n') : '';
 }

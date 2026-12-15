@@ -7,6 +7,7 @@
  * CronTask → RemoteCronTask（保留 prompt/attachments/cwd/workspaceId 供手机编辑回传）。
  */
 
+import { sessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
 import type {
   EngineId,
   AppSettings,
@@ -110,6 +111,7 @@ export function toSessionSummary(m: SessionMeta): SessionSummary {
     worktreeBranch: m.worktree?.branch,
     worktreeSource: m.worktree ? mapWorktreeToRoot(m.worktree, m.cwd) : undefined,
     worktreeEntries: m.worktree ? m.worktree.entries.map((e) => ({ path: e.path, sourceRepo: e.sourceRepo })) : undefined,
+    readOnlyPolicy: sessionReadOnlyPolicyView({ ...m, engine: m.engine, ...(m.readOnlyToolMode ? { toolMode: m.readOnlyToolMode } : {}) }),
   };
 }
 
@@ -143,6 +145,7 @@ export function toSafeMeta(m: SessionMeta): SafeSessionMeta {
     chained: m.chained,
     cronRail: m.cronRail,
     worktreeEntries: m.worktree ? m.worktree.entries.map((e) => ({ path: e.path, sourceRepo: e.sourceRepo })) : undefined,
+    readOnlyPolicy: sessionReadOnlyPolicyView({ ...m, engine: m.engine, ...(m.readOnlyToolMode ? { toolMode: m.readOnlyToolMode } : {}) }),
   };
 }
 

@@ -250,12 +250,19 @@ describe('sidechat.close — 级联共用应用服务', () => {
   });
 });
 
-describe('session.setMode — 放行 sidechat 分支、拒绝归档与赛马', () => {
-  it('sidechat 分支允许切换权限并推送 runtime', async () => {
+describe('session.setMode / setPlanMode — 只读 sidechat 一律 4030、拒绝归档与赛马', () => {
+  it('sidechat 分支拒绝切换权限/Plan（4030 sidechat-guard），不调用引擎', async () => {
     const { rpc, sessions, pushRuntimeFor } = harness({ sessions: [meta({ sidechat: true })] });
-    await expect(rpc.handle('session.setMode', { sessionId: 's1', mode: 'auto' }, ctx)).resolves.toEqual({ mode: 'auto' });
-    expect(sessions.setMode).toHaveBeenCalledWith('s1', 'auto');
-    expect(pushRuntimeFor).toHaveBeenCalledWith('s1');
+    await expect(rpc.handle('session.setMode', { sessionId: 's1', mode: 'auto' }, ctx)).rejects.toMatchObject({ code: 4030 });
+    expect(sessions.setMode).not.toHaveBeenCalled();
+    await expect(rpc.handle('session.setPlanMode', { sessionId: 's1', active: true }, ctx)).rejects.toMatchObject({ code: 4030 });
+    expect(pushRuntimeFor).not.toHaveBeenCalled();
+    await expect(rpc.handle('session.goalControl', { sessionId: 's1', action: 'pause' }, ctx)).rejects.toMatchObject({ code: 4030 });
+    await expect(rpc.handle('session.setSwarm', { sessionId: 's1', active: true }, ctx)).rejects.toMatchObject({ code: 4030 });
+    await expect(rpc.handle('session.setTower', { sessionId: 's1', active: true }, ctx)).rejects.toMatchObject({ code: 4030 });
+    await expect(
+      rpc.handle('session.goalSet', { sessionId: 's1', text: 'x', nonce: 'nonce-12345' }, ctx),
+    ).rejects.toMatchObject({ code: 4030 });
   });
 
   it('归档或赛马角色会话仍被 4004 拦截', async () => {

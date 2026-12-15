@@ -9,6 +9,7 @@
  *  - 子代理卡去重签名（`subagentCardSig`）。
  */
 
+import { OMP_READONLY_TOOLS, readOnlySystemInstruction } from '../readOnlyPolicy';
 import { existsSync } from 'node:fs';
 
 import type {
@@ -204,6 +205,8 @@ export interface PendingHostCall {
 
 export interface OmpAdapterOptions {
   cwd: string;
+  /** 宿主会话 id（仅用于只读审计日志摘要，不入 wire）。 */
+  sessionId?: string;
   modelId?: string;
   permissionMode?: PermissionMode;
   /** 恢复既有引擎会话（**会话文件绝对路径** = 本适配器的 engineSessionId 主锚）。 */
@@ -222,6 +225,8 @@ export interface OmpAdapterOptions {
   cliPath?: string;
   /** 无人值守（赛马角色会话）：审批与提问**自动应答**。 */
   unattended?: boolean;
+  /** 只读 sidechat：构造期冻结 `--no-tools --tools=... --approval-mode always-ask`。 */
+  readOnly?: boolean;
   /** 宿主工具（MCP server）清单。 */
   hostMcpServers?: HostMcpServerSpec[];
   createTransport?: OmpTransportFactory;
@@ -251,13 +256,26 @@ export const OMP_GOAL_OVERLAY_YAML = 'goal:\n  continuationModes:\n    - rpc\n';
 /** 构造 `omp --mode rpc-ui` 的 spawn 参数（独立函数便于测试断言）。 */
 export function buildOmpArgs(opts: OmpAdapterOptions): string[] {
   const args: string[] = [];
-  for (const f of opts.configFiles ?? []) args.push('--config', f);
-  args.push('--mode', 'rpc-ui', ...approvalArgs(opts.permissionMode ?? 'default'), '--no-extensions');
+  if (opts.readOnly) {
+    args.push(
+      '--mode', 'rpc-ui',
+      '--no-tools',
+      `--tools=${OMP_READONLY_TOOLS.join(',')}`,
+      '--approval-mode', 'always-ask',
+      '--no-extensions',
+    );
+  } else {
+    for (const f of opts.configFiles ?? []) args.push('--config', f);
+    args.push('--mode', 'rpc-ui', ...approvalArgs(opts.permissionMode ?? 'default'), '--no-extensions');
+  }
   if (opts.modelId) args.push('--model', opts.modelId);
   if (opts.sessionDir) args.push('--session-dir', opts.sessionDir);
   if (resumeSessionFileExists(opts.resumeSessionId)) args.push('--session', opts.resumeSessionId!);
   for (const dir of opts.extraDirs ?? []) args.push('--add-dir', dir);
-  if (opts.systemPrompt) args.push('--append-system-prompt', opts.systemPrompt);
+  const systemPrompt = opts.readOnly
+    ? [readOnlySystemInstruction(), opts.systemPrompt?.trim()].filter(Boolean).join('\n\n')
+    : opts.systemPrompt;
+  if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
   return args;
 }
 

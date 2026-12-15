@@ -36,31 +36,32 @@ export interface KapInteractionResponderHost {
 export class KapInteractionResponder {
   constructor(private readonly host: KapInteractionResponderHost) {}
 
+  async respondApprovalStrict(
+    requestId: string,
+    input: { optionId?: string | string[]; note?: string; selectedLabel?: string },
+  ): Promise<void> {
+    const body = buildApprovalBody(input);
+    const source: KapInteractionTerminalSource =
+      body.decision === 'cancelled' ? 'local-cancel' : 'answered';
+    const { sessionId } = this.host.session();
+    await this.host.post(`/sessions/${sessionId}/interactions/${requestId}`, body);
+    this.host.resolve(
+      requestId,
+      source === 'answered'
+        ? {
+            ...(input.optionId === undefined ? {} : { optionId: input.optionId }),
+            ...(input.note ? { note: input.note } : {}),
+          }
+        : undefined,
+      source,
+    );
+  }
+
   respondApproval(
     requestId: string,
     input: { optionId?: string | string[]; note?: string; selectedLabel?: string },
   ): void {
-    const body = buildApprovalBody(input);
-    // decision='cancelled' 是「关闭/取消」而非用户决定：POST 成功也只能按本地取消收口，
-    // 绝不能把 cancelled 冒充 answered 或回带 optionId/note。
-    const source: KapInteractionTerminalSource =
-      body.decision === 'cancelled' ? 'local-cancel' : 'answered';
-    const { sessionId } = this.host.session();
-    void this.host
-      .post(`/sessions/${sessionId}/interactions/${requestId}`, body)
-      .then(() =>
-        this.host.resolve(
-          requestId,
-          source === 'answered'
-            ? {
-                ...(input.optionId === undefined ? {} : { optionId: input.optionId }),
-                ...(input.note ? { note: input.note } : {}),
-              }
-            : undefined,
-          source,
-        ),
-      )
-      .catch((err) => this.interactionError(requestId, err));
+    void this.respondApprovalStrict(requestId, input).catch((err) => this.interactionError(requestId, err));
   }
 
   respondQuestion(qid: string, body: Json, answer?: KapAnswerEcho): void {

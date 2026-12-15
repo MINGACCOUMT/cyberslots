@@ -10,6 +10,7 @@
 import { ASK_BACK_OPTION_ID, type PermissionOptionView } from '@shared/types';
 
 import { L } from '../../i18n';
+import { decideReadOnlyPermissionRequest, readOnlyToolCategory } from '../readOnlyPolicy';
 import { log } from '../../log/logger';
 import { AskFreeTextUnsupportedError } from '../askFreeTextError';
 import {
@@ -32,6 +33,7 @@ import type { TurnWatchdog } from '../turnWatchdog';
 import type { OmpApprovalMode } from './approvalMode';
 import {
   TOOL_APPROVAL_APPROVE,
+  TOOL_APPROVAL_DENY,
   isToolApprovalOptions,
   parseToolApprovalTitle,
 } from './approvalTitle';
@@ -88,6 +90,9 @@ export interface OmpControlPlaneHost {
   readonly approvalMode: OmpApprovalMode;
   getCwd: () => string;
   getUnattended: () => boolean;
+  getReadOnly?: () => boolean;
+  getSessionId?: () => string;
+  onReadOnlySettlementFailed?: (reason: string) => void;
   getHostMcpServers: () => readonly HostMcpServerSpec[] | undefined;
   getTurnId: () => number;
   hasActiveTurn: () => boolean;
@@ -535,6 +540,34 @@ export class OmpControlPlane {
   private onApprovalRequest(id: string, options: string[], frame: OmpFrame): void {
     const rawTitle = str(frame.title);
     const descriptor = parseToolApprovalTitle(rawTitle) ?? unknownApproval(rawTitle);
+    if (this.host.getReadOnly?.() === true) {
+      const decision = decideReadOnlyPermissionRequest({
+        toolName: descriptor?.toolName,
+        ...(rawTitle === undefined ? {} : { title: rawTitle }),
+      });
+      if (!decision.allow) {
+        log.warn('session', 'read-only tool request denied', {
+          sessionId: this.host.getSessionId?.() ?? 'omp',
+          engine: 'omp',
+          toolCategory: readOnlyToolCategory(descriptor?.toolName),
+          reason: 'tool-deny',
+        });
+      }
+      const allowValue = options.find((o) => o === TOOL_APPROVAL_APPROVE || o.startsWith(`${TOOL_APPROVAL_APPROVE} `)) ?? options[0];
+      const denyValue = options.includes(TOOL_APPROVAL_DENY) ? TOOL_APPROVAL_DENY : undefined;
+      const response = decision.allow
+        ? allowValue
+          ? { value: allowValue }
+          : { cancelled: true as const }
+        : denyValue
+          ? { value: denyValue }
+          : { cancelled: true as const };
+      const sent = this.respondUi(id, response);
+      if (!sent) {
+        this.host.onReadOnlySettlementFailed?.(decision.allow ? 'allow-send-failed' : 'deny-send-failed');
+      }
+      return;
+    }
     const unattended = this.host.getUnattended();
     if (this.host.approvalMode.autoApproves(unattended)) {
       log.info('engine.omp', 'auto-approving permission request', {
@@ -1176,21 +1209,25 @@ export class OmpControlPlane {
       | { confirmed?: boolean; cancelled?: boolean }
       | { answers: Array<{ id: string; selectedOptions: string[]; customInput?: string }> }
       | { data: Record<string, OmpFormValue> },
-  ): void {
-    this.respondUiLike({ type: 'extension_ui_response', id, ...response });
+  ): boolean {
+    return this.respondUiLike({ type: 'extension_ui_response', id, ...response });
   }
 
-  private respondUiLike(frame: OmpFrame): void {
+  private respondUiLike(frame: OmpFrame): boolean {
     try {
-      this.host.getTransport()?.send(frame);
+      const transport = this.host.getTransport();
+      if (!transport) throw new Error('omp transport unavailable');
+      transport.send(frame);
+      return true;
     } catch (err) {
       const type = str(frame.type) ?? '?';
       log.warn('engine.omp', 'outbound frame send failed', {
         type,
         id: str(frame.id) ?? '',
-        detail: String(err),
+        reason: err instanceof Error ? err.name : 'send-failed',
       });
-      ompAudit('protocol-mismatch', `outbound-send-failed:${type}`, { detail: String(err) });
+      ompAudit('protocol-mismatch', `outbound-send-failed:${type}`, { detail: 'send-failed' });
+      return false;
     }
   }
 }

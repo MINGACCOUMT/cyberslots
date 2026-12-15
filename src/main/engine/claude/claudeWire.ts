@@ -171,6 +171,10 @@ export interface ClaudeAdapterOptions {
   effort?: string;
   /** 无人值守（赛马角色会话）：自动放行一切 can_use_tool（含 ExitPlanMode）。 */
   unattended?: boolean;
+  /** 只读 sidechat：构造期冻结原生只读围栏（--disallowedTools + 锁 default + L2 白名单）。 */
+  readOnly?: boolean;
+  /** 只读首帧握手超时（测试注入；缺省 4000ms）。 */
+  readOnlyInitTimeoutMs?: number;
   /** 原生分叉：从此父会话 id 以 --fork-session 分叉（首个 prompt 处生新 id）。 */
   forkFromSessionId?: string;
   /** 额外 MCP 服务器配置文件路径 → --mcp-config。 */

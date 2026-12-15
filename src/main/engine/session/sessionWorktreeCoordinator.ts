@@ -63,6 +63,7 @@ import {
   workspaceChangeNote,
   worktreeMigrateNote,
 } from '../workspaceFacts';
+import { assertSessionWriteControlAllowed } from './sessionAccessGuard';
 import type { LiveSession } from './sessionTypes';
 import {
   branchSessionToWorktree,
@@ -354,6 +355,7 @@ export class SessionWorktreeCoordinator {
     req: SessionWorkspaceUpdateRequest,
   ): Promise<SessionWorkspaceUpdateResult> {
     const s = this.host.require(req.sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'worktreeMigrate');
     if (s.starting) await s.starting;
     if (s.meta.chatMode !== 'work') {
       throw new Error(L('纯聊天会话不能添加项目', 'Chat sessions cannot join a workspace'));
@@ -804,6 +806,7 @@ export class SessionWorktreeCoordinator {
     title: string;
   }): Promise<WorktreeQuickCommitResult> {
     const s = this.host.require(req.sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'quickCommit');
     const wt = s.meta.worktree;
     if (!wt) throw this.host.createWorktreeError('MERGE_FAILED', 'not a worktree session');
     this.assertIdleForWorktreeOps(s, '提交', 'committing');
@@ -836,6 +839,10 @@ export class SessionWorktreeCoordinator {
   }
 
   async worktreeMergeApply(sessionId: string): Promise<WorktreeMergeApplyResult> {
+    {
+      const s = this.host.sessions.get(sessionId);
+      if (s) assertSessionWriteControlAllowed(s.meta, 'worktreeMerge');
+    }
     const s = this.host.require(sessionId);
     if (!s.meta.worktree) throw this.host.createWorktreeError('MERGE_FAILED', 'not a worktree session');
     this.assertIdleForWorktreeOps(s, '合并', 'merging');
@@ -856,6 +863,10 @@ export class SessionWorktreeCoordinator {
   }
 
   async worktreeMergeAbort(sessionId: string): Promise<void> {
+    {
+      const s = this.host.sessions.get(sessionId);
+      if (s) assertSessionWriteControlAllowed(s.meta, 'worktreeMerge');
+    }
     const s = this.host.require(sessionId);
     if (!s.meta.worktree) return;
     this.assertIdleForWorktreeOps(s, '中止合并', 'aborting the merge');
@@ -866,6 +877,7 @@ export class SessionWorktreeCoordinator {
 
   async worktreeMergeFinalize(req: WorktreeMergeFinalizeRequest): Promise<WorktreeMergeFinalizeResult> {
     const s = this.host.require(req.sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'worktreeMerge');
     const wt = s.meta.worktree;
     if (!wt) throw this.host.createWorktreeError('MERGE_FAILED', 'not a worktree session');
     this.assertIdleForWorktreeOps(s, '合并', 'merging');
@@ -1010,6 +1022,7 @@ export class SessionWorktreeCoordinator {
 
   async worktreeMigrate(req: WorktreeMigrateRequest): Promise<WorktreeMigrateResult> {
     const s = this.host.require(req.sessionId);
+    assertSessionWriteControlAllowed(s.meta, 'worktreeMigrate');
     if (s.meta.chatMode !== 'work') {
       throw new Error(L('纯聊天会话不能迁移到隔离区', 'Chat sessions cannot migrate to an isolated worktree'));
     }
@@ -1120,10 +1133,14 @@ export class SessionWorktreeCoordinator {
   }
 
   worktreeBranchToWorktree(req: WorktreeBranchToWorktreeRequest): Promise<WorktreeBranchToWorktreeResult> {
+    const s = this.host.sessions.get(req.sessionId);
+    if (s) assertSessionWriteControlAllowed(s.meta, 'worktreeIsolate');
     return branchSessionToWorktree(this.branchOutHost(), req);
   }
 
   worktreeImplementPlanInWorktree(req: WorktreeImplementPlanRequest): Promise<WorktreeImplementPlanResult> {
+    const s = this.host.sessions.get(req.sessionId);
+    if (s) assertSessionWriteControlAllowed(s.meta, 'worktreeIsolate');
     return implementPlanInWorktree(this.branchOutHost(), req);
   }
 }

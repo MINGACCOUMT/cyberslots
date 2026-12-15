@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto';
 import type { PermissionMode, PermissionOptionView } from '@shared/types';
 import { L } from '../../i18n';
 import { compatAudit } from '../compatAudit';
+import { log } from '../../log/logger';
+import { decideReadOnlyPermissionRequest, readOnlyToolCategory } from '../readOnlyPolicy';
 import type { CanonicalFrame } from '../ir';
 import {
   questionAnswerInputFrom,
@@ -44,6 +46,9 @@ export interface DshQuestionHost {
   isTurnActive(): boolean;
   getMode(): PermissionMode;
   isUnattended(): boolean;
+  isReadOnly?: () => boolean;
+  getSessionId?: () => string;
+  onReadOnlySettlementFailed?: (reason: string) => void;
   respondEvent(eventId: string, payload: Record<string, unknown>): Promise<{ ok: boolean; reason?: string }>;
   applyIntent(frame: CanonicalFrame): void;
   pauseWatchdog(): void;
@@ -90,6 +95,34 @@ export function surfaceDshApproval(
   evt: { eventId: string; toolName: string; callId?: string; reason?: string },
 ): void {
   if (!evt.eventId) return;
+  if (host.isReadOnly?.() === true) {
+    const allow = decideReadOnlyPermissionRequest({ toolName: evt.toolName }).allow;
+    if (!allow) {
+      log.warn('session', 'read-only tool request rejected', {
+        sessionId: host.getSessionId?.() ?? evt.eventId.slice(0, 24),
+        engine: 'dsh',
+        toolCategory: readOnlyToolCategory(evt.toolName),
+        reason: 'tool-deny',
+      });
+    }
+    const failSettlement = (reason: string): void => {
+      compatAudit.record('dsh', 'rejected-method', 'respond(approval read-only)', reason);
+      host.onReadOnlySettlementFailed?.(reason);
+    };
+    let settlement: Promise<{ ok: boolean; reason?: string }>;
+    try {
+      settlement = host.respondEvent(evt.eventId, approvalOutcome(allow ? 'allowed-once' : 'rejected'));
+    } catch {
+      failSettlement('transport-error');
+      return;
+    }
+    void settlement
+      .then((r) => {
+        if (!r.ok) failSettlement('respond-failed');
+      })
+      .catch(() => failSettlement('transport-error'));
+    return;
+  }
   host.pendingApprovals.add(evt.eventId);
   const mode = host.getMode();
   // auto/yolo/无人值守：自动 allowed-once（minimal 只用于 Builder，

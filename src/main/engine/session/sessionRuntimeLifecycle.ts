@@ -51,6 +51,7 @@ import { CWD_BOUND_SESSION_ENGINES, cwdBoundResumeBlocked } from '../sessionCwdB
 import { emitRehomeOutcome, hasConversationalHistory, type CwdRehomeHost } from '../sessionRehome';
 import type { TurnInvariantMonitor } from '../turnInvariantMonitor';
 import type { SeedStats } from '../historySeed';
+import { attestReadOnlyAndAnnounce, ensureWorktreeAliveForSession } from './sessionAccessGuard';
 import { resetTurnTransientState } from './sessionLifecycleReset';
 import type { TurnErrorEntry } from './sessionTypes';
 import type { TurnClock } from './turnClock';
@@ -345,8 +346,8 @@ export class SessionRuntimeLifecycle {
     this.activeStarts.set(s.meta.id, startCtx);
     try {
       if (s.meta.worktree) {
-        await this.host.worktree.ensureAlive(s.meta.worktree);
-        await this.host.worktree.markOwnership(s.meta.worktree, { sessionId: s.meta.id, engine: s.meta.engine }).catch((err) => {
+        const wt = s.meta.worktree;
+        await ensureWorktreeAliveForSession(s.meta, this.host.worktree, wt, (err) => {
           log.warn('worktree', 'ownership re-mark failed', { sessionId: s.meta.id }, err instanceof Error ? err : undefined);
         });
       }
@@ -418,6 +419,8 @@ export class SessionRuntimeLifecycle {
       }
     }
     let adapter: FacetedEngineAdapter | undefined;
+    s.readOnlyAttested = false;
+    s.readOnlyDrift = undefined;
     try {
       await this.awaitAdapterDisposal(s.meta.id);
       await this.reconcileAntigravitySlotBeforeStart(s, genAtStart, epochAtStart);
@@ -491,6 +494,7 @@ export class SessionRuntimeLifecycle {
       let pendingThinkingUpdate: Extract<EngineEvent, { type: 'thinking.update' }> | undefined;
       try {
         ({ engineSessionId } = await adapter.start());
+        await attestReadOnlyAndAnnounce(s, wasResume ? 'restore' : 'start', (id, ev) => this.host.forward(id, ev));
       } finally {
         const flushed = this.handshakes.takeStartupBuffers(s, epochAtStart);
         pendingModelsUpdate = flushed.modelsUpdate;
@@ -518,12 +522,16 @@ export class SessionRuntimeLifecycle {
         });
         void this.host.refreshSwarmSnapshot?.(s.meta.id);
       }
+      const forkTakeover = Boolean(s.meta.forkPendingFromId || s.meta.nativeHandoverPending);
       if (s.meta.forkPendingFromId) {
         s.meta.forkPendingFromId = undefined;
         s.meta.forkPendingLastTurnId = undefined;
       }
       if (CWD_BOUND_SESSION_ENGINES.has(s.meta.engine)) s.meta.engineSessionCwd = s.meta.cwd;
       await this.host.injectPendingNativeHandover(s, adapter);
+      if (forkTakeover) {
+        await attestReadOnlyAndAnnounce(s, 'fork-takeover', (id, ev) => this.host.forward(id, ev));
+      }
       const pendingSeed = s.meta.contextSeed;
       const isForkBranch = (!!s.meta.parentId && sessionPolicyFor(s.meta).familyLinked) || !!s.meta.chained;
       const continuedSession =

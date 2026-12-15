@@ -302,6 +302,8 @@ export interface SessionMeta {
   interrupted?: { at: number };
   /** 赛马历史交接回执（泳道提示 / roleViews）。 */
   raceHandoverReceipt?: import('../raceContext').RaceHandoverReceipt;
+  /** 只读 sidechat 实际生效工具模式（Pi 回落全关工具等；加法可选字段，非破坏性）。 */
+  readOnlyToolMode?: 'read-only-tools' | 'tools-disabled' | 'unknown';
 }
 
 export type ToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'canceled' | 'proposed';

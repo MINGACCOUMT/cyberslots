@@ -7,6 +7,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { Check, Copy, Download, GitBranch, Lightbulb, Maximize2, Minimize2, Play, X } from 'lucide-react';
 
 import type { UnifiedMessage } from '@shared/types';
+import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { isPlanWorktreeIsolateBusy, usePlanWorktreeIsolate } from '../../../hooks/usePlanWorktreeIsolate';
 import { useT } from '../../../i18n';
@@ -58,6 +59,10 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
     Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
   );
   const isSidechat = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.sidechat === true);
+  const allowWriteOps = useChatStore((s) => {
+    const m = s.sessions.find((x) => x.id === sessionId);
+    return m ? sessionPolicyFor(m).allowWriteControlOps : true;
+  });
   const isActiveHost = useChatStore((s) => s.activeSessionId === sessionId);
   // 赛马角色会话、sidechat 分支或非激活会话宿主（如总控台）都没有右侧计划面板，改开弹窗预览。
   const noRightPlanDock = isRaceRole || isSidechat || !isActiveHost;
@@ -71,7 +76,7 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   const { isCopied, copy: copyText } = useCopyFeedback();
   const planWt = usePlanWorktreeIsolate({
     sessionId,
-    enabled: !msg.streaming && !noRightPlanDock && !archived && !hasWorktree && !msg.planImplemented && !previewing,
+    enabled: allowWriteOps && !msg.streaming && !noRightPlanDock && !archived && !hasWorktree && !msg.planImplemented && !previewing,
     messageId: msg.id,
     planRequestId: msg.planExitRequestId,
   });
@@ -86,6 +91,7 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   };
 
   const implement = (): void => {
+    if (!allowWriteOps) return;
     if (isPlanWorktreeIsolateBusy(sessionId) || isPlanImplementing(sessionId)) return;
     void runPlanImplementSingleFlight(sessionId, async () => {
       try {
@@ -118,7 +124,7 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   // 描边胶囊低调样式（对齐 PermissionSheet 次级按钮），不用明黄 accent 实心；planImplemented 后永久隐藏。
   const implementBusy = busy || planWt.busy || implementing;
   const isolateBusy = isolateActionBusy || planWt.busy || implementing;
-  const implementButton = !msg.streaming && !isRaceRole && !msg.planImplemented && (
+  const implementButton = allowWriteOps && !msg.streaming && !isRaceRole && !msg.planImplemented && (
     <Tip content={planWt.busy ? t('worktreeIsolatePlanBusy') : t('running')} disabled={!implementBusy}>
     <button
       onClick={implement}
@@ -130,7 +136,7 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
     </button>
     </Tip>
   );
-  const isolateButton = !msg.streaming && !isRaceRole && !msg.planImplemented && planWt.eligible && (
+  const isolateButton = allowWriteOps && !msg.streaming && !isRaceRole && !msg.planImplemented && planWt.eligible && (
     <button
       type="button"
       onClick={() => void planWt.implementInWorktree()}
