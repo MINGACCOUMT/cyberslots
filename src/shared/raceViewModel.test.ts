@@ -11,6 +11,9 @@ import {
   findSessionRaceRole,
   raceViewModelsForSession,
   resolveRaceAdoptRacer,
+  resolveRaceCircuitAwaitingKind,
+  resolveRaceCircuitNodeAction,
+  resolveRaceCircuitNodeStatus,
   resolveRaceSurfaceActions,
   resolveTuneDialogRoles,
   type RaceViewModel,
@@ -746,4 +749,159 @@ describe('raceViewModel · isHostRaceBadgeDismissed', () => {
     expect(isHostRaceBadgeDismissed({ r1: doneNoPlan }, 'host-1', 'r1:building', 'r1')).toBe(false);
     expect(isHostRaceBadgeDismissed({ r1: doneNoPlan }, 'host-2', 'r1:done-v1', 'r1')).toBe(false);
   });
+});
+
+describe('raceViewModel · 顶部电路进度条等待态与动作派生', () => {
+  it('resolveRaceCircuitAwaitingKind 区分 AI 运行、人工决策/定稿、未交付与报错打断', () => {
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'judging', awaitingDecision: true, awaitingFinalize: false }),
+    ).toBe('decision');
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'judging', awaitingDecision: false, awaitingFinalize: true }),
+    ).toBe('finalize');
+    // AI 初审 / 出方案 / 修订在途：两者都 false → 不属于等待人工
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'judging', awaitingDecision: false, awaitingFinalize: false }),
+    ).toBeUndefined();
+    // 报错或打断压过等待人工
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'judging', awaitingDecision: true, error: 'boom' }),
+    ).toBeUndefined();
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'judging', awaitingFinalize: true, interrupted: true }),
+    ).toBeUndefined();
+    // done 仅在 needsAttention=true 时为 undelivered
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'done', needsAttention: true }),
+    ).toBe('undelivered');
+    expect(
+      resolveRaceCircuitAwaitingKind({ stage: 'done', needsAttention: false }),
+    ).toBeUndefined();
+  });
+
+  it('resolveRaceCircuitNodeStatus 精确分化 done / running / awaiting / error / interrupted / looping / pending', () => {
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'judging',
+        nodeStage: 'judging',
+        awaitingKind: 'decision',
+      }),
+    ).toBe('awaiting');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'judging',
+        nodeStage: 'judging',
+        awaitingKind: undefined,
+      }),
+    ).toBe('running');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'building',
+        nodeStage: 'building',
+        hasError: true,
+      }),
+    ).toBe('error');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'repairing',
+        nodeStage: 'building',
+        interrupted: true,
+      }),
+    ).toBe('interrupted');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'repairing',
+        nodeStage: 'auditing',
+      }),
+    ).toBe('looping');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'done',
+        nodeStage: 'done',
+        awaitingKind: 'undelivered',
+      }),
+    ).toBe('awaiting');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'done',
+        nodeStage: 'auditing',
+        awaitingKind: 'undelivered',
+      }),
+    ).toBe('done');
+    expect(
+      resolveRaceCircuitNodeStatus({
+        stage: 'config',
+        nodeStage: 'planning',
+      }),
+    ).toBe('pending');
+  });
+
+  it('resolveRaceCircuitNodeAction 保证等待节点在现场与回看态都可点定位，正常进行中节点仅回看态可返', () => {
+    // 现场等待选策略：可点定位
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'judging',
+        nodeStage: 'judging',
+        nodeStatus: 'awaiting',
+        awaitingKind: 'decision',
+        reviewing: false,
+        isViewingNode: false,
+      }),
+    ).toEqual({ clickable: true, kind: 'focus-awaiting', awaitingKind: 'decision', nextView: null });
+
+    // 回看 planning 期间点击等待中的 judging：退出回看并定位
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'judging',
+        nodeStage: 'judging',
+        nodeStatus: 'awaiting',
+        awaitingKind: 'finalize',
+        reviewing: true,
+        isViewingNode: false,
+      }),
+    ).toEqual({ clickable: true, kind: 'focus-awaiting', awaitingKind: 'finalize', nextView: null });
+
+    // 现场 AI 运行中：当前节点不可点
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'judging',
+        nodeStage: 'judging',
+        nodeStatus: 'running',
+        reviewing: false,
+        isViewingNode: false,
+      }),
+    ).toEqual({ clickable: false });
+
+    // 现场未交付 done：第 6 步可点定位；正常完赛手机不可点、桌面 allowTerminalDonePick 可点
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'done',
+        nodeStage: 'done',
+        nodeStatus: 'awaiting',
+        awaitingKind: 'undelivered',
+        reviewing: false,
+        isViewingNode: false,
+      }),
+    ).toEqual({ clickable: true, kind: 'focus-awaiting', awaitingKind: 'undelivered', nextView: null });
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'done',
+        nodeStage: 'done',
+        nodeStatus: 'done',
+        reviewing: false,
+        isViewingNode: false,
+      }),
+    ).toEqual({ clickable: false });
+    expect(
+      resolveRaceCircuitNodeAction({
+        stage: 'done',
+        nodeStage: 'done',
+        nodeStatus: 'done',
+        reviewing: false,
+        isViewingNode: false,
+        allowTerminalDonePick: true,
+      }),
+    ).toEqual({ clickable: true, kind: 'review', nextView: { stage: 'done' } });
+  });
+
 });

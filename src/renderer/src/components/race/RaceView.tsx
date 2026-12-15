@@ -6,14 +6,14 @@
 
 import { ArrowLeft, ArrowUpRight, CircleAlert, CopyPlus, ListChecks, Maximize2, MessageCircle, OctagonX, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { Tip } from '../Tip';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { BrandHero, BrandSpinner } from '../brand';
 import { RaceHorse } from '../RaceHorse';
 
 import type { EngineId } from '@shared/types';
 import type { RaceStage, RacerRole } from '@shared/race';
-import { formatAuditIssueCount, hasAuditBody, RACER_ROLES } from '@shared/race';
+import { RACER_ROLES } from '@shared/race';
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
 import { resolveRaceRoleDisplayStatus } from '@shared/raceRoleState';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
@@ -43,9 +43,11 @@ import RaceSteerRail from './RaceSteerRail';
 import { buildRaceCloneSource, hasActiveHostRace } from '@shared/raceM3Ui';
 import {
   raceErrorDismissSignature,
+  resolveRaceCircuitAwaitingKind,
   resolveRaceSurfaceActions,
   roleStatusForStageView,
   summarizeRaceSteerBadges,
+  type RaceCircuitAwaitingKind,
   type RaceViewModel,
 } from '@shared/raceViewModel';
 import RaceStatsCard from './RaceStatsCard';
@@ -184,6 +186,24 @@ export default function RaceView({ raceId }: { raceId: string }): JSX.Element {
     if (race && race.stage !== 'planning' && race.stage !== 'rebuttal') setZoomRacer(null);
   }, [race, race?.stage]);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const awaitingKind = race ? resolveRaceCircuitAwaitingKind(race) : undefined;
+  const [awaitingFocus, setAwaitingFocus] = useState<{ kind: RaceCircuitAwaitingKind; seq: number } | null>(null);
+  const focusAwaiting = useCallback((kind: RaceCircuitAwaitingKind) => {
+    setView(null);
+    setAwaitingFocus((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+  useEffect(() => {
+    setAwaitingFocus(null);
+  }, [raceId, awaitingKind]);
+  useEffect(() => {
+    if (!awaitingFocus) return;
+    const target = rootRef.current?.querySelector<HTMLElement>(`[data-race-awaiting-target="${awaitingFocus.kind}"]`);
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    const timer = window.setTimeout(() => setAwaitingFocus(null), 950);
+    return () => window.clearTimeout(timer);
+  }, [awaitingFocus]);
+
   if (!race || !surface) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-[13px] text-ink-faint">
@@ -219,7 +239,7 @@ export default function RaceView({ raceId }: { raceId: string }): JSX.Element {
   const buildish = stage === 'building' || stage === 'auditing' || stage === 'repairing' || stage === 'done';
 
   return (
-    <div className="view-enter relative flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="view-enter relative flex h-full min-h-0 flex-col">
       <StageToast raceId={raceId} />
       {/* 顶栏 */}
       <div className="flex shrink-0 items-center gap-3 border-b border-line px-5 py-2.5">
@@ -332,9 +352,13 @@ export default function RaceView({ raceId }: { raceId: string }): JSX.Element {
         viewing={reviewing ? shown : undefined}
         viewingRepair={reviewing && reviewRepair}
         hasRacerC={hasRacerC}
+        hasError={Boolean(race.error)}
+        interrupted={race.interrupted}
+        awaitingKind={awaitingKind}
         steerBadges={summarizeRaceSteerBadges(race)}
         onPick={pickStage}
         onPickRepair={repairReviewTarget === undefined ? undefined : pickRepairLoop}
+        onFocusAwaiting={focusAwaiting}
       />
 
         {reviewing && (
@@ -438,7 +462,7 @@ export default function RaceView({ raceId }: { raceId: string }): JSX.Element {
             {stage === 'judging' && (
               race.adoptStrategy ? (
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  <JudgePanel race={race} />
+                  <JudgePanel race={race} awaitingHighlight={awaitingFocus?.kind === 'finalize'} />
                 </div>
               ) : (
                 <>
@@ -449,13 +473,13 @@ export default function RaceView({ raceId }: { raceId: string }): JSX.Element {
                   {/* 裁判台固定下部，始终可见；不给容器级滚动条 —— 评审态
                       头/尾固定、方案内容区内滚（JudgePanel 内部分区滚动） */}
                   <div className="flex max-h-[56vh] min-h-0 shrink-0 flex-col overflow-hidden pt-3">
-                    <JudgePanel race={race} />
+                    <JudgePanel race={race} awaitingHighlight={awaitingFocus?.kind === 'decision'} />
                   </div>
                 </>
               )
             )}
 
-            {buildish && <BuilderSection race={race} />}
+            {buildish && <BuilderSection race={race} awaitingHighlight={awaitingFocus?.kind === 'undelivered'} />}
           </>
         )}
       </div>
@@ -682,12 +706,11 @@ export function RepairRoundView({
                   audit: {
                     passed: entry.trigger.passed,
                     issues: entry.trigger.issues,
-                    ...(entry.trigger.issuesTruncated ? { issuesTruncated: true } : {}),
-                    hasBody: hasAuditBody(entry.trigger.body),
+                    hasBody: Boolean(entry.trigger.body?.trim()),
                   },
                   bodies: {
                     ...race.bodies,
-                    auditBody: hasAuditBody(entry.trigger.body) ? entry.trigger.body : undefined,
+                    auditBody: entry.trigger.body,
                   },
                 }
               : race
@@ -742,7 +765,17 @@ function AuditBody({ audit, body }: { audit: NonNullable<RaceViewModel['audit']>
  *  full = 回看「独立审计」主区全高，正文直接内滚。
  *  出结果后头部带 ⤢ 放大按钮 → ArtifactZoom 看全文（issues 兜底为 md 列表）。
  *  review=回看只读：无冲线放行按钮、无计时。 */
-export function AuditCard({ race, review = false, layout }: { race: RaceViewModel; review?: boolean; layout: 'dock' | 'done' | 'full' }): JSX.Element {
+export function AuditCard({
+  race,
+  review = false,
+  layout,
+  awaitingHighlight = false,
+}: {
+  race: RaceViewModel;
+  review?: boolean;
+  layout: 'dock' | 'done' | 'full';
+  awaitingHighlight?: boolean;
+}): JSX.Element {
   const t = useT();
   const modelLabel = useEngineModelLabel();
   const overrideAudit = useRaceStore((s) => s.overrideAudit);
@@ -831,6 +864,7 @@ export function AuditCard({ race, review = false, layout }: { race: RaceViewMode
         // 挂载 `overflow-hidden` 杜绝子元素与滚动区撑破卡片圆角和底边。
         ? 'flex min-h-0 max-h-[50%] shrink flex-col rounded-2xl border border-line bg-bg-panel p-4 overflow-hidden'
         : 'flex shrink-0 flex-col rounded-2xl border border-line bg-bg-panel p-4 overflow-hidden';
+  const isUndeliveredTarget = !review && layout === 'done' && (reopenAllowed || overrideAllowed);
   const subtitle = roleSubtitle(t, race, 'auditor', modelLabel);
   const auditorRunningLabel = t(
     raceDisplayStatusKey(
@@ -843,7 +877,10 @@ export function AuditCard({ race, review = false, layout }: { race: RaceViewMode
     ),
   );
   return (
-    <div className={shell}>
+    <div
+      data-race-awaiting-target={isUndeliveredTarget ? 'undelivered' : undefined}
+      className={`${shell}${isUndeliveredTarget && awaitingHighlight ? ' race-awaiting-flash' : ''}`}
+    >
       <div className="mb-2 flex shrink-0 items-center gap-2 text-[13px] font-semibold text-ink">
         <span className="shrink-0">🛡 {t('raceStageAuditing')}</span>
         <Tip content={subtitle}>
@@ -1026,7 +1063,7 @@ export function AuditCard({ race, review = false, layout }: { race: RaceViewMode
       ) : audit ? (
         <>
           <div className={`shrink-0 text-[13px] font-semibold ${audit.passed ? 'text-accent' : 'text-err'}`}>
-            {audit.passed ? t('raceAuditPassed') : t('raceAuditFailed', { n: formatAuditIssueCount(audit) })}
+            {audit.passed ? t('raceAuditPassed') : t('raceAuditFailed', { n: audit.issues.length })}
           </div>
           {/* 正文：未通过一律展示（dock/done/full 都卡内滚动）；通过仅在回看全高时展示 */}
           {(!audit.passed || layout === 'full') && (
@@ -1106,7 +1143,17 @@ export function AuditCard({ race, review = false, layout }: { race: RaceViewMode
  *  审计长文走卡内滚动或 ⤢ 放大弹窗。
  *  review=回看只读：泳道不当作运行中，不重复展示完成横幅/统计；
  *  hideAudit=回看执行/修复阶段时只看泳道。 */
-export function BuilderSection({ race, review = false, hideAudit = false }: { race: RaceViewModel; review?: boolean; hideAudit?: boolean }): JSX.Element {
+export function BuilderSection({
+  race,
+  review = false,
+  hideAudit = false,
+  awaitingHighlight = false,
+}: {
+  race: RaceViewModel;
+  review?: boolean;
+  hideAudit?: boolean;
+  awaitingHighlight?: boolean;
+}): JSX.Element {
   const t = useT();
   const modelLabel = useEngineModelLabel();
   const stopRole = useRaceStore((s) => s.stopRole);
@@ -1218,7 +1265,7 @@ export function BuilderSection({ race, review = false, hideAudit = false }: { ra
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col gap-3">
         <div className="flex min-h-0 flex-1">{lane}</div>
-        {race.audit && <AuditCard race={race} layout="done" />}
+        {race.audit && <AuditCard race={race} layout="done" awaitingHighlight={awaitingHighlight} />}
         <div className="shrink-0 rounded-2xl border border-line bg-bg-panel p-4 text-[13px] text-ink">
           {race.outcomeKind === 'overridden' || race.auditOverridden || (race.delivered && !!race.audit && !race.audit.passed)
             ? t('raceDoneDeliveredOverride')

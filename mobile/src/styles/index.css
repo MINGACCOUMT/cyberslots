@@ -1984,6 +1984,25 @@ html[data-kb-takeover='1'] .keyboard-inset-out {
   }
 }
 
+/* 点击进度条「等待确认」节点定位到待操作卡片时的短暂聚焦脉冲 */
+@keyframes race-awaiting-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 55%, transparent);
+    border-color: var(--warn);
+  }
+  35% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 28%, transparent);
+    border-color: var(--warn);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.race-awaiting-flash {
+  animation: race-awaiting-flash 900ms ease-out;
+}
+
 /* 手机端 xterm 触摸滚动：.xterm-screen 浮在原生滚动容器 .xterm-viewport 之上，
    触摸命中永远落在 screen 上，浏览器手势滚动只能认领「最近的祖先滚动容器」——
    viewport 是兄弟节点够不着，手势被不可滚动的根吃掉，xterm 自带的

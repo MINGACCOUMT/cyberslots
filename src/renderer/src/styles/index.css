@@ -1845,6 +1845,25 @@ input[type='number']::-webkit-inner-spin-button {
   animation: race-repair-loop-pulse 1.6s ease-in-out infinite;
 }
 
+/* 点击进度条「等待确认」节点定位到待操作卡片时的短暂聚焦脉冲 */
+@keyframes race-awaiting-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 55%, transparent);
+    border-color: var(--warn);
+  }
+  35% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 28%, transparent);
+    border-color: var(--warn);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.race-awaiting-flash {
+  animation: race-awaiting-flash 900ms ease-out;
+}
+
 @keyframes race-repair-loop-pulse {
   0%,
   100% {

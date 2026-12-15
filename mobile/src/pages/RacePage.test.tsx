@@ -302,8 +302,8 @@ describe('RacePage · 进度栏与行星环绕 Loading 测试', () => {
     expect(container.textContent).toContain('已冲线 🏁');
   });
 
-  it('裁判环节：步骤条高亮线停在第 3 步（2/5）且第 3 步圆形数字「3」与行星轨道拆为兄弟节点', async () => {
-    const race = makeRace({ stage: 'judging', interrupted: false });
+  it('裁判环节（AI 写入方案中）：步骤条高亮线停在第 3 步（2/5）且第 3 步圆形数字「3」与行星轨道拆为兄弟节点', async () => {
+    const race = makeRace({ stage: 'judging', interrupted: false, adopt: { strategy: 'adoptA' } });
     useRemoteStore.setState({
       raceViewModels: { [race.id]: race },
       racesLoaded: true,
@@ -2665,5 +2665,162 @@ describe('RacePage · M1c 武装确认 / 终态三态 / 预设剔除警告', () 
       b.textContent?.includes('带入 1 条上下文'),
     );
     expect(seedChip).toBeTruthy();
+  });
+
+  it('进度条等待确认态（1A 呼吸问号 + 2 不吸顶 + 3 覆盖流程定位）：decision / finalize / undelivered 停星轨、可点定位并高亮目标卡', async () => {
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      // 1) judging awaitingDecision：第 3 步不挂星轨、显示呼吸问号、可点击；从回看态点击会回到现场并聚焦决策卡
+      const decisionRace = makeRace(
+        {
+          id: 'race-await-decision',
+          stage: 'judging',
+          interrupted: false,
+          adopt: undefined,
+          artifacts: { planA: 'Plan A', planB: 'Plan B' },
+          roles: {
+            racerA: { engine: 'codex', modelId: 'gpt-5' },
+            racerB: { engine: 'kimi', modelId: 'k3' },
+            judge: { engine: 'codex', modelId: 'gpt-5' },
+          },
+          sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj' },
+        },
+        {},
+        { sessionStatuses: { judge: 'idle' } },
+      );
+      useRemoteStore.setState({
+        racesLoaded: true,
+        raceViewModels: { [decisionRace.id]: decisionRace },
+        raceArtifacts: {},
+        raceMessages: {},
+        sessions: [],
+        sessionsLoaded: true,
+      });
+      await act(async () => {
+        root.render(<RacePage raceId="race-await-decision" />);
+      });
+
+      const stepPlan = container.querySelector<HTMLButtonElement>('[data-race-circuit-node="planning"]')!;
+      const stepJudge = container.querySelector<HTMLButtonElement>('[data-race-circuit-node="judging"]')!;
+      expect(stepJudge.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      expect(stepJudge.disabled).toBe(false);
+      expect(stepJudge.querySelector('circle[r="15"]')).toBeNull();
+      expect(stepJudge.querySelector('svg.breathe')).not.toBeNull();
+
+      // 现场直接点第 3 步 → 滚动定位并高亮决策卡
+      await act(async () => {
+        stepJudge.click();
+      });
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+      expect(container.querySelector('[data-race-awaiting-target="decision"]')?.className).toContain('race-awaiting-flash');
+
+      // 切到「双规划」只读回看后点第 3 步 → 退出回看并重新聚焦决策卡
+      scrollIntoViewSpy.mockClear();
+      await act(async () => {
+        stepPlan.click();
+      });
+      expect(container.textContent).toContain('正在回看');
+      expect(container.querySelector('[data-race-awaiting-target="decision"]')).toBeNull();
+      await act(async () => {
+        stepJudge.click();
+      });
+      expect(container.textContent).not.toContain('正在回看');
+      expect(container.querySelector('[data-race-awaiting-target="decision"]')?.className).toContain('race-awaiting-flash');
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // 2) judging awaitingFinalize：第 3 步显示呼吸问号并聚焦定稿卡
+      scrollIntoViewSpy.mockClear();
+      const finalizeRace = makeRace(
+        {
+          id: 'race-await-finalize',
+          stage: 'judging',
+          interrupted: false,
+          adopt: { strategy: 'adoptA' },
+          finalPlan: '# Final Plan v1',
+          finalPlanVersion: 1,
+          roles: {
+            racerA: { engine: 'codex', modelId: 'gpt-5' },
+            racerB: { engine: 'kimi', modelId: 'k3' },
+            judge: { engine: 'codex', modelId: 'gpt-5' },
+          },
+          sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj' },
+        },
+        {},
+        { sessionStatuses: { judge: 'idle' } },
+      );
+      useRemoteStore.setState({
+        raceViewModels: { [finalizeRace.id]: finalizeRace },
+        raceArtifacts: { 'race-await-finalize:finalPlan': '# Final Plan v1' },
+      });
+      await act(async () => {
+        root.render(<RacePage raceId="race-await-finalize" />);
+      });
+      const stepFinalize = container.querySelector<HTMLButtonElement>('[data-race-circuit-node="judging"]')!;
+      expect(stepFinalize.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      expect(stepFinalize.querySelector('circle[r="15"]')).toBeNull();
+      expect(stepFinalize.querySelector('svg.breathe')).not.toBeNull();
+      await act(async () => {
+        stepFinalize.click();
+      });
+      expect(container.querySelector('[data-race-awaiting-target="finalize"]')?.className).toContain('race-awaiting-flash');
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // 3) done + needsAttention（undelivered）：第 6 步「统计」显示呼吸问号（非 ✓），点击定位审计续修/放行卡
+      scrollIntoViewSpy.mockClear();
+      const undeliveredRace = makeRace(
+        {
+          id: 'race-await-undelivered',
+          stage: 'done',
+          outcome: 'undelivered',
+          delivered: false,
+          repairRound: 3,
+          maxRepairRounds: 3,
+          audit: { passed: false, issues: ['需补单测'], body: 'detail' },
+          roles: {
+            racerA: { engine: 'codex', modelId: 'gpt-5' },
+            racerB: { engine: 'kimi', modelId: 'k3' },
+            judge: { engine: 'codex', modelId: 'gpt-5' },
+            builder: { engine: 'codex', modelId: 'gpt-5' },
+            auditor: { engine: 'kimi', modelId: 'k3' },
+          },
+          sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 'sbld', auditor: 'saud' },
+        },
+        {},
+        { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+      );
+      useRemoteStore.setState({ raceViewModels: { [undeliveredRace.id]: undeliveredRace } });
+      await act(async () => {
+        root.render(<RacePage raceId="race-await-undelivered" />);
+      });
+      const stepStats = container.querySelector<HTMLButtonElement>('[data-race-circuit-node="done"]')!;
+      expect(stepStats.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      expect(stepStats.disabled).toBe(false);
+      expect(stepStats.textContent).not.toContain('✓');
+      expect(stepStats.querySelector('svg.breathe')).not.toBeNull();
+      await act(async () => {
+        stepStats.click();
+      });
+      expect(container.querySelector('[data-race-awaiting-target="undelivered"]')?.className).toContain('race-awaiting-flash');
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // 4) error 态（非 interrupted）：停止星轨，不误报正在运行
+      const erroredRace = makeRace({
+        id: 'race-error-circuit',
+        stage: 'building',
+        interrupted: false,
+        error: '执行失败',
+      });
+      useRemoteStore.setState({ raceViewModels: { [erroredRace.id]: erroredRace } });
+      await act(async () => {
+        root.render(<RacePage raceId="race-error-circuit" />);
+      });
+      const stepBuildErr = container.querySelector<HTMLButtonElement>('[data-race-circuit-node="building"]')!;
+      expect(stepBuildErr.getAttribute('data-race-circuit-status')).toBe('error');
+      expect(stepBuildErr.querySelector('circle[r="15"]')).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

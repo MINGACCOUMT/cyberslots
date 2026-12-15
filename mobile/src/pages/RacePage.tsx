@@ -8,7 +8,7 @@
  * 执行过程抽屉打开期 2s 轮询该角色消息（低延迟链路下的近实时，关闭即停）。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CircleAlert, CopyPlus, Play, RotateCcw, SlidersHorizontal, Square, Undo2, X } from 'lucide-react';
 
 import { useI18nStore, useT } from '../i18n';
@@ -35,8 +35,12 @@ import { preJudgeModeHasRole, RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/race
 import {
   pitRolesForStageView,
   resolveRaceAdoptRacer,
+  resolveRaceCircuitAwaitingKind,
+  resolveRaceCircuitNodeAction,
+  resolveRaceCircuitNodeStatus,
   resolveRaceSurfaceActions,
   summarizeRaceSteerBadges,
+  type RaceCircuitAwaitingKind,
 } from '@shared/raceViewModel';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
 import type { RemoteRaceArtifactKind } from '../rpc/protocol';
@@ -70,23 +74,11 @@ const EMPTY_ROLES: RaceRole[] = [];
 
 type StepperViewTarget = { stage: RaceStage; repairRound?: number };
 
-/** 顶部步骤条节点「可点性」与「点击目标」单一真源（process.md 规范）。 */
-function resolveStepperNodeAction(opts: {
-  stage: RaceStage;
-  isReached: boolean;
-  isCurrent: boolean;
-  isLooping: boolean;
-  reviewing: boolean;
-  isViewingNode: boolean;
-}): { clickable: true; nextView: StepperViewTarget | null } | { clickable: false } {
-  const { stage, isReached, isCurrent, isLooping, reviewing, isViewingNode } = opts;
-  if (!reviewing) {
-    return isReached && !isCurrent && !isLooping ? { clickable: true, nextView: { stage } } : { clickable: false };
-  }
-  if (isCurrent || isViewingNode) return { clickable: true, nextView: null };
-  if (isReached && !isLooping) return { clickable: true, nextView: { stage } };
-  return { clickable: false };
-}
+const MOBILE_AWAITING_TIP_KEYS: Record<RaceCircuitAwaitingKind, MobileMsgKey> = {
+  decision: 'raceCircuitAwaitingDecisionTip',
+  finalize: 'raceCircuitAwaitingFinalizeTip',
+  undelivered: 'raceCircuitAwaitingUndeliveredTip',
+};
 
 export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
   const t = useT();
@@ -341,6 +333,27 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
   const surface = race ? resolveRaceSurfaceActions(race, { platform: 'mobile', errorDismissed }) : null;
   const steerBadges = useMemo(() => (race ? summarizeRaceSteerBadges(race) : {}), [race]);
 
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const awaitingKind = race ? resolveRaceCircuitAwaitingKind(race) : undefined;
+  const [awaitingFocus, setAwaitingFocus] = useState<{ kind: RaceCircuitAwaitingKind; seq: number } | null>(null);
+  const focusAwaiting = useCallback((kind: RaceCircuitAwaitingKind) => {
+    setView(null);
+    setLaneAnchorId(undefined);
+    setAwaitingFocus((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+  useEffect(() => {
+    setAwaitingFocus(null);
+  }, [raceId, awaitingKind]);
+  useEffect(() => {
+    if (!awaitingFocus) return;
+    const target = scrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-race-awaiting-target="${awaitingFocus.kind}"]`,
+    );
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    const timer = window.setTimeout(() => setAwaitingFocus(null), 950);
+    return () => window.clearTimeout(timer);
+  }, [awaitingFocus]);
+
   const submitTopbarStop = (): void => {
     if (!race) return;
     void stopRace(race.id).then(() => showToast(t('racePageStop')));
@@ -564,7 +577,7 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
         {/* 所属对话面包屑已移除（2026-10-27 用户裁决）：左上角返回键本身就是
             「返回对话」，第二行再挂一条同义入口属重复占位。 */}
         {/* 现代赛道阶段仪表板（Horizontal Circuit Stage Board） */}
@@ -597,27 +610,37 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
             <div className="relative z-10 grid grid-cols-6 items-start gap-0.5">
               {STAGE_ORDER.map((stage, i) => {
                 const rank = raceCircuitRank(stage);
-                const isPassed = rank < currentIdx;
-                const isCurrent = race.stage === stage || (race.stage === 'repairing' && stage === 'building');
-                // 回环进行中：审计节点已跑过且判了 FAIL —— 既不是「未达」（灰），
-                // 也不是「已完成」（✓），用回环色如实表达（与桌面 RaceCircuit 同口径）。
-                const isLooping = race.stage === 'repairing' && stage === 'auditing';
+                const nodeStatus = resolveRaceCircuitNodeStatus({
+                  stage: race.stage,
+                  nodeStage: stage,
+                  awaitingKind,
+                  hasError: Boolean(race.error),
+                  interrupted: race.interrupted,
+                });
+                const isPassed = nodeStatus === 'done';
+                const isRunning = nodeStatus === 'running';
+                const isAwaiting = nodeStatus === 'awaiting';
+                const isErrored = nodeStatus === 'error';
+                const isInterrupted = nodeStatus === 'interrupted';
+                const isLooping = nodeStatus === 'looping';
                 const isReached = rank <= currentIdx;
-                const isRunning = isCurrent && !isTerminalStage(race.stage) && !race.interrupted;
+                const isCurrentStyle = isRunning || isAwaiting || isErrored || isInterrupted || isLooping;
                 const isViewingNode = reviewing && !reviewRepair && shown === stage;
-                const nodeAction = resolveStepperNodeAction({
-                  stage,
-                  isReached,
-                  isCurrent,
-                  isLooping,
+                const nodeAction = resolveRaceCircuitNodeAction({
+                  stage: race.stage,
+                  nodeStage: stage,
+                  nodeStatus,
+                  awaitingKind,
                   reviewing,
                   isViewingNode,
                 });
                 const nodeLabel = stageShortLabel(stage);
                 const nodeAriaLabel = nodeAction.clickable
-                  ? nodeAction.nextView
-                    ? t('raceCircuitViewTitle', { label: nodeLabel })
-                    : t('raceBackToCurrent', { stage: nodeLabel })
+                  ? nodeAction.kind === 'focus-awaiting'
+                    ? t(MOBILE_AWAITING_TIP_KEYS[nodeAction.awaitingKind])
+                    : nodeAction.kind === 'review'
+                      ? t('raceCircuitViewTitle', { label: nodeLabel })
+                      : t('raceBackToCurrent', { stage: nodeLabel })
                   : undefined;
                 const stageBadge =
                   stage === 'building'
@@ -630,10 +653,16 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
                   <button
                     key={stage}
                     type="button"
+                    data-race-circuit-node={stage}
+                    data-race-circuit-status={nodeStatus}
                     disabled={!nodeAction.clickable}
                     onClick={
                       nodeAction.clickable
                         ? () => {
+                            if (nodeAction.kind === 'focus-awaiting') {
+                              focusAwaiting(nodeAction.awaitingKind);
+                              return;
+                            }
                             setView(nodeAction.nextView);
                             if (nodeAction.nextView === null) setLaneAnchorId(undefined);
                           }
@@ -649,36 +678,65 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
                     <div className="relative z-10 flex h-[22px] w-[22px] items-center justify-center">
                       <div
                         className={`relative z-10 flex h-[22px] w-[22px] items-center justify-center rounded-full text-[10px] font-semibold transition-colors ${
-                          isCurrent || isLooping ? 'scale-110' : ''
+                          isCurrentStyle ? 'scale-110' : ''
                         }`}
                         style={{
-                          background: isLooping
+                          background: isLooping || isErrored
                             ? 'color-mix(in srgb, var(--err) 12%, transparent)'
-                            : isCurrent
-                              ? 'var(--accent)'
-                              : isPassed
-                                ? 'var(--accent-soft)'
-                                : 'var(--bg-input)',
-                          color: isLooping
-                            ? 'var(--err)'
-                            : isCurrent
-                              ? '#fff'
-                              : isPassed
+                            : isAwaiting || isInterrupted
+                              ? 'color-mix(in srgb, var(--warn) 14%, var(--bg-panel))'
+                              : isRunning
                                 ? 'var(--accent)'
-                                : 'var(--ink-faint)',
-                          border: isLooping
+                                : isPassed
+                                  ? 'var(--accent-soft)'
+                                  : 'var(--bg-input)',
+                          color: isLooping || isErrored
+                            ? 'var(--err)'
+                            : isAwaiting || isInterrupted
+                              ? 'var(--warn)'
+                              : isRunning
+                                ? '#fff'
+                                : isPassed
+                                  ? 'var(--accent)'
+                                  : 'var(--ink-faint)',
+                          border: isLooping || isErrored
                             ? '1px solid var(--err)'
-                            : isCurrent
-                              ? '2px solid color-mix(in srgb, var(--accent) 35%, transparent)'
-                              : '1px solid var(--line)',
+                            : isAwaiting
+                              ? '1.5px solid var(--warn)'
+                              : isInterrupted
+                                ? '1px solid var(--warn)'
+                                : isRunning
+                                  ? '2px solid color-mix(in srgb, var(--accent) 35%, transparent)'
+                                  : '1px solid var(--line)',
                           boxShadow: isViewingNode
                             ? '0 0 0 2px var(--bg-panel), 0 0 0 4px var(--accent)'
-                            : isCurrent
+                            : isRunning
                               ? '0 0 10px color-mix(in srgb, var(--accent) 45%, transparent)'
-                              : 'none',
+                              : isAwaiting
+                                ? '0 0 8px color-mix(in srgb, var(--warn) 35%, transparent)'
+                                : 'none',
                         }}
                       >
-                        {isPassed && !isCurrent ? '✓' : i + 1}
+                        {isPassed ? (
+                          '✓'
+                        ) : isAwaiting ? (
+                          <svg
+                            width="11"
+                            height="11"
+                            viewBox="0 0 24 24"
+                            className="breathe shrink-0"
+                            fill="none"
+                            stroke="var(--warn)"
+                            strokeWidth="2.6"
+                            strokeLinecap="round"
+                            aria-hidden
+                          >
+                            <path d="M9.2 8.8a2.8 2.8 0 0 1 5.6.8c0 1.8-2.8 2.3-2.8 3.7" />
+                            <circle cx="12" cy="17.5" r="0.8" fill="var(--warn)" />
+                          </svg>
+                        ) : (
+                          i + 1
+                        )}
                       </div>
                       {isRunning && <PlanetOrbit orbitRadius={15} className="z-20" />}
                       {stageBadge && stageBadge.count > 0 && (
@@ -697,15 +755,27 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
                       className={`mt-2.5 truncate text-[10.5px] leading-tight ${
                         isViewingNode
                           ? 'font-bold text-accent'
-                          : isLooping
+                          : isLooping || isErrored
                             ? 'font-bold'
-                            : isCurrent
-                              ? 'font-bold text-accent'
-                              : isReached
-                                ? 'font-medium text-ink'
-                                : 'text-ink-faint'
+                            : isAwaiting
+                              ? 'font-bold'
+                              : isInterrupted
+                                ? 'font-medium'
+                                : isRunning
+                                  ? 'font-bold text-accent'
+                                  : isReached
+                                    ? 'font-medium text-ink'
+                                    : 'text-ink-faint'
                       }`}
-                      style={{ maxWidth: '100%', color: isLooping && !isViewingNode ? 'var(--err)' : undefined }}
+                      style={{
+                        maxWidth: '100%',
+                        color:
+                          !isViewingNode && (isLooping || isErrored)
+                            ? 'var(--err)'
+                            : !isViewingNode && (isAwaiting || isInterrupted)
+                              ? 'var(--warn)'
+                              : undefined,
+                      }}
                     >
                       {nodeLabel}
                     </span>
@@ -905,11 +975,18 @@ export default function RacePage({ raceId }: { raceId: string }): JSX.Element {
             )}
 
             {/* 裁判决策闭环（采纳/批注/定稿；非 judging 阶段内部返回 null） */}
-            <RaceDecisionCard key={race.id} race={race} onViewArtifact={openArtifact} onTune={() => openTuneFor()} />
+            <RaceDecisionCard
+              key={race.id}
+              race={race}
+              awaitingHighlight={awaitingFocus?.kind === 'decision' || awaitingFocus?.kind === 'finalize'}
+              onViewArtifact={openArtifact}
+              onTune={() => openTuneFor()}
+            />
 
             {/* 审计卡（审计中/修复回环/未通过人工放行/通过；无审计相关态内部返回 null） */}
             <RaceAuditCard
               race={race}
+              awaitingHighlight={awaitingFocus?.kind === 'undelivered'}
               onViewArtifact={openArtifact}
               onSwapBuilder={(rounds) => openTuneFor('builder', rounds)}
             />

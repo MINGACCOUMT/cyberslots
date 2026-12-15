@@ -254,7 +254,6 @@ export interface RaceViewModel<TEngine extends string = EngineId> {
   audit?: {
     passed: boolean;
     issues: string[];
-    issuesTruncated?: boolean;
     hasBody: boolean;
   };
   auditOverridden?: boolean;
@@ -944,4 +943,119 @@ export function summarizeRaceSteerBadges(
     };
   }
   return out;
+}
+
+export type RaceCircuitAwaitingKind = 'decision' | 'finalize' | 'undelivered';
+
+export type RaceCircuitNodeStatus =
+  | 'done'
+  | 'running'
+  | 'awaiting'
+  | 'error'
+  | 'interrupted'
+  | 'looping'
+  | 'pending';
+
+export interface RaceCircuitStatusInput {
+  stage: RaceStage;
+  error?: string;
+  interrupted?: boolean;
+  awaitingDecision?: boolean;
+  awaitingFinalize?: boolean;
+  needsAttention?: boolean;
+}
+
+export type RaceCircuitStepTarget = { stage: RaceStage; repairRound?: number };
+
+export type RaceCircuitNodeAction =
+  | { clickable: false }
+  | { clickable: true; kind: 'review'; nextView: RaceCircuitStepTarget }
+  | { clickable: true; kind: 'back-to-live'; nextView: null }
+  | {
+      clickable: true;
+      kind: 'focus-awaiting';
+      awaitingKind: RaceCircuitAwaitingKind;
+      nextView: null;
+    };
+
+/** 解析当前赛马在顶部电路进度条上所处的「等待用户确认」关口类型（无人工阻塞时返回 undefined）。 */
+export function resolveRaceCircuitAwaitingKind(
+  vm: RaceCircuitStatusInput,
+): RaceCircuitAwaitingKind | undefined {
+  if (vm.stage === 'done') {
+    return vm.needsAttention ? 'undelivered' : undefined;
+  }
+  if (vm.error || vm.interrupted) return undefined;
+  if (vm.stage === 'judging') {
+    if (vm.awaitingDecision) return 'decision';
+    if (vm.awaitingFinalize) return 'finalize';
+  }
+  return undefined;
+}
+
+/** 推导电路进度条单个节点的语义状态（双端统一真源，区分 AI 运行 / 等人工确认 / 报错 / 打断）。 */
+export function resolveRaceCircuitNodeStatus(params: {
+  stage: RaceStage;
+  nodeStage: RaceStage;
+  awaitingKind?: RaceCircuitAwaitingKind;
+  hasError?: boolean;
+  interrupted?: boolean;
+}): RaceCircuitNodeStatus {
+  const { stage, nodeStage, awaitingKind, hasError, interrupted } = params;
+  if (stage === 'done') {
+    if (nodeStage === 'done' && awaitingKind === 'undelivered') return 'awaiting';
+    return 'done';
+  }
+  if (stage === 'repairing' && nodeStage === 'auditing') {
+    return 'looping';
+  }
+  const activeRank = stage === 'repairing' ? raceCircuitRank('building') : raceCircuitRank(stage);
+  if (activeRank < 0) return 'pending';
+  const nodeRank = raceCircuitRank(nodeStage);
+  if (nodeRank < activeRank) return 'done';
+  if (nodeRank === activeRank) {
+    if (hasError) return 'error';
+    if (interrupted) return 'interrupted';
+    if (awaitingKind !== undefined) return 'awaiting';
+    return 'running';
+  }
+  return 'pending';
+}
+
+/** 电路节点「可点性」与「点击目标」单一真源（process.md 规范）。 */
+export function resolveRaceCircuitNodeAction(params: {
+  stage: RaceStage;
+  nodeStage: RaceStage;
+  nodeStatus: RaceCircuitNodeStatus;
+  awaitingKind?: RaceCircuitAwaitingKind;
+  reviewing: boolean;
+  isViewingNode: boolean;
+  allowTerminalDonePick?: boolean;
+}): RaceCircuitNodeAction {
+  const {
+    stage,
+    nodeStage,
+    nodeStatus,
+    awaitingKind,
+    reviewing,
+    isViewingNode,
+    allowTerminalDonePick = false,
+  } = params;
+  if (nodeStatus === 'awaiting' && awaitingKind) {
+    return { clickable: true, kind: 'focus-awaiting', awaitingKind, nextView: null };
+  }
+  const isCurrent = nodeStage === stage || (stage === 'repairing' && nodeStage === 'building');
+  const isReached = stage === 'done' || raceCircuitRank(nodeStage) <= raceCircuitRank(stage);
+  if (reviewing) {
+    if (isCurrent || isViewingNode) return { clickable: true, kind: 'back-to-live', nextView: null };
+    if (isReached && nodeStatus !== 'looping') return { clickable: true, kind: 'review', nextView: { stage: nodeStage } };
+    return { clickable: false };
+  }
+  if (allowTerminalDonePick && stage === 'done' && nodeStage === 'done') {
+    return { clickable: true, kind: 'review', nextView: { stage: 'done' } };
+  }
+  if (isReached && !isCurrent && nodeStatus !== 'looping') {
+    return { clickable: true, kind: 'review', nextView: { stage: nodeStage } };
+  }
+  return { clickable: false };
 }

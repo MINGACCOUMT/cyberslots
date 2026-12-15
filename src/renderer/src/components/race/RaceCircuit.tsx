@@ -4,12 +4,16 @@
  * 原型 loop-path 的纯 CSS 版），可点进逐轮回看。中性配色，进行中节点脉冲。
  */
 
-import { Check } from 'lucide-react';
+import { Check, CircleHelp } from 'lucide-react';
 
 import { Tip } from '../Tip';
 import type { RaceStage } from '@shared/race';
-import { raceCircuitRank } from '@shared/raceRoleState';
-import type { RaceSteerBadgeSummary } from '@shared/raceViewModel';
+import {
+  resolveRaceCircuitNodeAction,
+  resolveRaceCircuitNodeStatus,
+  type RaceCircuitAwaitingKind,
+  type RaceSteerBadgeSummary,
+} from '@shared/raceViewModel';
 import { useT, type MsgKey } from '../../i18n';
 
 const NODES: { labelKey: MsgKey; labelKeyThree?: MsgKey; icon: string; stage: RaceStage }[] = [
@@ -56,6 +60,12 @@ function activeIndex(stage: RaceStage): number {
   }
 }
 
+const AWAITING_TIP_KEY: Record<RaceCircuitAwaitingKind, MsgKey> = {
+  decision: 'raceCircuitAwaitingDecisionTip',
+  finalize: 'raceCircuitAwaitingFinalizeTip',
+  undelivered: 'raceCircuitAwaitingUndeliveredTip',
+};
+
 export default function RaceCircuit({
   stage,
   repairRound,
@@ -63,9 +73,13 @@ export default function RaceCircuit({
   viewing,
   viewingRepair,
   hasRacerC,
+  hasError,
+  interrupted,
+  awaitingKind,
   steerBadges,
   onPick,
   onPickRepair,
+  onFocusAwaiting,
 }: {
   stage: RaceStage;
   repairRound: number;
@@ -77,6 +91,12 @@ export default function RaceCircuit({
   viewingRepair?: boolean;
   /** 是否有三个选手（首节点展示「三规划」）。 */
   hasRacerC?: boolean;
+  /** 赛马是否处于阶段错误态（停止进行中脉冲，静态高亮告警）。 */
+  hasError?: boolean;
+  /** 赛马是否处于打断态（停止进行中脉冲，静态高亮警示）。 */
+  interrupted?: boolean;
+  /** 当前等待用户交互确认的关口类型（停脉冲 + 呼吸问号 + 可点定位）。 */
+  awaitingKind?: RaceCircuitAwaitingKind;
   /** 待读取 / 已退回 steer 指令角标（R8 统一口径）。 */
   steerBadges?: RaceSteerBadgeSummary;
   /** 提供则节点可点击回看（仅已到达、且不是当前进行中的节点）。 */
@@ -84,10 +104,11 @@ export default function RaceCircuit({
   /** 提供则回环弧可点击回看（**仅当有已收笔轮次可看**时才由父层传入 ——
    *  第 1 轮正在跑时弧线仍展示但不可点）。 */
   onPickRepair?: () => void;
+  /** 点击「等待用户确认」节点时回到现场并聚焦定位到对应待交互卡片。 */
+  onFocusAwaiting?: (kind: RaceCircuitAwaitingKind) => void;
 }): JSX.Element {
   const t = useT();
   const active = activeIndex(stage);
-  const progress = raceCircuitRank(stage);
   const live = stage === 'repairing';
   // 回环是否已发生过（有轮次）或正在发生：没发生过就整条支线不渲染，
   // 电路与未引入回环时逐像素一致。
@@ -95,6 +116,7 @@ export default function RaceCircuit({
   const loopClickable = !!onPickRepair;
   // 回看态：正在看的节点与实际进行节点不同时，给它一道环高亮。
   const viewIdx = NODES.findIndex((n) => n.stage === viewing);
+  const isReviewing = Boolean(viewingRepair || (viewing !== undefined && viewing !== stage));
   const viewingNode = !!onPick && !viewingRepair && viewIdx >= 0 && viewIdx !== active;
   const loopLabel = live
     ? t('raceRepairRound', { n: repairRound })
@@ -107,62 +129,139 @@ export default function RaceCircuit({
         {NODES.map((n, i) => {
           const label = t(n.labelKeyThree && hasRacerC ? n.labelKeyThree : n.labelKey);
           const finished = stage === 'done';
-          const done = finished || active > i;
           const isActive = !finished && active === i;
-          const reached = progress >= raceCircuitRank(n.stage);
-          // 回环进行中：审计节点已跑过且判了 FAIL —— 既不是「未达」（灰），
-          // 也不是「已完成」（✓），用回环色（err）+ 🛡 如实表达。
-          const looping = live && n.stage === 'auditing';
-          // 当前进行中的节点不可点回看：点了会立刻被判成「回看」而与实际
-          // 状态打架（横幅说只读、内容却是现场）。回环期间执行节点即当前
-          // 位置，回看入口在下方弧线。
-          const clickable = !!onPick && reached && !isActive && !looping;
+          const nodeStatus = resolveRaceCircuitNodeStatus({
+            stage,
+            nodeStage: n.stage,
+            awaitingKind,
+            hasError,
+            interrupted,
+          });
+          const done = nodeStatus === 'done';
+          const looping = nodeStatus === 'looping';
+          const isAwaiting = nodeStatus === 'awaiting';
+          const isRunning = nodeStatus === 'running';
+          const isErrored = nodeStatus === 'error';
+          const isInterrupted = nodeStatus === 'interrupted';
+          const nodeAction = resolveRaceCircuitNodeAction({
+            stage,
+            nodeStage: n.stage,
+            nodeStatus,
+            awaitingKind,
+            reviewing: isReviewing,
+            isViewingNode: viewingNode && viewIdx === i,
+            allowTerminalDonePick: Boolean(onPick),
+          });
+          const canHandleClick =
+            nodeAction.clickable &&
+            (nodeAction.kind === 'focus-awaiting' ? Boolean(onFocusAwaiting || onPick) : Boolean(onPick));
+          const handleClick = (): void => {
+            if (!nodeAction.clickable) return;
+            if (nodeAction.kind === 'focus-awaiting') {
+              if (onFocusAwaiting) {
+                onFocusAwaiting(nodeAction.awaitingKind);
+                return;
+              }
+              onPick?.(n.stage);
+              return;
+            }
+            onPick?.(nodeAction.nextView?.stage ?? stage);
+          };
+          const tipContent = !canHandleClick
+            ? ''
+            : nodeAction.kind === 'focus-awaiting'
+              ? t(AWAITING_TIP_KEY[nodeAction.awaitingKind])
+              : nodeAction.kind === 'back-to-live'
+                ? t('raceBackToCurrent', { stage: label })
+                : t('raceCircuitViewTitle', { label });
           const steerBadge =
             n.stage === 'building'
               ? steerBadges?.building
               : n.stage === 'auditing'
                 ? steerBadges?.auditing
                 : undefined;
+          const circleClass = done
+            ? 'border-accent bg-accent-soft text-accent'
+            : looping || isErrored
+              ? 'border-err bg-err/10 text-err'
+              : isAwaiting
+                ? 'border-warn bg-warn/10 text-warn'
+                : isInterrupted
+                  ? 'border-warn bg-warn/10 text-warn'
+                  : isRunning
+                    ? 'animate-pulse border-accent bg-accent-soft text-accent'
+                    : 'border-line bg-bg-input text-ink-faint';
+          const labelClass =
+            looping || isErrored
+              ? 'font-semibold text-err'
+              : isAwaiting
+                ? 'font-semibold text-warn'
+                : isInterrupted
+                  ? 'font-medium text-warn'
+                  : isRunning
+                    ? 'font-semibold text-accent'
+                    : done
+                      ? 'text-ink-soft'
+                      : 'text-ink-faint';
           return (
             <div key={n.stage} className="flex flex-1 items-start last:flex-none">
-              <div
-                className={`group flex w-16 shrink-0 flex-col items-center gap-1.5 ${clickable ? 'cursor-pointer' : ''}`}
-                onClick={clickable ? () => onPick!(n.stage) : undefined}
-                title={clickable ? t('raceCircuitViewTitle', { label }) : undefined}
-              >
+              <Tip content={tipContent} disabled={!tipContent} side="bottom">
                 <div
-                  className={`relative flex h-9 w-9 items-center justify-center rounded-full border text-[15px] transition ${done
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : looping
-                      ? 'border-err bg-err/10 text-err'
-                      : isActive
-                        ? 'animate-pulse border-accent bg-accent-soft text-accent'
-                        : 'border-line bg-bg-input text-ink-faint'
-                    }${viewingNode && viewIdx === i ? ' ring-2 ring-accent' : ''}${clickable && !isActive ? ' group-hover:border-ink-soft group-hover:text-ink-soft' : ''}`}
+                  data-race-circuit-node={n.stage}
+                  data-race-circuit-status={nodeStatus}
+                  role={canHandleClick ? 'button' : undefined}
+                  tabIndex={canHandleClick ? 0 : undefined}
+                  aria-label={tipContent || undefined}
+                  className={`group flex w-16 shrink-0 flex-col items-center gap-1.5 ${canHandleClick ? 'cursor-pointer' : ''}`}
+                  onClick={canHandleClick ? handleClick : undefined}
+                  onKeyDown={
+                    canHandleClick
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleClick();
+                          }
+                        }
+                      : undefined
+                  }
                 >
-                  {done ? <Check size={15} /> : n.icon}
-                  {steerBadge && steerBadge.count > 0 && (
-                    <Tip
-                      content={t(
-                        steerBadge.returned ? 'raceCircuitSteerReturnedTip' : 'raceCircuitSteerWaitingTip',
-                        { n: steerBadge.count },
-                      )}
-                    >
-                      <span
-                        data-race-circuit-steer-badge={n.stage}
-                        className={`absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none text-white shadow-sm ${
-                          steerBadge.returned ? 'bg-warn' : 'bg-accent'
-                        }`}
+                  <div
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-full border text-[15px] transition ${circleClass}${
+                      viewingNode && viewIdx === i ? ' ring-2 ring-accent' : ''
+                    }${canHandleClick && !isActive && !isAwaiting ? ' group-hover:border-ink-soft group-hover:text-ink-soft' : ''}${
+                      canHandleClick && isAwaiting ? ' group-hover:bg-warn/15' : ''
+                    }`}
+                  >
+                    {done ? (
+                      <Check size={15} />
+                    ) : isAwaiting ? (
+                      <CircleHelp size={15} className="animate-pulse" />
+                    ) : (
+                      n.icon
+                    )}
+                    {steerBadge && steerBadge.count > 0 && (
+                      <Tip
+                        content={t(
+                          steerBadge.returned ? 'raceCircuitSteerReturnedTip' : 'raceCircuitSteerWaitingTip',
+                          { n: steerBadge.count },
+                        )}
                       >
-                        {steerBadge.count}
-                      </span>
-                    </Tip>
-                  )}
+                        <span
+                          data-race-circuit-steer-badge={n.stage}
+                          className={`absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none text-white shadow-sm ${
+                            steerBadge.returned ? 'bg-warn' : 'bg-accent'
+                          }`}
+                        >
+                          {steerBadge.count}
+                        </span>
+                      </Tip>
+                    )}
+                  </div>
+                  <span className={`whitespace-nowrap text-[11px] ${labelClass}`}>
+                    {label}
+                  </span>
                 </div>
-                <span className={`whitespace-nowrap text-[11px] ${looping ? 'font-semibold text-err' : isActive ? 'font-semibold text-accent' : done ? 'text-ink-soft' : 'text-ink-faint'}`}>
-                  {label}
-                </span>
-              </div>
+              </Tip>
               {i < NODES.length - 1 && (
                 <div className={`mt-[17px] h-px flex-1 ${active > i ? 'bg-accent' : 'bg-line'}`} />
               )}

@@ -42,7 +42,15 @@ import TuneEntryButton from './TuneEntryButton';
 
 const LETTER: Record<RacerRole, 'A' | 'B' | 'C'> = { racerA: 'A', racerB: 'B', racerC: 'C' };
 
-export default function JudgePanel({ race, readOnly = false }: { race: RaceViewModel; readOnly?: boolean }): JSX.Element {
+export default function JudgePanel({
+  race,
+  readOnly = false,
+  awaitingHighlight = false,
+}: {
+  race: RaceViewModel;
+  readOnly?: boolean;
+  awaitingHighlight?: boolean;
+}): JSX.Element {
   const t = useT();
   const revokeAdopt = useRaceStore((s) => s.revokeAdopt);
   const stopRole = useRaceStore((s) => s.stopRole);
@@ -68,7 +76,7 @@ export default function JudgePanel({ race, readOnly = false }: { race: RaceViewM
       </div>
     );
   }
-  if (!race.adoptStrategy) return <AdoptStep race={race} />;
+  if (!race.adoptStrategy) return <AdoptStep race={race} awaitingHighlight={awaitingHighlight} />;
   if (!race.hasFinalPlan)
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
@@ -84,7 +92,7 @@ export default function JudgePanel({ race, readOnly = false }: { race: RaceViewM
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
       <JudgingContextStrip race={race} />
-      <ReviewStep race={race} stopJudge={stopJudge} />
+      <ReviewStep race={race} stopJudge={stopJudge} awaitingHighlight={awaitingHighlight} />
     </div>
   );
 }
@@ -93,7 +101,7 @@ export default function JudgePanel({ race, readOnly = false }: { race: RaceViewM
  *  策略集按在场选手动态生成（剔除者退场：剔 B 后剩 A+C → 只列 A/C 策略）。
  *  AI 初审模式（suggest/auto）下：进入时先显示"AI 评审中"等待态，
  *  推荐产出后显示 banner（结论一行 + 展开/采纳/忽略；详情弹窗由 banner 自持）。 */
-function AdoptStep({ race }: { race: RaceViewModel }): JSX.Element {
+function AdoptStep({ race, awaitingHighlight = false }: { race: RaceViewModel; awaitingHighlight?: boolean }): JSX.Element {
   const t = useT();
   const modelLabel = useEngineModelLabel();
   const adopt = useRaceStore((s) => s.adopt);
@@ -195,7 +203,12 @@ function AdoptStep({ race }: { race: RaceViewModel }): JSX.Element {
   // auto 模式下 banner 为只读（不可采纳/忽略，AI 已自动采纳）。
   const isAutoMode = preJudgeModeAutoFinalizes(race.preJudgeMode);
   return (
-    <div className="mx-auto min-h-0 w-full max-w-3xl overflow-y-auto rounded-2xl border border-line bg-bg-panel p-5">
+    <div
+      data-race-awaiting-target="decision"
+      className={`mx-auto min-h-0 w-full max-w-3xl overflow-y-auto rounded-2xl border border-line bg-bg-panel p-5${
+        awaitingHighlight ? ' race-awaiting-flash' : ''
+      }`}
+    >
       {race.designateFallbackReason === 'eliminated' && (
         <div className="mb-3 truncate rounded-xl bg-bg-input px-3 py-2 text-[12px] text-ink-soft">
           {t('raceDesignateEliminatedFallback')}
@@ -450,7 +463,17 @@ function JudgingContextStrip({ race }: { race: RaceViewModel }): JSX.Element | n
 }
 
 /** ④c 方案评审：批注修订循环 + 定稿。 */
-function ReviewStep({ race, stopJudge, readOnly = false }: { race: RaceViewModel; stopJudge?: () => void; readOnly?: boolean }): JSX.Element {
+function ReviewStep({
+  race,
+  stopJudge,
+  readOnly = false,
+  awaitingHighlight = false,
+}: {
+  race: RaceViewModel;
+  stopJudge?: () => void;
+  readOnly?: boolean;
+  awaitingHighlight?: boolean;
+}): JSX.Element {
   const t = useT();
   const revise = useRaceStore((s) => s.revise);
   const finalize = useRaceStore((s) => s.finalize);
@@ -528,10 +551,17 @@ function ReviewStep({ race, stopJudge, readOnly = false }: { race: RaceViewModel
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-race-awaiting-target={readOnly ? undefined : 'finalize'}
+      className="flex min-h-0 flex-1 flex-col"
+    >
       {/* 最终方案卡：header 固定，方案内容区内滚（占满剩余高度）。仅非修订窗口
           渲染：revise 期间由全高裁判泳道承担主视觉，保留「查看 vN」按需弹窗。 */}
-      <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-bg-panel p-5">
+      <div
+        className={`flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-bg-panel p-5${
+          awaitingHighlight ? ' race-awaiting-flash' : ''
+        }`}
+      >
         <div className="mb-2 flex shrink-0 items-center gap-2">
           <span className="text-[14px] font-semibold">{t('raceFinalPlan')}</span>
           <span className="rounded-md border border-line px-1.5 py-0.5 font-mono text-[10.5px] text-ink-faint">

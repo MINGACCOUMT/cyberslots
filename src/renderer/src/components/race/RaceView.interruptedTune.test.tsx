@@ -191,4 +191,83 @@ describe('RaceView · 打断横幅的调整角色入口', () => {
     expect(c.textContent).toContain('被应用重启打断');
     expect(tuneButtons(c)).toHaveLength(1);
   });
+
+  it('进度条等待态交互：从历史回看点「裁判」返回并高亮决策/定稿卡；done 未交付点「统计」聚焦审计操作卡', async () => {
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      // 1) judging awaitingDecision：先点「双规划」进只读回看，再点呼吸中的「裁判」退出回看并聚焦决策卡
+      const c1 = await mount(
+        race({
+          stage: 'judging',
+          interrupted: false,
+          adopt: undefined,
+          artifacts: { planA: 'Plan A', planB: 'Plan B' },
+        }),
+      );
+      const planNode = c1.querySelector<HTMLElement>('[data-race-circuit-node="planning"]')!;
+      const judgeNode = c1.querySelector<HTMLElement>('[data-race-circuit-node="judging"]')!;
+      expect(judgeNode.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      expect(judgeNode.querySelector('svg.lucide-circle-help.animate-pulse')).not.toBeNull();
+
+      await act(async () => {
+        planNode.click();
+      });
+      expect(c1.textContent).toContain('正在回看');
+      expect(c1.querySelector('[data-race-awaiting-target="decision"]')).toBeNull();
+
+      await act(async () => {
+        judgeNode.click();
+      });
+      expect(c1.textContent).not.toContain('正在回看');
+      const decisionCard = c1.querySelector('[data-race-awaiting-target="decision"]');
+      expect(decisionCard?.className).toContain('race-awaiting-flash');
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // 2) judging awaitingFinalize：现场直接点击「裁判」聚焦定稿卡片
+      scrollIntoViewSpy.mockClear();
+      const c2 = await mount(
+        race({
+          stage: 'judging',
+          interrupted: false,
+          adopt: { strategy: 'adoptA' },
+          finalPlan: '# Final Plan',
+          finalPlanVersion: 1,
+        }),
+      );
+      const judgeFinalizeNode = c2.querySelector<HTMLElement>('[data-race-circuit-node="judging"]')!;
+      expect(judgeFinalizeNode.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      await act(async () => {
+        judgeFinalizeNode.click();
+      });
+      const finalizeCard = c2.querySelector('[data-race-awaiting-target="finalize"]');
+      expect(finalizeCard?.querySelector('.race-awaiting-flash')).not.toBeNull();
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // 3) done + undelivered：点第 6 步「统计」聚焦审计续修/放行卡
+      scrollIntoViewSpy.mockClear();
+      const c3 = await mount(
+        race({
+          stage: 'done',
+          interrupted: false,
+          outcome: 'undelivered',
+          delivered: false,
+          repairRound: 3,
+          maxRepairRounds: 3,
+          audit: { passed: false, issues: ['待修问题'] },
+        }),
+      );
+      const statsNode = c3.querySelector<HTMLElement>('[data-race-circuit-node="done"]')!;
+      expect(statsNode.getAttribute('data-race-circuit-status')).toBe('awaiting');
+      await act(async () => {
+        statsNode.click();
+      });
+      const undelivCard = c3.querySelector('[data-race-awaiting-target="undelivered"]');
+      expect(undelivCard?.className).toContain('race-awaiting-flash');
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });

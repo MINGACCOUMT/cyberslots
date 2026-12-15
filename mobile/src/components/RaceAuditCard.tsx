@@ -11,7 +11,7 @@
 import { useState } from 'react';
 
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
-import { DEFAULT_REOPEN_ADD_ROUNDS, formatAuditIssueCount } from '@shared/race';
+import { DEFAULT_REOPEN_ADD_ROUNDS } from '@shared/race';
 import { resolveRaceSurfaceActions, type RaceViewModel } from '@shared/raceViewModel';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
 import { useT } from '../i18n';
@@ -24,11 +24,13 @@ import type { RemoteRaceArtifactKind } from '../rpc/protocol';
 export default function RaceAuditCard({
   race,
   review = false,
+  awaitingHighlight = false,
   onViewArtifact,
   onSwapBuilder,
 }: {
   race: RaceViewModel<string>;
   review?: boolean;
+  awaitingHighlight?: boolean;
   onViewArtifact: (kind: RemoteRaceArtifactKind, title: string) => void;
   onSwapBuilder?: (rounds: number) => void;
 }): JSX.Element | null {
@@ -69,8 +71,14 @@ export default function RaceAuditCard({
     return null;
   }
 
+  const isUndeliveredTarget =
+    !review && (surface.stageBody.canReopen || surface.stageBody.canOverrideAudit);
   return (
-    <div className="mb-3 rounded-2xl px-3 py-3" style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}>
+    <div
+      data-race-awaiting-target={isUndeliveredTarget ? 'undelivered' : undefined}
+      className={`mb-3 rounded-2xl px-3 py-3${isUndeliveredTarget && awaitingHighlight ? ' race-awaiting-flash' : ''}`}
+      style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}
+    >
       <div className="flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: 'var(--ink)' }}>
         <span>🛡</span> {t('raceStageAuditing')}
         {!review && stage === 'repairing' && (
@@ -95,7 +103,7 @@ export default function RaceAuditCard({
       {audit ? (
         <>
           <div className="mt-1.5 text-[12.5px] font-semibold" style={{ color: audit.passed ? 'var(--accent)' : 'var(--err)' }}>
-            {audit.passed ? t('racePageAuditPassed') : t('raceAuditFailedN', { n: formatAuditIssueCount(audit) })}
+            {audit.passed ? t('racePageAuditPassed') : t('raceAuditFailedN', { n: audit.issues.length })}
           </div>
           {!audit.passed && audit.issues.length > 0 && (
             <div className="mt-1.5 space-y-1">

@@ -14,6 +14,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RaceStage } from '@shared/race';
+import type { RaceCircuitAwaitingKind } from '@shared/raceViewModel';
 
 import RaceCircuit from './RaceCircuit';
 
@@ -23,9 +24,14 @@ async function mount(props: {
   stage: RaceStage;
   repairRound?: number;
   repairEnd?: 'passed' | 'failed';
+  viewing?: RaceStage;
   hasRacerC?: boolean;
+  hasError?: boolean;
+  interrupted?: boolean;
+  awaitingKind?: RaceCircuitAwaitingKind;
   onPick?: (s: RaceStage) => void;
   onPickRepair?: () => void;
+  onFocusAwaiting?: (kind: RaceCircuitAwaitingKind) => void;
 }): Promise<{ container: HTMLDivElement }> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -37,9 +43,14 @@ async function mount(props: {
         stage={props.stage}
         repairRound={props.repairRound ?? 0}
         repairEnd={props.repairEnd}
+        viewing={props.viewing}
         hasRacerC={props.hasRacerC}
+        hasError={props.hasError}
+        interrupted={props.interrupted}
+        awaitingKind={props.awaitingKind}
         onPick={props.onPick}
         onPickRepair={props.onPickRepair}
+        onFocusAwaiting={props.onFocusAwaiting}
       />,
     );
   });
@@ -268,5 +279,73 @@ describe('RaceCircuit · 「统计」终点节点', () => {
       nodes(container)[3]!.click();
     });
     expect(onPick).toHaveBeenCalledWith('building');
+  });
+
+  it('等待用户确认态（judging decision/finalize 与 done undelivered）：停脉冲、亮呼吸问号、可点击定位（含回看态与键盘回车）', async () => {
+    const onFocusAwaiting = vi.fn();
+    const onPick = vi.fn();
+    const { container } = await mount({
+      stage: 'judging',
+      awaitingKind: 'decision',
+      onPick,
+      onFocusAwaiting,
+    });
+    const judgeNode = nodes(container)[2]!;
+    const judgeOrb = judgeNode.firstElementChild as HTMLElement;
+    expect(judgeNode.getAttribute('data-race-circuit-status')).toBe('awaiting');
+    expect(judgeOrb.className).toContain('border-warn');
+    expect(judgeOrb.className).not.toContain('animate-pulse');
+    expect(judgeOrb.querySelector('svg.lucide-circle-help.animate-pulse')).not.toBeNull();
+
+    await act(async () => {
+      judgeNode.click();
+    });
+    expect(onFocusAwaiting).toHaveBeenCalledWith('decision');
+    expect(onPick).not.toHaveBeenCalled();
+
+    // 回看前置节点时点击等待节点，仍走 onFocusAwaiting
+    const { container: reviewContainer } = await mount({
+      stage: 'judging',
+      viewing: 'planning',
+      awaitingKind: 'finalize',
+      onPick,
+      onFocusAwaiting,
+    });
+    const reviewJudge = nodes(reviewContainer)[2]!;
+    await act(async () => {
+      reviewJudge.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onFocusAwaiting).toHaveBeenCalledWith('finalize');
+
+    // done + undelivered：末位「统计」节点不打勾，改亮呼吸问号并触发 onFocusAwaiting('undelivered')
+    const { container: undelivContainer } = await mount({
+      stage: 'done',
+      awaitingKind: 'undelivered',
+      onPick,
+      onFocusAwaiting,
+    });
+    const statsNode = nodes(undelivContainer)[5]!;
+    const statsOrb = statsNode.firstElementChild as HTMLElement;
+    expect(statsNode.getAttribute('data-race-circuit-status')).toBe('awaiting');
+    expect(statsOrb.querySelector('svg.lucide-check')).toBeNull();
+    expect(statsOrb.querySelector('svg.lucide-circle-help.animate-pulse')).not.toBeNull();
+    await act(async () => {
+      statsNode.click();
+    });
+    expect(onFocusAwaiting).toHaveBeenCalledWith('undelivered');
+  });
+
+  it('报错（hasError）或打断（interrupted）时停掉节点进行中脉冲并切换对应静态颜色', async () => {
+    const { container: errContainer } = await mount({ stage: 'building', hasError: true });
+    const errOrb = nodes(errContainer)[3]!.firstElementChild as HTMLElement;
+    expect(nodes(errContainer)[3]!.getAttribute('data-race-circuit-status')).toBe('error');
+    expect(errOrb.className).toContain('border-err');
+    expect(errOrb.className).not.toContain('animate-pulse');
+
+    const { container: intContainer } = await mount({ stage: 'auditing', interrupted: true });
+    const intOrb = nodes(intContainer)[4]!.firstElementChild as HTMLElement;
+    expect(nodes(intContainer)[4]!.getAttribute('data-race-circuit-status')).toBe('interrupted');
+    expect(intOrb.className).toContain('border-warn');
+    expect(intOrb.className).not.toContain('animate-pulse');
   });
 });

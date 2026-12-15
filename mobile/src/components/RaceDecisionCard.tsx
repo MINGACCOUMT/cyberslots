@@ -126,10 +126,12 @@ function PreJudgeBanner({
 
 export default function RaceDecisionCard({
   race,
+  awaitingHighlight = false,
   onViewArtifact,
   onTune,
 }: {
   race: RaceViewModel<string>;
+  awaitingHighlight?: boolean;
   onViewArtifact: (kind: RemoteRaceArtifactKind, title: string) => void;
   onTune: () => void;
 }): JSX.Element | null {
@@ -296,7 +298,11 @@ export default function RaceDecisionCard({
             />
           </div>
         )}
-        <div className="mb-3 rounded-2xl px-3.5 py-3" style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}>
+        <div
+          data-race-awaiting-target="decision"
+          className={`mb-3 rounded-2xl px-3.5 py-3${awaitingHighlight ? ' race-awaiting-flash' : ''}`}
+          style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}
+        >
           {race.designateFallbackReason === 'eliminated' && (
             <div
               className="mb-2.5 truncate rounded-xl bg-bg-input px-2.5 py-1.5 text-[11px] leading-snug text-ink-soft"
@@ -462,7 +468,11 @@ export default function RaceDecisionCard({
             />
           </div>
         )}
-        <div className="mb-3 rounded-2xl px-3.5 py-3" style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}>
+        <div
+          data-race-awaiting-target="finalize"
+          className={`mb-3 rounded-2xl px-3.5 py-3${awaitingHighlight ? ' race-awaiting-flash' : ''}`}
+          style={{ border: '1px solid var(--line)', background: 'var(--bg-panel)' }}
+        >
           <div className="flex items-baseline gap-1.5">
             <span className="shrink-0 text-[13px] font-semibold" style={{ color: 'var(--ink)' }}>{t('raceFinalPlanTitle')}</span>
             <span

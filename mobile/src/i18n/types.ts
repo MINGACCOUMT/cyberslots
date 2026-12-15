@@ -1452,6 +1452,9 @@ export interface MobileOnlyTranslations {
     raceBackToCurrent: string;
     raceJudgeNoFinal: string;
     raceCircuitViewTitle: string;
+    raceCircuitAwaitingDecisionTip: string;
+    raceCircuitAwaitingFinalizeTip: string;
+    raceCircuitAwaitingUndeliveredTip: string;
     raceRepairLoopTitle: string;
     raceRepairLoopStage: string;
     raceRepairRoundPick: string;
