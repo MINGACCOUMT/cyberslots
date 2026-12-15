@@ -5,8 +5,8 @@
       "error": 0,
       "permission.request": 1,
       "permission.resolved": 1,
-      "text.delta": 13,
-      "thinking.delta": 0,
+      "text.delta": 1,
+      "thinking.delta": 16,
       "tool.upsert": 5,
       "turn.ended": 1,
       "turn.started": 1
@@ -17,17 +17,44 @@
         "turnId": 1,
         "usage": {
           "apiCalls": 2,
-          "cachedInputTokens": 32896,
+          "cachedInputTokens": 33024,
           "contextMax": 1000000,
-          "contextUsed": 16514,
-          "inputTokens": 33091,
-          "outputTokens": 67,
-          "totalTokens": 33158
+          "contextUsed": 16618,
+          "inputTokens": 33349,
+          "outputTokens": 103,
+          "totalTokens": 33452
         }
       }
     ]
   },
   "messages": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          14,
+          12,
+          11,
+          23,
+          14,
+          3,
+          17,
+          14,
+          9,
+          9,
+          1,
+          19,
+          14,
+          19,
+          6
+        ],
+        "placeholders": 16,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
     {
       "additions": null,
       "changeKind": null,
@@ -69,21 +96,9 @@
       "streaming": false,
       "text": {
         "lengths": [
-          9,
-          1,
-          4,
-          9,
-          5,
-          1,
-          1,
-          8,
-          1,
-          1,
-          9,
-          3,
-          1
+          13
         ],
-        "placeholders": 13,
+        "placeholders": 1,
         "residualChars": 0
       },
       "turnId": 1
@@ -95,16 +110,43 @@
       "turnId": 1,
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 32896,
+        "cachedInputTokens": 33024,
         "contextMax": 1000000,
-        "contextUsed": 16514,
-        "inputTokens": 33091,
-        "outputTokens": 67,
-        "totalTokens": 33158
+        "contextUsed": 16618,
+        "inputTokens": 33349,
+        "outputTokens": 103,
+        "totalTokens": 33452
       }
     }
   ],
   "remote": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          14,
+          12,
+          11,
+          23,
+          14,
+          3,
+          17,
+          14,
+          9,
+          9,
+          1,
+          19,
+          14,
+          19,
+          6
+        ],
+        "placeholders": 16,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
     {
       "detail": {
         "lengths": [
@@ -136,21 +178,9 @@
       "streaming": false,
       "text": {
         "lengths": [
-          9,
-          1,
-          4,
-          9,
-          5,
-          1,
-          1,
-          8,
-          1,
-          1,
-          9,
-          3,
-          1
+          13
         ],
-        "placeholders": 13,
+        "placeholders": 1,
         "residualChars": 0
       },
       "turnId": 1

@@ -3,7 +3,7 @@
     "counts": {
       "error": 0,
       "text.delta": 2,
-      "thinking.delta": 8,
+      "thinking.delta": 7,
       "turn.ended": 1,
       "turn.started": 1
     },
@@ -15,10 +15,10 @@
           "apiCalls": 1,
           "cachedInputTokens": 0,
           "contextMax": 1000000,
-          "contextUsed": 15508,
-          "inputTokens": 16494,
-          "outputTokens": 25,
-          "totalTokens": 16519
+          "contextUsed": 15610,
+          "inputTokens": 16596,
+          "outputTokens": 29,
+          "totalTokens": 16625
         }
       }
     ]
@@ -30,15 +30,14 @@
       "text": {
         "lengths": [
           3,
-          19,
-          8,
-          9,
-          14,
-          6,
-          9,
-          6
+          11,
+          27,
+          26,
+          1,
+          17,
+          7
         ],
-        "placeholders": 8,
+        "placeholders": 7,
         "residualChars": 0
       },
       "turnId": 1
@@ -48,8 +47,8 @@
       "streaming": false,
       "text": {
         "lengths": [
-          1,
-          6
+          4,
+          3
         ],
         "placeholders": 2,
         "residualChars": 0
@@ -65,10 +64,10 @@
         "apiCalls": 1,
         "cachedInputTokens": 0,
         "contextMax": 1000000,
-        "contextUsed": 15508,
-        "inputTokens": 16494,
-        "outputTokens": 25,
-        "totalTokens": 16519
+        "contextUsed": 15610,
+        "inputTokens": 16596,
+        "outputTokens": 29,
+        "totalTokens": 16625
       }
     }
   ],
@@ -79,15 +78,14 @@
       "text": {
         "lengths": [
           3,
-          19,
-          8,
-          9,
-          14,
-          6,
-          9,
-          6
+          11,
+          27,
+          26,
+          1,
+          17,
+          7
         ],
-        "placeholders": 8,
+        "placeholders": 7,
         "residualChars": 0
       },
       "turnId": 1
@@ -97,8 +95,8 @@
       "streaming": false,
       "text": {
         "lengths": [
-          1,
-          6
+          4,
+          3
         ],
         "placeholders": 2,
         "residualChars": 0

@@ -1,0 +1,186 @@
+{
+  "changes": [],
+  "events": {
+    "counts": {
+      "error": 0,
+      "permission.request": 1,
+      "permission.resolved": 1,
+      "text.delta": 2,
+      "thinking.delta": 9,
+      "tool.upsert": 6,
+      "turn.ended": 1,
+      "turn.started": 1
+    },
+    "endings": [
+      {
+        "stopReason": "end_turn",
+        "turnId": 1,
+        "usage": {
+          "apiCalls": 2,
+          "cachedInputTokens": 33024,
+          "contextMax": 1000000,
+          "contextUsed": 16624,
+          "inputTokens": 33345,
+          "outputTokens": 87,
+          "totalTokens": 33432
+        }
+      }
+    ]
+  },
+  "messages": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          10,
+          9,
+          15,
+          18,
+          8,
+          13,
+          33,
+          8
+        ],
+        "placeholders": 9,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "additions": null,
+      "changeKind": null,
+      "deletions": null,
+      "diff": null,
+      "kind": "tool_call",
+      "locations": [],
+      "patch": null,
+      "status": "completed",
+      "text": {
+        "lengths": [
+          17
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "title": {
+        "lengths": [
+          0
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "toolKind": "execute",
+      "toolName": "bash",
+      "turnId": 1
+    },
+    {
+      "answeredOptionId": "Approve bash for this session",
+      "answeredOptionIds": null,
+      "isQuestion": false,
+      "kind": "permission",
+      "multiSelect": false,
+      "optionCount": 3,
+      "turnId": 1
+    },
+    {
+      "kind": "text",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          5,
+          11
+        ],
+        "placeholders": 2,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "engine": "omp",
+      "kind": "turn_end",
+      "stopReason": "end_turn",
+      "turnId": 1,
+      "usage": {
+        "apiCalls": 2,
+        "cachedInputTokens": 33024,
+        "contextMax": 1000000,
+        "contextUsed": 16624,
+        "inputTokens": 33345,
+        "outputTokens": 87,
+        "totalTokens": 33432
+      }
+    }
+  ],
+  "remote": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          10,
+          9,
+          15,
+          18,
+          8,
+          13,
+          33,
+          8
+        ],
+        "placeholders": 9,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "detail": {
+        "lengths": [
+          17
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "kind": "tool_call",
+      "locations": [],
+      "status": "completed",
+      "title": {
+        "lengths": [
+          0
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "toolKind": "execute",
+      "toolName": "bash",
+      "turnId": 1
+    },
+    {
+      "kind": "permission",
+      "turnId": 1
+    },
+    {
+      "kind": "text",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          5,
+          11
+        ],
+        "placeholders": 2,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "kind": "turn_end",
+      "turnId": 1
+    }
+  ],
+  "terminal": {
+    "ends": 1,
+    "openTurns": [],
+    "starts": 1
+  }
+}

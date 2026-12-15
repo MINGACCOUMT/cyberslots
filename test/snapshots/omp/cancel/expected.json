@@ -19,7 +19,7 @@
           "apiCalls": 1,
           "cachedInputTokens": 0,
           "contextMax": 1000000,
-          "contextUsed": 15508,
+          "contextUsed": 15610,
           "inputTokens": 0,
           "outputTokens": 0,
           "totalTokens": 0
@@ -51,7 +51,7 @@
         "apiCalls": 1,
         "cachedInputTokens": 0,
         "contextMax": 1000000,
-        "contextUsed": 15508,
+        "contextUsed": 15610,
         "inputTokens": 0,
         "outputTokens": 0,
         "totalTokens": 0

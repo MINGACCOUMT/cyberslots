@@ -2723,7 +2723,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -2756,6 +2756,77 @@
         "filesSha256": "a41b1af17f96a065838535688c0203728b00874202708a220e363a5c0329d4b8"
       },
       "rollbackCompatible": false,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
+    },
+    {
+      "engine": "omp",
+      "version": "19.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
+      "recordedAt": "2026-12-15T11:23:51.603Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: Class-C 终审 omp 19.6.0→19.6.1 共 4 场景 wire 结构差异（上游 protocol:diff 结构变化 0，无新增帧、unclassifiedFrames 为空）：(1) shell（in:rpc:message_start 移除 content[].id/name/arguments/arguments.command/partialArgs/streamIndex；in:rpc:message_end / in:rpc:agent_end / in:rpc:turn_end 新增 content[].duration，in:rpc:message_update 新增 assistantMessageEvent.block.duration）：本次模型首个回合先输出 thinking 块再发 toolCall，首个 message_start 快照为 thinking 而非 toolCall，thinking 内容块携带既有 provider 计时元数据 duration/ttft；工具卡仍由 tool_execution_start/end 驱动，回放 drive=ok、bash 卡 completed 正常；(2) shell-error（同型 message_start 6 项移除）：模型先思考再执行 cat，非零退出经 tool_execution_end.result.isError=true 正确落 failed 终态卡，回放 drive=ok；(3) subagent（in:rpc:agent_end/in:rpc:message_end/in:rpc:message_start/in:rpc:tool_execution_end/in:rpc:tool_execution_update/in:rpc:turn_end 移除 progress[].modelRole，in:rpc:subagent_event 新增 thinking_level_changed 的 configured/resolved/thinkingLevel，in:rpc:subagent_progress 新增 resolvedModelIsFallback，in:rpc:message_start 移除 toolCall 字段）：本次模型选用 task 默认 agent 角色而非 bundled sonic，progress 不再带 modelRole 而改报 resolvedModelIsFallback 等既有可选字段，子代理卡/过程流/subagent.stats proven=3 完整，回放 drive=ok；(4) background（in:rpc:subagent_event 新增 content[].duration 与 wait 工具可选 arguments.timeout）：模型给 wait 补可选 timeout 且子代理思考块带计时元数据，background.task.upsert 与自发 Turn 2 收口正常，回放 drive=ok。以上均为模型可选输出/角色选择与既有计时字段的存在性变化，适配器未消费被移除的 modelRole 且未丢失任何卡片、审批、提问或终态。 (shell:10, shell-error:6, subagent:18, background:8)",
+        "accepted-review: Class-C 终审 14 场景 staging expected.json（CLEAN=0 / VALUE_ONLY=5 / SEMANTIC_CHANGED=9），全部 drive=ok、inconclusive=false、runtimeBlocking=false、无 error 与不变量违例：(1) 模型本回合是否先输出 thinking 导致消息索引顺移（edit messages 6→5、resume 2→3、shell 4→5、shell-error 5→6、subagent 6→8、background 7→8、question-choice-free-text 5→6），仅为消息长度/索引变化，工具卡、审批、提问与终态语义不变；(2) question messages[1].optionCount 4→3：ask_user 表单选项由模型自选，本次产出 3 项，追问回答与选项回传链路完整；(3) approval tool.upsert 5→6、subagent tool.upsert 26→27、background background.task.upsert 8→9：流式进度分片数量波动，审批/子代理/后台自发回合终态与 subagent.stats（proven=3/unproven=0/contradiction=0）一致；(4) VALUE_ONLY 5 场景均为思考/文本分片长度、token 计数与时长波动：basic-turn（thinking.delta 8→7）、cancel（endings usage.contextUsed 15508→15610）、compact（text.delta 2→1）、question-multi（text.delta 2→6）、steer（text.delta 948→291），卡片结构与终态 stopReason 零退化。无用户可见卡片语义退化、无静默吞帧、无未分类帧。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "1512bb090a40d5ff394d10572c1e47f0d3385b4a546e70c8e097dde8861d4b94"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation"
+    },
+    {
+      "engine": "omp",
+      "version": "19.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
+      "recordedAt": "2026-12-15T11:23:51.603Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "152d955c481adffa2e0440adce6c14334070654c0a96d26e08d2c3e72f9e020f"
+      },
+      "rollbackCompatible": true,
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified"
