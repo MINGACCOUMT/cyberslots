@@ -772,6 +772,21 @@ export function onRightPanelSessionDisposed(listener: (sessionId: string | null)
 // Tier B 只读可重取派生缓存（双上限）
 const fileTreeChildrenLru = new BoundedPayloadLru<string, { rawPath: string; nodes: FsNode[] }>(240, 8 * 1024 * 1024);
 const diffDataLru = new BoundedPayloadLru<string, { rawPath: string; payload: unknown }>(64, 16 * 1024 * 1024);
+export interface CachedFilePreviewEntry {
+  kind: 'text' | 'image' | 'binary';
+  text?: string;
+  truncated?: boolean;
+  ext: string;
+  full?: boolean;
+  imageUrl?: string;
+  gitBase?: { base: string | null; status: string } | null;
+}
+/** 单条文件正文/图片缓存字符上限：避免单个巨型文件或大图将全部源码缓存挤出 LRU。 */
+const MAX_CACHED_FILE_PREVIEW_CHARS = 1024 * 1024;
+const fileContentLru = new BoundedPayloadLru<string, { rawPath: string; payload: CachedFilePreviewEntry }>(
+  48,
+  24 * 1024 * 1024,
+);
 export interface SearchGroupCacheItem extends FsSearchFileHits {
   root: string;
 }
@@ -924,6 +939,7 @@ function rekeySessionPathsForInsensitiveRoot(sessionId: string, root: string): v
   }
   rekeyTierBLruForInsensitiveRoot(fileTreeChildrenLru, sessionId, root);
   rekeyTierBLruForInsensitiveRoot(diffDataLru, sessionId, root);
+  rekeyTierBLruForInsensitiveRoot(fileContentLru, sessionId, root);
 }
 
 export function confirmRootCaseInsensitive(sessionId: string, root: string, insensitive: boolean): void {
@@ -1002,6 +1018,7 @@ export function listAllRightPanelTrackedSessionIds(): string[] {
   for (const k of liveClockBySession.keys()) ids.add(k);
   for (const k of fileTreeChildrenLru.sessionIds()) ids.add(k);
   for (const k of diffDataLru.sessionIds()) ids.add(k);
+  for (const k of fileContentLru.sessionIds()) ids.add(k);
   for (const k of searchGroupsLru.sessionIds()) ids.add(k);
   for (const k of changesLru.sessionIds()) ids.add(k);
   return [...ids];
@@ -1089,6 +1106,7 @@ export function disposeRightPanelSession(sessionId: string, opts?: { tombstone?:
   sessionRegistry.disposeSession(sessionId);
   fileTreeChildrenLru.deleteBySession(sessionId);
   diffDataLru.deleteBySession(sessionId);
+  fileContentLru.deleteBySession(sessionId);
   searchGroupsLru.deleteBySession(sessionId);
   changesLru.deleteBySession(sessionId);
   for (const fn of sessionDisposeListeners) fn(sessionId);
@@ -1119,6 +1137,7 @@ export function resetAllRightPanelMemoryForTest(): void {
   deletedTombstones.clear();
   fileTreeChildrenLru.clear();
   diffDataLru.clear();
+  fileContentLru.clear();
   searchGroupsLru.clear();
   changesLru.clear();
   for (const fn of sessionDisposeListeners) fn(null);
@@ -1576,6 +1595,62 @@ export function setCachedDiffData(
   diffDataLru.set(makeTierBPathKey(sessionId, ck), { rawPath, payload }, sessionId, ck);
 }
 
+export function getCachedFilePreviewData(
+  sessionId: string,
+  rawPath: string,
+  opts?: CanonicalPathOptions,
+): CachedFilePreviewEntry | undefined {
+  if (isSessionMemoryDeleted(sessionId)) return undefined;
+  const k = makeTierBPathKey(sessionId, panelPathKey(rawPath, { ...opts, sessionId }));
+  return fileContentLru.get(k)?.payload;
+}
+
+export function setCachedFilePreviewData(
+  sessionId: string,
+  rawPath: string,
+  payload: CachedFilePreviewEntry,
+  opts?: CanonicalPathOptions,
+): void {
+  if (isSessionMemoryDeleted(sessionId)) return;
+  const ck = panelPathKey(rawPath, { ...opts, sessionId });
+  const key = makeTierBPathKey(sessionId, ck);
+  if (
+    (payload.text?.length ?? 0) > MAX_CACHED_FILE_PREVIEW_CHARS ||
+    (payload.imageUrl?.length ?? 0) > MAX_CACHED_FILE_PREVIEW_CHARS
+  ) {
+    // 超过单条上限时主动清理旧缓存，防止陈旧版本残留。
+    fileContentLru.delete(key);
+    return;
+  }
+  const prevGitBase = payload.gitBase === undefined ? fileContentLru.get(key)?.payload.gitBase : payload.gitBase;
+  const merged: CachedFilePreviewEntry =
+    prevGitBase !== undefined ? { ...payload, gitBase: prevGitBase } : payload;
+  fileContentLru.set(key, { rawPath, payload: merged }, sessionId, ck);
+}
+
+export function patchCachedFilePreviewGitBase(
+  sessionId: string,
+  rawPath: string,
+  gitBase: { base: string | null; status: string } | null,
+  opts?: CanonicalPathOptions,
+): void {
+  if (isSessionMemoryDeleted(sessionId)) return;
+  const ck = panelPathKey(rawPath, { ...opts, sessionId });
+  const key = makeTierBPathKey(sessionId, ck);
+  const prev = fileContentLru.get(key);
+  if (!prev) return;
+  fileContentLru.set(key, { rawPath: prev.rawPath, payload: { ...prev.payload, gitBase } }, sessionId, ck);
+}
+
+export function deleteCachedFilePreviewData(
+  sessionId: string,
+  rawPath: string,
+  opts?: CanonicalPathOptions,
+): void {
+  const ck = panelPathKey(rawPath, { ...opts, sessionId });
+  fileContentLru.delete(makeTierBPathKey(sessionId, ck));
+}
+
 export function getCachedSearchGroups(sessionId: string): SearchGroupCacheItem[] | undefined {
   if (isSessionMemoryDeleted(sessionId)) return undefined;
   return searchGroupsLru.get(sessionId);
@@ -1611,12 +1686,14 @@ export function clearAllCachedChangesForTest(): void {
 export function getTierBStatsForTest(): {
   treeChildrenEntries: number;
   diffDataEntries: number;
+  fileContentEntries: number;
   searchGroupsEntries: number;
   changesEntries: number;
 } {
   return {
     treeChildrenEntries: fileTreeChildrenLru.size,
     diffDataEntries: diffDataLru.size,
+    fileContentEntries: fileContentLru.size,
     searchGroupsEntries: searchGroupsLru.size,
     changesEntries: changesLru.size,
   };
@@ -1625,6 +1702,7 @@ export function getTierBStatsForTest(): {
 export function listSessionTierBPathsForMove(sessionId: string): {
   treeDirs: Array<{ oldMapKey: string; rawPath: string; canonicalKey: string; nodes: FsNode[] }>;
   diffs: Array<{ oldMapKey: string; rawPath: string; canonicalKey: string; payload: unknown }>;
+  fileContents: Array<{ oldMapKey: string; rawPath: string; canonicalKey: string; payload: CachedFilePreviewEntry }>;
 } {
   return {
     treeDirs: fileTreeChildrenLru
@@ -1649,6 +1727,18 @@ export function listSessionTierBPathsForMove(sessionId: string): {
         canonicalKey: item.canonicalPath,
         payload: item.value.payload,
       })),
+    fileContents: fileContentLru
+      .entriesForSession(sessionId)
+      .filter(
+        (entry): entry is [string, LruItem<{ rawPath: string; payload: CachedFilePreviewEntry }> & { canonicalPath: string }] =>
+          typeof entry[1].canonicalPath === 'string',
+      )
+      .map(([oldMapKey, item]) => ({
+        oldMapKey,
+        rawPath: item.value.rawPath,
+        canonicalKey: item.canonicalPath,
+        payload: item.value.payload,
+      })),
   };
 }
 
@@ -1658,6 +1748,8 @@ export function replaceMovedTierBKeys(
   treeDeletes: string[],
   diffMoves: Array<{ oldMapKey: string; newRawPath: string; newCanonicalKey: string; payload: unknown }>,
   diffDeletes: string[],
+  fileMoves: Array<{ oldMapKey: string; newRawPath: string; newCanonicalKey: string; payload: CachedFilePreviewEntry }> = [],
+  fileDeletes: string[] = [],
 ): void {
   for (const k of treeDeletes) fileTreeChildrenLru.delete(k);
   for (const m of treeMoves) {
@@ -1673,6 +1765,16 @@ export function replaceMovedTierBKeys(
   for (const m of diffMoves) {
     diffDataLru.delete(m.oldMapKey);
     diffDataLru.set(
+      makeTierBPathKey(sessionId, m.newCanonicalKey),
+      { rawPath: m.newRawPath, payload: m.payload },
+      sessionId,
+      m.newCanonicalKey,
+    );
+  }
+  for (const k of fileDeletes) fileContentLru.delete(k);
+  for (const m of fileMoves) {
+    fileContentLru.delete(m.oldMapKey);
+    fileContentLru.set(
       makeTierBPathKey(sessionId, m.newCanonicalKey),
       { rawPath: m.newRawPath, payload: m.payload },
       sessionId,

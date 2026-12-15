@@ -462,4 +462,78 @@ describe('FilePreview / DiffView 窄宽顶栏收纳与浮层逃逸', () => {
       await Promise.resolve();
     });
   });
+
+  it('HTML 文件预览：Vue/Vite index.html 在 Preview/Edit 旁显示脚本提示并给空白兜底页（可直切编辑/查看源码）；纯静态 HTML 无额外警告', async () => {
+    const viteIndex =
+      '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
+    const staticHtml = '<!doctype html><html><body><h1>Static Report</h1></body></html>';
+    const htmlPublish = vi.fn(async () => ({
+      ok: true as const,
+      url: 'cs-preview://doc/p-static?r=1',
+      mode: 'final' as const,
+      kind: 'document' as const,
+    }));
+    stubCyberslots({
+      htmlPreviewPublish: htmlPublish,
+      htmlPreviewRelease: vi.fn(async () => undefined),
+      fsRead: vi.fn().mockImplementation((p: string) =>
+        Promise.resolve({
+          path: p,
+          text: p.endsWith('index.html') ? viteIndex : staticHtml,
+          truncated: false,
+          ext: 'html',
+        }),
+      ),
+    });
+
+    // 1. 工作区 Vue/Vite index.html：默认进入 preview → 顶栏切换旁有脚本禁用图标，主体显式提示并可一键切入编辑
+    const { container, root } = await mount(
+      <FilePreview path="/w/index.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />,
+    );
+    await settle();
+    await setHeaderWidth(container, '[data-file-preview-header]', 560);
+
+    expect(container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(container.querySelector('[data-md-switch]')).toBeTruthy();
+    expect(container.querySelector('[data-html-script-indicator="empty"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+    expect(htmlPublish).not.toHaveBeenCalled();
+
+    const toEditBtn = container.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]');
+    expect(toEditBtn).toBeTruthy();
+    await act(async () => {
+      toEditBtn!.click();
+    });
+    await settle();
+    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    await act(async () => root.unmount());
+
+    // 2. 只读外部 HTML（同样带 module script）：默认 preview → 按钮直切 source
+    const roMount = await mount(
+      <FilePreview path="/other/index.html" root={ROOT} sessionId={SID} readOnly onClose={vi.fn()} />,
+    );
+    await settle();
+    await setHeaderWidth(roMount.container, '[data-file-preview-header]', 560);
+    expect(roMount.container.querySelector('[data-html-script-indicator="empty"]')).toBeTruthy();
+    await act(async () => {
+      roMount.container.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]')!.click();
+    });
+    await settle();
+    expect(roMount.container.querySelector('[data-file-mode="source"]')).toBeTruthy();
+    await act(async () => roMount.root.unmount());
+
+    // 3. 纯静态 HTML：无 script indicator，正常调用 strict block 发布
+    const plainMount = await mount(
+      <FilePreview path="/w/plain.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />,
+    );
+    await settle();
+    await setHeaderWidth(plainMount.container, '[data-file-preview-header]', 560);
+    expect(plainMount.container.querySelector('[data-html-script-indicator]')).toBeNull();
+    expect(plainMount.container.querySelector('[data-html-empty-notice]')).toBeNull();
+    expect(htmlPublish).toHaveBeenCalledTimes(1);
+    expect(htmlPublish).toHaveBeenCalledWith(
+      expect.objectContaining({ policy: { scripts: 'block', external: 'block' } }),
+    );
+    expect(plainMount.container.querySelector('iframe')).toBeTruthy();
+  });
 });

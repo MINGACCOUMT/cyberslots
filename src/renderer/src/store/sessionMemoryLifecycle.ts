@@ -42,6 +42,7 @@ import {
   replaceMovedTierBKeys,
   setSessionMemoryLivenessClock,
   disposeRightPanelSession,
+  type CachedFilePreviewEntry,
   type FilePreviewMemory,
   type DiffViewMemory,
 } from './rightPanelMemoryStore';
@@ -743,7 +744,25 @@ export function migrateRightPanelMemoryOnFsEvent(
         });
       }
     }
-    replaceMovedTierBKeys(sessionId, treeMoves, treeDeletes, diffMoves, diffDeletes);
+    const fileMoves: Array<{
+      oldMapKey: string;
+      newRawPath: string;
+      newCanonicalKey: string;
+      payload: CachedFilePreviewEntry;
+    }> = [];
+    const fileDeletes: string[] = [];
+    for (const item of tierB.fileContents) {
+      const moved = rebaseCanonicalPath(item.rawPath, ev.path, newPath, ev.dir, oldOpts);
+      if (moved) {
+        fileMoves.push({
+          oldMapKey: item.oldMapKey,
+          newRawPath: moved,
+          newCanonicalKey: panelPathKey(moved, newOpts),
+          payload: item.payload,
+        });
+      }
+    }
+    replaceMovedTierBKeys(sessionId, treeMoves, treeDeletes, diffMoves, diffDeletes, fileMoves, fileDeletes);
     deleteCachedSearchGroups(sessionId);
     return;
   }
@@ -786,7 +805,8 @@ export function migrateRightPanelMemoryOnFsEvent(
     const tierB = listSessionTierBPathsForMove(sessionId);
     const treeDeletes = tierB.treeDirs.filter((i) => hit(i.rawPath)).map((i) => i.oldMapKey);
     const diffDeletes = tierB.diffs.filter((i) => hit(i.rawPath)).map((i) => i.oldMapKey);
-    replaceMovedTierBKeys(sessionId, [], treeDeletes, [], diffDeletes);
+    const fileDeletes = tierB.fileContents.filter((i) => hit(i.rawPath)).map((i) => i.oldMapKey);
+    replaceMovedTierBKeys(sessionId, [], treeDeletes, [], diffDeletes, [], fileDeletes);
     deleteCachedSearchGroups(sessionId);
   }
 }

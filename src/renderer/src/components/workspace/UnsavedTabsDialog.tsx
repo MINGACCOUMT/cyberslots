@@ -14,6 +14,61 @@ import { computeDisambiguatedDirs } from './workspaceTabs';
 
 const noop = (): void => {};
 
+/** 未保存确认弹窗统一卡片样式：440px 足以让英文三按钮（如 Close without saving + Save & close）同排展示，窄视口自动收窄。 */
+export const UNSAVED_DIALOG_CARD_CLS =
+  'w-[440px] max-w-[calc(100vw-32px)] rounded-modal border border-line bg-bg px-5 pb-4 pt-4 shadow-2xl';
+
+/** 未保存确认弹窗底部的三按钮操作条：按钮保持 whitespace-nowrap shrink-0 防折行，极窄视口下整颗换行。 */
+export function UnsavedDialogActions({
+  saving,
+  discardLabel,
+  saveLabel,
+  onCancel,
+  onDiscard,
+  onSave,
+}: {
+  saving: boolean;
+  discardLabel: string;
+  saveLabel: string;
+  onCancel: () => void;
+  onDiscard: () => void;
+  onSave: () => void;
+}): JSX.Element {
+  const t = useT();
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+      <button
+        type="button"
+        data-action="unsaved-cancel"
+        onClick={onCancel}
+        disabled={saving}
+        className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover disabled:opacity-40"
+      >
+        {t('cancel')}
+      </button>
+      <button
+        type="button"
+        data-action="unsaved-discard"
+        onClick={onDiscard}
+        disabled={saving}
+        className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3.5 py-1.5 text-ui text-err transition hover:bg-err/10 disabled:opacity-40"
+      >
+        {discardLabel}
+      </button>
+      <button
+        type="button"
+        data-action="unsaved-save"
+        onClick={onSave}
+        disabled={saving}
+        className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-4 py-1.5 text-ui font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+      >
+        {saving && <BrandSpinner size={12} color="#fff" />}
+        {saving ? t('fpSaving') : saveLabel}
+      </button>
+    </div>
+  );
+}
+
 interface Props {
   open: boolean;
   dirtyPaths: readonly string[];
@@ -63,7 +118,7 @@ export default function UnsavedTabsDialog({
         closeOnBackdrop={!saving}
         source="fp-unsaved-batch"
         ariaLabel={title}
-        className="w-[360px] max-w-[calc(100vw-32px)] rounded-modal border border-line bg-bg px-5 pb-4 pt-4 shadow-2xl"
+        className={UNSAVED_DIALOG_CARD_CLS}
       >
         <div data-unsaved-tabs-dialog="">
           <div className="text-sm font-semibold text-ink">{title}</div>
@@ -88,36 +143,14 @@ export default function UnsavedTabsDialog({
               </ul>
             </div>
           )}
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              data-action="unsaved-cancel"
-              onClick={onCancel}
-              disabled={saving}
-              className="rounded-full px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover disabled:opacity-40"
-            >
-              {t('cancel')}
-            </button>
-            <button
-              type="button"
-              data-action="unsaved-discard"
-              onClick={onDiscard}
-              disabled={saving}
-              className="rounded-full px-3.5 py-1.5 text-ui text-err transition hover:bg-err/10 disabled:opacity-40"
-            >
-              {isSingle ? t('fpDiscardClose') : t('fpDiscardAllClose')}
-            </button>
-            <button
-              type="button"
-              data-action="unsaved-save"
-              onClick={onSaveAndClose}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-ui font-medium text-white transition hover:opacity-90 disabled:opacity-40"
-            >
-              {saving && <BrandSpinner size={12} color="#fff" />}
-              {saving ? t('fpSaving') : isSingle ? t('fpSaveClose') : t('fpSaveAllClose')}
-            </button>
-          </div>
+          <UnsavedDialogActions
+            saving={saving}
+            discardLabel={isSingle ? t('fpDiscardClose') : t('fpDiscardAllClose')}
+            saveLabel={isSingle ? t('fpSaveClose') : t('fpSaveAllClose')}
+            onCancel={onCancel}
+            onDiscard={onDiscard}
+            onSave={onSaveAndClose}
+          />
         </div>
       </DialogFrame>
     </LayerScopeProvider>

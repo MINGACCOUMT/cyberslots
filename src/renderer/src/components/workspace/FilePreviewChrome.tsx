@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Code2, Eye, ExternalLink, MessageSquarePlus, MoreHorizontal, Pencil, Save, WrapText, X } from 'lucide-react';
+import { ArrowLeft, Code2, Eye, ExternalLink, MessageSquarePlus, MoreHorizontal, Pencil, Save, TriangleAlert, WrapText, X } from 'lucide-react';
 
 import {
   fileUrlFromPath,
@@ -24,6 +24,7 @@ import { Tip } from '../Tip';
 import PopoverSurface from '../PopoverSurface';
 import { OPEN_TARGETS } from '../openTargetIcons';
 import { IconBtn } from './FilePreviewPanels';
+import { UNSAVED_DIALOG_CARD_CLS, UnsavedDialogActions } from './UnsavedTabsDialog';
 
 /** git 状态徽标配色（与文件树 GIT_COLORS 同语义）：新增绿 / 修改琥珀 / 删除红 / 重命名蓝。 */
 const GIT_BADGE_CLS: Record<string, string> = {
@@ -48,6 +49,8 @@ export interface FilePreviewHeaderProps {
   linkSessionId: string;
   mode: FilePreviewMode;
   canPreview: boolean;
+  htmlScriptBlocked?: boolean;
+  htmlLikelyEmpty?: boolean;
   imageUrl: string | null;
   binary: boolean;
   readOnly: boolean;
@@ -81,6 +84,8 @@ export function FilePreviewHeader({
   linkSessionId,
   mode,
   canPreview,
+  htmlScriptBlocked = false,
+  htmlLikelyEmpty = false,
   imageUrl,
   binary,
   readOnly,
@@ -137,6 +142,8 @@ export function FilePreviewHeader({
             sessionId={linkSessionId}
             mode={mode}
             canPreview={canPreview}
+            htmlScriptBlocked={htmlScriptBlocked}
+            htmlLikelyEmpty={htmlLikelyEmpty}
             imageUrl={imageUrl}
             binary={binary}
             readOnly={readOnly}
@@ -207,6 +214,22 @@ export function FilePreviewHeader({
                 {t('fpEdit')}
               </button>
             </div>
+          )}
+          {/* HTML 静态预览无法执行模块/外部脚本或联网资源时，紧邻预览切换给出清晰图标提示。 */}
+          {isTextPreviewable && htmlScriptBlocked && (
+            <Tip content={t('fpHtmlScriptHint')}>
+              <span
+                tabIndex={0}
+                role="note"
+                data-html-script-indicator={htmlLikelyEmpty ? 'empty' : 'blocked'}
+                aria-label={t('fpHtmlScriptHint')}
+                className={`inline-flex shrink-0 items-center justify-center rounded-md p-1 ${
+                  htmlLikelyEmpty ? 'text-warn' : 'text-ink-faint'
+                }`}
+              >
+                <TriangleAlert size={13} />
+              </span>
+            </Tip>
           )}
           {/* 截断大代码文件：尚未全量读取前停在只读源码，点铅笔先拉全量再进编辑。 */}
           {!canPreview && isTextEditable && mode !== 'edit' && (
@@ -350,6 +373,8 @@ function FilePreviewMoreMenu({
   sessionId,
   mode,
   canPreview,
+  htmlScriptBlocked = false,
+  htmlLikelyEmpty = false,
   imageUrl,
   binary,
   readOnly,
@@ -372,6 +397,8 @@ function FilePreviewMoreMenu({
   sessionId: string;
   mode: FilePreviewMode;
   canPreview: boolean;
+  htmlScriptBlocked?: boolean;
+  htmlLikelyEmpty?: boolean;
   imageUrl: string | null;
   binary: boolean;
   readOnly: boolean;
@@ -468,6 +495,15 @@ function FilePreviewMoreMenu({
             <div className="flex items-center justify-between gap-3 px-2 py-1 text-[11px] text-ink-faint">
               <span>Git</span>
               <span className="rounded bg-bg-hover px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink-soft">{gitStatus}</span>
+            </div>
+          )}
+          {canPreview && !imageUrl && !binary && htmlScriptBlocked && (
+            <div
+              data-html-script-indicator={htmlLikelyEmpty ? 'empty' : 'blocked'}
+              className="mb-1 flex items-start gap-1.5 rounded-md bg-warn/10 px-2 py-1.5 text-[11px] leading-snug text-warn"
+            >
+              <TriangleAlert size={12} className="mt-0.5 shrink-0" />
+              <span>{t('fpHtmlScriptHint')}</span>
             </div>
           )}
           {canPreview && readOnly && !imageUrl && !binary && item(
@@ -660,29 +696,22 @@ export function UnsavedChangesDialog({
       <div
         role="dialog"
         aria-modal="true"
+        data-unsaved-changes-dialog=""
         onClick={(e) => e.stopPropagation()}
-        className={`w-[320px] rounded-modal border border-line bg-bg px-5 pb-4 pt-4 shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
+        className={`${UNSAVED_DIALOG_CARD_CLS} ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
       >
-        <div className="text-sm font-semibold">{t('fpUnsavedTitle')}</div>
-        <div className="mt-2 text-[12px] leading-5 text-ink-soft">
+        <div className="text-sm font-semibold text-ink">{t('fpUnsavedTitle')}</div>
+        <div className="mt-2 break-words text-[12px] leading-5 text-ink-soft">
           {t(variant === 'close' ? 'fpUnsavedHint' : 'fpUnsavedExitHint', { name: fileName })}
         </div>
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button onClick={onCancel} disabled={saving} className="rounded-full px-3.5 py-1.5 text-ui text-ink-soft hover:bg-bg-hover disabled:opacity-40">
-            {t('cancel')}
-          </button>
-          <button onClick={onDiscard} disabled={saving} className="rounded-full px-3.5 py-1.5 text-ui text-err hover:bg-err/10 disabled:opacity-40">
-            {t(variant === 'close' ? 'fpDiscardClose' : 'fpDiscardExit')}
-          </button>
-          <button
-            onClick={onSaveConfirm}
-            disabled={saving}
-            className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-ui font-medium text-white transition hover:opacity-90 disabled:opacity-40"
-          >
-            {saving && <BrandSpinner size={12} color="#fff" />}
-            {saving ? t('fpSaving') : t(variant === 'close' ? 'fpSaveClose' : 'fpSaveExit')}
-          </button>
-        </div>
+        <UnsavedDialogActions
+          saving={saving}
+          discardLabel={t(variant === 'close' ? 'fpDiscardClose' : 'fpDiscardExit')}
+          saveLabel={t(variant === 'close' ? 'fpSaveClose' : 'fpSaveExit')}
+          onCancel={onCancel}
+          onDiscard={onDiscard}
+          onSave={onSaveConfirm}
+        />
       </div>
     </div>,
     document.body,

@@ -17,6 +17,7 @@ import {
   isSessionMemoryDeleted,
   panelPathKey,
   peekFilePreviewMemory,
+  setCachedFilePreviewData,
   type CanonicalPathOptions,
 } from '../../store/rightPanelMemoryStore';
 import { isConflictAcknowledged } from './filePreviewMemory';
@@ -101,6 +102,18 @@ export function reconcileSnapshotAfterSave(
     latestSnap?.draft !== undefined &&
     latestSnap.draft !== savedDraft;
   const canonicalKey = panelPathKey(path, pathOpts);
+  setCachedFilePreviewData(
+    sessionId,
+    path,
+    {
+      kind: 'text',
+      text: savedDraft,
+      truncated: false,
+      ext: path.split(/[.]/).pop()?.toLowerCase() ?? '',
+      full,
+    },
+    pathOpts,
+  );
   if (hasNewerDraft) {
     st.setFilePreviewView(sessionId, targetKey, {
       mode: latestSnap.mode,

@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  analyzeHtmlStaticPreview,
   buildHtmlExport,
   buildPreviewCsp,
   buildPreviewDocument,
@@ -381,5 +382,77 @@ describe('suggestHtmlFilename', () => {
     const out = suggestHtmlFilename(raw, info);
     expect(out.endsWith('.html')).toBe(true);
     expect(out.includes('\u0000')).toBe(false);
+  });
+});
+
+describe('analyzeHtmlStaticPreview & runtime empty 检测', () => {
+  it('Vue/Vite index.html（空挂载节点 + module script）→ likelyEmptyWithoutScripts=true', () => {
+    const viteIndex = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vite + Vue</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>`;
+    const r = analyzeHtmlStaticPreview(viteIndex);
+    expect(r.hasExternalOrModuleScript).toBe(true);
+    expect(r.hasExecutableScript).toBe(true);
+    expect(r.isEmptyStaticBody).toBe(true);
+    expect(r.likelyEmptyWithoutScripts).toBe(true);
+  });
+
+  it('带 <noscript> 兜底与 defer 外部脚本的空 SPA 入口 → 仍判定 likelyEmptyWithoutScripts=true', () => {
+    const craIndex = `<!doctype html><html><body><noscript>Enable JS</noscript><div id="root"></div><script defer src="/bundle.js"></script></body></html>`;
+    const r = analyzeHtmlStaticPreview(craIndex);
+    expect(r.hasExternalOrModuleScript).toBe(true);
+    expect(r.isEmptyStaticBody).toBe(true);
+    expect(r.likelyEmptyWithoutScripts).toBe(true);
+  });
+
+  it('含可见静态结构 + 外部/模块脚本 → 标 hasExternalOrModuleScript 但不判空文档', () => {
+    const mixed = '<!doctype html><html><body><h1>Dashboard</h1><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>';
+    const r = analyzeHtmlStaticPreview(mixed);
+    expect(r.hasExternalOrModuleScript).toBe(true);
+    expect(r.isEmptyStaticBody).toBe(false);
+    expect(r.likelyEmptyWithoutScripts).toBe(false);
+  });
+
+  it('纯 json/importmap 数据脚本、被注释掉的脚本与纯静态 HTML 不误报', () => {
+    const staticDoc = `<!doctype html>
+<html>
+  <head><script type="application/json">{"a":1}</script></head>
+  <body><!-- <script type="module" src="/fake.js"></script> --><h1>Static Page</h1></body>
+</html>`;
+    const r = analyzeHtmlStaticPreview(staticDoc);
+    expect(r.hasExternalOrModuleScript).toBe(false);
+    expect(r.hasExecutableScript).toBe(false);
+    expect(r.isEmptyStaticBody).toBe(false);
+    expect(r.likelyEmptyWithoutScripts).toBe(false);
+  });
+
+  it('外链样式表配合空 body 触发 hasExternalResource 与 likelyEmptyWithoutScripts', () => {
+    const linked = '<!doctype html><html><head><link href="https://cdn.example.com/app.css" rel="stylesheet"></head><body><main></main></body></html>';
+    const r = analyzeHtmlStaticPreview(linked);
+    expect(r.hasExternalResource).toBe(true);
+    expect(r.isEmptyStaticBody).toBe(true);
+    expect(r.likelyEmptyWithoutScripts).toBe(true);
+  });
+
+  it('runtimeScript 注入脚本语法合法且在 height 消息携带 empty 布尔 probe', () => {
+    const out = buildPreviewDocument({
+      raw: DOC,
+      info: classifyHtmlFence(DOC, 'html'),
+      mode: 'final',
+      policy: { scripts: 'block', external: 'block', eval: false },
+    });
+    const m = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(out.html);
+    expect(m?.[1]).toBeTruthy();
+    expect(m![1]).toContain('isBlankDoc');
+    expect(m![1]).toContain('empty:isBlankDoc()');
+    expect(() => new Function(m![1]!)).not.toThrow();
   });
 });

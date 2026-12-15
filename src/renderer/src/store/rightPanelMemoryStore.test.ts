@@ -16,6 +16,7 @@ import {
   finishSidechatOpening,
   getCachedChanges,
   getCachedDiffData,
+  getCachedFilePreviewData,
   getCachedSearchGroups,
   getCachedTreeChildren,
   getOrCreateFilePreviewMemory,
@@ -26,6 +27,7 @@ import {
   isWindowsFlavorPath,
   makeWebPasteOwnerKey,
   markSessionMemoryLive,
+  patchCachedFilePreviewGitBase,
   peekSessionMemory,
   peekWebTabCoord,
   peekWebTabMemory,
@@ -35,6 +37,7 @@ import {
   resetAllRightPanelMemoryForTest,
   setCachedChanges,
   setCachedDiffData,
+  setCachedFilePreviewData,
   setCachedSearchGroups,
   setCachedTreeChildren,
   useRightPanelMemoryStore,
@@ -89,12 +92,14 @@ describe('rightPanelMemoryStore · 路径规范化、三区隔离、LRU 压测�
     }
     for (let i = 0; i < 90; i += 1) {
       setCachedDiffData('s-lru', `/repo/f-${i}.ts`, { before: 'a'.repeat(1000), after: 'b'.repeat(1000) });
+      setCachedFilePreviewData('s-lru', `/repo/f-${i}.ts`, { kind: 'text', text: 'c'.repeat(1000), truncated: false, ext: 'ts' });
       setCachedSearchGroups(`s-lru-${i}`, [{ root: '/repo', relPath: 'x.ts', path: '/repo/x.ts', hits: [], truncated: false }]);
       setCachedChanges(`s-lru-${i}`, { changes: [], settledGen: i });
     }
     const stats = getTierBStatsForTest();
     expect(stats.treeChildrenEntries).toBeLessThanOrEqual(240);
     expect(stats.diffDataEntries).toBeLessThanOrEqual(64);
+    expect(stats.fileContentEntries).toBeLessThanOrEqual(48);
     expect(stats.searchGroupsEntries).toBeLessThanOrEqual(32);
     expect(stats.changesEntries).toBeLessThanOrEqual(64);
 
@@ -103,9 +108,16 @@ describe('rightPanelMemoryStore · 路径规范化、三区隔离、LRU 压测�
     expect(peekSessionMemory('s1')?.sidechatScroll).toEqual({ ratio: 0.42, atBottom: false });
     expect(annotationCache.get(planKey)?.[0]?.comment).toBe('critical');
 
-    // 同理，大体积字符串不会撑爆字节预算
+    // 同理，大体积字符串不会撑爆字节预算；超单条上限时主动清理旧缓存避免陈旧读取
     setCachedDiffData('s1', '/repo/huge.ts', { huge: 'x'.repeat(20 * 1024 * 1024) });
     expect(getCachedDiffData('s1', '/repo/huge.ts')).toBeUndefined();
+    setCachedFilePreviewData('s1', '/repo/cached.ts', { kind: 'text', text: 'v1', truncated: false, ext: 'ts' });
+    patchCachedFilePreviewGitBase('s1', '/repo/cached.ts', { base: 'v0', status: 'M' });
+    expect(getCachedFilePreviewData('s1', '/repo/cached.ts')?.gitBase).toEqual({ base: 'v0', status: 'M' });
+    setCachedFilePreviewData('s1', '/repo/cached.ts', { kind: 'text', text: 'v2', truncated: false, ext: 'ts' });
+    expect(getCachedFilePreviewData('s1', '/repo/cached.ts')?.gitBase).toEqual({ base: 'v0', status: 'M' });
+    setCachedFilePreviewData('s1', '/repo/cached.ts', { kind: 'text', text: 'x'.repeat(1_200_000), truncated: false, ext: 'ts' });
+    expect(getCachedFilePreviewData('s1', '/repo/cached.ts')).toBeUndefined();
 
     forgetPlanAnnotationsForSession('s1');
     expect(annotationCache.has(planKey)).toBe(false);

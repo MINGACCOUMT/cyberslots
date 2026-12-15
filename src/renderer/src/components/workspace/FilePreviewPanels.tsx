@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react';
 import type { ExtraProps } from 'react-markdown';
 import hljs from 'highlight.js';
-import { ChevronDown, ChevronRight, MessageSquarePlus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Code2, MessageSquarePlus, Pencil, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { computeStickyChain, VS_FIND_ICON_PATHS } from './cmFindPanel';
 import { LANG_BY_EXT } from '@shared/highlightLangs';
 import type { LineDiff } from '@shared/diffRows';
 import type { CodeSelection } from '@shared/types';
 import type { GitBaseContent } from '@shared/ipc';
+import { analyzeHtmlStaticPreview, type HtmlStaticPreviewAnalysis } from '@shared/htmlPreview';
 import { resolveMdLinkHref } from '@shared/localLinks';
 import { sessionRootsOf } from '@shared/sessionRoots';
 import { useChatStore } from '../../store/chatStore';
@@ -993,6 +994,9 @@ export function SandboxedHtmlPreview({
   path,
   initialScrollTop = 0,
   initialDocRevision = 0,
+  readOnly = false,
+  analysis,
+  onSwitchToCode,
   onSaveScrollTop,
   onDocRevisionChange,
 }: {
@@ -1000,12 +1004,17 @@ export function SandboxedHtmlPreview({
   path: string;
   initialScrollTop?: number;
   initialDocRevision?: number;
+  readOnly?: boolean;
+  analysis?: HtmlStaticPreviewAnalysis;
+  onSwitchToCode?: () => void;
   onSaveScrollTop?: (scrollTop: number) => void;
   onDocRevisionChange?: (rev: number) => void;
 }): JSX.Element {
   const t = useT();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [runtimeEmpty, setRuntimeEmpty] = useState<boolean | null>(null);
+  const [showLoadingSpinner, setShowLoadingSpinner] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const idRef = useRef<string | null>(null);
   if (idRef.current === null) idRef.current = createHtmlPreviewId();
@@ -1017,24 +1026,44 @@ export function SandboxedHtmlPreview({
   revChangeRef.current = onDocRevisionChange;
   const desiredScrollRef = useRef(initialScrollTop);
   desiredScrollRef.current = initialScrollTop;
+  const resolvedAnalysis = useMemo(() => analysis ?? analyzeHtmlStaticPreview(text), [analysis, text]);
+  const hasDynamicDependency =
+    resolvedAnalysis.hasExecutableScript ||
+    resolvedAnalysis.hasExternalOrModuleScript ||
+    resolvedAnalysis.hasExternalResource;
+  const showEmptyNotice = resolvedAnalysis.likelyEmptyWithoutScripts || runtimeEmpty === true;
+  const isWaitingUrl = !url && !error && !showEmptyNotice;
+  useEffect(() => {
+    if (!isWaitingUrl) {
+      setShowLoadingSpinner(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoadingSpinner(true), 120);
+    return () => clearTimeout(timer);
+  }, [isWaitingUrl, path, text]);
 
   useEffect(() => {
     const onMsg = (e: MessageEvent): void => {
       const win = iframeRef.current?.contentWindow;
       if (!win || e.source !== win) return;
-      const data = e.data as { source?: string; type?: string; scrollTop?: number } | null;
+      const data = e.data as { source?: string; type?: string; scrollTop?: number; empty?: boolean } | null;
       if (!data || data.source !== 'cs-preview') return;
       if (data.type === 'scroll' && typeof data.scrollTop === 'number') {
         saveScrollRef.current?.(Math.max(0, data.scrollTop));
-      } else if ((data.type === 'ready' || data.type === 'height') && url && restoredForUrlRef.current !== url) {
-        if (desiredScrollRef.current > 0) {
-          try {
-            win.postMessage({ source: 'cs-preview', type: 'restore-scroll', scrollTop: desiredScrollRef.current }, '*');
-          } catch {
-            /* ignore */
-          }
+      } else if (data.type === 'ready' || data.type === 'height') {
+        if (data.type === 'height' && typeof data.empty === 'boolean') {
+          setRuntimeEmpty(data.empty);
         }
-        if (data.type === 'height') restoredForUrlRef.current = url;
+        if (url && restoredForUrlRef.current !== url) {
+          if (desiredScrollRef.current > 0) {
+            try {
+              win.postMessage({ source: 'cs-preview', type: 'restore-scroll', scrollTop: desiredScrollRef.current }, '*');
+            } catch {
+              /* ignore */
+            }
+          }
+          if (data.type === 'height') restoredForUrlRef.current = url;
+        }
       }
     };
     window.addEventListener('message', onMsg);
@@ -1044,6 +1073,15 @@ export function SandboxedHtmlPreview({
   useEffect(() => {
     const id = idRef.current;
     if (!id) return;
+    setRuntimeEmpty(null);
+    restoredForUrlRef.current = null;
+    setUrl(null);
+    setError(null);
+    if (resolvedAnalysis.likelyEmptyWithoutScripts) {
+      const release = window.cyberslots.htmlPreviewRelease;
+      if (typeof release === 'function') void release.call(window.cyberslots, id).catch(() => undefined);
+      return;
+    }
     const publish = window.cyberslots.htmlPreviewPublish;
     if (typeof publish !== 'function') {
       setError(t('htmlPreviewUnsupported'));
@@ -1051,9 +1089,6 @@ export function SandboxedHtmlPreview({
     }
     const revision = ++revisionRef.current;
     revChangeRef.current?.(revision);
-    restoredForUrlRef.current = null;
-    setUrl(null);
-    setError(null);
     void publish({
       id,
       raw: text,
@@ -1071,7 +1106,7 @@ export function SandboxedHtmlPreview({
       .catch(() => {
         if (revision === revisionRef.current) setError(t('htmlPreviewFailed'));
       });
-  }, [text]);
+  }, [text, resolvedAnalysis.likelyEmptyWithoutScripts]);
   useEffect(() => () => {
     const id = idRef.current;
     const release = window.cyberslots.htmlPreviewRelease;
@@ -1079,33 +1114,81 @@ export function SandboxedHtmlPreview({
   }, []);
 
   if (error) return <div className="p-4 text-ui text-ink-faint">{error}</div>;
-  if (!url) {
+  if (showEmptyNotice) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-4 text-ui text-ink-faint">
-        <BrandSpinner size={12} color="var(--accent)" /> {t('loading')}
+      <div
+        data-html-empty-notice={hasDynamicDependency ? 'scripts-blocked' : 'empty'}
+        className="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-bg px-6 py-8 text-center"
+      >
+        <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border border-line bg-bg-panel/70 px-5 py-5 shadow-sm">
+          <div
+            className={`flex h-9 w-9 items-center justify-center rounded-full ${
+              hasDynamicDependency ? 'bg-warn/15 text-warn' : 'bg-bg-hover text-ink-soft'
+            }`}
+          >
+            <ShieldAlert size={18} />
+          </div>
+          <div className="text-[13px] font-medium text-ink">
+            {t(hasDynamicDependency ? 'fpHtmlEmptyScriptsTitle' : 'fpHtmlEmptyDocTitle')}
+          </div>
+          <p className="text-[12px] leading-relaxed text-ink-soft">
+            {t(hasDynamicDependency ? 'fpHtmlEmptyScriptsDesc' : 'fpHtmlEmptyDocDesc')}
+          </p>
+          {onSwitchToCode && (
+            <button
+              type="button"
+              data-action="html-empty-to-code"
+              onClick={onSwitchToCode}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg-input px-3 py-1.5 text-[12px] font-medium text-ink transition hover:bg-bg-hover"
+            >
+              {readOnly ? <Code2 size={13} /> : <Pencil size={13} />}
+              {readOnly ? t('fpViewSource') : t('fpSwitchToEdit')}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
+  if (!url) {
+    return showLoadingSpinner ? (
+      <div className="flex h-full items-center justify-center gap-2 p-4 text-ui text-ink-faint">
+        <BrandSpinner size={12} color="var(--accent)" /> {t('loading')}
+      </div>
+    ) : (
+      <div className="h-full" />
+    );
+  }
   return (
-    <iframe
-      ref={iframeRef}
-      title={path}
-      src={url}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      onLoad={() => {
-        if (desiredScrollRef.current > 0) {
-          try {
-            iframeRef.current?.contentWindow?.postMessage(
-              { source: 'cs-preview', type: 'restore-scroll', scrollTop: desiredScrollRef.current },
-              '*',
-            );
-          } catch {
-            /* ignore */
+    <div className="flex h-full min-h-0 flex-col">
+      {(resolvedAnalysis.hasExternalOrModuleScript || resolvedAnalysis.hasExternalResource) && (
+        <div
+          data-html-script-banner=""
+          className="flex shrink-0 items-center gap-1.5 border-b border-warn/20 bg-warn/10 px-3 py-1 text-[11px] text-warn"
+        >
+          <TriangleAlert size={12} className="shrink-0" />
+          <span className="min-w-0 flex-1">{t('fpHtmlPartialScriptsBanner')}</span>
+        </div>
+      )}
+      <iframe
+        ref={iframeRef}
+        title={path}
+        src={url}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        onLoad={() => {
+          if (desiredScrollRef.current > 0) {
+            try {
+              iframeRef.current?.contentWindow?.postMessage(
+                { source: 'cs-preview', type: 'restore-scroll', scrollTop: desiredScrollRef.current },
+                '*',
+              );
+            } catch {
+              /* ignore */
+            }
           }
-        }
-      }}
-      className="h-full w-full border-0 bg-white"
-    />
+        }}
+        className="min-h-0 w-full flex-1 border-0 bg-white"
+      />
+    </div>
   );
 }

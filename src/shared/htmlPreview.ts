@@ -58,6 +58,20 @@ export interface HtmlFenceNeeds {
   evalRisk: boolean;
 }
 
+/** 静态 HTML 文件预览依赖探测结果（驱动文件预览工具栏提示与空白脚本兜底提示）。 */
+export interface HtmlStaticPreviewAnalysis {
+  /** 检测到 `<script type="module">` 或带 `src` 的可执行 `<script>`。 */
+  hasExternalOrModuleScript: boolean;
+  /** 检测到任意可执行 `<script>`（含内联 JS，排除 json / importmap 等非执行数据块）。 */
+  hasExecutableScript: boolean;
+  /** 检测到外部资源引用（https:// / http://）或 `<link rel="stylesheet" href=...>`。 */
+  hasExternalResource: boolean;
+  /** 去除 head/注释/script/style/noscript/template 后，主体无可见静态内容或视觉替换元素。 */
+  isEmptyStaticBody: boolean;
+  /** 静态预览沙箱下高概率空白：主体为空且依赖脚本或外部资源渲染（如 Vue/Vite SPA index.html）。 */
+  likelyEmptyWithoutScripts: boolean;
+}
+
 export interface HtmlFenceInfo {
   kind: HtmlFenceKind;
   lang: string;
@@ -198,6 +212,101 @@ function countExternalRefs(raw: string): number {
   return found.size;
 }
 
+/** 可执行 `<script type>` 白名单（忽略 json / ld+json / importmap / template 等数据块）。 */
+const EXECUTABLE_SCRIPT_TYPES = new Set([
+  '',
+  'text/javascript',
+  'application/javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+  'module',
+]);
+
+/** 剥离 HTML 注释与不直接参与静态可视渲染的块级元素（容忍编辑途中的未闭合标签）。 */
+function stripNonRenderedBlocks(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?(?:<\/style\s*>|$)/gi, '')
+    .replace(/<noscript\b[^>]*>[\s\S]*?(?:<\/noscript\s*>|$)/gi, '')
+    .replace(/<template\b[^>]*>[\s\S]*?(?:<\/template\s*>|$)/gi, '');
+}
+
+/**
+ * 分析静态 HTML 文件的脚本/外部资源依赖与静态主体是否为空。
+ * 纯函数、O(1) 有界切片，供 FilePreview（桌面文件编辑器）复用，不放宽任何沙箱策略。
+ */
+export function analyzeHtmlStaticPreview(raw: string): HtmlStaticPreviewAnalysis {
+  const text = typeof raw === 'string' ? raw : '';
+  const sample =
+    text.length <= NEEDS_WINDOW_BYTES
+      ? text
+      : text.slice(0, NEEDS_WINDOW_BYTES) + '\n' + text.slice(-16 * 1024);
+  const noComments = sample.replace(/<!--[\s\S]*?-->/g, '');
+
+  let hasExecutableScript = false;
+  let hasExternalOrModuleScript = false;
+  const scriptRe = /<script\b([^>]*)>/gi;
+  let sm = scriptRe.exec(noComments);
+  while (sm) {
+    const attrs = sm[1] ?? '';
+    const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const rawType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase();
+    const scriptType = rawType.split(';')[0]?.trim() ?? '';
+    if (EXECUTABLE_SCRIPT_TYPES.has(scriptType)) {
+      hasExecutableScript = true;
+      const hasSrc = /\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i.test(attrs);
+      if (hasSrc || scriptType === 'module') hasExternalOrModuleScript = true;
+    }
+    sm = scriptRe.exec(noComments);
+  }
+
+  let hasStylesheetHref = false;
+  const linkRe = /<link\b([^>]*)>/gi;
+  let lm = linkRe.exec(noComments);
+  while (lm) {
+    const attrs = lm[1] ?? '';
+    if (
+      /\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet\b)/i.test(attrs) &&
+      /\bhref\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/i.test(attrs)
+    ) {
+      hasStylesheetHref = true;
+      break;
+    }
+    lm = linkRe.exec(noComments);
+  }
+  const hasExternalResource = countExternalRefs(sample) > 0 || hasStylesheetHref;
+
+  const bodySample = text.length <= NEEDS_WINDOW_BYTES ? text : text.slice(0, NEEDS_WINDOW_BYTES);
+  const bodyNoComments = bodySample.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const bodyClosed = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(bodyNoComments);
+  const bodyOpen = bodyClosed ? null : /<body\b[^>]*>([\s\S]*)$/i.exec(bodyNoComments);
+  const bodyCandidate = bodyClosed
+    ? bodyClosed[1] ?? ''
+    : bodyOpen
+      ? bodyOpen[1] ?? ''
+      : bodyNoComments
+          .replace(/<head\b[^>]*>[\s\S]*?(?:<\/head\s*>|$)/gi, '')
+          .replace(/<!doctype\b[^>]*>/gi, '')
+          .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '');
+  const cleanedBody = stripNonRenderedBlocks(bodyCandidate);
+  const hasVisualElement =
+    /<(?:img|svg|canvas|video|audio|input|textarea|select|button|iframe|object|embed|hr|table)\b/i.test(cleanedBody);
+  const visibleText = cleanedBody
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
+    .trim();
+  const isEmptyStaticBody = !hasVisualElement && visibleText.length === 0;
+
+  return {
+    hasExternalOrModuleScript,
+    hasExecutableScript,
+    hasExternalResource,
+    isEmptyStaticBody,
+    likelyEmptyWithoutScripts: isEmptyStaticBody && (hasExecutableScript || hasExternalResource),
+  };
+}
+
 /** 预览能力探测：正文需不需要外部资源 / 作者脚本 / eval（驱动卡片横幅）。 */
 function readNeeds(raw: string): HtmlFenceNeeds {
   return {
@@ -331,7 +440,9 @@ function runtimeScript(nonce: string, nonceAttr: boolean): string {
     // 轨道铺页面画布色：滚动条槽区露的是宿主（预览 iframe 白底）的底色，
     // 不铺就会在深色文档右侧留一条 4px 白竖条。
     'if(track)document.documentElement.style.setProperty("--cs-scrollbar-track",track);}}catch(e){}}',
-    'function report(){try{paint();}catch(e){}try{post({source:SOURCE,type:"height",height:calc()});}catch(e){}}',
+    'function bodyTextLen(b){try{if(typeof b.innerText==="string")return b.innerText.replace(/[\\s\\u200b-\\u200d\\ufeff]/g,"").length;var w=0,stk=[b];while(stk.length){var n=stk.pop();if(!n)continue;if(n.nodeType===3){w+=String(n.nodeValue||"").replace(/\\s/g,"").length;if(w>0)return w;}else if(n.nodeType===1){var tg=n.tagName;if(tg!=="SCRIPT"&&tg!=="STYLE"&&tg!=="NOSCRIPT"&&tg!=="TEMPLATE"){for(var k=0;k<n.childNodes.length;k++)stk.push(n.childNodes[k]);}}}return w;}catch(e){return 1;}}',
+    'function isBlankDoc(){try{var d=document,b=d.body;if(!b)return true;if(bodyTextLen(b)>0)return false;var reps=b.querySelectorAll("img,svg,canvas,video,audio,input,textarea,select,button,hr,table");for(var i=0;i<reps.length;i++){var r=reps[i].getBoundingClientRect();if(r.width>0&&r.height>0)return false;}var ch=b.children;for(var j=0;j<ch.length;j++){var tg=ch[j].tagName;if(tg==="SCRIPT"||tg==="STYLE"||tg==="NOSCRIPT"||tg==="TEMPLATE")continue;var cr=ch[j].getBoundingClientRect();if(cr.width>0&&cr.height>0)return false;}return true;}catch(e){return false;}}',
+    'function report(){try{paint();}catch(e){}try{post({source:SOURCE,type:"height",height:calc(),empty:isBlankDoc()});}catch(e){}}',
     'try{addEventListener("load",report);addEventListener("resize",report);}catch(e){}',
     'try{if(typeof ResizeObserver==="function"){',
     'var ro=new ResizeObserver(function(){report();});',

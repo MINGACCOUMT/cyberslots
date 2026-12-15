@@ -897,4 +897,110 @@ describe('FilePreview F2 & F7 · 并发保存锁、切文件防串台与 Workspa
     await flush();
     expect(container.textContent).not.toContain('加载 AI 版本');
   });
+
+  it('切文件秒开：已缓存文件重挂首帧直接渲染内容（零 loading 闪烁）并在后台对账时保留用户新输入', async () => {
+    // 1. 首次打开 PATH_A 并读盘完成，写入 Tier B 缓存
+    stubCyberslots({
+      fsRead: vi.fn(async () => ({ path: PATH_A, text: 'cached line 1\ncached line 2', truncated: false, ext: 'ts' })),
+    });
+    const host1 = document.createElement('div');
+    document.body.appendChild(host1);
+    const root1 = createRoot(host1);
+    roots.push(root1);
+    await act(async () => {
+      root1.render(<FilePreview path={PATH_A} root={ROOT} sessionId={SID_A} onClose={() => undefined} />);
+    });
+    await flush();
+    expect(host1.textContent).toContain('cached line 1');
+    await act(async () => root1.unmount());
+
+    // 2. 切回 PATH_A，且模拟后台 fsRead 暂未回包：首帧必须立刻渲染缓存正文、绝不显示 loading
+    let resolveBgRead!: (v: { path: string; text: string; truncated: boolean; ext: string }) => void;
+    stubCyberslots({
+      fsRead: vi.fn(
+        () =>
+          new Promise<{ path: string; text: string; truncated: boolean; ext: string }>((r) => {
+            resolveBgRead = r;
+          }),
+      ),
+    });
+    const host2 = document.createElement('div');
+    document.body.appendChild(host2);
+    const root2 = createRoot(host2);
+    roots.push(root2);
+    await act(async () => {
+      root2.render(<FilePreview path={PATH_A} root={ROOT} sessionId={SID_A} onClose={() => undefined} />);
+    });
+    expect(host2.textContent).toContain('cached line 1');
+    expect(host2.textContent).not.toContain('加载中');
+    expect(host2.querySelector('.cm-editor')).toBeTruthy();
+
+    // 3. 用户在后台对账回包前立即键入编辑 → 回包磁盘未变时必须保留用户输入，绝不回滚或误报冲突
+    const cmContent = host2.querySelector<HTMLElement>('.cm-content');
+    expect(cmContent).toBeTruthy();
+    const view = cmContent && (cmContent as unknown as { cmView?: { rootView?: { view?: { dispatch: (tr: unknown) => void } } } }).cmView?.rootView?.view;
+    if (view) {
+      await act(async () => {
+        view.dispatch({ changes: { from: 0, to: 0, insert: '// typed early\n' } });
+      });
+      await flush();
+      expect(host2.textContent).toContain('// typed early');
+    }
+
+    await act(async () => {
+      resolveBgRead({ path: PATH_A, text: 'cached line 1\ncached line 2', truncated: false, ext: 'ts' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    if (view) {
+      expect(host2.textContent).toContain('// typed early');
+    }
+    expect(host2.textContent).not.toContain('加载 AI 版本');
+  });
+
+  it('冷启动首次打开文件：120ms 内不闪烁 loading 指示器，慢读盘超过 120ms 才展示加载中', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveColdRead!: (v: { path: string; text: string; truncated: boolean; ext: string }) => void;
+      stubCyberslots({
+        fsRead: vi.fn(
+          () =>
+            new Promise<{ path: string; text: string; truncated: boolean; ext: string }>((r) => {
+              resolveColdRead = r;
+            }),
+        ),
+      });
+
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () => {
+        root.render(<FilePreview path="/w/cold-file.ts" root={ROOT} sessionId={SID_A} onClose={() => undefined} />);
+      });
+      // 刚挂载（0ms）与 60ms 时不显示转圈，消除本地快读闪烁
+      expect(host.textContent).not.toContain('加载中');
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(host.textContent).not.toContain('加载中');
+
+      // 超过 120ms 仍在途：显式展示加载提示
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(host.textContent).toContain('加载中');
+
+      // 读盘落地后立即展示正文并清掉加载提示
+      await act(async () => {
+        resolveColdRead({ path: '/w/cold-file.ts', text: 'export const cold = 42;', truncated: false, ext: 'ts' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain('export const cold = 42;');
+      expect(host.textContent).not.toContain('加载中');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

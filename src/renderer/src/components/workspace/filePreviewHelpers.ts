@@ -4,6 +4,9 @@
  * 捕获阶段 Ctrl/Cmd+S 仲裁、外部改盘二进制/截断/脏草稿分类）可直接单测。
  */
 
+import { computeLineDiff, EMPTY_LINE_DIFF, type LineDiff } from '@shared/diffRows';
+import type { HtmlStaticPreviewAnalysis } from '@shared/htmlPreview';
+
 export type FilePreviewMode = 'preview' | 'source' | 'edit';
 
 const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg']);
@@ -71,6 +74,254 @@ export function resolveLoadedFileMode(params: {
   if (truncated && !fullLoaded && nextMode === 'edit') return 'source';
   if (!truncated && !readOnly && !isCanPreview && nextMode === 'source') return 'edit';
   return nextMode;
+}
+
+export interface CachedFilePreviewHydrationInput {
+  kind: 'text' | 'image' | 'binary';
+  text?: string;
+  truncated?: boolean;
+  ext: string;
+  full?: boolean;
+  imageUrl?: string;
+  gitBase?: { base: string | null; status: string } | null;
+}
+
+export interface InitialFileHydration {
+  hydrated: boolean;
+  fromDirtySnap: boolean;
+  isImage: boolean;
+  text: string | null;
+  draft: string;
+  truncated: boolean;
+  ext: string;
+  mode: FilePreviewMode;
+  binary: boolean;
+  diskBinary: boolean;
+  imageUrl: string | null;
+  fullLoaded: boolean;
+  gitBase: { base: string | null; status: string } | null;
+}
+
+/**
+ * 同步推导 FilePreview 挂载/切路径首帧状态：优先用脏草稿或 Tier B LRU 缓存立即可渲染，
+ * 彻底消除已打开文件之间切换的 loading 闪烁，再由后台 fsRead/gitBase 静默对账。
+ */
+export function resolveInitialFileHydration(params: {
+  path: string;
+  readOnly: boolean;
+  persisted?: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean };
+  htmlPrefCode?: boolean;
+  cached?: CachedFilePreviewHydrationInput;
+}): InitialFileHydration {
+  const { path, readOnly, persisted, htmlPrefCode = false, cached } = params;
+  const ext = path.split(/[.]/).pop()?.toLowerCase() ?? '';
+  const isCanPreview = isPreviewableDocExt(ext);
+  const nextMode = resolveInitialFileMode({ ext, readOnly, persistedMode: persisted?.mode, htmlPrefCode });
+  const cachedGitBase = readOnly ? null : (cached?.gitBase ?? null);
+
+  if (isImageDocExt(ext)) {
+    const imgUrl = cached?.kind === 'image' && cached.imageUrl ? cached.imageUrl : null;
+    return {
+      hydrated: imgUrl !== null,
+      fromDirtySnap: false,
+      isImage: true,
+      text: null,
+      draft: '',
+      truncated: false,
+      ext,
+      mode: 'preview',
+      binary: false,
+      diskBinary: false,
+      imageUrl: imgUrl,
+      fullLoaded: false,
+      gitBase: null,
+    };
+  }
+
+  const restoreDirty =
+    !readOnly &&
+    persisted?.draft !== undefined &&
+    persisted.baseline !== undefined &&
+    persisted.draft !== persisted.baseline;
+  if (restoreDirty && persisted) {
+    return {
+      hydrated: true,
+      fromDirtySnap: true,
+      isImage: false,
+      text: persisted.baseline ?? '',
+      draft: persisted.draft ?? '',
+      truncated: false,
+      ext,
+      mode: isCanPreview && persisted.mode === 'preview' ? 'preview' : 'edit',
+      binary: false,
+      diskBinary: false,
+      imageUrl: null,
+      fullLoaded: persisted.full === true,
+      gitBase: cachedGitBase,
+    };
+  }
+
+  if (cached?.kind === 'binary') {
+    return {
+      hydrated: true,
+      fromDirtySnap: false,
+      isImage: false,
+      text: null,
+      draft: '',
+      truncated: Boolean(cached.truncated),
+      ext: cached.ext || ext,
+      mode: 'source',
+      binary: true,
+      diskBinary: true,
+      imageUrl: null,
+      fullLoaded: false,
+      gitBase: null,
+    };
+  }
+
+  if (
+    cached?.kind === 'text' &&
+    cached.text !== undefined &&
+    !(persisted?.full === true && cached.truncated === true)
+  ) {
+    const fullLoaded = !readOnly && (persisted?.full === true || (cached.full === true && !cached.truncated));
+    const truncated = Boolean(cached.truncated);
+    const resolvedMode = resolveLoadedFileMode({
+      nextMode,
+      truncated,
+      fullLoaded,
+      readOnly,
+      isCanPreview,
+    });
+    return {
+      hydrated: true,
+      fromDirtySnap: false,
+      isImage: false,
+      text: cached.text,
+      draft: cached.text,
+      truncated,
+      ext: cached.ext || ext,
+      mode: resolvedMode,
+      binary: false,
+      diskBinary: false,
+      imageUrl: null,
+      fullLoaded,
+      gitBase: cachedGitBase,
+    };
+  }
+
+  return {
+    hydrated: false,
+    fromDirtySnap: false,
+    isImage: false,
+    text: null,
+    draft: '',
+    truncated: false,
+    ext,
+    mode: nextMode,
+    binary: false,
+    diskBinary: false,
+    imageUrl: null,
+    fullLoaded: !readOnly && persisted?.full === true,
+    gitBase: cachedGitBase,
+  };
+}
+
+/** 根据磁盘读回正文构造 Tier B 缓存项。 */
+export function buildDiskCacheEntry(
+  f: { text: string; truncated: boolean; ext: string },
+  fullLoaded: boolean,
+): CachedFilePreviewHydrationInput {
+  if (isBinaryDiskText(f.text)) {
+    return { kind: 'binary', truncated: f.truncated, ext: f.ext };
+  }
+  return {
+    kind: 'text',
+    text: f.text,
+    truncated: f.truncated,
+    ext: f.ext,
+    full: fullLoaded && !f.truncated,
+  };
+}
+
+/** 后台静默对账命中完全等价磁盘状态时直接 no-op，避免无谓 setState 与编辑器抖动。 */
+export function isRevalidatedDiskNoop(
+  f: { text: string; truncated: boolean; ext: string },
+  cur: {
+    text: string | null;
+    draft: string;
+    truncated: boolean;
+    ext: string;
+    binary: boolean;
+    diskBinary: boolean;
+  },
+): boolean {
+  return (
+    !isBinaryDiskText(f.text) &&
+    !cur.binary &&
+    !cur.diskBinary &&
+    cur.text === f.text &&
+    cur.draft === f.text &&
+    cur.truncated === f.truncated &&
+    cur.ext === f.ext
+  );
+}
+
+/** 计算 git 基准对应的行级变更表（无有效基准时直接回落空表）。 */
+export function computeLineDiffForGitBase(
+  gitBase: { base: string | null; status: string } | null,
+  draft: string,
+): LineDiff {
+  if (!gitBase || !gitBase.status || gitBase.base == null) return EMPTY_LINE_DIFF;
+  return computeLineDiff(gitBase.base, draft);
+}
+
+/** 判断两次 gitBaseContent 回包是否语义等价，避免无变化重渲染。 */
+export function isSameGitBase(
+  prev: { base: string | null; status: string } | null,
+  next: { base: string | null; status: string },
+): boolean {
+  return Boolean(prev && prev.base === next.base && prev.status === next.status);
+}
+
+/** 构造待写入 chatStore 的文件视图快照，并判定是否与既有快照完全等价。 */
+export function buildNextFilePreviewSnap(params: {
+  mode: FilePreviewMode;
+  text: string;
+  draft: string;
+  full: boolean;
+}): { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean } {
+  const { mode, text, draft, full } = params;
+  return draft !== text
+    ? { mode, draft, baseline: text, ...(full ? { full: true } : {}) }
+    : { mode, ...(full ? { full: true } : {}) };
+}
+
+export function isSameFilePreviewSnap(
+  found: { key: string; snap: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean } } | null | undefined,
+  path: string,
+  next: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean },
+): boolean {
+  return Boolean(
+    found &&
+      found.key === path &&
+      found.snap.mode === next.mode &&
+      found.snap.draft === next.draft &&
+      found.snap.baseline === next.baseline &&
+      Boolean(found.snap.full) === Boolean(next.full),
+  );
+}
+
+/** 推导 HTML 顶栏脚本禁用提示图标状态。 */
+export function resolveHtmlScriptHeaderFlags(
+  analysis: HtmlStaticPreviewAnalysis | null,
+): { htmlScriptBlocked: boolean; htmlLikelyEmpty: boolean } {
+  return {
+    htmlScriptBlocked: Boolean(
+      analysis && (analysis.hasExternalOrModuleScript || analysis.hasExecutableScript || analysis.hasExternalResource),
+    ),
+    htmlLikelyEmpty: Boolean(analysis?.likelyEmptyWithoutScripts),
+  };
 }
 
 export type ReloadedDiskDecision =

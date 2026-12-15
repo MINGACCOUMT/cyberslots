@@ -15,7 +15,7 @@ import { clearMdPreviewImgCache } from '@shared-ui/components/MdPreviewImgView';
 import type { SessionMeta } from '@shared/types';
 import { useChatStore } from '../../store/chatStore';
 import { MdRender } from '../MdRender';
-import { MdSelectionArea } from './FilePreviewPanels';
+import { MdSelectionArea, SandboxedHtmlPreview } from './FilePreviewPanels';
 
 const SID = 's-desktop-md-html';
 
@@ -139,5 +139,89 @@ describe('桌面端 MdSelectionArea —— Markdown 文件安全 HTML 与工作�
 
     expect(host.querySelector('.md-body div[align="center"]')).toBeNull();
     expect(host.textContent).toContain('<div align="center">model prose</div>');
+  });
+
+  it('SandboxedHtmlPreview：Vue/Vite 空 SPA 入口展示禁用脚本引导卡片而非白屏（不放开 cs-preview 脚本限制）', async () => {
+    const htmlPreviewPublish = vi.fn(async () => ({
+      ok: true as const,
+      url: 'cs-preview://doc/p-test?r=1',
+      mode: 'final' as const,
+      kind: 'document' as const,
+    }));
+    const htmlPreviewRelease = vi.fn(async () => undefined);
+    (window as unknown as { cyberslots: Record<string, unknown> }).cyberslots.htmlPreviewPublish = htmlPreviewPublish;
+    (window as unknown as { cyberslots: Record<string, unknown> }).cyberslots.htmlPreviewRelease = htmlPreviewRelease;
+
+    const onSwitchToCode = vi.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    const viteIndex = '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
+    await act(async () => {
+      root!.render(
+        <SandboxedHtmlPreview
+          text={viteIndex}
+          path="/repo/index.html"
+          onSwitchToCode={onSwitchToCode}
+        />,
+      );
+    });
+    await act(async () => {});
+
+    expect(htmlPreviewPublish).not.toHaveBeenCalled();
+    expect(host.querySelector('iframe')).toBeNull();
+    const notice = host.querySelector<HTMLElement>('[data-html-empty-notice="scripts-blocked"]');
+    expect(notice).toBeTruthy();
+    expect(notice!.textContent).toContain('npm run dev');
+    const switchBtn = host.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]');
+    expect(switchBtn).toBeTruthy();
+    await act(async () => {
+      switchBtn!.click();
+    });
+    expect(onSwitchToCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('SandboxedHtmlPreview：含静态内容 + 模块脚本走严格 block 沙箱并出提示条；运行期回报 empty=true 时切为引导页', async () => {
+    const htmlPreviewPublish = vi.fn(async () => ({
+      ok: true as const,
+      url: 'cs-preview://doc/p-test?r=2',
+      mode: 'final' as const,
+      kind: 'document' as const,
+    }));
+    const htmlPreviewRelease = vi.fn(async () => undefined);
+    (window as unknown as { cyberslots: Record<string, unknown> }).cyberslots.htmlPreviewPublish = htmlPreviewPublish;
+    (window as unknown as { cyberslots: Record<string, unknown> }).cyberslots.htmlPreviewRelease = htmlPreviewRelease;
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    const partialHtml = '<!doctype html><html><body><p>Shell</p><script type="module" src="/src/main.js"></script></body></html>';
+    await act(async () => {
+      root!.render(<SandboxedHtmlPreview text={partialHtml} path="/repo/index.html" />);
+    });
+    await act(async () => {});
+
+    expect(htmlPreviewPublish).toHaveBeenCalledTimes(1);
+    expect(htmlPreviewPublish).toHaveBeenCalledWith(
+      expect.objectContaining({ policy: { scripts: 'block', external: 'block' } }),
+    );
+    expect(host.querySelector('[data-html-script-banner]')).toBeTruthy();
+    const iframe = host.querySelector('iframe')!;
+    expect(iframe).toBeTruthy();
+
+    // 模拟沙箱 runtime 上报主体实际不可见（empty: true）
+    const fakeWin = {} as MessageEventSource;
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin });
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWin,
+          data: { source: 'cs-preview', type: 'height', height: 600, empty: true },
+        }),
+      );
+    });
+    expect(host.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
   });
 });

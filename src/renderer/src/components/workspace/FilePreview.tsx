@@ -20,12 +20,16 @@ import { useChatStore, type FilePreviewViewState } from '../../store/chatStore';
 import { showToast } from '../../store/toastStore';
 import {
   computeContentSignature,
+  deleteCachedFilePreviewData,
   deleteFilePreviewMemory,
+  getCachedFilePreviewData,
   getOrCreateFilePreviewMemory,
   isSessionMemoryDeleted,
   panelPathEq,
   panelPathKey,
+  patchCachedFilePreviewGitBase,
   peekFilePreviewMemory,
+  setCachedFilePreviewData,
   useRightPanelMemoryStore,
 } from '../../store/rightPanelMemoryStore';
 import { startDeepLinkScrollCommit } from '../../hooks/scrollRestoreCore';
@@ -35,19 +39,28 @@ import { useT } from '../../i18n';
 import { copyText } from '../../lib/clipboard';
 import { anyOverlayOpen } from '../../shortcuts';
 import { computeLineDiff, EMPTY_LINE_DIFF, type LineDiff } from '@shared/diffRows';
+import { analyzeHtmlStaticPreview } from '@shared/htmlPreview';
 import { Tip } from '../Tip';
 import { useCompactHeader } from './panelPaneWidths';
 import { FilePreviewBanners, FilePreviewHeader, UnsavedChangesDialog } from './FilePreviewChrome';
 import {
+  buildDiskCacheEntry,
+  buildNextFilePreviewSnap,
   classifyReloadedDiskContent,
+  computeLineDiffForGitBase,
   evaluatePreviewSaveShortcut,
   isBinaryDiskText,
   isFilePreviewWritable,
-  isImageDocExt,
   isPreviewableDocExt,
+  isRevalidatedDiskNoop,
+  isSameFilePreviewSnap,
+  isSameGitBase,
+  resolveHtmlScriptHeaderFlags,
+  resolveInitialFileHydration,
   resolveInitialFileMode,
   resolveLoadedFileMode,
   type FilePreviewMode,
+  type InitialFileHydration,
 } from './filePreviewHelpers';
 import { enqueueFileSave, reconcileSnapshotAfterSave, subscribeFileSaved } from './fileSaveCoordinator';
 import { findFilePreviewSnap } from './workspaceTabs';
@@ -94,6 +107,8 @@ export { buildSelectionHighlight };
 // 扩展名 → highlight.js 语言的表已下沉 @shared/highlightLangs（与手机端同一份）。
 
 const EMPTY_STICKY: Array<{ ln: number; text: string }> = [];
+/** 冷读盘延迟展示 loading 的阈值（ms）：本地 SSD 常规读盘 <15ms，避免切文件时每次闪一下转圈。 */
+const LOADING_INDICATOR_DELAY_MS = 120;
 
 /**
  * 外部改盘监视的订阅登记表（模块级单例）。
@@ -169,30 +184,42 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   const pathOpts = useMemo(() => ({ root, sessionId }), [root, sessionId]);
   const initialFpMem = peekFilePreviewMemory(sessionId, path, { root, sessionId });
   const initialExt = path.split(/[.]/).pop()?.toLowerCase() ?? '';
+  const initialFileName = path.split(/[\\/]/).pop() ?? path;
   const initialFindBucket =
     initialExt === 'md' || initialExt === 'markdown'
       ? initialFpMem?.previewView
       : initialFpMem?.sourceView;
-  const [text, setText] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-  const [truncated, setTruncated] = useState(false);
-  const [ext, setExt] = useState(initialExt);
-  const [mode, setMode] = useState<Mode>(() => {
+  const initHydrationRef = useRef<InitialFileHydration | null>(null);
+  if (initHydrationRef.current === null) {
     const persisted = findFilePreviewSnap(
       useChatStore.getState().filePreviewViews[sessionId],
       path,
       { root, sessionId },
     )?.snap;
-    return resolveInitialFileMode({ ext: initialExt, readOnly, persistedMode: persisted?.mode });
-  });
+    initHydrationRef.current = resolveInitialFileHydration({
+      path,
+      readOnly,
+      persisted,
+      htmlPrefCode: (initialExt === 'html' || initialExt === 'htm') && initialFpMem?.htmlView.mode === 'code',
+      cached: getCachedFilePreviewData(sessionId, path, { root, sessionId }),
+    });
+  }
+  const initH = initHydrationRef.current;
+  const [text, setText] = useState<string | null>(initH.text);
+  const [draft, setDraft] = useState(initH.draft);
+  const [truncated, setTruncated] = useState(initH.truncated);
+  const [ext, setExt] = useState(initH.ext);
+  const [mode, setMode] = useState<Mode>(initH.mode);
   const [consumedNonceTick, setConsumedNonceTick] = useState(0);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  /** 编辑模式语法高亮语言（按文件名异步匹配，未命中则纯文本）。 */
-  const [editLang, setEditLang] = useState<LanguageSupport | null>(null);
+  /** 编辑模式语法高亮语言（已加载语言同步命中 desc.support，避免每次切文件先无高亮闪烁）。 */
+  const [editLang, setEditLang] = useState<LanguageSupport | null>(
+    () => LanguageDescription.matchFilename(languages, initialFileName)?.support ?? null,
+  );
   /** git 基准（HEAD 内容 + 文件状态）；null = 未拉取/非 git。 */
-  const [gitBase, setGitBase] = useState<GitBaseContent | null>(null);
+  const [gitBase, setGitBase] = useState<GitBaseContent | null>(initH.gitBase);
   /** 状态栏：光标行/列 + 选区字符数。 */
   const [stat, setStat] = useState({ line: 1, col: 1, selLen: 0 });
   /** 非 null = 编辑中未保存，但 AI 已改磁盘 — 存磁盘新内容及截断元数据供冲突提示与安全加载。 */
@@ -200,20 +227,40 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   /** 未保存确认弹窗：'close' = 关文件 / 'exit' = 退出编辑，null = 不弹。 */
   const [unsavedAsk, setUnsavedAsk] = useState<'close' | 'exit' | null>(null);
   /** 图片文件的 data URL（非 null 即图片预览态）。 */
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(initH.imageUrl);
   /** 二进制文件标记（含读不出 data URL 的图片）— 只给提示，不预览不编辑。 */
-  const [binary, setBinary] = useState(false);
+  const [binary, setBinary] = useState(initH.binary);
   /** 脏草稿期间磁盘暂变为二进制的写保护标记：保留草稿可见并禁写，磁盘恢复文本后自动解除。 */
-  const [diskBinary, setDiskBinary] = useState(false);
+  const [diskBinary, setDiskBinary] = useState(initH.diskBinary);
   /** 大文件进入编辑态时读全量中（pencil 按钮转圈）。 */
   const [loadingFull, setLoadingFull] = useState(false);
   const fullReadSeqRef = useRef(0);
   /** 已读全量的大文件：reload 同步也要读全量，避免被截断文本顶掉。 */
-  const fullLoadedRef = useRef(false);
+  const fullLoadedRef = useRef(initH.fullLoaded);
   /** 当前 state 已经归属的 path；防止切文件那一帧把上一文件的草稿写进新 path。 */
-  const loadedPathRef = useRef<string | null>(null);
+  const loadedPathRef = useRef<string | null>(initH.hydrated && initH.text !== null ? path : null);
   /** 纯图片文件标记：reload 同步跳过（二进制文本文件不再跳过，支持外部恢复文本后自愈）。 */
-  const isImageRef = useRef(false);
+  const isImageRef = useRef(initH.isImage);
+  /** 记录首帧已同步水合的身份键，避免挂载首拍 useEffect 误把缓存内容清回 null 触发闪烁。 */
+  const hydratedMountKeyRef = useRef<string>(initH.hydrated ? `${sessionId}\0${path}\0${readOnly ? 1 : 0}` : '');
+  const binaryRef = useRef(binary);
+  binaryRef.current = binary;
+  const diskBinaryRef = useRef(diskBinary);
+  diskBinaryRef.current = diskBinary;
+  const truncatedRef = useRef(truncated);
+  truncatedRef.current = truncated;
+  const extRef = useRef(ext);
+  extRef.current = ext;
+  const isWaitingContent = text === null && !imageUrl && !binary && !error;
+  const [showLoadingSpinner, setShowLoadingSpinner] = useState(false);
+  useEffect(() => {
+    if (!isWaitingContent) {
+      setShowLoadingSpinner(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoadingSpinner(true), LOADING_INDICATOR_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isWaitingContent, path, sessionId]);
   /** 单调读盘代次：协调首载 / reload / 全量读取 / 聚焦恢复 / 删除探针与落盘写回，确保滞后回包绝不覆写更新态。 */
   const readGenRef = useRef(0);
   const applyReloadedRef = useRef<((f: { text: string; truncated: boolean; ext: string }) => void) | null>(null);
@@ -288,6 +335,10 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   const isMd = ext === 'md' || ext === 'markdown';
   const isHtml = ext === 'html' || ext === 'htm';
   const canPreview = isMd || isHtml;
+  const htmlPreviewAnalysis = useMemo(
+    () => (isHtml && text !== null ? analyzeHtmlStaticPreview(draft) : null),
+    [isHtml, text, draft],
+  );
   const fileName = useMemo(() => path.split(/[\\/]/).pop() ?? path, [path]);
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -316,10 +367,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   // 行级变更标记：随 git 基准 / 草稿实时重算（未保存编辑也参与，效果同 VS Code）。
   // 非 git、无变更（status 空）或新增/未跟踪文件（base null，VS Code 同款：
   // 没有「旧版本」就不做行级对比，不给整文件绿底）→ 无标记。
-  const lineDiff = useMemo(() => {
-    if (!gitBase || !gitBase.status || gitBase.base == null) return EMPTY_LINE_DIFF;
-    return computeLineDiff(gitBase.base, draft);
-  }, [gitBase, draft]);
+  const lineDiff = useMemo(() => computeLineDiffForGitBase(gitBase, draft), [gitBase, draft]);
   const lineDiffRef = useRef(lineDiff);
   lineDiffRef.current = lineDiff;
 
@@ -331,7 +379,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   // 状态徽标长期陈旧，必须关掉文件重开才对（用户实测复现）。对齐 VS Code：
   // quick diff 在「工作树变化」事件上重算（quickDiffModel.ts 的
   // `provider.onDidChangeResources → triggerDiff`），而不是只算一次。
-  const gitBasePathRef = useRef<string | null>(null);
+  const gitBasePathRef = useRef<string | null>(path);
   useEffect(() => {
     if (readOnly || !root) {
       gitBasePathRef.current = path;
@@ -340,31 +388,40 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       return;
     }
     let alive = true;
-    // 只在**换文件**时清零：外部改盘的刷新必须保留旧标记直到新基准到达，
+    // 只在**换文件**时切换缓存基准：外部改盘的刷新必须保留旧标记直到新基准到达，
     // 否则每次保存都会看到 gutter 色条闪一下再回来。
     if (gitBasePathRef.current !== path) {
       gitBasePathRef.current = path;
-      setGitBase(null);
-      lineDiffRef.current = EMPTY_LINE_DIFF;
+      const cachedGit = getCachedFilePreviewData(sessionId, path, pathOpts)?.gitBase ?? null;
+      setGitBase(cachedGit);
+      lineDiffRef.current = computeLineDiffForGitBase(cachedGit, draftRef.current);
     }
     void window.cyberslots.gitBaseContent(root, path).then((g) => {
-      if (!alive) return;
-      setGitBase(g);
+      if (!alive || !g) return;
+      patchCachedFilePreviewGitBase(sessionId, path, g, pathOpts);
+      setGitBase((prev) => (isSameGitBase(prev, g) ? prev : g));
       // 标记表由 useMemo 随 gitBase 重算；这里只需刷新 ref 供编辑器 reconfig。
       lineDiffRef.current = computeLineDiff(g.base, draftRef.current);
     });
     return () => {
       alive = false;
     };
-  }, [root, path, externalNonce, readOnly]);
+  }, [root, path, externalNonce, readOnly, sessionId, pathOpts]);
 
   // 编辑语言按扩展名匹配（language-data 内含 js/ts/py/rs/yaml/html/md 等），
-  // 首次进入编辑时短暂异步加载，之后复用。
+  // 已加载语言直接复用 desc.support 同步上色，首次遇到新语言再异步加载。
   useEffect(() => {
     let alive = true;
-    setEditLang(null);
     const desc = LanguageDescription.matchFilename(languages, fileName);
-    if (!desc) return () => { alive = false; };
+    if (!desc) {
+      setEditLang(null);
+      return () => { alive = false; };
+    }
+    if (desc.support) {
+      setEditLang(desc.support);
+      return () => { alive = false; };
+    }
+    setEditLang(null);
     void desc.load().then((ls) => {
       if (alive) setEditLang(ls);
     });
@@ -420,60 +477,74 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   useEffect(() => {
     let alive = true;
     const readGen = ++readGenRef.current;
+    const mountKey = `${sessionId}\0${path}\0${readOnly ? 1 : 0}`;
+    const reusedInitial = hydratedMountKeyRef.current === mountKey;
+    hydratedMountKeyRef.current = '';
+    const existingMem = peekFilePreviewMemory(sessionId, path, pathOpts);
     const persisted: FilePreviewViewState | undefined = findFilePreviewSnap(
       useChatStore.getState().filePreviewViews[sessionId],
       path,
       pathOpts,
     )?.snap;
-    const restoreDirty =
-      !readOnly &&
-      persisted?.draft !== undefined &&
-      persisted.baseline !== undefined &&
-      persisted.draft !== persisted.baseline;
+    const e = path.split(/[.]/).pop()?.toLowerCase() ?? '';
+    const isCanPreviewExt = isPreviewableDocExt(e);
+    const htmlPrefCode = (e === 'html' || e === 'htm') && existingMem?.htmlView.mode === 'code';
+    const nextH = reusedInitial
+      ? initHydrationRef.current!
+      : resolveInitialFileHydration({
+          path,
+          readOnly,
+          persisted,
+          htmlPrefCode,
+          cached: getCachedFilePreviewData(sessionId, path, pathOpts),
+        });
 
-    // 任何一次 path 变更都先作废旧快照归属，待新文件内容真正读回后再恢复写入。
-    loadedPathRef.current = null;
     setSaving(false);
     setLoadingFull(false);
     setError(null);
     setConflict(null);
-    setImageUrl(null);
-    setBinary(false);
-    setDiskBinary(false);
     setDeleted(false); // 切文件：orphan 态归属旧文件，随新文件读盘重新判定。
-    fullLoadedRef.current = !readOnly && persisted?.full === true;
-    isImageRef.current = false;
-    const e = path.split(/[.]/).pop()?.toLowerCase() ?? '';
-    const isCanPreviewExt = isPreviewableDocExt(e);
-    const existingMem = peekFilePreviewMemory(sessionId, path, pathOpts);
-    const htmlPrefCode = (e === 'html' || e === 'htm') && existingMem?.htmlView.mode === 'code';
-    // 代码/纯文本默认打开即直接可编辑（VS Code 体验，不抢焦点）；
-    // Markdown/HTML 默认渲染预览（二态切换 预览⇄编辑）；只读区外文档保持只读查看。
-    const nextMode: Mode = resolveInitialFileMode({
-      ext: e,
-      readOnly,
-      persistedMode: persisted?.mode,
-      htmlPrefCode,
-    });
-    const bucket = nextMode === 'preview' ? existingMem?.previewView : existingMem?.sourceView;
-    setFindOpenState(bucket?.findOpen ?? false);
-    setFindFocusNonce(0);
-    setFindQueryState(bucket?.findQuery ?? '');
-    setFindCase(false);
-    setFindWord(false);
-    setFindRegex(false);
-    setFindIndexState(bucket?.findMatchIdx ?? 0);
-    // 图片：走 data URL 直接渲染；读不出来（非真图片/损坏）落回二进制提示。
-    if (isImageDocExt(e)) {
-      isImageRef.current = true;
-      setExt(e);
-      setMode('preview');
+
+    if (!reusedInitial) {
+      const bucket = nextH.mode === 'preview' ? existingMem?.previewView : existingMem?.sourceView;
+      setFindOpenState(bucket?.findOpen ?? false);
+      setFindFocusNonce(0);
+      setFindQueryState(bucket?.findQuery ?? '');
+      setFindCase(false);
+      setFindWord(false);
+      setFindRegex(false);
+      setFindIndexState(bucket?.findMatchIdx ?? 0);
+
+      isImageRef.current = nextH.isImage;
+      fullLoadedRef.current = nextH.fullLoaded;
+      loadedPathRef.current = nextH.hydrated && nextH.text !== null ? path : null;
+      textRef.current = nextH.text;
+      draftRef.current = nextH.draft;
+      setImageUrl(nextH.imageUrl);
+      setBinary(nextH.binary);
+      setDiskBinary(nextH.diskBinary);
+      setText(nextH.text);
+      setDraft(nextH.draft);
+      setTruncated(nextH.truncated);
+      setExt(nextH.ext);
+      setMode(nextH.mode);
+    }
+
+    // 图片：优先复用 Tier B 缓存 data URL 秒开，同时后台静默复核磁盘是否变动或删除。
+    if (nextH.isImage) {
       window.cyberslots
         .attachmentDataUrl(path)
         .then((url) => {
           if (!alive || readGenRef.current !== readGen) return;
-          if (url) setImageUrl(url);
-          else setBinary(true);
+          if (url) {
+            setCachedFilePreviewData(sessionId, path, { kind: 'image', ext: nextH.ext, imageUrl: url }, pathOpts);
+            setImageUrl((prev) => (prev === url ? prev : url));
+            setBinary(false);
+          } else {
+            deleteCachedFilePreviewData(sessionId, path, pathOpts);
+            setImageUrl(null);
+            setBinary(true);
+          }
         })
         .catch(() => {
           // 图片读不出：可能是「不是真图片」，也可能是已被删除。探针确认后
@@ -482,47 +553,45 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
           void confirmGone(readGen).then((gone) => {
             if (!alive || readGenRef.current !== readGen) return;
             if (gone) handleConfirmedGone();
-            else setBinary(true);
+            else {
+              deleteCachedFilePreviewData(sessionId, path, pathOpts);
+              setImageUrl(null);
+              setBinary(true);
+            }
           });
         });
       return () => {
         alive = false;
       };
     }
-    if (restoreDirty && persisted) {
-      // 切会话/切标签/折叠 dock 后重挂载：先用快照恢复草稿 + 磁盘基线（MD/HTML 支持带草稿实时预览态），
-      // 同步刷新 ref 以便首载 fsRead 回包时由 applyReloadedDiskContent 统一做冲突/收口/二进制裁决。
-      const initBase = persisted.baseline ?? '';
-      const initDraft = persisted.draft ?? '';
-      textRef.current = initBase;
-      draftRef.current = initDraft;
-      setText(initBase);
-      setDraft(initDraft);
-      setMode(isCanPreviewExt && persisted.mode === 'preview' ? 'preview' : 'edit');
-      setTruncated(false);
-      setExt(e);
-      loadedPathRef.current = path;
-    } else {
-      textRef.current = null;
-      draftRef.current = '';
-      setText(null);
-      setDraft('');
-      setTruncated(false);
-      setExt(e);
-      setMode(nextMode);
-    }
+
     window.cyberslots
       .fsRead(path, fullLoadedRef.current)
       .then((f) => {
         if (!alive || readGenRef.current !== readGen) return;
-        if (restoreDirty) {
+        if (nextH.hydrated) {
           if (!isBinaryDiskText(f.text)) void probeRootCaseInsensitive(sessionId, root, path);
-          setExt(f.ext);
-          // 统一复用 applyReloadedDiskContent：基于实时 textRef/draftRef 裁决冲突/收口/二进制，
-          // 绝不把外部磁盘的 f.truncated 提前写入完整本地草稿造成「保留我的」永久不可保存死锁。
+          if (
+            isRevalidatedDiskNoop(f, {
+              text: textRef.current,
+              draft: draftRef.current,
+              truncated: truncatedRef.current,
+              ext: extRef.current,
+              binary: binaryRef.current,
+              diskBinary: diskBinaryRef.current,
+            })
+          ) {
+            // 磁盘与缓存完全一致：只刷新 LRU 活跃度，零 setState / 零重渲染。
+            setCachedFilePreviewData(sessionId, path, buildDiskCacheEntry(f, fullLoadedRef.current), pathOpts);
+            loadedPathRef.current = path;
+            return;
+          }
+          // 已水合（脏草稿或 Tier B 缓存）：走统一 applyReloadedDiskContent，
+          // 绝不冲掉用户在水合首帧后立即输入的草稿，并正确裁决冲突/二进制/截断变化。
           applyReloadedRef.current?.(f);
           return;
         }
+        setCachedFilePreviewData(sessionId, path, buildDiskCacheEntry(f, fullLoadedRef.current), pathOpts);
         // 二进制探测：首 8KB 含 NUL 即判二进制（UTF-16 文本也会命中——
         // 本就按 UTF-8 读，与其乱码不如明示不可编辑）。
         if (isBinaryDiskText(f.text)) {
@@ -537,7 +606,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         // 大文件（>2MB 截断预览）绝不能以截断正文直接进编辑态，否则保存会半截覆写全盘；
         // 非截断可编辑代码文件若来自 fork 剥草稿残留的 'source'，收敛为直接编辑态保持体验一致。
         const resolvedMode: Mode = resolveLoadedFileMode({
-          nextMode,
+          nextMode: nextH.mode,
           truncated: f.truncated,
           fullLoaded: fullLoadedRef.current,
           readOnly,
@@ -545,6 +614,8 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         });
         syncContentSignature(f.text);
         loadedPathRef.current = path;
+        textRef.current = f.text;
+        draftRef.current = f.text;
         setText(f.text);
         setDraft(f.text);
         setTruncated(f.truncated);
@@ -568,23 +639,20 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   }, [path, sessionId, readOnly]);
 
   // 把当前已加载文件的视图快照同步写入 chatStore。loadedPathRef 兜住 path 切换帧：
-  // 脏态下（如 Markdown 在 编辑⇄预览 间切换）保留 draft/baseline 一并更新 mode。
+  // 脏态下（如 Markdown 在 编辑⇄预览 间切换）保留 draft/baseline 一并更新 mode；
+  // 已有完全等价快照时跳过写库，避免每次切标签触发整个 WorkspacePanel 无谓重渲染。
   useEffect(() => {
     if (text === null || imageUrl || binary || loadedPathRef.current !== path) return;
-    if (draft !== text) {
-      useChatStore.getState().setFilePreviewView(sessionId, path, {
-        mode,
-        draft,
-        baseline: text,
-        ...(fullLoadedRef.current ? { full: true } : {}),
-      });
-      return;
-    }
-    useChatStore.getState().setFilePreviewView(sessionId, path, {
+    const nextSnap: FilePreviewViewState = buildNextFilePreviewSnap({
       mode,
-      ...(fullLoadedRef.current ? { full: true } : {}),
+      text,
+      draft,
+      full: fullLoadedRef.current,
     });
-  }, [sessionId, path, mode, draft, text, imageUrl, binary]);
+    const found = findFilePreviewSnap(useChatStore.getState().filePreviewViews[sessionId], path, pathOpts);
+    if (isSameFilePreviewSnap(found, path, nextSnap)) return;
+    useChatStore.getState().setFilePreviewView(sessionId, path, nextSnap);
+  }, [sessionId, path, pathOpts, mode, draft, text, imageUrl, binary]);
 
   /** 有未保存改动（草稿 ≠ 最近一次读盘/保存的内容）。字符串比较先比长度，开销可忽略。 */
   const dirty = text !== null && draft !== text;
@@ -693,11 +761,16 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   /** 探测确认已删除后的统一收尾：有未保存改动 → 进 orphan 态保留内容；
    *  干净 → 清快照并关闭（VS Code「应用内/确认删除即关闭」语义）。 */
   const handleConfirmedGone = useCallback((): void => {
+    deleteCachedFilePreviewData(sessionId, path, pathOpts);
     if (draftRef.current !== null && textRef.current !== null && draftRef.current !== textRef.current) {
       setDeleted(true);
       setError(null);
       return;
     }
+    loadedPathRef.current = null;
+    textRef.current = null;
+    draftRef.current = '';
+    setText(null);
     useChatStore.getState().setFilePreviewView(sessionId, path, undefined);
     deleteFilePreviewMemory(sessionId, path, pathOpts);
     onCloseRef.current();
@@ -706,11 +779,15 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   /** 统一收敛重读磁盘后的内容状态：补齐二进制 NUL 检测、首载空基线守卫、脏草稿冲突保护与 >2MB 截断降级。 */
   const applyReloadedDiskContent = useCallback(
     (f: { text: string; truncated: boolean; ext: string }): void => {
+      const p = sessionPathRef.current.path;
+      const sid = sessionPathRef.current.sessionId;
+      const opts = { root, sessionId: sid };
       const decision = classifyReloadedDiskContent(f, {
         currentText: textRef.current,
         currentDraft: draftRef.current,
         mode: modeRef.current,
       });
+      setCachedFilePreviewData(sid, p, buildDiskCacheEntry(f, fullLoadedRef.current), opts);
       if (decision.kind === 'binary-dirty-error') {
         setDiskBinary(true);
         setConflict(null);
@@ -727,6 +804,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         return;
       }
       setDiskBinary(false);
+      const wasBinary = binaryRef.current;
       setBinary(false);
       if (decision.kind === 'dirty-conflict') {
         setError(null);
@@ -741,17 +819,30 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       if (decision.downgradeToSource) {
         fullLoadedRef.current = false;
         setMode('source');
+      } else if (wasBinary) {
+        const isCanPreviewExt = isPreviewableDocExt(f.ext);
+        setMode(
+          resolveLoadedFileMode({
+            nextMode: resolveInitialFileMode({ ext: f.ext, readOnly }),
+            truncated: f.truncated,
+            fullLoaded: fullLoadedRef.current,
+            readOnly,
+            isCanPreview: isCanPreviewExt,
+          }),
+        );
       }
-      loadedPathRef.current = sessionPathRef.current.path;
+      loadedPathRef.current = p;
       setError(null);
       setConflict(null);
       syncContentSignature(f.text);
+      textRef.current = f.text;
+      draftRef.current = f.text;
       setText(f.text);
       setDraft(f.text);
       setTruncated(f.truncated);
       setExt(f.ext);
     },
-    [maybeSetConflict, syncContentSignature, t],
+    [maybeSetConflict, syncContentSignature, t, root, readOnly],
   );
   applyReloadedRef.current = applyReloadedDiskContent;
 
@@ -1048,6 +1139,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       ) {
         return;
       }
+      setCachedFilePreviewData(startSession, startPath, buildDiskCacheEntry(f, true), { root, sessionId: startSession });
       if (isBinaryDiskText(f.text)) {
         setBinary(true);
         setDiskBinary(true);
@@ -1446,7 +1538,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       if (vu.viewportChanged && !vu.selectionSet && !vu.docChanged) setEditSelBtn(null);
       // sticky scroll：滚动（视口变化）/ 几何变化 / 编辑后重算父链。
       if (vu.viewportChanged || vu.docChanged || vu.geometryChanged) updateSticky(vu.view);
-      syncEditViewMemory(sessionId, path, pathOpts, vu);
+      if (loadedPathRef.current === path) syncEditViewMemory(sessionId, path, pathOpts, vu);
     },
     [updateStat, updateSticky, sessionId, path, pathOpts],
   );
@@ -1495,7 +1587,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         });
       }
       const onDomScroll = (): void => {
-        if (restorePending) return;
+        if (restorePending || loadedPathRef.current !== path) return;
         const m = getOrCreateFilePreviewMemory(sessionId, path, pathOpts);
         if (!m) return;
         m.editView.scrollTop = view.scrollDOM.scrollTop;
@@ -1514,6 +1606,8 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       onClose();
     }
   };
+
+  const { htmlScriptBlocked, htmlLikelyEmpty } = resolveHtmlScriptHeaderFlags(htmlPreviewAnalysis);
 
   return (
     <div
@@ -1537,6 +1631,8 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         linkSessionId={effectiveLinkSessionId}
         mode={mode}
         canPreview={canPreview}
+        htmlScriptBlocked={htmlScriptBlocked}
+        htmlLikelyEmpty={htmlLikelyEmpty}
         imageUrl={imageUrl}
         binary={binary}
         readOnly={readOnly}
@@ -1578,6 +1674,12 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
           syncContentSignature(diskText);
           const m = peekFilePreviewMemory(sessionId, path, pathOpts);
           if (m) m.acknowledgedConflict = null;
+          setCachedFilePreviewData(
+            sessionId,
+            path,
+            { kind: 'text', text: diskText, truncated: diskTruncated, ext: conflict?.ext ?? ext, full: fullLoadedRef.current && !diskTruncated },
+            pathOpts,
+          );
           setText(diskText);
           setDraft(diskText);
           setTruncated(diskTruncated);
@@ -1600,6 +1702,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         }}
         onDiscardDeleted={() => {
           clearPersistedView();
+          deleteCachedFilePreviewData(sessionId, path, pathOpts);
           deleteFilePreviewMemory(sessionId, path, pathOpts);
           onClose();
         }}
@@ -1654,9 +1757,13 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
           ) : binary ? (
             <div className="p-4 text-ui text-ink-faint">{t('fpBinary')}</div>
           ) : text === null && !error ? (
-            <div className="flex items-center gap-2 p-4 text-ui text-ink-faint">
-              <BrandSpinner size={12} color="var(--accent)" /> {t('loading')}
-            </div>
+            showLoadingSpinner ? (
+              <div className="flex items-center gap-2 p-4 text-ui text-ink-faint">
+                <BrandSpinner size={12} color="var(--accent)" /> {t('loading')}
+              </div>
+            ) : (
+              <div className="h-full" />
+            )
           ) : text === null ? (
             <div className="p-4 text-ui text-ink-faint" data-file-load-error="" />
           ) : mode === 'edit' ? (
@@ -1745,6 +1852,18 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
               path={path}
               initialScrollTop={currentMemForScroll?.htmlView.scrollTop ?? 0}
               initialDocRevision={currentMemForScroll?.htmlView.docRevision ?? 0}
+              readOnly={readOnly}
+              analysis={htmlPreviewAnalysis ?? undefined}
+              onSwitchToCode={() => {
+                if (readOnly) {
+                  setFindOpen(false);
+                  const m = getOrCreateFilePreviewMemory(sessionId, path, pathOpts);
+                  if (m) m.htmlView.mode = 'code';
+                  setMode('source');
+                } else {
+                  switchCanPreviewMode('edit');
+                }
+              }}
               onSaveScrollTop={(top) => {
                 const m = getOrCreateFilePreviewMemory(sessionId, path, pathOpts);
                 if (m) m.htmlView.scrollTop = top;
