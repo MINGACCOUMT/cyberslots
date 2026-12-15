@@ -173,4 +173,77 @@ describe('CodexSubagents', () => {
     expect(closed?.content?.text).toBe(body);
     subagents.dispose();
   });
+  it('子线程 item/started|completed fileChange 解码并推入子代理转录（toolKind edit + locations/diff/patch）', () => {
+    const { host, events } = createHost();
+    const subagents = new CodexSubagents(host, { reviewer: 'gpt-5-mini' });
+    const spawn = decodeCodexInboundNotification(
+      'item/completed',
+      {
+        item: {
+          id: 'collab-fc',
+          type: 'collabToolCall',
+          tool: 'spawn_agent',
+          status: 'inProgress',
+          prompt: 'Edit file',
+          receiverThreadIds: ['sub-fc'],
+        },
+      },
+      { turnId: 2 },
+    );
+    if (spawn.notification.kind === 'item' && spawn.notification.item?.kind === 'collabToolCall') {
+      subagents.handleCollabToolCall(spawn.notification.item);
+    }
+    const started = decodeCodexInboundNotification(
+      'item/started',
+      {
+        threadId: 'sub-fc',
+        item: {
+          type: 'fileChange',
+          id: 'fc-1',
+          status: 'inProgress',
+          changes: [
+            { path: '/repo/a.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-a\n+b' },
+          ],
+        },
+      },
+      { turnId: 2, parentThreadId: 'main-thread' },
+    );
+    expect(started.notification.kind).toBe('subagent');
+    if (started.notification.kind === 'subagent') {
+      expect(started.notification.event.kind).toBe('item.started.fileChange');
+      subagents.onSubagentEvent(started.notification.threadId, started.notification.event);
+    }
+    const completed = decodeCodexInboundNotification(
+      'item/completed',
+      {
+        threadId: 'sub-fc',
+        item: {
+          type: 'fileChange',
+          id: 'fc-1',
+          status: 'completed',
+          changes: [
+            { path: '/repo/a.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-a\n+b' },
+          ],
+        },
+      },
+      { turnId: 2, parentThreadId: 'main-thread' },
+    );
+    if (completed.notification.kind === 'subagent') {
+      expect(completed.notification.event.kind).toBe('item.completed.fileChange');
+      subagents.onSubagentEvent(completed.notification.threadId, completed.notification.event);
+    }
+    subagents.onSubagentEvent('sub-fc', { kind: 'turn.completed', status: 'completed' });
+    const entries = events
+      .filter(
+        (e): e is Extract<EngineEvent, { type: 'tool.upsert' }> =>
+          e.type === 'tool.upsert' && e.toolCallId === 'subagent:sub-fc',
+      )
+      .flatMap((e) => e.content?.progress?.transcript ?? []);
+    const editEntry = entries.find((entry) => entry.kind === 'tool_call' && entry.toolCallId === 'fc-1');
+    expect(editEntry).toMatchObject({
+      toolKind: 'edit',
+      locations: ['/repo/a.ts'],
+      patch: '@@ -1 +1 @@\n-a\n+b',
+    });
+  });
 });

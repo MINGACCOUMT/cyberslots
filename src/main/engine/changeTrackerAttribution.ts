@@ -50,6 +50,7 @@ import {
   lookupByPathKey,
   relKeyOf,
 } from './changeTrackerHistorical';
+import { isOtherChangeSession } from './changeTrackerClaimArbiter';
 
 /** 集中回收单个路径的 `confirmedCreated` 新建豁免标记与身份签名（删盘 / 剪枝 / ABA / 失败回收共用）。 */
 export function reclaimPathConfirmedCreated(
@@ -104,6 +105,7 @@ export interface AttributionHost {
   readonly sessionRoots: Map<string, string>;
   sessionCwdFor?: (sessionId: string) => string | undefined;
   isSessionArchived?: (sessionId: string) => boolean;
+  changeFamilyRootFor?: (sessionId: string) => string | undefined;
   ensureLoaded(sessionId: string): void;
   ensureCanonicalPaths(sessionId: string, root: string): void;
   state(sessionId: string): SessionState;
@@ -854,6 +856,9 @@ export function buildPendingFromInFlight(
       ? { completedEditOwners: new Map([...inFlight.completedEditOwners].map(([k, v]) => [k, new Set(v)])) }
       : {}),
     ...(inFlight.opaqueWriterKeys?.size ? { opaqueWriterKeys: new Set(inFlight.opaqueWriterKeys) } : {}),
+    ...(inFlight.auditWindows?.size
+      ? { auditWindows: new Map([...inFlight.auditWindows].map(([k, v]) => [k, { ...v }])) }
+      : {}),
     ...(inFlight.newTouched?.size ? { newTouched: new Set(inFlight.newTouched) } : {}),
     ...(inFlight.confirmedNewFiles?.size ? { confirmedNewFiles: new Set(inFlight.confirmedNewFiles) } : {}),
     ...(inFlight.confirmedCreatedOwners?.size
@@ -1029,11 +1034,13 @@ export function hasWindowOfOtherSession(
   sessionId: string,
   root: string,
   times: { mtimeMs: number; ctimeMs: number },
+  changeFamilyRootFor?: (sessionId: string) => string | undefined,
+  isSessionArchived?: (sessionId: string) => boolean,
 ): boolean {
   const rootKey = pathKeyOf(root);
   const now = Date.now();
   for (const intent of writeIntents.values()) {
-    if (intent.sessionId === sessionId || intent.rootKey !== rootKey) continue;
+    if (intent.rootKey !== rootKey || !isOtherChangeSession(sessionId, intent.sessionId, changeFamilyRootFor, isSessionArchived)) continue;
     const end = intent.end ?? now;
     const covered = (t: number): boolean =>
       t >= intent.start - FILE_TOOL_WINDOW_PAD_MS && t <= end + FILE_TOOL_WINDOW_PAD_MS;
@@ -1047,11 +1054,14 @@ export function isLedgeredByOther(
   index: PathIndex,
   rel: string,
   isSessionArchived?: (sessionId: string) => boolean,
+  changeFamilyRootFor?: (sessionId: string) => string | undefined,
 ): boolean {
   const key = relKeyOf(index.root, rel);
-  for (const id of index.touched.get(key) ?? []) if (id !== sessionId && !isSessionArchived?.(id)) return true;
-  for (const id of index.accepted.get(key) ?? []) if (id !== sessionId && !isSessionArchived?.(id)) return true;
-  for (const t of index.turns.get(key) ?? []) if (t.sid !== sessionId && !isSessionArchived?.(t.sid)) return true;
+  const other = (id: string): boolean =>
+    isOtherChangeSession(sessionId, id, changeFamilyRootFor, isSessionArchived);
+  for (const id of index.touched.get(key) ?? []) if (other(id)) return true;
+  for (const id of index.accepted.get(key) ?? []) if (other(id)) return true;
+  for (const t of index.turns.get(key) ?? []) if (other(t.sid)) return true;
   return false;
 }
 
@@ -1070,11 +1080,12 @@ export function isClaimedByOther(
     sessionRoots?: ReadonlyMap<string, string>;
     sessionCwdFor?: (sessionId: string) => string | undefined;
     isSessionArchived?: (sessionId: string) => boolean;
+    changeFamilyRootFor?: (sessionId: string) => string | undefined;
   },
 ): boolean {
   if (hasOtherClaimInBuffers(sessionId, root, rel, pendingTurns, extra ?? {})) return true;
   for (const t of turnsFor(root, rel)) {
-    if (t.sid !== sessionId && !extra?.isSessionArchived?.(t.sid) && t.ts >= sinceTs) return true;
+    if (t.ts >= sinceTs && isOtherChangeSession(sessionId, t.sid, extra?.changeFamilyRootFor, extra?.isSessionArchived)) return true;
   }
   return false;
 }
@@ -1101,5 +1112,6 @@ export function isForeignPath(
     sessionRoots: host.sessionRoots,
     sessionCwdFor: host.sessionCwdFor,
     isSessionArchived: host.isSessionArchived,
+    changeFamilyRootFor: host.changeFamilyRootFor,
   });
 }

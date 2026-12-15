@@ -21,6 +21,11 @@ import {
   successfulSubagentEdits,
 } from './fileMutationRisk';
 import { isOutsideRootRel, normRel } from './changeTrackerSemantic';
+import {
+  countActiveFamilyMembers,
+  isOtherChangeSession,
+  type ChangeFamilyRootResolver,
+} from './changeTrackerClaimArbiter';
 import type {
   IndexedTurn,
   InFlightTurnStart,
@@ -65,6 +70,7 @@ export interface BufferClaimHost {
   readonly sessionRoots?: ReadonlyMap<string, string>;
   sessionCwdFor?: (sessionId: string) => string | undefined;
   isSessionArchived?: (sessionId: string) => boolean;
+  changeFamilyRootFor?: ChangeFamilyRootResolver;
 }
 
 export interface ForeignHistoricalHost extends BufferClaimHost {
@@ -220,14 +226,9 @@ export function countActiveSessionIds(
   ids: ReadonlySet<string> | undefined,
   selfId: string,
   isSessionArchived?: (id: string) => boolean,
+  changeFamilyRootFor?: ChangeFamilyRootResolver,
 ): number {
-  if (!ids) return 0;
-  if (!isSessionArchived) return ids.size;
-  let count = 0;
-  for (const id of ids) {
-    if (id === selfId || !isSessionArchived(id)) count += 1;
-  }
-  return count;
+  return countActiveFamilyMembers(ids, selfId, isSessionArchived, changeFamilyRootFor);
 }
 
 export function dropTurnFilesForRoot(s: Pick<SessionState, 'turns'>, rel: string, root?: string): boolean {
@@ -439,6 +440,7 @@ export function buildPathIndex(
   opts?: {
     isSessionArchived?: (sessionId: string) => boolean;
     sessionWorkspaceRootsFor?: (sessionId: string) => readonly string[] | undefined;
+    changeFamilyRootFor?: ChangeFamilyRootResolver;
   },
 ): PathIndex {
   const rootKey = pathKeyOf(root);
@@ -563,7 +565,7 @@ export function buildPathIndex(
   }
   const hasOtherStrongHolder = (sid: string, key: string): boolean => {
     for (const otherId of strongHeld.get(key) ?? []) {
-      if (otherId !== sid && !opts?.isSessionArchived?.(otherId)) return true;
+      if (isOtherChangeSession(sid, otherId, opts?.changeFamilyRootFor, opts?.isSessionArchived)) return true;
     }
     return false;
   };
@@ -614,7 +616,8 @@ export function hasOtherClaimInBuffers(
   host: BufferClaimHost,
 ): boolean {
   const rootKey = pathKeyOf(root);
-  const isOtherActive = (id: string): boolean => id !== sessionId && !host.isSessionArchived?.(id);
+  const isOtherActive = (id: string): boolean =>
+    isOtherChangeSession(sessionId, id, host.changeFamilyRootFor, host.isSessionArchived);
   for (const [id, p] of pendingTurns) {
     if (isOtherActive(id) && bufferMatchesRoot(id, p.root, rootKey, host) && bufferClaimsRel(p, root, rel)) {
       return true;
@@ -664,7 +667,7 @@ export function isForeignHistoricalE3Path(
   const turns = index.turns.get(key) ?? [];
   if (turns.some((t) => t.sid === sessionId)) return false;
   for (const id of index.strongHeld.get(key) ?? []) {
-    if (id !== sessionId && !host.isSessionArchived?.(id)) return true;
+    if (isOtherChangeSession(sessionId, id, host.changeFamilyRootFor, host.isSessionArchived)) return true;
   }
   return hasOtherClaimInBuffers(sessionId, root, rel, pendingTurns, host);
 }

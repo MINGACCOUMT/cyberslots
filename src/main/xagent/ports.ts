@@ -127,8 +127,8 @@ export interface XAgentSessionPort {
   injectHostEvent(sessionId: string, event: EngineEvent): boolean;
   currentTurnId?(sessionId: string): number;
   announceUser(sessionId: string, text: string): void;
-  linkChanges(parentSessionId: string, childSessionId: string): void;
-  absorbChanges?(parentSessionId: string, childSessionId: string): void | Promise<void>;
+  /** @deprecated 变更挂接已由会话基础设施协调器统一管理；保留可选声明兼容既有测试替身。 */
+  linkChanges?(parentSessionId: string, childSessionId: string): void;
   estimateCostUsd?(sessionId: string, usage: UsageInfo, contextUsed?: number, resolvedModel?: string): number | undefined;
   captureUsageSnapshot?(sessionId: string): XAgentSessionUsageSnapshot | undefined;
   settleWindowMs(engine: EngineId): number;

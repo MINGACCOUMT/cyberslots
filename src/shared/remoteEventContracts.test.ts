@@ -124,6 +124,12 @@ const EXPECTED: Record<string, ExpectedContract> = {
     consumer: 'overlay',
     replayKind: 'ignore',
   },
+  'session.changesInvalidated': {
+    delivery: 'broadcast',
+    payloadKind: 'invalidation',
+    consumer: 'store',
+    replayKind: 'entity-latest',
+  },
   'session.dispatchAborted': {
     delivery: 'broadcast',
     payloadKind: 'entity',
@@ -263,10 +269,10 @@ const EXPECTED: Record<string, ExpectedContract> = {
 const ALL_METHODS = Object.keys(EXPECTED);
 
 describe('REMOTE_EVENT_CONTRACTS · 全量契约表', () => {
-  it('恰好 34 条事件，方法与期望表一一对应且列表冻结', () => {
-    expect(REMOTE_EVENT_METHODS).toHaveLength(34);
-    expect(ALL_METHODS).toHaveLength(34);
-    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(34);
+  it('恰好 35 条事件，方法与期望表一一对应且列表冻结', () => {
+    expect(REMOTE_EVENT_METHODS).toHaveLength(35);
+    expect(ALL_METHODS).toHaveLength(35);
+    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(35);
     expect(Object.isFrozen(REMOTE_EVENT_METHODS)).toBe(true);
     expect([...REMOTE_EVENT_METHODS].sort()).toEqual([...ALL_METHODS].sort());
     expect(Object.keys(REMOTE_EVENT_CONTRACTS).sort()).toEqual([...ALL_METHODS].sort());

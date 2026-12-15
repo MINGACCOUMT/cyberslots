@@ -154,6 +154,8 @@ export interface TurnAttributionBuffer {
   successOwners?: Map<string, Set<string>>;
   completedEditOwners?: Map<string, Set<string>>;
   opaqueWriterKeys?: Set<string>;
+  /** 非只读 task 卡无任何子转录工具时的自身执行时间窗（仅审计/疑似轨兜底，不参与 E2 校验）。 */
+  auditWindows?: Map<string, FileToolWindow>;
   newTouched?: Set<string>;
   confirmedNewFiles?: Set<string>;
   confirmedCreatedOwners?: Map<string, Set<string>>;

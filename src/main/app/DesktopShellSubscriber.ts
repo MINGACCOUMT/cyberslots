@@ -97,6 +97,9 @@ export function attachDesktopShellSubscriber(
     bus.on('session.archived', ({ sessionId }) => {
       port.onParentSessionArchived?.(sessionId);
     }),
+    bus.on('session.changesInvalidated', ({ sessionId }) => {
+      port.send(IPC.sessionChangesInvalidated, { sessionId });
+    }),
     bus.on('session.userTurnDispatched', ({ sessionId }) => {
       port.onParentUserTurn?.(sessionId);
     }),

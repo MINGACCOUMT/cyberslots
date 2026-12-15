@@ -29,6 +29,7 @@ export type MainDomainEvent =
   | { type: 'session.closed'; sessionId: string }
   | { type: 'session.archived'; sessionId: string }
   | { type: 'session.deleted'; sessionId: string }
+  | { type: 'session.changesInvalidated'; sessionId: string }
   | { type: 'session.userTurnDispatched'; sessionId: string }
   | { type: 'session.subagentApplied'; status: SubagentApplyStatus }
   | { type: 'session.planImplemented'; sessionId: string; messageId: string }
@@ -130,6 +131,7 @@ export function bridgeSessionDomainPort(bus: DomainEventBus, port: SessionDomain
     port.onSessionClosed((sessionId) => bus.emit({ type: 'session.closed', sessionId })),
     port.onSessionArchived((sessionId) => bus.emit({ type: 'session.archived', sessionId })),
     port.onSessionDeleted((sessionId) => bus.emit({ type: 'session.deleted', sessionId })),
+    port.onSessionChangesInvalidated((sessionId) => bus.emit({ type: 'session.changesInvalidated', sessionId })),
     port.onUserTurnDispatched((sessionId) => bus.emit({ type: 'session.userTurnDispatched', sessionId })),
     port.onOutboxSnapshot((sessionId, items) => bus.emit({ type: 'outbox.snapshot', sessionId, items })),
     port.onOutboxConsumed((sessionId, item) => bus.emit({ type: 'outbox.consumed', sessionId, item })),

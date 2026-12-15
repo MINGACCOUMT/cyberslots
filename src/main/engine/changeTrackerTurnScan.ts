@@ -42,6 +42,7 @@ import {
   type WriteIntent,
 } from './changeTrackerTypes';
 import { shellPathMatches, applyPatchReceipt, type EditReceipt } from './fileMutationRisk';
+import { arbitrateTurnScanCandidate } from './changeTrackerClaimArbiter';
 import { gitBlobHashHex, isHeavyShadowExcludedRel, type ShadowGit, type ShadowOpContext } from './shadowGit';
 import { generateTraceId, shadowEventBus } from './shadowGitObserver';
 
@@ -57,6 +58,7 @@ export interface TurnScanHost {
   ensureCanonicalPaths(sessionId: string, root: string): void;
   state(sessionId: string): SessionState;
   collectFileToolWindows(sessionId: string): Array<{ start: number; end: number }>;
+  collectAuditToolWindows?(pending: PendingTurn | undefined): Array<{ start: number; end: number }>;
   takeWriteIntents(sessionId: string, pending?: PendingTurn): Array<[string, WriteIntent]>;
   releaseWriteIntents(entries: Array<[string, WriteIntent]>): void;
   isRepoBookkeepingFile(rel: string, root?: string): boolean;
@@ -417,6 +419,7 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
   const fileToolWindows = pending?.windows
     ? [...pending.windows.values()].map((w) => ({ start: w.start, end: w.end ?? Date.now() }))
     : host.collectFileToolWindows(sessionId);
+  const auditToolWindows = host.collectAuditToolWindows?.(pending) ?? [];
   if (!queued) host.fileToolWindows.delete(sessionId);
   const settledIntents = host.takeWriteIntents(sessionId, pending);
   const settleTurn = (): void => {
@@ -473,35 +476,58 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
           });
         } else {
         const shellNamed = pending.shellNamed ?? new Set<string>();
-        const candidate: string[] = [];
-        const windowSuppressed: string[] = [];
+        const mine: string[] = [];
+        const suspects: string[] = [];
+        const tiers = new Map<string, EvidenceLevel>();
+        const turnWindows = [...(pending.windows?.values() ?? [])];
+        const maxTurnWinEnd = turnWindows.reduce((max, w) => Math.max(max, w.end ?? Date.now()), 0);
         for (const rel of changed) {
           if (hasByRelKey(pending.files, root, rel)) {
-            candidate.push(rel);
+            mine.push(rel);
+            tiers.set(rel, 'E2');
             continue;
           }
           if (host.isRepoBookkeepingFile(rel, root)) continue;
           if (!allowUnattributed) continue;
           const times = host.changedInFileToolWindow(root, rel, fileToolWindows);
-          if (!times) continue;
-          if (host.windowOfOther(sessionId, root, times)) {
-            windowSuppressed.push(rel);
-            continue;
+          const auditTimes = times === null ? host.changedInFileToolWindow(root, rel, auditToolWindows) : null;
+          const windowOfOther = times !== null && host.windowOfOther(sessionId, root, times);
+          const turnNamedMatch = shellPathMatches(shellNamed, rel, root);
+          let toolNamedMatch = false;
+          let timesInToolWindowRange = false;
+          for (const [toolKey, paths] of pending.shellNamedByTool ?? []) {
+            if (!shellPathMatches(paths, rel, root)) continue;
+            toolNamedMatch = true;
+            const win = pending.windows?.get(toolKey) ?? { start: pending.ts, end: null };
+            const end = maxTurnWinEnd || Date.now();
+            if (host.changedInFileToolWindow(root, rel, [{ start: win.start, end }])) {
+              timesInToolWindowRange = true;
+              break;
+            }
           }
-          if (host.claimedByOther(sessionId, root, rel, pending.ts)) continue;
-          candidate.push(rel);
-        }
-        const mine: string[] = [];
-        const suspects: string[] = [...windowSuppressed];
-        const tiers = new Map<string, EvidenceLevel>();
-        for (const rel of candidate) {
-          if (hasByRelKey(pending.files, root, rel)) {
+          const needClaim =
+            (toolNamedMatch && timesInToolWindowRange) ||
+            (turnNamedMatch && (times !== null || auditTimes !== null)) ||
+            ((times !== null || auditTimes !== null) && !windowOfOther);
+          const decision = arbitrateTurnScanCandidate({
+            inEventFiles: false,
+            allowUnattributed,
+            isBookkeeping: false,
+            toolNamedMatch,
+            timesInToolWindowRange,
+            turnNamedMatch,
+            timesInTurnWindows: toolNamedMatch || turnNamedMatch ? times !== null : times !== null || auditTimes !== null,
+            windowOfOther,
+            claimedByOther: needClaim ? host.claimedByOther(sessionId, root, rel, pending.ts) : false,
+            ledgeredByOther:
+              turnNamedMatch && (times !== null || auditTimes !== null)
+                ? host.ledgeredByOther(sessionId, root, rel)
+                : false,
+          });
+          if (decision.disposition === 'mine') {
             mine.push(rel);
-            tiers.set(rel, 'E2');
-          } else if (!host.ledgeredByOther(sessionId, root, rel) && shellPathMatches(shellNamed, rel, root)) {
-            mine.push(rel);
-            tiers.set(rel, 'E3');
-          } else {
+            tiers.set(rel, (decision.tier ?? 'E3') as EvidenceLevel);
+          } else if (decision.disposition === 'suspect') {
             suspects.push(rel);
           }
         }

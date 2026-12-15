@@ -10,12 +10,11 @@
  * 据此展示加载指示器而非误导性的"无文件变更"。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { SessionChangeEntry } from '@shared/ipc';
 import { CHANGES_SETTLE_DELAYS_MS, isEditTool } from '@shared/changesVisibility';
 import { useChatStore } from '../../store/chatStore';
-import { useRaceStore } from '../../store/raceStore';
 import {
   clearAllCachedChangesForTest,
   deleteCachedChanges,
@@ -160,26 +159,6 @@ export function useChangedFiles(sessionId: string): ChangedFilesResult {
   // 回合结束（status 变化）也要重取：shell 命令改动由主进程在 turn.ended
   // 后异步 git 扫尾登记，大仓库可能超过 900ms，故延迟两拍兜底。
   const status = useChatStore((s) => s.sessions.find((x) => x.id === sessionId)?.status);
-  // 赛马 Builder 的台账已由主进程挂接到主对话：观察本会话名下赛马的阶段
-  // 快照与 Builder 会话状态，用户停在主对话时赛马后台改完文件也会刷新。
-  const raceTick = useRaceStore((s) => {
-    let sig = '';
-    for (const [raceId, g] of Object.entries(s.races)) {
-      if (g.parentSessionId !== sessionId) continue;
-      sig += `${raceId}:${g.stage}:${g.updatedAt}:${g.sessions.builder ?? ''};`;
-    }
-    return sig;
-  });
-  const raceBuilderIds = useMemo(() => {
-    const ids: string[] = [];
-    for (const g of Object.values(useRaceStore.getState().races)) {
-      if (g.parentSessionId === sessionId && g.sessions.builder) ids.push(g.sessions.builder);
-    }
-    return ids;
-  }, [raceTick, sessionId]);
-  const raceBuilderStatus = useChatStore((s) =>
-    raceBuilderIds.map((id) => s.sessions.find((x) => x.id === id)?.status ?? '').join('|'),
-  );
   // 手动刷新 nonce（接受/回退由右侧面板触发）：提升到 chatStore，
   // 本 hook 所有挂载实例（RightDock / Composer 变更栏）同步重取。
   const refreshTick = useChatStore((s) => s.changesRefreshTick[sessionId] ?? 0);
@@ -260,7 +239,7 @@ export function useChangedFiles(sessionId: string): ChangedFilesResult {
       reqSeqRef.current += 1;
       timers.forEach(clearTimeout);
     };
-  }, [sessionId, editTick, settledFileToolTick, status, raceTick, raceBuilderStatus]);
+  }, [sessionId, editTick, settledFileToolTick, status]);
 
   // 外部刷新（接受/回退、窗口 focus、终端离焦、切进变更 Tab、Worktree 快捷提交）：
   // 磁盘与台账均已落定，按新代次 key 发起单拍现查（不复用操作前的旧 inflight，同代次多实例仍共享一次 IPC）。

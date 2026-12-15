@@ -77,6 +77,7 @@ export interface UndoHost {
   pruneForeignHistoricalE3?(sessionId: string, root: string): string[];
   bumpLifecycleGen?(sessionId: string): void;
   isSessionArchived?: (sessionId: string) => boolean;
+  changeFamilyRootFor?: (sessionId: string) => string | undefined;
 }
 
 function reclaimConfirmedCreatedKey(s: SessionState, abs: string, root: string): boolean {
@@ -420,7 +421,8 @@ export async function runRevert(
       blocked[abs] = protectedReason;
       continue;
     }
-    const shared = countActiveSessionIds(touchedIndex.get(relKey), sessionId, host.isSessionArchived) > 1;
+    const shared =
+      countActiveSessionIds(touchedIndex.get(relKey), sessionId, host.isSessionArchived, host.changeFamilyRootFor) > 1;
     const turns = ownerTurns.get(relKey) ?? [];
     const ledgeredOther = host.ledgeredByOther(sessionId, root, rel, revertIndex);
     const foreign = host.isForeign(sessionId, root, rel, abs);
@@ -749,7 +751,12 @@ export async function runUndoPreview(
       adds: semantic.adds,
       dels: semantic.dels,
       status: st.status,
-      sessions: countActiveSessionIds(index.touched.get(relKeyOf(root, rel)), sessionId, host.isSessionArchived),
+      sessions: countActiveSessionIds(
+        index.touched.get(relKeyOf(root, rel)),
+        sessionId,
+        host.isSessionArchived,
+        host.changeFamilyRootFor,
+      ),
     });
   }
   const stale: string[] = [];

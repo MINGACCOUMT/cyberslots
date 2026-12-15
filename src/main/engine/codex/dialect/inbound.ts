@@ -81,6 +81,15 @@ export type CodexDecodedItem =
       readonly rawType: string;
     };
 
+export interface CodexFileChangePayload {
+  readonly locations: string[];
+  readonly diff?: { path: string; oldText?: string; newText?: string };
+  readonly patch?: string;
+  readonly changeKind?: 'add' | 'modify' | 'delete';
+  readonly additions?: number;
+  readonly deletions?: number;
+}
+
 export type CodexDecodedSubagentEvent =
   | { readonly kind: 'thread.started'; readonly isGuardian: boolean; readonly agentRole?: string; readonly preview?: string }
   | { readonly kind: 'turn.started'; readonly codexTurnId?: string }
@@ -95,6 +104,8 @@ export type CodexDecodedSubagentEvent =
   | { readonly kind: 'item.started.userMessage'; readonly text: string }
   | { readonly kind: 'item.started.commandExecution'; readonly id: string; readonly command: string }
   | { readonly kind: 'item.completed.commandExecution'; readonly id: string; readonly aggregatedOutput: string }
+  | { readonly kind: 'item.started.fileChange'; readonly id: string; readonly payload: CodexFileChangePayload }
+  | { readonly kind: 'item.completed.fileChange'; readonly id: string; readonly payload: CodexFileChangePayload }
   | { readonly kind: 'turn.completed'; readonly status: string }
   | { readonly kind: 'ignored'; readonly method: string };
 
@@ -278,6 +289,61 @@ export function decodeCodexToolUpsertFrame(
   };
 }
 
+function codexFileChangeKind(raw: unknown): 'add' | 'modify' | 'delete' | undefined {
+  const kind = typeof raw === 'string' ? raw : asRecord(raw)?.type;
+  const value = typeof kind === 'string' ? kind.toLowerCase() : '';
+  if (value === 'add' || value === 'create') return 'add';
+  if (value === 'delete' || value === 'remove') return 'delete';
+  if (value === 'update' || value === 'modify' || value === 'edit') return 'modify';
+  return undefined;
+}
+
+/** 提取 Codex `fileChange` item 的结构化路径 / diff / patch（主线程与子线程复用）。 */
+export function decodeCodexFileChangePayload(item: CodexRawRecord): CodexFileChangePayload {
+  const changes = Array.isArray(item.changes)
+    ? (item.changes as unknown[])
+        .map((change) => asRecord(change))
+        .filter((change): change is CodexRawRecord => change !== undefined)
+    : [];
+  const locations = changes.map((change) => String(change.path ?? '')).filter(Boolean);
+  const patches = changes
+    .map((change) => (typeof change.diff === 'string' && change.diff ? change.diff : undefined))
+    .filter((text): text is string => text !== undefined);
+  const single = changes.length === 1 ? changes[0] : undefined;
+  const singlePath = single ? String(single.path ?? '') : '';
+  const oldText = typeof single?.oldText === 'string'
+    ? single.oldText
+    : typeof single?.old_text === 'string'
+      ? single.old_text
+      : undefined;
+  const newText = typeof single?.newText === 'string'
+    ? single.newText
+    : typeof single?.new_text === 'string'
+      ? single.new_text
+      : undefined;
+  const diff = singlePath && (oldText !== undefined || newText !== undefined)
+    ? {
+        path: singlePath,
+        ...(oldText !== undefined ? { oldText } : {}),
+        ...(newText !== undefined ? { newText } : {}),
+      }
+    : undefined;
+  const kinds = changes.map((change) => codexFileChangeKind(change.kind)).filter(
+    (kind): kind is 'add' | 'modify' | 'delete' => kind !== undefined,
+  );
+  const changeKind = kinds.length > 0 && kinds.every((kind) => kind === kinds[0]) ? kinds[0] : undefined;
+  const additions = typeof single?.additions === 'number' ? single.additions : undefined;
+  const deletions = typeof single?.deletions === 'number' ? single.deletions : undefined;
+  return {
+    locations,
+    ...(diff ? { diff } : {}),
+    ...(patches.length > 0 ? { patch: patches.join('\n') } : {}),
+    ...(changeKind ? { changeKind } : {}),
+    ...(additions !== undefined ? { additions } : {}),
+    ...(deletions !== undefined ? { deletions } : {}),
+  };
+}
+
 /** 将 Codex app-server 的普通工具 item 映射为显式带 `mode` 的 `CanonicalToolUpsertFrame`。 */
 export function decodeCodexItemToToolFrame(
   item: CodexRawRecord,
@@ -302,11 +368,8 @@ export function decodeCodexItemToToolFrame(
       });
     }
     case 'fileChange': {
-      const changes = Array.isArray(item.changes) ? item.changes : [];
-      const paths = changes
-        .filter((c): c is CodexRawRecord => !!c && typeof c === 'object' && !Array.isArray(c))
-        .map((c) => String(c.path ?? ''))
-        .filter(Boolean);
+      const payload = decodeCodexFileChangePayload(item);
+      const paths = payload.locations;
       const status = mapCodexItemStatus(String(item.status ?? 'inProgress'));
       return decodeCodexToolUpsertFrame({
         turnId,
@@ -418,6 +481,13 @@ function decodeSubagentNotification(method: string, params: CodexRawRecord): Cod
           command: String(item.command ?? ''),
         };
       }
+      if (item?.type === 'fileChange') {
+        return {
+          kind: 'item.started.fileChange',
+          id: String(item.id ?? ''),
+          payload: decodeCodexFileChangePayload(item),
+        };
+      }
       return { kind: 'ignored', method };
     }
     case 'item/completed': {
@@ -428,6 +498,13 @@ function decodeSubagentNotification(method: string, params: CodexRawRecord): Cod
           kind: 'item.completed.commandExecution',
           id,
           aggregatedOutput: String(item.aggregatedOutput ?? ''),
+        };
+      }
+      if (item?.type === 'fileChange' && id) {
+        return {
+          kind: 'item.completed.fileChange',
+          id,
+          payload: decodeCodexFileChangePayload(item),
         };
       }
       return { kind: 'ignored', method };

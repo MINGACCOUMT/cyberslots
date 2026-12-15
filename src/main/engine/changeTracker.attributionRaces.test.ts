@@ -26,6 +26,9 @@ vi.mock('electron', () => ({
 import { ChangeTracker } from './changeTracker';
 import { ANON_OWNER_KEY, ownerKeyOfToolId } from './changeTrackerSemantic';
 import { trackToolUpsertAttribution } from './fileMutationRisk';
+import { handleEngineStreamEvent } from './session/sessionEventHandlers';
+import type { EventRouterHost } from './session/sessionRouterTypes';
+import type { LiveSession } from './session/sessionTypes';
 import { changeTrackerSeam } from '../../../test/helpers/engineCompatibility/adapterTestSeams';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -3445,5 +3448,492 @@ describe('ChangeTracker R4 attribution races & confirmedCreated ABA', () => {
     tracker.noteTurnEnded(sid);
     await tracker.scanTurnEnd(sid, root);
     expect((await tracker.list(sid, root)).map((e) => e.path)).toContain(sequential);
+  }, 60000);
+});
+
+
+describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终方案验收）', () => {
+  const root = join(userData, 'final-acceptance');
+  beforeAll(() => {
+    mkdirSync(root, { recursive: true });
+  });
+
+  it('① 工具级具名写 x 同时无关并发会话 B 开着重叠 shell 窗口：A 晋升 E3 并进清单', async () => {
+    const dir = join(root, 'a1-named-vs-window');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'base\n');
+    const tracker = new ChangeTracker();
+    await tracker.onTurnStart('a1-A', dir);
+    tracker.noteFileCapable('a1-A', 'tool-a', 'in_progress', 'shell');
+    tracker.noteShellPaths('a1-A', [file], dir, { toolCallId: 'tool-a' });
+    await tracker.onTurnStart('a1-B', dir);
+    tracker.noteFileCapable('a1-B', 'tool-b', 'in_progress', 'shell');
+    writeFileSync(file, 'updated\n');
+    await tracker.scanTurnEnd('a1-A', dir);
+    expect((await tracker.list('a1-A', dir)).map((e) => e.path)).toContain(file);
+    const turns = (tracker as unknown as { sessions: Map<string, { turns: Array<{ files: string[] }> }> }).sessions.get('a1-A')!.turns;
+    expect(turns[0]?.files).toContain('x.ts');
+  }, 60000);
+
+  it('② A 与非同家族 B 同回合均认领 x：A 让出，不进清单', async () => {
+    const dir = join(root, 'a2-claimed-by-other');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'base\n');
+    const tracker = new ChangeTracker();
+    await tracker.onTurnStart('a2-A', dir);
+    tracker.noteFileCapable('a2-A', 'tool-a', 'in_progress', 'shell');
+    tracker.noteShellPaths('a2-A', [file], dir, { toolCallId: 'tool-a' });
+    await tracker.onTurnStart('a2-B', dir);
+    tracker.noteFileCapable('a2-B', 'tool-b', 'in_progress', 'shell');
+    tracker.noteShellPaths('a2-B', [file], dir, { toolCallId: 'tool-b' });
+    writeFileSync(file, 'updated\n');
+    await tracker.scanTurnEnd('a2-A', dir);
+    expect(await tracker.list('a2-A', dir)).toEqual([]);
+  }, 60000);
+
+  it('③ 未具名 E4 遇重叠窗口：仅进 suspectTurns/audit，不进清单', async () => {
+    const dir = join(root, 'a3-e4-window');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'base\n');
+    const tracker = new ChangeTracker();
+    await tracker.onTurnStart('a3-A', dir);
+    tracker.noteFileCapable('a3-A', 'tool-a', 'in_progress', 'shell');
+    await tracker.onTurnStart('a3-B', dir);
+    tracker.noteFileCapable('a3-B', 'tool-b', 'in_progress', 'shell');
+    writeFileSync(file, 'updated\n');
+    await tracker.scanTurnEnd('a3-A', dir);
+    expect(await tracker.list('a3-A', dir)).toEqual([]);
+    const audit = await tracker.auditList('a3-A', dir);
+    expect(audit.entries.map((e) => e.path)).toContain(file);
+    const internal = tracker as unknown as { sessions: Map<string, { suspectTurns: Array<{ files: string[] }> }> };
+    expect(internal.sessions.get('a3-A')!.suspectTurns.some((t) => t.files.includes('x.ts'))).toBe(true);
+  }, 60000);
+
+  it('④ 陈旧未归档旧会话持有 x：A 本回合工具级具名写入实时记 E3 可看 diff，普通 revert 仍报 conflicts', async () => {
+    const dir = join(root, 'a4-stale-ledger');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'v0\n');
+    const tracker = new ChangeTracker();
+    await tracker.onTurnStart('a4-old', dir);
+    tracker.noteEdit('a4-old', file, dir, { toolCallId: 'old-edit' });
+    writeFileSync(file, 'old-owned\n');
+    await tracker.scanTurnEnd('a4-old', dir);
+    expect((await tracker.list('a4-old', dir)).map((e) => e.path)).toContain(file);
+
+    await tracker.onTurnStart('a4-A', dir);
+    tracker.noteFileCapable('a4-A', 'tool-a', 'in_progress', 'shell');
+    tracker.noteShellPaths('a4-A', [file], dir, { toolCallId: 'tool-a' });
+    writeFileSync(file, 'realtime-mine\n');
+    await tracker.scanTurnEnd('a4-A', dir);
+    const listed = await tracker.list('a4-A', dir);
+    expect(listed.map((e) => e.path)).toContain(file);
+    const diff = await tracker.diff('a4-A', dir, file);
+    expect(diff.before).toBe('old-owned\n');
+    expect(diff.after).toBe('realtime-mine\n');
+    const internal = tracker as unknown as { sessions: Map<string, { turns: Array<{ files: string[] }> }> };
+    expect(internal.sessions.get('a4-A')!.turns.some((t) => t.files.includes('x.ts'))).toBe(true);
+    const rev = await tracker.revert('a4-A', dir, file);
+    expect(rev.reverted).toEqual([]);
+    expect(rev.conflicts).toContain(file);
+    expect(readFileSync(file, 'utf8')).toBe('realtime-mine\n');
+  }, 60000);
+
+  it('⑤ 长回合早期具名写后被后续命令二次更新 mtime：落在回合写窗口内不误杀', async () => {
+    const dir = join(root, 'a5-long-turn');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'base\n');
+    const tracker = new ChangeTracker();
+    await tracker.onTurnStart('a5-A', dir);
+    tracker.noteFileCapable('a5-A', 'tool-early', 'in_progress', 'shell');
+    tracker.noteShellPaths('a5-A', [file], dir, { toolCallId: 'tool-early' });
+    writeFileSync(file, 'first-write\n');
+    tracker.noteToolTerminal('a5-A', 'tool-early', 'completed');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    tracker.noteFileCapable('a5-A', 'tool-late', 'in_progress', 'shell');
+    writeFileSync(file, 'second-write\n');
+    tracker.noteToolTerminal('a5-A', 'tool-late', 'completed');
+    await tracker.scanTurnEnd('a5-A', dir);
+    expect((await tracker.list('a5-A', dir)).map((e) => e.path)).toContain(file);
+  }, 60000);
+
+  it('⑥ 同家族（宿主 ↔ Builder ↔ XAgent）并发/接力改同一文件不互相压制且 sessions 不误报 >1', async () => {
+    const dir = join(root, 'a6-family');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'x.ts');
+    writeFileSync(file, 'base\n');
+    const tracker = new ChangeTracker();
+    const familyRoot = (id: string): string | undefined =>
+      id === 'a6-host' || id === 'a6-builder' || id === 'a6-xagent' ? 'a6-host' : id;
+    tracker.changeFamilyRootFor = familyRoot;
+    await tracker.onTurnStart('a6-host', dir);
+    tracker.noteFileCapable('a6-host', 'host-tool', 'in_progress', 'shell');
+    tracker.noteShellPaths('a6-host', [file], dir, { toolCallId: 'host-tool' });
+    await tracker.onTurnStart('a6-builder', dir);
+    tracker.noteFileCapable('a6-builder', 'builder-tool', 'in_progress', 'shell');
+    tracker.noteShellPaths('a6-builder', [file], dir, { toolCallId: 'builder-tool' });
+    writeFileSync(file, 'family-write\n');
+    await tracker.scanTurnEnd('a6-host', dir);
+    const hostList = await tracker.list('a6-host', dir);
+    expect(hostList.map((e) => e.path)).toContain(file);
+    expect(hostList.find((e) => e.path === file)?.sessions).toBe(1);
+    await tracker.scanTurnEnd('a6-builder', dir);
+    const builderList = await tracker.list('a6-builder', dir);
+    expect(builderList.find((e) => e.path === file)?.sessions).toBe(1);
+  }, 60000);
+
+  it('⑦ 宿主 → Builder → XAgent 多层 linked 在 listMerged/diffMerged/acceptMerged/revertMerged/baselineGitHeadForPath 全链路打通', async () => {
+    const dir = join(root, 'a7-multilink');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'nested.ts');
+    writeFileSync(file, 'before\n');
+    const tracker = new ChangeTracker();
+    const internal = tracker as unknown as {
+      sessions: Map<string, { baselineGitHead?: string }>;
+    };
+    await tracker.onTurnStart('a7-host', dir);
+    await tracker.onTurnStart('a7-builder', dir);
+    await tracker.onTurnStart('a7-xagent', dir);
+    writeFileSync(file, 'after\n');
+    tracker.noteEdit('a7-xagent', file, dir);
+    await tracker.scanTurnEnd('a7-xagent', dir);
+    tracker.link('a7-host', 'a7-builder', dir);
+    tracker.link('a7-builder', 'a7-xagent', dir);
+    expect(tracker.linkedSessionIds('a7-host')).toEqual(['a7-builder', 'a7-xagent']);
+    expect((await tracker.listMerged('a7-host', dir)).map((e) => e.path)).toContain(file);
+    const diff = await tracker.diffMerged('a7-host', dir, file);
+    expect(diff.before).toBe('before\n');
+    expect(diff.after).toBe('after\n');
+    internal.sessions.get('a7-xagent')!.baselineGitHead = 'nested-head-sha';
+    expect(tracker.baselineGitHeadForPath('a7-host', file, dir)).toBe('nested-head-sha');
+    await tracker.acceptMerged('a7-host', dir, file);
+    expect((await tracker.listMerged('a7-host', dir)).find((e) => e.path === file)?.status).toBe('accepted');
+    await tracker.revertMerged('a7-host', dir, file);
+    expect(readFileSync(file, 'utf8')).toBe('before\n');
+  }, 60000);
+});
+
+describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', () => {
+  const root = join(userData, 'background-native');
+  beforeAll(() => {
+    mkdirSync(root, { recursive: true });
+  });
+
+  function makeBackgroundHarness(sid: string, engine: 'codex' | 'kimi', dir: string) {
+    const tracker = new ChangeTracker();
+    const meta = {
+      id: sid,
+      title: sid,
+      engine,
+      chatMode: 'work',
+      modelId: 'm',
+      mode: 'default',
+      permissionMode: 'default',
+      planMode: false,
+      pinned: false,
+      cwd: dir,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'idle',
+    } as unknown as import('@shared/types').SessionMeta;
+    const session: LiveSession = {
+      meta,
+      adapter: undefined,
+      adapterEpoch: 0,
+      adapterLastUsedAt: 1,
+      bgAlive: 1,
+      bgPending: 0,
+    };
+    const forwarded: unknown[] = [];
+    const host = {
+      sessions: new Map([[sid, session]]),
+      changes: tracker,
+      turnOpen: new Set<string>(),
+      deferredCompletion: new Set<string>([sid]),
+      scanSettle: new Map<string, Promise<void>>(),
+      turnOrdering: {
+        dispatchOwnersFor: () => undefined,
+        dispatchOwnerFor: () => undefined,
+        bindTurnStarted: () => undefined,
+      },
+      commandCausality: { bindTurnStarted: () => undefined },
+      userStopPending: new Set<string>(),
+      userStopPendingOpenTurn: new Set<string>(),
+      retryChains: new Map(),
+      stampTurnClock: () => undefined,
+      clearTurnClock: () => undefined,
+      persistMetas: () => undefined,
+      forward: (sid: string, ev: unknown) => {
+        forwarded.push({ sid, ev });
+        return undefined;
+      },
+      flushBackgroundUsage: () => undefined,
+      scheduleDeferredRealize: () => undefined,
+      flushEngineSubagentApply: () => undefined,
+      sweepIdleAdapters: () => undefined,
+      queueCoordinator: undefined,
+      markRetiredEpoch: () => undefined,
+      bumpAdapterEpoch: () => 0,
+      onIncidentTrigger: () => undefined,
+      notifyEngineIdleListeners: () => undefined,
+      queueBgNotice: () => undefined,
+      cancelBgNotice: () => undefined,
+      goalStatus: new Map(),
+      goalClocks: new Map(),
+      goalDispatchInFlight: new Set(),
+      turnText: new Map(),
+      turnFallback: new Map(),
+      turnPlanDoc: new Map(),
+      liveSnippets: new Map(),
+      turnError: new Map(),
+      retryPromptMarkers: new Map(),
+      inFlightTurn: { set: () => undefined, delete: () => undefined },
+      settings: { get: () => ({ errorRetry: {}, notifications: {}, language: 'zh' }) },
+      messageStore: { fold: () => [], append: () => undefined, flush: () => undefined, snapshot: async () => undefined, digestOf: () => '' },
+      turnInvariants: { observe: () => undefined },
+      emitLiveSnippet: () => undefined,
+      emitLocal: () => undefined,
+      onEngineEvent: () => undefined,
+      prompt: async () => ({ delivered: true }),
+      getMessages: () => [],
+      seedHistoryFor: async () => undefined,
+      noteRuntimeSnap: () => undefined,
+      syncContextWindowForModel: () => undefined,
+      deliverSessionSystemNote: () => undefined,
+      dropTowerSnapshot: () => undefined,
+      refreshTowerSnapshot: async () => ({
+        status: 'unreadable',
+        missions: [],
+        roster: [],
+        reviewGate: [],
+        inboxCount: 0,
+        findingsCount: 0,
+        readAt: 0,
+      }),
+      observeAgyRecovery: () => undefined,
+      unattendedAutoForAccountRecovery: () => false,
+      trackTurnOutputDuration: (ev: unknown) => ev,
+      trackUsageCheckpoint: () => undefined,
+      noteAdapterUse: () => undefined,
+      recordSubagentApplyEvidence: () => undefined,
+      replaySeedBudgetForSync: () => 0,
+      queueSeedDocumentUpgrade: () => undefined,
+      notifyBuiltinMcpTurnEnded: () => undefined,
+      flushPendingSteerEcho: () => undefined,
+      cancelPendingSteerEcho: () => undefined,
+      announceGoalDone: () => undefined,
+      hasPendingAccountRecovery: () => false,
+      hasActiveDerived: () => false,
+      hasPendingDerivedContinuation: () => false,
+      uniqueWorktreeEntries: () => [],
+      isShuttingDown: () => false,
+      getTarget: () => undefined,
+      notify: () => undefined,
+      getBatchQueue: () => [],
+      setBatchQueue: () => undefined,
+      getBatchTimer: () => null,
+      setBatchTimer: () => undefined,
+      bgTasksFor: () => undefined,
+      withSessionTurnId: (_sid: string, ev: unknown) => ev,
+      refreshSwarmSnapshot: async () => null,
+      getOnEngineIdleForCliUpdate: () => undefined,
+      dispatchPermissionRoute: () => false,
+      singleActiveSessionForEngine: () => undefined,
+      replaySeedBudgetFor: async () => 0,
+      ensureRuntime: async () => undefined,
+      startRuntime: async () => undefined,
+      produceSeed: undefined,
+    } as unknown as EventRouterHost;
+    const deps = {
+      host,
+      handleTurnEndedRetry: () => undefined,
+      hasActiveRetry: () => false,
+      notifyGoalComplete: () => undefined,
+      notifyTaskComplete: () => undefined,
+      emitContextLostEnvelope: () => undefined,
+    };
+    return { tracker, session, host, deps, forwarded };
+  }
+
+  it('turn.ended 后收到原生子代理写信号开启受控后台归因段，background.status 归零落账 TurnRecord；异常退出强制闭合不泄漏', async () => {
+    const dir = join(root, 'bg-happy');
+    mkdirSync(dir, { recursive: true });
+    const sid = 'bg-happy-session';
+    const file = join(dir, 'bg-out.ts');
+    const h = makeBackgroundHarness(sid, 'codex', dir);
+    // 主回合先正常结束并落基线
+    await h.tracker.onTurnStart(sid, dir);
+    h.tracker.noteTurnEnded(sid);
+    await h.tracker.scanTurnEnd(sid, dir);
+    // 主回合已结束但后台任务仍存活
+    h.host.turnOpen.delete(sid);
+    h.host.deferredCompletion.add(sid);
+    h.session.bgAlive = 1;
+    h.session.bgPending = 0;
+
+    handleEngineStreamEvent(
+      h.deps,
+      sid,
+      h.session,
+      {
+        type: 'tool.upsert',
+        turnId: 2,
+        toolCallId: 'task-bg-1',
+        toolKind: 'task',
+        toolName: 'Task',
+        status: 'in_progress',
+        content: {
+          progress: {
+            transcript: [
+              {
+                kind: 'tool_call',
+                seq: 1,
+                ts: Date.now(),
+                toolCallId: 'child-sh-1',
+                toolKind: 'execute',
+                toolName: 'bash',
+                input: JSON.stringify({ command: `echo hi > ${file}` }),
+              },
+            ],
+          },
+        },
+      } as never,
+    );
+    const internal = h.tracker as unknown as {
+      pendingTurns: Map<string, unknown>;
+      inFlightTurnStarts: Map<string, unknown>;
+      closedPendings: Map<string, unknown[]>;
+    };
+    await vi.waitFor(() => {
+      expect(internal.pendingTurns.has(sid)).toBe(true);
+    });
+    writeFileSync(file, 'background write\n');
+    h.session.bgAlive = 0;
+    h.session.bgPending = 0;
+    h.host.deferredCompletion.delete(sid);
+    handleEngineStreamEvent(
+      h.deps,
+      sid,
+      h.session,
+      { type: 'background.status', change: 'terminated', alive: 0, pending: 0 } as never,
+    );
+    await h.host.scanSettle.get(sid);
+    expect(await h.tracker.list(sid, dir)).toHaveLength(1);
+    const entries = await h.tracker.list(sid, dir);
+    expect(entries[0]?.name).toBe('bg-out.ts');
+    expect(internal.pendingTurns.has(sid)).toBe(false);
+    expect(internal.closedPendings.has(sid) ?? false).toBe(false);
+
+    // 异常退出：engine-exited 清理后台计数并强制闭合后台归因段
+    const sid2 = 'bg-exit-session';
+    const dir2 = join(root, 'bg-exit');
+    mkdirSync(dir2, { recursive: true });
+    const h2 = makeBackgroundHarness(sid2, 'codex', dir2);
+    await h2.tracker.onTurnStart(sid2, dir2);
+    h2.tracker.noteTurnEnded(sid2);
+    await h2.tracker.scanTurnEnd(sid2, dir2);
+    h2.host.turnOpen.delete(sid2);
+    h2.host.deferredCompletion.add(sid2);
+    h2.session.bgAlive = 1;
+    handleEngineStreamEvent(
+      h2.deps,
+      sid2,
+      h2.session,
+      {
+        type: 'tool.upsert',
+        turnId: 2,
+        toolCallId: 'task-bg-exit',
+        toolKind: 'task',
+        toolName: 'Task',
+        status: 'in_progress',
+        content: {
+          progress: {
+            transcript: [
+              {
+                kind: 'tool_call',
+                seq: 1,
+                ts: Date.now(),
+                toolCallId: 'child-sh-exit',
+                toolKind: 'execute',
+                toolName: 'bash',
+                input: JSON.stringify({ command: `echo x > ${join(dir2, 'exit-out.ts')}` }),
+              },
+            ],
+          },
+        },
+      } as never,
+    );
+    const internal2 = h2.tracker as unknown as {
+      pendingTurns: Map<string, unknown>;
+      inFlightTurnStarts: Map<string, unknown>;
+      closedPendings: Map<string, unknown[]>;
+    };
+    await vi.waitFor(() => {
+      expect(internal2.pendingTurns.has(sid2)).toBe(true);
+    });
+    h2.session.meta.status = 'error';
+    handleEngineStreamEvent(
+      h2.deps,
+      sid2,
+      h2.session,
+      { type: 'session.status', status: 'error', detail: 'engine-exited' } as never,
+    );
+    await h2.host.scanSettle.get(sid2);
+    expect(internal2.pendingTurns.has(sid2)).toBe(false);
+    expect(internal2.inFlightTurnStarts.has(sid2)).toBe(false);
+    expect(internal2.closedPendings.has(sid2) ?? false).toBe(false);
+    expect(h2.host.deferredCompletion.has(sid2) || h2.session.bgAlive === 0).toBe(true);
+  }, 60000);
+});
+
+describe('非只读 task 卡无子转录工具的审计时间窗兜底', () => {
+  it('终态零子工具转录补记卡自身时间窗：改动仅进 suspect/audit 轨，不干扰 E2 回执校验窗口', async () => {
+    const dir = join(userData, 'task-audit-window');
+    mkdirSync(dir, { recursive: true });
+    const auditFile = join(dir, 'audit-only.ts');
+    const e2File = join(dir, 'e2-receipt.ts');
+    writeFileSync(e2File, 'base\n');
+    const tracker = new ChangeTracker();
+    const sid = 'task-audit-session';
+    await tracker.onTurnStart(sid, dir);
+    // E2 编辑直报（带内容回执）
+    writeFileSync(e2File, 'updated\n');
+    tracker.noteEdit(sid, e2File, dir, {
+      toolCallId: 'e2-edit',
+      status: 'completed',
+      receipt: { path: e2File, toolCallId: 'e2-edit', kind: 'full', newText: 'updated\n' },
+    });
+    // 非只读 task 卡（无任何子转录工具）：仅记录卡自身执行时间窗
+    trackToolUpsertAttribution(tracker, sid, dir, {
+      type: 'tool.upsert',
+      turnId: 1,
+      toolCallId: 'task-parent',
+      toolKind: 'task',
+      toolName: 'Task',
+      status: 'in_progress',
+      content: { subagent: { agentType: 'general' } },
+    });
+    writeFileSync(auditFile, 'changed during task\n');
+    trackToolUpsertAttribution(tracker, sid, dir, {
+      type: 'tool.upsert',
+      turnId: 1,
+      toolCallId: 'task-parent',
+      toolKind: 'task',
+      toolName: 'Task',
+      status: 'completed',
+      content: { subagent: { agentType: 'general' } },
+    });
+    await tracker.scanTurnEnd(sid, dir);
+    const list = await tracker.list(sid, dir);
+    expect(list.map((e) => e.path)).not.toContain(auditFile);
+    const audit = await tracker.auditList(sid, dir);
+    expect(audit.entries.map((e) => e.path)).toContain(auditFile);
+    // E2 文件仍按回执校验状态呈现（不因 task 审计窗被判 shell-window-overlap）
+    const e2Entry = list.find((e) => e.path === e2File);
+    expect(e2Entry).toBeTruthy();
   }, 60000);
 });

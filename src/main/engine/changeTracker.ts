@@ -92,6 +92,8 @@ import {
 import { isDriveRoot, ShadowGit, type ShadowOpContext } from './shadowGit';
 import { generateTraceId, shadowEventBus } from './shadowGitObserver';
 import { absorbInTracker, linkInTracker } from './changeTrackerAbsorb';
+import { collectLinkedDescendants } from './changeTrackerClaimArbiter';
+import { ownerKeyOfToolId } from './changeTrackerSemantic';
 import {
   buildPendingFromInFlight,
   clearSessionWriteIntents,
@@ -236,6 +238,12 @@ export class ChangeTracker {
   sessionWorkspaceRootsFor?: (sessionId: string) => readonly string[] | undefined;
   /** 会话归档状态回调（SessionManager 注入）：归档会话不参与活跃跨会话冲突仲裁与计数，但仍保留自身历史查看。 */
   isSessionArchived?: (sessionId: string) => boolean;
+  /** 变更家族根解析回调（SessionChangeRollupCoordinator 注入）：宿主 ↔ Builder ↔ XAgent 同家族免互斥。 */
+  changeFamilyRootFor?: (sessionId: string) => string | undefined;
+  /** 台账产生可见变化回调（注入协调器做家族上卷 + 250ms 节流失效推送）。 */
+  onChangesVisible?: (sessionId: string) => void;
+  /** 受控后台原生子代理归因段：复用 onTurnStart/PendingTurn 串行链，独立于主回合开关。 */
+  private readonly backgroundAttributions = new Map<string, string>();
 
   constructor() {
     this.shadow.onRefused = (root, refusal) => this.onShadowRefused?.(root, refusal);
@@ -490,7 +498,7 @@ export class ChangeTracker {
     candidates?: readonly string[],
     stats?: HistoricalRecoveryStats,
   ): string[] {
-    return executeNoteShellEvidence(
+    const matched = executeNoteShellEvidence(
       {
         deleted: this.deleted,
         ensureLoaded: (id) => this.ensureLoaded(id),
@@ -509,6 +517,8 @@ export class ChangeTracker {
       candidates,
       stats,
     );
+    if (matched.length > 0) this.notifyChangesVisible(sessionId);
+    return matched;
   }
 
   /** 工具终态（与 toolKind/toolName/title/command **无关**）：只收证据、不建证据。 */
@@ -531,6 +541,28 @@ export class ChangeTracker {
     opts?: { toolCallId?: string; status?: ToolCallStatus; receipt?: EditReceipt; created?: boolean },
   ): void {
     recordEdit(this.attributionHost(), sessionId, rawPath, root, opts);
+    this.notifyChangesVisible(sessionId);
+  }
+
+  /** 非只读 task 卡自身执行时间窗起点（无子转录工具时的审计轨兜底，不干扰 E2 回执校验）。 */
+  noteTaskAuditStart(sessionId: string, toolCallId: string | undefined): void {
+    const buf = this.pendingTurns.get(sessionId) ?? this.inFlightTurnStarts.get(sessionId);
+    if (!buf) return;
+    const key = ownerKeyOfToolId(toolCallId);
+    const map = (buf.auditWindows ??= new Map());
+    if (!map.has(key)) map.set(key, { start: Date.now(), end: null });
+    buf.allowUnattributed = true;
+  }
+
+  noteTaskAuditEnd(sessionId: string, toolCallId: string | undefined): void {
+    const buf = this.pendingTurns.get(sessionId) ?? this.inFlightTurnStarts.get(sessionId);
+    if (!buf) return;
+    const key = ownerKeyOfToolId(toolCallId);
+    const map = (buf.auditWindows ??= new Map());
+    const now = Date.now();
+    const existing = map.get(key);
+    if (existing) existing.end = now;
+    else map.set(key, { start: now, end: now });
   }
 
   /** 本回合出现过内容不可见的成功写者（子代理任务 / 无路径编辑）：
@@ -603,7 +635,8 @@ export class ChangeTracker {
    *  丢了进行中回合）才退回基线扫描兜底，且其他会话已认领的不抢 —— 共享 cwd
    *  下绝不能把别会话的文件挂进本对话（旧版无差别全盘挂账的 bug）。 */
   async scanTurnEnd(sessionId: string, root: string): Promise<void> {
-    return runTurnEndScan(this.scanHost(), sessionId, root);
+    await runTurnEndScan(this.scanHost(), sessionId, root);
+    this.notifyChangesVisible(sessionId);
   }
 
   /** diffStat 单飞 + 5s TTL：多端/轮询重复调用只跑一次整仓 add+diff。 */
@@ -651,9 +684,48 @@ export class ChangeTracker {
     };
   }
 
-  /** 挂接赛马会话引用；同区子会话销毁前用 {@link absorb} 吸纳。 */
+  private notifyChangesVisible(sessionId: string): void {
+    this.onChangesVisible?.(sessionId);
+  }
+
+  /** 递归展开本会话全部 `linked` 子会话（任意深度，BFS + visited 防环）。 */
+  private linkedEntries(sessionId: string): Array<readonly [string, string]> {
+    this.ensureLoaded(sessionId);
+    return collectLinkedDescendants(sessionId, (id) => {
+      this.ensureLoaded(id);
+      return this.sessions.get(id)?.linked;
+    });
+  }
+
+  /** 只读访问器：本会话递归 `linked` 子会话 id 全集（不含宿主自身）。 */
+  linkedSessionIds(hostId: string): string[] {
+    return this.linkedEntries(hostId).map(([id]) => id);
+  }
+
+  /** 开启受控后台原生子代理归因段（幂等；已有在途回合时不另起）。 */
+  beginBackgroundAttribution(sessionId: string, root: string): boolean {
+    if (this.backgroundAttributions.has(sessionId)) return false;
+    if (this.pendingTurns.has(sessionId) || this.inFlightTurnStarts.has(sessionId)) return false;
+    this.backgroundAttributions.set(sessionId, root);
+    void this.onTurnStart(sessionId, root).catch((err) => {
+      log.warn('changes', 'background attribution turn start failed', { sessionId }, err instanceof Error ? err : undefined);
+    });
+    return true;
+  }
+
+  /** 取出并关闭后台归因段标记（返回根；未开启返回 undefined）。 */
+  takeBackgroundAttributionRoot(sessionId: string): string | undefined {
+    const root = this.backgroundAttributions.get(sessionId);
+    if (root === undefined) return undefined;
+    this.backgroundAttributions.delete(sessionId);
+    return root || this.sessionRoots.get(sessionId) || this.sessionCwdFor?.(sessionId);
+  }
+
+  /** 挂接派生会话台账引用；同区子会话销毁前用 {@link absorb} 吸纳。 */
   link(hostId: string, srcId: string, srcRoot: string): void {
     linkInTracker(hostId, srcId, srcRoot, this.ledgerHostOps());
+    this.notifyChangesVisible(hostId);
+    this.notifyChangesVisible(srcId);
   }
 
   absorb(hostId: string, srcId: string, root?: string): void {
@@ -667,6 +739,7 @@ export class ChangeTracker {
         this.persist(hostId);
       }
     }
+    this.notifyChangesVisible(hostId);
   }
 
   async listMerged(
@@ -679,7 +752,10 @@ export class ChangeTracker {
     return mergeChanges({
       own: await this.list(sessionId, root),
       audited,
-      linked: this.sessions.get(sessionId)?.linked ?? [],
+      getLinked: (id) => {
+        this.ensureLoaded(id);
+        return this.sessions.get(id)?.linked;
+      },
       hostSessionId: sessionId,
       list: (sourceId, sourceRoot) => this.list(sourceId, sourceRoot),
     });
@@ -722,7 +798,7 @@ export class ChangeTracker {
     if (s.baselineGitHead !== undefined) return s.baselineGitHead;
     const hostRoot = root ?? this.sessionRoots.get(sessionId);
     const hostRootKey = hostRoot ? pathKeyOf(hostRoot) : undefined;
-    for (const [linkedId, linkedRoot] of s.linked) {
+    for (const [linkedId, linkedRoot] of this.linkedEntries(sessionId)) {
       if (hostRootKey && linkedRoot && pathKeyOf(linkedRoot) !== hostRootKey) continue;
       this.ensureLoaded(linkedId);
       const linkedHead = this.sessions.get(linkedId)?.baselineGitHead;
@@ -743,7 +819,7 @@ export class ChangeTracker {
       out.set(hostRoot, s.baselineGitHead);
       seenRootKeys.add(pathKeyOf(hostRoot));
     }
-    for (const [linkedId, linkedRoot] of s.linked) {
+    for (const [linkedId, linkedRoot] of this.linkedEntries(sessionId)) {
       if (!linkedRoot) continue;
       const rk = pathKeyOf(linkedRoot);
       if (seenRootKeys.has(rk)) continue;
@@ -785,7 +861,7 @@ export class ChangeTracker {
       }
     };
     addFrom(sessionId, root);
-    for (const [linkedId, linkedRoot] of this.sessions.get(sessionId)?.linked ?? []) {
+    for (const [linkedId, linkedRoot] of this.linkedEntries(sessionId)) {
       addFrom(linkedId, linkedRoot);
     }
     return out;
@@ -819,7 +895,9 @@ export class ChangeTracker {
     force = false,
     excludePaths?: ReadonlySet<string>,
   ): Promise<SessionRevertResult> {
-    return runRevert(this.undoHost(), sessionId, root, path, force, excludePaths);
+    const result = await runRevert(this.undoHost(), sessionId, root, path, force, excludePaths);
+    this.notifyChangesVisible(sessionId);
+    return result;
   }
 
   /** 同步汇总多任会话的待处理改动摘要（供赛马换执行者 UI 判定，零 git spawn）。 */
@@ -929,7 +1007,9 @@ export class ChangeTracker {
    *  交叉冲突 → 跳过不动，宁留不毁）；无回合归因的文件整文件还原到 mark
    *  快照（不在快照 = 删除）。 */
   async undoRevert(sessionId: string, root: string, messageId: string): Promise<SessionRevertResult> {
-    return runUndoRevert(this.undoHost(), sessionId, root, messageId);
+    const result = await runUndoRevert(this.undoHost(), sessionId, root, messageId);
+    this.notifyChangesVisible(sessionId);
+    return result;
   }
 
   /** 上次回退的反悔快照信息（「撤销回退」入口的可用性 + 文件数）；null = 不可撤销
@@ -947,7 +1027,9 @@ export class ChangeTracker {
    *  对回退后遭外部重建或被修改的文件、以及父目录含 symlink 的路径一律拒覆；
    *  恢复后的文件回合归因不重建，再次回退走「无回合记录」路径。 */
   async undoLastRevert(sessionId: string, root: string): Promise<string[]> {
-    return runUndoLastRevert(this.undoHost(), sessionId, root);
+    const restored = await runUndoLastRevert(this.undoHost(), sessionId, root);
+    this.notifyChangesVisible(sessionId);
+    return restored;
   }
 
   /** 接受（保留改动、标记已接受，不动磁盘）；path 省略 = 全部（excludePaths 可跳过已提交文件）。 */
@@ -957,13 +1039,15 @@ export class ChangeTracker {
     path?: string,
     excludePaths?: ReadonlySet<string>,
   ): Promise<void> {
-    return runAcceptChanges(this.listHost(), sessionId, root, path, excludePaths);
+    await runAcceptChanges(this.listHost(), sessionId, root, path, excludePaths);
+    this.notifyChangesVisible(sessionId);
   }
 
   /** 会话删除时清理（内存 + 磁盘台账）。 */
   clear(sessionId: string): void {
     // 墓碑：若 rebindRoot 的快照还在途，回来后不得重建已删除会话的孤儿台账。
     this.deleted.add(sessionId);
+    this.backgroundAttributions.delete(sessionId);
     this.bumpLifecycleGen(sessionId);
     this.bumpDiscardGen(sessionId);
     this.inFlightTurnStarts.delete(sessionId);
@@ -1044,6 +1128,7 @@ export class ChangeTracker {
 
   /** 会话挂起/关闭（close）时丢弃内存态未闭环在途回合；若有未扫描写信号则持久化 fail-closed 标记（保留 baselineHash 与 closedPendings/closedInFlightStarts）。 */
   discardOpenPendingTurn(sessionId: string): void {
+    this.backgroundAttributions.delete(sessionId);
     this.bumpLifecycleGen(sessionId);
     this.bumpDiscardGen(sessionId);
     this.bumpPendingTurnGen(sessionId);
@@ -1323,14 +1408,14 @@ export class ChangeTracker {
     this.ensureLoaded(sessionId);
     const host = this.state(sessionId);
     const rootHint = this.sessionRoots.get(sessionId) ?? this.sessionCwdFor?.(sessionId) ?? abs;
+    const linked = this.linkedEntries(sessionId);
     if (hasByPathKey(host.touched, abs, rootHint)) return sessionId;
-    for (const [sourceId, sourceRoot] of host.linked) {
-      this.ensureLoaded(sourceId);
+    for (const [sourceId, sourceRoot] of linked) {
       const source = this.state(sourceId);
       if (hasByPathKey(source.touched, abs, sourceRoot || rootHint)) return sourceId;
     }
     if (hasByPathKey(host.accepted, abs, rootHint)) return sessionId;
-    for (const [sourceId, sourceRoot] of host.linked) {
+    for (const [sourceId, sourceRoot] of linked) {
       const source = this.state(sourceId);
       if (hasByPathKey(source.accepted, abs, sourceRoot || rootHint)) return sourceId;
     }
@@ -1340,7 +1425,10 @@ export class ChangeTracker {
   /** 归属会话对应的影子 git 根：主对话用调用方 root，挂接会话用挂接时记录的根。 */
   private rootFor(sessionId: string, ownerId: string, fallbackRoot: string): string {
     if (ownerId === sessionId) return fallbackRoot;
-    return this.state(sessionId).linked.get(ownerId) ?? fallbackRoot;
+    for (const [id, root] of this.linkedEntries(sessionId)) {
+      if (id === ownerId) return root || fallbackRoot;
+    }
+    return fallbackRoot;
   }
 
   /** 错挂判定：本会话回合台账从未归属过、且已被其他会话回合认领的文件。
@@ -1461,11 +1549,24 @@ export class ChangeTracker {
     root: string,
     times: { mtimeMs: number; ctimeMs: number },
   ): boolean {
-    return hasWindowOfOtherSession(this.writeIntents, sessionId, root, times);
+    return hasWindowOfOtherSession(
+      this.writeIntents,
+      sessionId,
+      root,
+      times,
+      (id) => this.changeFamilyRootFor?.(id),
+      this.isSessionArchived,
+    );
   }
 
   private ledgeredByOther(sessionId: string, root: string, rel: string, index = this.pathIndexFor(root)): boolean {
-    return isLedgeredByOther(sessionId, index, rel, this.isSessionArchived);
+    return isLedgeredByOther(
+      sessionId,
+      index,
+      rel,
+      this.isSessionArchived,
+      (id) => this.changeFamilyRootFor?.(id),
+    );
   }
 
   private claimedByOther(sessionId: string, root: string, rel: string, sinceTs: number): boolean {
@@ -1477,6 +1578,7 @@ export class ChangeTracker {
       sessionRoots: this.sessionRoots,
       sessionCwdFor: this.sessionCwdFor,
       isSessionArchived: this.isSessionArchived,
+      changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
     });
   }
 
@@ -1553,6 +1655,7 @@ export class ChangeTracker {
       {
         isSessionArchived: this.isSessionArchived,
         sessionWorkspaceRootsFor: this.sessionWorkspaceRootsFor,
+        changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
       },
     );
     this.pathIndex.set(root, index);
@@ -1755,6 +1858,8 @@ export class ChangeTracker {
       ensureCanonicalPaths: (sessionId, root) => this.ensureCanonicalPaths(sessionId, root),
       state: (sessionId) => this.state(sessionId),
       collectFileToolWindows: (sessionId) => this.collectFileToolWindows(sessionId),
+      collectAuditToolWindows: (pending) =>
+        [...(pending?.auditWindows?.values() ?? [])].map((w) => ({ start: w.start, end: w.end ?? Date.now() })),
       takeWriteIntents: (sessionId, pending) => this.takeWriteIntents(sessionId, pending),
       releaseWriteIntents: (entries) => this.releaseWriteIntents(entries),
       isRepoBookkeepingFile: (rel, root) => this.isRepoBookkeepingFile(rel, root),
@@ -1797,6 +1902,7 @@ export class ChangeTracker {
       pruneForeignHistoricalE3: (sessionId, root) => this.pruneForeignHistoricalE3(sessionId, root),
       bumpLifecycleGen: (sessionId) => this.bumpLifecycleGen(sessionId),
       isSessionArchived: this.isSessionArchived,
+      changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
     };
   }
 
@@ -1814,6 +1920,7 @@ export class ChangeTracker {
       sessionRoots: this.sessionRoots,
       sessionCwdFor: this.sessionCwdFor,
       isSessionArchived: this.isSessionArchived,
+      changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
       ensureLoaded: (sessionId) => this.ensureLoaded(sessionId),
       ensureCanonicalPaths: (sessionId, root) => this.ensureCanonicalPaths(sessionId, root),
       state: (sessionId) => this.state(sessionId),
@@ -1851,6 +1958,8 @@ export class ChangeTracker {
       isGitInvisible: (root, abs) => this.isGitInvisible(root, abs),
       isForeign: (sessionId, root, rel, abs) => this.isForeign(sessionId, root, rel, abs),
       isSessionArchived: this.isSessionArchived,
+      changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
+      linkedEntries: (sessionId) => this.linkedEntries(sessionId),
       resolveOwner: (sessionId, abs) => this.resolveOwner(sessionId, abs),
       rootFor: (sessionId, ownerId, fallbackRoot) => this.rootFor(sessionId, ownerId, fallbackRoot),
       accept: (sessionId, root, path, excludePaths) => this.accept(sessionId, root, path, excludePaths),

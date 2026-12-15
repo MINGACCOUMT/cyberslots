@@ -37,6 +37,7 @@ import { createDomainEventPort, type SessionDomainEventPort } from './domainEven
 import { canClaimDispatchOwnerOnTurnStart } from './steerLifecycleCoordinator';
 import {
   clearSessionUsageForCompaction,
+  closeBackgroundChangeSegment,
   handleEngineStreamEvent as dispatchEngineStreamEvent,
   resetTurnTextState,
   trackTurnTextEvent,
@@ -199,6 +200,11 @@ export class SessionEventRouter {
 
   handleTurnEndedRetry(sessionId: string, event: Extract<EngineEvent, { type: 'turn.ended' }>): void {
     this.retryRouter.handleTurnEndedRetry(sessionId, event);
+  }
+
+  /** 强制闭合后台原生子代理归因段（延后收口/异常退出/关闭出口共用）。 */
+  closeBackgroundChangeSegment(sessionId: string): void {
+    closeBackgroundChangeSegment(this.host, sessionId);
   }
 
   // ---------------------------------------------------------- onEngineEvent

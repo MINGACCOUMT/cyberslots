@@ -56,6 +56,8 @@ export interface ChangeListHost {
   isGitInvisible(root: string, abs: string): boolean;
   isForeign(sessionId: string, root: string, rel: string, abs: string): boolean;
   isSessionArchived?: (sessionId: string) => boolean;
+  changeFamilyRootFor?: (sessionId: string) => string | undefined;
+  linkedEntries?: (sessionId: string) => Array<readonly [string, string]>;
   resolveOwner(sessionId: string, abs: string): string;
   rootFor(sessionId: string, ownerId: string, fallbackRoot: string): string;
   accept(sessionId: string, root: string, path?: string, excludePaths?: ReadonlySet<string>): Promise<void>;
@@ -229,7 +231,12 @@ export async function runListChanges(
   for (const abs of s.touched.keys()) {
     const rel = host.relOf(root, abs);
     const relKey = relKeyOf(root, rel);
-    const sessionCount = countActiveSessionIds(index.touched.get(relKey), sessionId, host.isSessionArchived);
+    const sessionCount = countActiveSessionIds(
+      index.touched.get(relKey),
+      sessionId,
+      host.isSessionArchived,
+      host.changeFamilyRootFor,
+    );
     const st = lookupByRelKey(stat, root, rel);
     const ev = lookupByPathKey(s.evidence, abs, root);
     if (!st) {
@@ -368,7 +375,12 @@ export async function runListChanges(
       adds: acc.adds,
       dels: acc.dels,
       status: 'accepted',
-      sessions: countActiveSessionIds(index.touched.get(relKeyOf(root, rel)), sessionId, host.isSessionArchived),
+      sessions: countActiveSessionIds(
+        index.touched.get(relKeyOf(root, rel)),
+        sessionId,
+        host.isSessionArchived,
+        host.changeFamilyRootFor,
+      ),
       ...(untracked ? { tracked: false } : {}),
       // 强跟 .gitignore 文件接受后仍透传预置 ignored，让 sessionGitState 按真实 Git 覆写为 uncommitted/staged/committed。
       ...(shadowIgnoredAcc ? { gitState: 'ignored' as const } : {}),
@@ -543,7 +555,8 @@ export async function runAcceptMerged(
   await host.accept(sessionId, root, undefined, excludePaths);
   const s = host.sessions.get(sessionId);
   if (!s) return;
-  for (const [sourceId, sourceRoot] of s.linked) {
+  const linked = host.linkedEntries?.(sessionId) ?? [...s.linked.entries()];
+  for (const [sourceId, sourceRoot] of linked) {
     if (sourceId !== sessionId && sourceRoot) await host.accept(sourceId, sourceRoot, undefined, excludePaths);
   }
 }
@@ -571,7 +584,8 @@ export async function runRevertMerged(
   collect(await host.revert(sessionId, root, undefined, force, excludePaths));
   const s = host.sessions.get(sessionId);
   if (s) {
-    for (const [sourceId, sourceRoot] of s.linked) {
+    const linked = host.linkedEntries?.(sessionId) ?? [...s.linked.entries()];
+    for (const [sourceId, sourceRoot] of linked) {
       if (sourceId !== sessionId && sourceRoot) {
         collect(await host.revert(sourceId, sourceRoot, undefined, force, excludePaths));
       }

@@ -58,6 +58,8 @@ export interface SessionPolicy {
   usageRollupExcluded: boolean;
   /** 家族挂接宿主。 */
   familyLinked: boolean;
+  /** 变更台账自动上卷到父会话（赛马角色与 XAgent 派生会话；排除普通/fork/切引擎/sidechat）。 */
+  changesRollupToParent: boolean;
 }
 
 /** 按会话标记推导生命周期策略（唯一入口）。 */
@@ -86,5 +88,6 @@ export function sessionPolicyFor(input: SessionPolicyInput): SessionPolicy {
     worktreeMigratable: !derived,
     usageRollupExcluded: derived,
     familyLinked: derived,
+    changesRollupToParent: derived && !sidechat,
   };
 }

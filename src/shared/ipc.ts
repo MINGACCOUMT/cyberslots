@@ -562,6 +562,7 @@ export const IPC = {
   sessionActivate: 'session:activate',
   sessionMetasChanged: 'session:metas-changed',
   sessionMessagesTruncated: 'session:messages-truncated',
+  sessionChangesInvalidated: 'session:changes-invalidated',
   sessionPlanImplemented: 'session:plan-implemented',
   /** 主进程已就地改写赛马结果卡（携带改写后的整条消息与被去重删除的 id 列表）。 */
   sessionRaceResultPatched: 'session:race-result-patched',
@@ -2658,6 +2659,9 @@ export interface CyberSlotsApi {
   /** 主进程侧回退完成推送（手机远程回退等不经渲染层的入口）：渲染层据此截断
    *  内存消息列表并立即落盘，防止陈旧内存列表防抖回写把已截断文件覆盖回去。 */
   onSessionMessagesTruncated(listener: (payload: { sessionId: string; messageId: string }) => void): () => void;
+  /** 变更台账产生可见变化（含挂接派生会话归并/统一家族上卷）推送：渲染层据此
+   *  走 chatStore.refreshSessionChanges 统一重拉变更清单。 */
+  onSessionChangesInvalidated(listener: (payload: { sessionId: string }) => void): () => void;
   /** 主进程侧标记计划「已实施」（手机端入口）推送：渲染层据此同步内存中的
    *  消息标记并落盘，防止陈旧内存防抖回写把磁盘上的标记覆盖掉。 */
   onSessionPlanImplemented(listener: (payload: { sessionId: string; messageId: string }) => void): () => void;

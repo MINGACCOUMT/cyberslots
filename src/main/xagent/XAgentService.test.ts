@@ -293,8 +293,6 @@ class FakeSessionHarness implements XAgentSessionPort {
     this.linkedPairs.push([parentSessionId, childSessionId]);
   }
 
-  absorbChanges?: (parentSessionId: string, childSessionId: string) => Promise<void> | void;
-
   estimateCostUsd(_sessionId: string, usage: UsageInfo): number | undefined {
     return ((usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)) * 0.00001;
   }
@@ -462,8 +460,9 @@ describe('XAgentService', () => {
     expect(tasks[0]!.status).toBe('completed');
     expect(tasks[0]!.resultSummary).toBe(secretResult);
 
-    // Change linking on shared access + runtime released while the session remains reusable (I8)
-    expect(harness.linkedPairs).toEqual([['p-1', childId]]);
+    // 变更挂接已收口到会话基础设施层（SessionChangeRollupCoordinator），ChildRunner 不再手调 linkChanges；
+    // shared 访问仍由运行时释放子会话并保留可复用性（I8）。
+    expect(harness.linkedPairs).toEqual([]);
     expect(harness.closedIds).toContain(childId);
     expect(harness.deletedIds).not.toContain(childId);
     expect(store.get(taskId)!.releasedAt).toBeDefined();
@@ -3533,24 +3532,28 @@ describe('XAgentService', () => {
     expect(audit.ok, JSON.stringify(audit.violations)).toBe(true);
   });
 
-  it('handles agent_cancel alreadyTerminal + finishTerminal/absorbChanges race cleanly while satisfying I10', async () => {
-    let absorbGate: (() => void) | undefined;
-    harness.absorbChanges = async () => {
+  it('handles agent_cancel alreadyTerminal + finishTerminal/releaseRun race cleanly while satisfying I10', async () => {
+    let releaseClose: (() => void) | undefined;
+    harness.closeHook = async () => {
       await new Promise<void>((resolve) => {
-        absorbGate = resolve;
+        releaseClose = () => {
+          harness.closeHook = undefined;
+          resolve();
+        };
       });
     };
     harness.addParent('p-race', 'claude', 'yolo');
     harness.turnIds.set('p-race', 1);
 
-    // 1) Start task1, settle it so finishTerminal suspends inside absorbChanges; concurrently agent_cancel
-    const s1 = parseResult(await service.handleToolCall('p-race', 'agent_spawn', { engine: 'claude', prompt: 'absorb race' }));
+    // 1) Start task1, settle it so finishTerminal suspends inside releaseRun→closeDerived; concurrently agent_cancel
+    const s1 = parseResult(await service.handleToolCall('p-race', 'agent_spawn', { engine: 'claude', prompt: 'settle race' }));
     await vi.advanceTimersByTimeAsync(1);
     const tid1 = s1.taskId as string;
     const child1 = store.get(tid1)!.childSessionId!;
     harness.completeChildTurn(child1, 'finished before cancel');
     await vi.advanceTimersByTimeAsync(20);
-    expect(absorbGate).toBeDefined();
+    expect(releaseClose).toBeDefined();
+    expect(store.get(tid1)?.releasedAt).toBeUndefined();
 
     const cancelPromise = service.handleToolCall(
       'p-race',
@@ -3558,7 +3561,7 @@ describe('XAgentService', () => {
       { task_id: tid1 },
       { onDeliverySettled: (cb) => cb(true) },
     );
-    absorbGate!();
+    releaseClose!();
     const cancelRaceRes = parseResult(await cancelPromise) as { ok: boolean; alreadyTerminal?: boolean; task: XAgentTaskPublicView };
     expect(cancelRaceRes.ok).toBe(true);
     expect(cancelRaceRes.task.status).toBe('completed');
@@ -3568,7 +3571,6 @@ describe('XAgentService', () => {
     expect(harness.prompts.filter((p) => p.sessionId === 'p-race' && p.origin === 'auto')).toHaveLength(0);
 
     // 2) alreadyTerminal agent_cancel while ReturnScheduler timer is armed -> clears pending timer cleanly (I10)
-    harness.absorbChanges = undefined;
     const s2 = parseResult(await service.handleToolCall('p-race', 'agent_spawn', { engine: 'kimi', prompt: 'already terminal cancel' }));
     await vi.advanceTimersByTimeAsync(1);
     const tid2 = s2.taskId as string;
@@ -3874,16 +3876,18 @@ describe('XAgentService', () => {
     harness.setStatus('p-iso', 'idle');
 
     let rejectClose!: (err: Error) => void;
-    let absorbGate!: () => void;
-    harness.absorbChanges = async () => {
-      await new Promise<void>((resolve) => {
-        absorbGate = resolve;
-      });
-    };
+    let releaseTerminalClose!: () => void;
+    let closeCalls = 0;
     harness.closeHook = async () => {
-      harness.closeHook = undefined;
-      await new Promise<void>((_, reject) => {
-        rejectClose = reject;
+      closeCalls += 1;
+      if (closeCalls === 1) {
+        await new Promise<void>((_, reject) => {
+          rejectClose = reject;
+        });
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        releaseTerminalClose = resolve;
       });
     };
     harness.cancelHook = async () => {
@@ -3900,15 +3904,16 @@ describe('XAgentService', () => {
     await vi.advanceTimersByTimeAsync(5);
     rejectClose(new Error('close failed concurrently'));
     await vi.advanceTimersByTimeAsync(40);
-    // terminateWithAbort finished sessions.cancel and saw run.settled=true -> MUST still be awaiting terminalPromise (blocked on absorbGate)
+    // terminateWithAbort finished sessions.cancel and saw run.settled=true -> MUST still be awaiting terminalPromise (blocked in releaseRun closeDerived)
     expect(cancelDone).toBe(false);
-    absorbGate();
+    expect(releaseTerminalClose).toBeDefined();
+    releaseTerminalClose();
     const cancelT4 = parseResult(await cancelT4Promise) as { ok: boolean; task: XAgentTaskPublicView };
     expect(cancelDone).toBe(true);
     expect(cancelT4.ok).toBe(true);
     expect(store.get(t4Id)?.status).toBe('failed');
     expect(store.get(t4Id)?.releasedAt).toBeDefined();
-    harness.absorbChanges = undefined;
+    harness.closeHook = undefined;
     harness.cancelHook = undefined;
   });
 

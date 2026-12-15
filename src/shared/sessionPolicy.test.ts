@@ -28,6 +28,7 @@ const ORDINARY: SessionPolicy = {
   worktreeMigratable: true,
   usageRollupExcluded: false,
   familyLinked: false,
+  changesRollupToParent: false,
 };
 
 /** 赛马角色会话：隐藏 + 无人值守 + 生命周期收口 + 归并排除 + 家族挂接。 */
@@ -41,6 +42,7 @@ const RACE_ROLE: SessionPolicy = {
   worktreeMigratable: false,
   usageRollupExcluded: true,
   familyLinked: true,
+  changesRollupToParent: true,
 };
 
 describe('sessionPolicyFor', () => {
@@ -81,6 +83,7 @@ describe('sessionPolicyFor', () => {
       allowWriteControlOps: false,
       allowFileRollback: false,
       unattended: false,
+      changesRollupToParent: false,
     });
   });
 

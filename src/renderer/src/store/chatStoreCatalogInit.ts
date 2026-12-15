@@ -156,6 +156,7 @@ let subagentApplyUnsubscribe: (() => void) | undefined;
 let truncatedUnsubscribe: (() => void) | undefined;
 let planImplementedUnsubscribe: (() => void) | undefined;
 let raceResultPatchedUnsubscribe: (() => void) | undefined;
+let sessionChangesInvalidatedUnsubscribe: (() => void) | undefined;
 let antigravityAccountsUnsubscribe: (() => void) | undefined;
 let lastAgyPoolSig = '';
 let lastAgyActiveSlot: number | undefined;
@@ -550,6 +551,14 @@ export function createChatCatalogInitActions(
           messages: u.messages.map((m) => (m.kind === 'text' && m.id === messageId ? { ...m, planImplemented: true } : m)),
         }));
       });
+      // 变更台账可见变化（含赛马/XAgent/后台子代理归并）→ 走既有单一入口 refreshSessionChanges 重拉。
+      sessionChangesInvalidatedUnsubscribe?.();
+      sessionChangesInvalidatedUnsubscribe =
+        typeof window.cyberslots.onSessionChangesInvalidated === 'function'
+          ? window.cyberslots.onSessionChangesInvalidated(({ sessionId }) => {
+              get().refreshSessionChanges(sessionId);
+            })
+          : undefined;
       // 主进程已就地改写赛马结果卡（人工放行的交付态翻案）→ 同步内存视图：
       // 按 id 原位替换该卡、按 removedIds 删除被去重的旧卡。**未水合的视图是
       // no-op**（照上面 planImplemented 的范式）：视图里只有乐观残片，凭空插入

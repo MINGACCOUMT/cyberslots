@@ -153,7 +153,6 @@ export interface SessionCommandPort {
     fn: (hostSessionId: string, links: readonly SessionLinkDraftItem[], totalBudget?: number) => Promise<string>,
   ): void;
   patchRaceResultCard(req: SessionRaceResultPatchRequest): Promise<boolean>;
-  linkChanges(hostSessionId: string, builderSessionId: string): void;
   revertBuilderSessions?(
     hostSessionId: string | undefined,
     sessionIds: readonly string[],

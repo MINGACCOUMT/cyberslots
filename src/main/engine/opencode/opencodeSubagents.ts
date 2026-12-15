@@ -242,8 +242,19 @@ export class OpencodeSubagents {
           return;
         }
         if (te.kind === 'session.tool.called') {
-          if (!view.stream.patchTool(callId, {})) {
-            view.stream.pushToolCall({ toolCallId: callId, text: te.rawName ?? 'tool', input: te.serializedInput });
+          const patch = {
+            ...(te.rawName ? { toolName: te.rawName, text: te.rawName, toolKind: mapToolKind(te.rawName) } : {}),
+            input: te.serializedInput,
+            ...(te.loc ? { locations: [te.loc] } : {}),
+          };
+          if (!view.stream.patchTool(callId, patch)) {
+            view.stream.pushToolCall({
+              toolCallId: callId,
+              text: te.rawName ?? 'tool',
+              ...(te.rawName ? { toolName: te.rawName, toolKind: mapToolKind(te.rawName) } : {}),
+              input: te.serializedInput,
+              ...(te.loc ? { locations: [te.loc] } : {}),
+            });
           }
           return;
         }

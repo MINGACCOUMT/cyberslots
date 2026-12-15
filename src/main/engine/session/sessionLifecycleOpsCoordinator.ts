@@ -94,6 +94,7 @@ export interface LifecycleOpsHost {
     Partial<
       Pick<
         ChangeTracker,
+        | 'linkedSessionIds'
         | 'touchedSummary'
         | 'revertSessionsToBaseline'
         | 'baselineGitHeadFor'
@@ -128,6 +129,11 @@ export interface LifecycleOpsHost {
   > &
     Partial<Pick<SessionQueueCoordinator, 'onUndoSettled' | 'onSessionArchived'>>;
   readonly scanSettle: Map<string, Promise<void>>;
+  readonly changeRollup?: {
+    linkDerivedSession(sessionId: string): boolean;
+    autoLinkAll(): number;
+    absorbDerivedBeforeDelete(sessionId: string): Promise<void>;
+  };
   getTarget: () => RenderTarget | undefined;
   require: (sessionId: string) => LiveSession;
   policyOf: (meta: Pick<SessionMeta, 'raceId' | 'sidechat' | 'derivedKind'>) => SessionPolicy;
@@ -498,6 +504,7 @@ export class SessionLifecycleOpsCoordinator {
       bgAlive: 0,
       bgPending: 0,
     });
+    this.host.changeRollup?.linkDerivedSession(id);
     this.host.persistMetas();
     log.info('session', 'session created', {
       sessionId: id,
@@ -583,6 +590,7 @@ export class SessionLifecycleOpsCoordinator {
       return pathKeyOf(live.meta.cwd) === rootKey;
     };
     task = (async (): Promise<void> => {
+      const startedAt = Date.now();
       const msgs =
         typeof this.host.messageStore?.getHydratedAsync === 'function'
           ? await this.host.messageStore.getHydratedAsync(sessionId)
@@ -609,6 +617,7 @@ export class SessionLifecycleOpsCoordinator {
         added: summary.added,
         skipped: summary.skipped,
         alreadyPresent: summary.alreadyPresent,
+        ms: Date.now() - startedAt,
         ...(summary.aborted ? { aborted: true } : {}),
       });
       if (!summary.aborted && isCurrent()) {
@@ -623,10 +632,27 @@ export class SessionLifecycleOpsCoordinator {
     await task;
   }
 
+  private async recoverLinkedDerivedChanges(hostSessionId: string, hostMeta: SessionMeta): Promise<void> {
+    const linkedIds = this.host.changes.linkedSessionIds?.(hostSessionId) ?? [];
+    if (linkedIds.length === 0) return;
+    const hostRoots = this.host.effectiveWorkspaceRoots(hostMeta);
+    for (const childId of linkedIds) {
+      if (this.host.recoveredChangeSessions.has(childId)) continue;
+      const child = this.host.sessions.get(childId);
+      if (!child || child.meta.status !== 'idle') continue;
+      if (!child.meta.cwd || !hostRoots.some((r) => isSameWorkspacePath(r, child.meta.cwd))) continue;
+      await this.recoverHistoricalChanges(childId, child.meta.cwd);
+    }
+  }
+
   async changesList(sessionId: string): Promise<SessionChangeEntry[]> {
     const s = this.host.sessions.get(sessionId);
     if (!s) return [];
-    if (s.meta.status === 'idle') await this.recoverHistoricalChanges(sessionId, s.meta.cwd);
+    this.host.changeRollup?.autoLinkAll();
+    if (s.meta.status === 'idle') {
+      await this.recoverHistoricalChanges(sessionId, s.meta.cwd);
+      await this.recoverLinkedDerivedChanges(sessionId, s.meta);
+    }
     const includeSuspects =
       s.meta.worktree?.entries.some((entry) => entry.managed && entry.path === s.meta.cwd) === true;
     const entries = await this.host.changes.listMerged(sessionId, s.meta.cwd, { includeSuspects });
@@ -844,8 +870,12 @@ export class SessionLifecycleOpsCoordinator {
     const host = this.host.sessions.get(hostSessionId);
     const builder = this.host.sessions.get(builderSessionId);
     if (!host || !builder || !host.meta.cwd || !builder.meta.cwd) return;
-    if (!isSameWorkspacePath(host.meta.cwd, builder.meta.cwd)) {
-      log.warn('changes', 'race builder cwd differs from host; skip change linking', {
+    const hostRoots = this.host.effectiveWorkspaceRoots(host.meta);
+    const sameWorkspace =
+      isSameWorkspacePath(host.meta.cwd, builder.meta.cwd) ||
+      hostRoots.some((root) => isSameWorkspacePath(root, builder.meta.cwd));
+    if (!sameWorkspace) {
+      log.warn('changes', 'derived session cwd differs from host; skip change linking', {
         hostSessionId,
         builderSessionId,
         hostCwd: host.meta.cwd,
@@ -915,6 +945,7 @@ export class SessionLifecycleOpsCoordinator {
       this.host.persistMetas();
       log.info('session', 'backfilled race role family links', { linked });
     }
+    this.host.changeRollup?.autoLinkAll();
   }
 
   undoPreview(sessionId: string, messageId: string): Promise<UndoPreview | null> {
@@ -1425,6 +1456,7 @@ export class SessionLifecycleOpsCoordinator {
     const engine = deletedMeta.engine;
     const modelId = deletedMeta.modelId;
     this.bumpChangeRecoveryEpoch(sessionId);
+    await this.host.changeRollup?.absorbDerivedBeforeDelete(sessionId);
     await this.close(sessionId);
     this.host.sessions.delete(sessionId);
     this.host.queueCoordinator?.onSessionDeleted(sessionId);

@@ -1181,8 +1181,8 @@ export class ChildRunner {
       return;
     }
     run.settled = true;
-    // 先同步创建并挂载 terminalPromise（含 absorbChanges → store.update → onTaskTerminal → releaseRun），
-    // 让 absorbChanges 挂起窗口期内并发到达的 ChildRunner.cancel 等待整条终态收口完成后再返回。
+    // 先同步创建并挂载 terminalPromise（store.update → onTaskTerminal → releaseRun），
+    // 并发到达的 ChildRunner.cancel 需等待整条终态收口完成后再返回。
     const terminalTask = this.finalizeTerminalRun(run, outcome);
     run.terminalPromise = terminalTask;
     await terminalTask;
@@ -1217,18 +1217,6 @@ export class ChildRunner {
     if (!cur || isXAgentTerminalStatus(cur.status)) {
       await this.releaseRun(run, outcome.closeReason);
       return;
-    }
-
-    if (run.access === 'shared' && run.childSessionId) {
-      try {
-        if (this.sessions.absorbChanges) {
-          await this.sessions.absorbChanges(run.parentSessionId, run.childSessionId);
-        } else {
-          this.sessions.linkChanges(run.parentSessionId, run.childSessionId);
-        }
-      } catch {
-        // 变更吸纳属尽力而为，不阻断主流程收口
-      }
     }
 
     const endedAt = Date.now();

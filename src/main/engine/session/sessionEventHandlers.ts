@@ -15,7 +15,12 @@ import { isSameWorkspacePath, workspacePathKey } from '../../workspace/workspace
 import { asContextWindowAware } from '../EngineAdapter';
 import { serializeHandoverHistory } from '../compactionHistory';
 import { CONTEXT_OVERFLOW_CODE, parseContextOverflowError } from '../contextOverflowError';
-import { trackToolUpsertAttribution } from '../fileMutationRisk';
+import {
+  commandMayWrite,
+  mayMutateWorkspaceFiles,
+  trackToolUpsertAttribution,
+  withSubagentAttribution,
+} from '../fileMutationRisk';
 import { CWD_BOUND_SESSION_ENGINES } from '../sessionCwdBinding';
 import { isUnfinishedSubagentCard } from '../subagentHandoverProgress';
 import { reconcileEngineExited } from './backgroundLivenessReconciler';
@@ -23,6 +28,61 @@ import { formatLiveTextSnippet, formatToolUpsert, materializeTurnText } from './
 import type { EventRouterHost } from './sessionRouterTypes';
 import type { LiveSession } from './sessionTypes';
 import { canClaimDispatchOwnerOnTurnStart } from './steerLifecycleCoordinator';
+
+type ToolUpsert = Extract<EngineEvent, { type: 'tool.upsert' }>;
+
+function toolEventMayMutate(ev: ToolUpsert): boolean {
+  const kind = (ev.toolKind ?? '').toLowerCase();
+  if (['edit', 'write', 'delete', 'move'].includes(kind)) return true;
+  if (['execute', 'shell', 'bash', 'command'].includes(kind)) {
+    const command = ev.content?.command;
+    return command ? commandMayWrite(command) : true;
+  }
+  const name = (ev.toolName ?? '').toLowerCase();
+  if (['edit', 'write', 'delete', 'move', 'bash', 'shell', 'execute'].includes(name)) return true;
+  // 显式只读工具即便带 locations 也不得误开后台归因段
+  if (['read', 'search', 'fetch', 'think', 'grep', 'glob', 'view'].includes(kind)) return false;
+  if (['read', 'search', 'fetch', 'think', 'grep', 'glob', 'view'].includes(name)) return false;
+  if ((ev.locations?.length ?? 0) > 0 || ev.content?.diff !== undefined || ev.content?.patch !== undefined) return true;
+  return kind !== 'task' && mayMutateWorkspaceFiles(ev);
+}
+
+function hasBackgroundNativeWriteSignal(event: ToolUpsert): boolean {
+  if ((event.toolCallId ?? '').trim().startsWith('xagent:')) return false;
+  const projected = withSubagentAttribution(event);
+  if (projected.length > 1) {
+    return projected.slice(1).some(
+      (ev) => ev.status !== 'failed' && ev.status !== 'canceled' && toolEventMayMutate(ev),
+    );
+  }
+  return event.toolKind !== 'task' && toolEventMayMutate(event);
+}
+
+/** 主回合结束后收到原生子代理写信号且仍有后台任务时，惰性开启受控后台归因段。 */
+function maybeOpenBackgroundChangeSegment(
+  host: EventRouterHost,
+  sessionId: string,
+  s: LiveSession,
+  event: ToolUpsert,
+): void {
+  if (host.turnOpen.has(sessionId)) return;
+  if (!host.deferredCompletion.has(sessionId) && s.bgAlive + s.bgPending <= 0) return;
+  if (!hasBackgroundNativeWriteSignal(event)) return;
+  host.changes.beginBackgroundAttribution?.(sessionId, s.meta.cwd);
+}
+
+/** 串行闭合后台归因段：noteTurnEnded + scanTurnEnd 走既有 scanSettle 链，异常退出/关闭全出口无悬空。 */
+export function closeBackgroundChangeSegment(host: EventRouterHost, sessionId: string): void {
+  const root = host.changes.takeBackgroundAttributionRoot?.(sessionId);
+  if (!root) return;
+  host.changes.noteTurnEnded(sessionId);
+  host.scanSettle.set(
+    sessionId,
+    (host.scanSettle.get(sessionId) ?? Promise.resolve())
+      .then(() => host.changes.scanTurnEnd(sessionId, root))
+      .catch((err) => log.warn('session', 'background change segment scan failed', { sessionId }, err)),
+  );
+}
 
 export interface SessionEventHandlerDeps {
   readonly host: EventRouterHost;
@@ -109,6 +169,7 @@ export function handleEngineStreamEvent(
     return { stop: false, event };
   }
   if (event.type === 'tool.upsert') {
+    maybeOpenBackgroundChangeSegment(host, sessionId, s, event);
     trackToolUpsertAttribution(host.changes, s.meta.id, s.meta.cwd, event);
     return { stop: false, event };
   }
@@ -148,6 +209,7 @@ function applySessionStatusEvent(
     reconcileEngineExited(s, {
       forward: (sid, ev) => host.forward(sid, ev),
       onBackgroundCleared: (sid) => {
+        closeBackgroundChangeSegment(host, sid);
         if (!host.turnOpen.has(sid) && host.deferredCompletion.has(sid)) {
           host.scheduleDeferredRealize(sid);
         }
@@ -534,6 +596,7 @@ function applyTurnStartedEvent(
   host.queueCoordinator?.onTurnStarted(sessionId);
   const retry = hasRetry ? host.retryChains.get(sessionId)?.get() : undefined;
   if (retry?.phase === 'running' && retry.activeTurnId === undefined) retry.activeTurnId = event.turnId;
+  closeBackgroundChangeSegment(host, sessionId);
   void host.changes.onTurnStart(s.meta.id, s.meta.cwd);
 }
 
@@ -545,7 +608,10 @@ function applyBackgroundStatusEvent(
 ): void {
   s.bgAlive = event.alive;
   s.bgPending = event.pending;
-  if (event.alive === 0 && event.pending === 0) host.flushBackgroundUsage(sessionId);
+  if (event.alive === 0 && event.pending === 0) {
+    closeBackgroundChangeSegment(host, sessionId);
+    host.flushBackgroundUsage(sessionId);
+  }
   if (
     event.change !== 'reset' &&
     event.alive === 0 &&

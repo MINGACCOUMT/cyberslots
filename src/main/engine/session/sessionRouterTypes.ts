@@ -50,7 +50,8 @@ export interface EventRouterHost {
     | 'noteOpaqueWrite'
     | 'noteEdit'
     | 'noteToolTerminal'
-  >;
+  > &
+    Partial<Pick<ChangeTracker, 'beginBackgroundAttribution' | 'takeBackgroundAttributionRoot'>>;
   readonly turnInvariants: Pick<TurnInvariantMonitor, 'observe'>;
   readonly turnOrdering: Pick<
     TurnOrdering,

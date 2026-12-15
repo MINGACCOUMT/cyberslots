@@ -344,6 +344,57 @@ export class CodexSubagents {
         this.subagentCard(thread).stream.patchTool(event.id, { output: event.aggregatedOutput, ok: true });
         return;
       }
+      case 'item.started.fileChange': {
+        this.freezeSubagentTaskPrompt(thread);
+        const card = this.subagentCard(thread);
+        const { payload } = event;
+        const title = payload.locations.length
+          ? `${L('修改', 'Edit')} ${payload.locations.map((p) => p.split(/[\\/]/).pop()).join(', ')}`
+          : L('修改文件', 'Edit files');
+        card.stream.pushToolCall({
+          toolCallId: event.id || undefined,
+          text: title,
+          toolKind: 'edit',
+          ...(payload.locations.length > 0 ? { locations: payload.locations } : {}),
+          ...(payload.diff ? { diff: payload.diff } : {}),
+          ...(payload.patch ? { patch: payload.patch } : {}),
+          ...(payload.changeKind ? { changeKind: payload.changeKind } : {}),
+          ...(payload.additions !== undefined ? { additions: payload.additions } : {}),
+          ...(payload.deletions !== undefined ? { deletions: payload.deletions } : {}),
+        });
+        return;
+      }
+      case 'item.completed.fileChange': {
+        const card = this.subagentCard(thread);
+        const { payload } = event;
+        const patch = {
+          ok: true,
+          ...(payload.locations.length > 0 ? { locations: payload.locations } : {}),
+          ...(payload.diff ? { diff: payload.diff } : {}),
+          ...(payload.patch ? { patch: payload.patch } : {}),
+          ...(payload.changeKind ? { changeKind: payload.changeKind } : {}),
+          ...(payload.additions !== undefined ? { additions: payload.additions } : {}),
+          ...(payload.deletions !== undefined ? { deletions: payload.deletions } : {}),
+        };
+        if (!card.stream.patchTool(event.id, patch)) {
+          const title = payload.locations.length
+            ? `${L('修改', 'Edit')} ${payload.locations.map((p) => p.split(/[\\/]/).pop()).join(', ')}`
+            : L('修改文件', 'Edit files');
+          card.stream.pushToolCall({
+            toolCallId: event.id || undefined,
+            text: title,
+            toolKind: 'edit',
+            ...(payload.locations.length > 0 ? { locations: payload.locations } : {}),
+            ...(payload.diff ? { diff: payload.diff } : {}),
+            ...(payload.patch ? { patch: payload.patch } : {}),
+            ...(payload.changeKind ? { changeKind: payload.changeKind } : {}),
+            ...(payload.additions !== undefined ? { additions: payload.additions } : {}),
+            ...(payload.deletions !== undefined ? { deletions: payload.deletions } : {}),
+          });
+          card.stream.patchTool(event.id, { ok: true });
+        }
+        return;
+      }
       case 'turn.completed': {
         const status = event.status;
         this.closeSubagentCard(

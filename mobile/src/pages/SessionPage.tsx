@@ -1071,6 +1071,14 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     [changesState, sessionId],
   );
   const [changesExternalTick, setChangesExternalTick] = useState(0);
+  useEffect(() => {
+    return client.onEvent((method, params) => {
+      if (method !== 'session.changesInvalidated') return;
+      const sid = (params as { sessionId?: unknown } | null)?.sessionId;
+      if (sid !== sessionId) return;
+      setChangesExternalTick((n) => n + 1);
+    });
+  }, [sessionId]);
   const prevShowTermForChangesRef = useRef(false);
   useEffect(() => {
     const wasOpen = prevShowTermForChangesRef.current;

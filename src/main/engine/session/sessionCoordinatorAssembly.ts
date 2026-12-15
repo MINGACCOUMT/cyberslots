@@ -55,6 +55,7 @@ import { SessionRuntimeLifecycle, type RuntimeLifecycleHost } from './sessionRun
 import { SessionSubagentCoordinator, type SubagentHost } from './sessionSubagentCoordinator';
 import { SessionWorktreeCoordinator, type WorktreeHost } from './sessionWorktreeCoordinator';
 import { SessionLifecycleOpsCoordinator, type LifecycleOpsHost } from './sessionLifecycleOpsCoordinator';
+import { SessionChangeRollupCoordinator } from './sessionChangeRollupCoordinator';
 import { clearDeferredRealizeTimers } from './sessionLifecycleReset';
 import { SessionQueueCoordinator, type QueueCoordinatorHost } from './sessionQueueCoordinator';
 import { SessionSwarmCoordinator } from './sessionSwarmCoordinator';
@@ -549,6 +550,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     hasPendingDerivedContinuation: deps.hasPendingDerivedContinuation,
     isDispatching: deps.isDispatching,
     onDeferredRealized: (sessionId) => {
+      eventRouter.closeBackgroundChangeSegment(sessionId);
       notifyBuiltinMcpTurnEnded(deps.builtinMcpProviders.values(), sessionId);
       deps.commandCausality.flushDeferredSettlement(sessionId);
       queueCoordinator.onBackgroundIdleTimeout(sessionId);
@@ -556,6 +558,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
       if (engine) deps.notifyEngineIdleListeners(engine);
     },
     onBackgroundTasksDrained: (sid) => {
+      eventRouter.closeBackgroundChangeSegment(sid);
       queueCoordinator.onBackgroundIdleTimeout(sid);
       const engine = state.sessions.get(sid)?.meta.engine;
       if (engine) deps.notifyEngineIdleListeners(engine);
@@ -910,6 +913,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
       if (engine) deps.notifyEngineIdleListeners(engine);
     },
     onBackgroundCleared: (sessionId) => {
+      eventRouter.closeBackgroundChangeSegment(sessionId);
       if (state.deferredCompletion.has(sessionId) && !state.turnOpen.has(sessionId)) {
         deps.scheduleDeferredRealize(sessionId);
       }
@@ -1036,6 +1040,16 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     },
   });
 
+  const changeRollupCoordinator = new SessionChangeRollupCoordinator({
+    getSessionMeta: (sessionId) => state.sessions.get(sessionId)?.meta,
+    listSessionIds: () => state.sessions.keys(),
+    policyOf: (meta) => deps.policyOf(meta),
+    effectiveWorkspaceRoots: (meta) => deps.effectiveWorkspaceRoots(meta),
+    changes: deps.getChanges(),
+    scanSettle: state.scanSettle,
+    emitChangesInvalidated: (sessionId) => eventRouter.domainEvents.emitSessionChangesInvalidated(sessionId),
+  });
+
   const lifecycleOpsCoordinator = new SessionLifecycleOpsCoordinator({
     sessions: state.sessions,
     settings: deps.settings,
@@ -1062,6 +1076,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     recoveredChangeSessions: state.recoveredChangeSessions,
     queueCoordinator,
     scanSettle: state.scanSettle,
+    changeRollup: changeRollupCoordinator,
     getTarget: deps.getTarget,
     require: deps.require,
     policyOf: deps.policyOf,
@@ -1183,11 +1198,15 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
   changes.sessionCwdFor = (id) => state.sessions.get(id)?.meta.cwd;
   changes.sessionWorkspaceRootsFor = (id) => allRootsForMeta(state.sessions.get(id)?.meta);
   changes.isSessionArchived = (id) => state.sessions.get(id)?.meta.archived === true;
+  changes.changeFamilyRootFor = (id) => changeRollupCoordinator.resolveChangeFamilyRoot(id);
+  changes.onChangesVisible = (id) => changeRollupCoordinator.onChangesVisible(id);
+  queueMicrotask(() => changeRollupCoordinator.autoLinkAll());
 
   return {
     offProtocolIssue: () => {
       offProtocolIssue();
       offSettingsChanged?.();
+      changeRollupCoordinator.dispose();
     },
     turnClock,
     outbox,

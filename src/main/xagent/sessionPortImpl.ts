@@ -95,7 +95,7 @@ export function createXAgentSessionPort(
       await sessions.close(sessionId);
     },
     async closeAndDeleteDerived(sessionId: string): Promise<void> {
-      await sessions.close(sessionId);
+      // delete 内部会在 close 之前先等 scanSettle 并吸纳共享工作区台账，避免先 close 丢弃在途回合。
       await sessions.delete(sessionId, { worktreeForce: true });
     },
     async configureDerivedForReuse(
@@ -140,12 +140,6 @@ export function createXAgentSessionPort(
     },
     announceUser(sessionId: string, text: string): void {
       sessions.announceUser(sessionId, text);
-    },
-    linkChanges(parentSessionId: string, childSessionId: string): void {
-      sessions.linkChanges(parentSessionId, childSessionId);
-    },
-    absorbChanges(parentSessionId: string, childSessionId: string): void | Promise<void> {
-      return sessions.absorbChanges(parentSessionId, childSessionId);
     },
     estimateCostUsd(
       sessionId: string,

@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => userData },
 }));
 
-import type { SessionMeta } from '@shared/types';
+import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import { ChangeTracker } from '../changeTracker';
 import { isRepoBookkeepingRel } from '../changeTrackerAttribution';
 import { trackToolUpsertAttribution } from '../fileMutationRisk';
@@ -1323,5 +1323,74 @@ describe('SessionLifecycleOpsCoordinator 变更提交态与批量接受/回退�
     expect(afterAccept).toHaveLength(1);
     expect(afterAccept[0]).toMatchObject({ path: extPlan, status: 'accepted', tracked: false });
     expect(afterAccept[0]?.gitState).toBeUndefined();
+  }, 60_000);
+  it('宿主空闲 changesList 自动级联补账挂接的 idle 派生会话（单飞/代次/耗时日志复用既有机制）', async () => {
+    mkdirSync(userData, { recursive: true });
+    const repo = makeTempDir('cs-coord-linked-recover-');
+    writeFileSync(join(repo, 'base.txt'), 'base\n');
+    const tracker = new ChangeTracker();
+    const hostSid = 'sess-host-recover';
+    const childSid = 'sess-builder-recover';
+    const childFile = join(repo, 'child-only.ts');
+    await tracker.onTurnStart(childSid, repo);
+    tracker.noteTurnEnded(childSid);
+    await tracker.scanTurnEnd(childSid, repo);
+    writeFileSync(childFile, 'export const child = 1;\n');
+    tracker.link(hostSid, childSid, repo);
+
+    const hostMeta = {
+      id: hostSid,
+      title: 'host',
+      cwd: repo,
+      chatMode: 'work',
+      engine: 'codex',
+      status: 'idle',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as SessionMeta;
+    const childMeta = {
+      id: childSid,
+      title: 'builder',
+      cwd: repo,
+      chatMode: 'work',
+      engine: 'claude',
+      status: 'idle',
+      raceId: 'race-recover',
+      derivedKind: 'raceRole',
+      parentId: hostSid,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as SessionMeta;
+    const host = makeLifecycleHost({ meta: hostMeta, changes: tracker, roots: [repo] });
+    host.sessions.set(childSid, createTestLiveSession(childMeta));
+    host.recoveredChangeSessions.clear();
+    const messagesBySession = new Map<string, UnifiedMessage[]>([
+      [
+        childSid,
+        [
+          {
+            kind: 'tool_call',
+            id: 'm-1',
+            turnId: 1,
+            toolCallId: 'call-1',
+            title: 'touch child-only.ts',
+            toolKind: 'execute',
+            content: { command: 'touch child-only.ts' },
+            createdAt: 1,
+          } as UnifiedMessage,
+        ],
+      ],
+    ]);
+    host.getMessages = (id) => messagesBySession.get(id) ?? [];
+
+    const coord = new SessionLifecycleOpsCoordinator(host);
+    // 并发两次 changesList：子会话补账走既有单飞表，不重复入账
+    const [a, b] = await Promise.all([coord.changesList(hostSid), coord.changesList(hostSid)]);
+    expect(a.map((e) => e.path)).toContain(childFile);
+    expect(b.map((e) => e.path)).toContain(childFile);
+    expect(host.recoveredChangeSessions.has(childSid)).toBe(true);
+    const ledger = changeTrackerSeam(tracker).sessions.get(childSid)!;
+    expect(ledger.touched.has(childFile)).toBe(true);
+    expect(ledger.touched.size).toBe(1);
   }, 60_000);
 });

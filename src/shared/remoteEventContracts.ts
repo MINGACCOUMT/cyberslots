@@ -57,6 +57,7 @@ export interface RemoteEventMap {
   'race.updated': RemoteRaceUpdatedEvent;
   'screencast.frame': RemoteScreencastFrame;
   'screencast.state': RemoteScreencastState;
+  'session.changesInvalidated': { sessionId: string };
   'session.dispatchAborted': RemoteDispatchAbortedEvent;
   'session.dispatching': { sessionId: string; active: boolean };
   'session.invalidate': { sessionId: string; reason?: string };
@@ -278,6 +279,15 @@ export const REMOTE_EVENT_CONTRACTS: { readonly [M in RemoteEventMethod]: Remote
     backpressure: 'reliable-ordered',
     maxPayloadTier: 'standard',
     replay: { kind: 'ignore' },
+  },
+  'session.changesInvalidated': {
+    method: 'session.changesInvalidated',
+    delivery: 'broadcast',
+    payloadKind: 'invalidation',
+    consumer: 'store',
+    backpressure: 'reliable-ordered',
+    maxPayloadTier: 'standard',
+    replay: { kind: 'entity-latest', keyFields: ['sessionId'] },
   },
   'session.dispatchAborted': {
     method: 'session.dispatchAborted',

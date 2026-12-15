@@ -304,4 +304,39 @@ describe('OpencodeSubagents', () => {
       outputTokens: 20,
     });
   });
+  it('session.tool.called 补写 toolName 与 input（不再传空 patch 丢弃入参）', () => {
+    const h = createHarness();
+    h.sub.markOpened('call-edit', 3);
+    h.sub.subscribeChild('child-edit', 'call-edit', 'explore');
+    const feed = h.childListeners.get('child-edit')!;
+    feed({
+      type: 'session.tool.input.started',
+      data: { id: 'tool-1', name: 'edit' },
+    });
+    feed({
+      type: 'session.tool.called',
+      data: {
+        id: 'tool-1',
+        name: 'edit',
+        input: { path: 'src/a.ts', old_string: 'a', new_string: 'b' },
+      },
+    });
+    feed({
+      type: 'session.tool.success',
+      data: { id: 'tool-1', name: 'edit', output: 'ok' },
+    });
+    // 父卡转录帧应带出补全后的 toolName/input
+    const cardEvents = h.events.filter(
+      (e): e is Extract<EngineEvent, { type: 'tool.upsert' }> =>
+        e.type === 'tool.upsert' && e.toolCallId === 'call-edit',
+    );
+    const transcript = cardEvents.flatMap((e) => e.content?.progress?.transcript ?? []);
+    const toolEntry = transcript.reverse().find((entry) => entry.kind === 'tool_call' && entry.toolCallId === 'tool-1');
+    expect(toolEntry).toMatchObject({
+      toolName: 'edit',
+      toolKind: 'edit',
+      input: JSON.stringify({ path: 'src/a.ts', old_string: 'a', new_string: 'b' }),
+      locations: ['src/a.ts'],
+    });
+  });
 });

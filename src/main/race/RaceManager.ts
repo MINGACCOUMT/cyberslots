@@ -180,7 +180,6 @@ export class RaceManager implements RaceSessionHost {
       }
     }
     this.orchestrator = new RaceOrchestrator(this, persisted, options);
-    this.backfillBuilderLinks(persisted);
     // 历史赛马角色会话的宿主家族挂接补齐（2026-09-25 前的数据没有 parentId，
     // 角色会话活动顶不起宿主行的「最近更新」排序）。幂等：只补尚无挂接者。
     this.sessions.linkRaceRoleFamilies((raceId) => this.orchestrator.get(raceId)?.parentSessionId);
@@ -983,16 +982,12 @@ export class RaceManager implements RaceSessionHost {
 
   emit(raceId: string, event: RaceEvent): void {
     if (event.type !== 'race.sync') this.syncCoalescer.cancel(raceId);
-    // Builder 会话创建/赛马收官时，把它的变更台账挂到主对话 —— 主对话的
-    // 「文件变更」面板从此可看到并直接接受/回退赛马写入（同 cwd 才挂接）。
-    if (event.type === 'race.role' && event.role === 'builder') this.linkBuilderToHost(raceId);
     if (event.type === 'race.eliminated') this.deliverEliminatedAnnouncement(raceId, event.role);
     // 赛马收官（完成/取消/人工放行统一发 race.done）：清掉本场角色会话
-    // 可能残留的后台挂起标记；兜底补一次挂接并由主进程幂等交付结果卡与公告。
+    // 可能残留的后台挂起标记，并由主进程幂等交付结果卡与公告。
     if (event.type === 'race.done') {
       this.syncCoalescer.cancel(raceId);
       this.clearAwaitingBgDrain(raceId);
-      this.linkBuilderToHost(raceId);
       this.deliverRaceDoneToHost(raceId, event);
     }
     const hasTarget = Boolean(this.target && !this.target.isDestroyed());
@@ -1239,31 +1234,6 @@ export class RaceManager implements RaceSessionHost {
     if (this.deletingHosts.has(parentSessionId)) return false;
     const hasSession = (this.sessions as Partial<SessionPort>).hasSession;
     return typeof hasSession === 'function' ? hasSession.call(this.sessions, parentSessionId) : true;
-  }
-
-  /** 把指定赛马历任 Builder 会话挂到其宿主对话变更台账。 */
-  private linkBuilderToHost(raceId: string): void {
-    const g = this.orchestrator.get(raceId);
-    const parentSessionId = g?.parentSessionId;
-    if (!g || !parentSessionId || !this.isHostDeliveryAllowed(parentSessionId)) return;
-    const ids = new Set<string>(g.builderSessions ?? []);
-    if (g.sessions.builder) ids.add(g.sessions.builder);
-    for (const sid of ids) {
-      this.sessions.linkChanges(parentSessionId, sid);
-    }
-  }
-
-  /** 启动时补齐历史赛马的 Builder 挂接（linkChanges 幂等，新赛马在
-   *  builder 角色会话创建事件里即时挂接，不依赖这里的全量回填）。 */
-  private backfillBuilderLinks(groups: RaceGroup[]): void {
-    for (const g of groups) {
-      if (!g.parentSessionId) continue;
-      const ids = new Set<string>(g.builderSessions ?? []);
-      if (g.sessions.builder) ids.add(g.sessions.builder);
-      for (const sid of ids) {
-        this.sessions.linkChanges(g.parentSessionId, sid);
-      }
-    }
   }
 
   /** 赛马收官清理：删掉本场全部角色会话残留的后台挂起标记。 */

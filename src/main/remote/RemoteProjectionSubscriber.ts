@@ -144,6 +144,14 @@ export function attachRemoteProjectionSubscriber(
     bus.on('session.subagentApplied', ({ status }) => {
       deps.getRemote()?.ingestSubagentApplyStatus(status);
     }),
+    bus.on('session.changesInvalidated', ({ sessionId }) => {
+      const remote = deps.getRemote();
+      if (!remote) return;
+      const meta = deps.sessions.metaOf(sessionId);
+      if (meta && isRemoteEventVisible(meta)) {
+        remote.push('session.changesInvalidated', { sessionId });
+      }
+    }),
     bus.on('session.planImplemented', ({ sessionId }) => {
       const remote = deps.getRemote();
       if (!remote) return;

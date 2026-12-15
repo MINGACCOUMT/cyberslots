@@ -477,6 +477,11 @@ const api: CyberSlotsApi = {
     ipcRenderer.on(IPC.sessionMessagesTruncated, wrapped);
     return () => ipcRenderer.removeListener(IPC.sessionMessagesTruncated, wrapped);
   },
+  onSessionChangesInvalidated: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, payload: { sessionId: string }): void => listener(payload);
+    ipcRenderer.on(IPC.sessionChangesInvalidated, wrapped);
+    return () => ipcRenderer.removeListener(IPC.sessionChangesInvalidated, wrapped);
+  },
   onSessionPlanImplemented: (listener) => {
     const wrapped = (_e: Electron.IpcRendererEvent, payload: { sessionId: string; messageId: string }): void =>
       listener(payload);

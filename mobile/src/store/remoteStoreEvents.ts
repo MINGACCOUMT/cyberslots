@@ -478,6 +478,10 @@ export function applyRemoteStoreEvent(
       deps.scheduleDigestRefresh();
       break;
     }
+    case 'session.changesInvalidated': {
+      // 变更台账失效由 SessionPage 的 client.onEvent 订阅驱动单拍重拉；store 侧保持事件面注册。
+      break;
+    }
     case 'session.invalidate': {
       const sid = String(p.sessionId);
       if (p.reason === 'undo') {

@@ -808,3 +808,157 @@ describe('applyPatchReceipt & editReceiptsFor (apply_patch / unified diff / repl
     ).toBeUndefined();
   });
 });
+
+describe('fileMutationRiskPaths · Shell/Python/Node/Heredoc 写路径补齐', () => {
+  it('Python：Path 对象变量绑定、字面量拼接、分号语句、with open 写与 Path(k) 写循环', () => {
+    const command = `python3 - <<'PY'
+from pathlib import Path
+p = Path('a/b.ts')
+p.write_text('x')
+q = Path('src/dir') / 'c.ts'
+q.write_bytes(b'x')
+Path('src/direct.ts').write_text('y')
+(Path('src') / 'joined.ts').write_text('z')
+with open('src/with-open.ts', 'w', encoding='utf-8') as fh:
+    fh.write('x')
+for k in ['src/loop-a.ts', 'src/loop-b.ts']:
+    Path(k).write_text('x')
+r = 'src/read-only.ts'
+text = r.read_text()
+PY`;
+    expect([...shellNamedPaths(command)].sort()).toEqual([
+      'a/b.ts',
+      'src/dir/c.ts',
+      'src/direct.ts',
+      'src/joined.ts',
+      'src/loop-a.ts',
+      'src/loop-b.ts',
+      'src/with-open.ts',
+    ]);
+  });
+
+  it('Heredoc：非 shell 解释器引号 heredoc 仅剥离正文，保留重定向目标', () => {
+    const catCmd = `cat > f.ts <<'EOF'\nx > y\nEOF`;
+    expect(shellNamedPaths(catCmd)).toEqual(['f.ts']);
+    expect(commandMayWrite(catCmd)).toBe(true);
+    // 纯 cat heredoc 正文里的 > 不得被当成 shell 重定向
+    expect(shellNamedPaths(`cat <<'EOF'\nx > y\nEOF`)).toEqual([]);
+    expect(commandMayWrite(`cat <<'EOF'\nx > y\nEOF`)).toBe(false);
+    // shell 解释器 heredoc 保持原有 shell 切分
+    const bashCmd = `bash <<'EOF'\nrm -f src/legacy.ts\necho ok > build.log\nEOF`;
+    expect(shellNamedPaths(bashCmd)).toEqual(['src/legacy.ts', 'build.log']);
+  });
+
+  it('Node：识别 node -e 与 heredoc 中显式写盘/删除/改名调用及简单变量绑定，不认纯读', () => {
+    expect(shellNamedPaths(`node -e "require('fs').writeFileSync('b.ts','')"`)).toEqual(['b.ts']);
+    const command = `node <<'JS'
+const fs = require('fs');
+const p = 'src/out.ts';
+fs.writeFileSync(p, 'x');
+fs.appendFileSync('src/log.txt', 'x');
+fs.promises.writeFile('src/async.ts', 'x');
+fs.rmSync('build/old.js');
+fs.unlinkSync('tmp/a.txt');
+fs.renameSync('old.ts', 'new.ts');
+const q = 'src/read-only.ts';
+fs.readFileSync(q, 'utf8');
+JS`;
+    expect(shellNamedPaths(command)).toEqual([
+      'src/out.ts',
+      'src/log.txt',
+      'src/async.ts',
+      'build/old.js',
+      'tmp/a.txt',
+      'old.ts',
+      'new.ts',
+    ]);
+  });
+});
+
+describe('withSubagentAttribution · 结构化字段与 XAgent 跳过', () => {
+  it('消费结构化 locations/diff/patch 与 PascalCase/TargetFile/CommandLine 键', () => {
+    const parent = toolEvent({
+      toolKind: 'task',
+      toolCallId: 'task-struct',
+      content: {
+        progress: {
+          transcript: [
+            {
+              kind: 'tool_call',
+              seq: 1,
+              ts: 1,
+              toolCallId: 'edit-1',
+              toolKind: 'edit',
+              toolName: 'Edit',
+              locations: ['src/struct-a.ts'],
+              diff: { path: 'src/struct-a.ts', oldText: 'a', newText: 'b' },
+            },
+            {
+              kind: 'tool_call',
+              seq: 2,
+              ts: 2,
+              toolCallId: 'patch-1',
+              toolKind: 'edit',
+              toolName: 'apply_patch',
+              locations: ['src/struct-b.ts'],
+              patch: '*** Begin Patch\n*** Update File: src/struct-b.ts\n@@\n-a\n+b\n*** End Patch',
+            },
+            {
+              kind: 'tool_call',
+              seq: 3,
+              ts: 3,
+              toolCallId: 'pascal-1',
+              toolKind: 'edit',
+              toolName: 'Edit',
+              input: JSON.stringify({ TargetFile: 'src/pascal.ts', Target: 'old', Replacement: 'new' }),
+            },
+            {
+              kind: 'tool_call',
+              seq: 4,
+              ts: 4,
+              toolCallId: 'cmd-1',
+              toolKind: 'execute',
+              toolName: 'Bash',
+              input: JSON.stringify({ CommandLine: "cat > src/from-node.ts <<'EOF'\nx > y\nEOF" }),
+            },
+          ],
+        },
+      },
+    });
+    const events = withSubagentAttribution(parent);
+    const byId = new Map(events.map((e) => [e.toolCallId, e]));
+    const edit = byId.get('task-struct:subagent:edit-1');
+    expect(edit?.locations).toEqual(['src/struct-a.ts']);
+    expect(edit?.content?.diff).toEqual({ path: 'src/struct-a.ts', oldText: 'a', newText: 'b' });
+    const patch = byId.get('task-struct:subagent:patch-1');
+    expect(patch?.content?.patch).toContain('*** Begin Patch');
+    const pascal = byId.get('task-struct:subagent:pascal-1');
+    expect(pascal?.locations).toEqual(['src/pascal.ts']);
+    expect(pascal?.content?.diff).toEqual({ path: 'src/pascal.ts', oldText: 'old', newText: 'new' });
+    const cmd = byId.get('task-struct:subagent:cmd-1');
+    expect(cmd?.content?.command).toContain('cat > src/from-node.ts');
+  });
+
+  it('XAgent 宿主镜像卡（xagent: 前缀）跳过子转录投影，仅返回父事件', () => {
+    const parent = toolEvent({
+      toolKind: 'task',
+      toolCallId: 'xagent:task-1',
+      content: {
+        progress: {
+          transcript: [
+            {
+              kind: 'tool_call',
+              seq: 1,
+              ts: 1,
+              toolCallId: 'child-edit',
+              toolKind: 'edit',
+              input: JSON.stringify({ path: 'a.ts', old_string: 'a', new_string: 'b' }),
+            },
+          ],
+        },
+      },
+    });
+    const events = withSubagentAttribution(parent);
+    expect(events).toEqual([parent]);
+  });
+});
