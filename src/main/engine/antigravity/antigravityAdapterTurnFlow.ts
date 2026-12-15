@@ -32,7 +32,11 @@ import { isAntigravityAuthRequired } from './antigravityProtocol';
 import { decidePromptStop } from './antigravityStopPolicy';
 import type { AntigravitySubagentController } from './antigravitySubagentController';
 import type { AntigravityTranscriptWatcher } from './antigravityTranscriptWatch';
-import { isAntigravityModelUnavailableDetail, type AntigravityTurnError } from './antigravityTurnError';
+import {
+  antigravityQuotaExhaustedError,
+  isAntigravityModelUnavailableDetail,
+  type AntigravityTurnError,
+} from './antigravityTurnError';
 import {
   hasExistingAntigravityCardFrame,
   isAntigravityToolUpdateKind,
@@ -293,7 +297,7 @@ export async function resolveAntigravityTurnDecision(
   }
   if (decision.kind === 'quota') {
     compatAudit.record('antigravity', 'protocol-mismatch', 'quota notice returned as assistant text', host.getModel());
-    host.setTurnError(host.classifyTurnError(decision.notice));
+    host.setTurnError(antigravityQuotaExhaustedError(decision.notice));
     host.finishTurn('error');
     return;
   }

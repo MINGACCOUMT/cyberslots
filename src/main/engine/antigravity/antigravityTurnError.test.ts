@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER } from '../../providers/antigravity/antigravityQuota';
-import { classifyAntigravityTurnError, isAntigravityModelUnavailableError } from './antigravityTurnError';
+import {
+  antigravityQuotaExhaustedError,
+  classifyAntigravityTurnError,
+  isAntigravityModelUnavailableDetail,
+  isAntigravityModelUnavailableError,
+} from './antigravityTurnError';
 
 /**
  * 归类顺序即优先级：认证 → 账号受限 → 配额 → 限流 → 进程退出 → 网络/兜底。
@@ -62,6 +67,51 @@ describe('classifyAntigravityTurnError', () => {
     );
     expect(compoundThirdPartyApiLimit).toMatchObject({ code: 'antigravity-transient', transient: true });
     expect(compoundThirdPartyApiLimit.quotaExhausted).toBeUndefined();
+
+    const compoundThirdParty5h = classifyAntigravityTurnError(
+      'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). GitHub API: 5-hour quota reached. Resets in 30m.',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(compoundThirdParty5h).toMatchObject({ code: 'antigravity-transient', transient: true });
+    expect(compoundThirdParty5h.quotaExhausted).toBeUndefined();
+
+    const wrappedHttp429Generic = classifyAntigravityTurnError(
+      'transport error (HTTP 429): Resource has been exhausted (e.g. check quota).',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(wrappedHttp429Generic).toMatchObject({ code: 'antigravity-transient', transient: true });
+    expect(wrappedHttp429Generic.quotaExhausted).toBeUndefined();
+
+    const thirdPartyPrefixed429 = classifyAntigravityTurnError(
+      'GitHub API: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(thirdPartyPrefixed429).toMatchObject({ code: 'antigravity-transient', transient: true });
+    expect(thirdPartyPrefixed429.quotaExhausted).toBeUndefined();
+
+    for (const thirdPartyDetail of [
+      'GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'WorkflowError: quota limit reached. Wait for your limit to reset. Resets in 30m.',
+      'GitHub API: 5-hour quota reached. Resets in 30m.',
+      'WorkflowError: daily quota reached. Resets in 1h.',
+      'GitHub API: 5-hour quota reachedness.',
+      'agent executor error: GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.',
+      'agent executor error: GitHub API: generating and executing: Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'transport error (ResourceExhausted GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'transport error (ResourceExhausted: GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'Here is a GitHub API error:\n5-hour quota reached. Resets in 30m.\nContinuing my analysis.',
+      'GitHub API returned:\nUsage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'disk quota exceeded on /tmp',
+    ]) {
+      const nonQuota = classifyAntigravityTurnError(thirdPartyDetail, DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER);
+      expect(nonQuota.code).toBe('antigravity-turn-failed');
+      expect(nonQuota.quotaExhausted).toBeUndefined();
+    }
+
+    expect(antigravityQuotaExhaustedError('CUSTOM_QUOTA')).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
   });
 
   it('限流 429 归 transient', () => {
@@ -97,6 +147,8 @@ describe('classifyAntigravityTurnError', () => {
       'Thinking level "xhigh" is not offered for model "Gemini 3.8 Flash"',
       'model "gemini-4-hydrogen" is not in the user\'s model dropdown: missing tier',
       'failed to resolve model "gemini-4-hydrogen": model not found',
+      'selected model failed: this model requires Pro subscription upgrade',
+      'Thinking level xhigh is not available without an active model',
     ];
     for (const detail of samples) {
       const result = classifyAntigravityTurnError(detail, DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER);
@@ -107,6 +159,16 @@ describe('classifyAntigravityTurnError', () => {
     }
     // auth / restricted / quota 优先级仍高于 model-unavailable
     expect(classifyAntigravityTurnError('RESOURCE_EXHAUSTED: selected model is not among the models available', DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-quota-exhausted');
+    // 不得跨行拼接误判
+    expect(isAntigravityModelUnavailableDetail('selected model "foo"\nis not among the models available')).toBe(false);
+    expect(isAntigravityModelUnavailableDetail('model "foo"\nrequires pro subscription')).toBe(false);
+
+    // O(N^3)/O(N^2) 回溯防护：重复关键词长单行必须在毫秒级返回 false
+    const redosStartMs = performance.now();
+    expect(isAntigravityModelUnavailableDetail('model requires '.repeat(2_000))).toBe(false);
+    expect(isAntigravityModelUnavailableDetail('selected model '.repeat(8_000))).toBe(false);
+    expect(isAntigravityModelUnavailableDetail('model '.repeat(20_000))).toBe(false);
+    expect(performance.now() - redosStartMs).toBeLessThan(150);
   });
 
   it('agy 1.5.17 预付费余额不足归 quota，MODEL_CAPACITY_EXHAUSTED 归 transient', () => {
@@ -121,5 +183,17 @@ describe('classifyAntigravityTurnError', () => {
       DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
     );
     expect(cap).toMatchObject({ code: 'antigravity-transient', transient: true });
+
+    const prepaidAlt = classifyAntigravityTurnError(
+      'insufficient remaining prepaid balance on organization account',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(prepaidAlt).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
+
+    // O(N^2) 回溯防护：重复 insufficient 或换行隔离不退化且不跨行拼接
+    const prepaidStartMs = performance.now();
+    expect(classifyAntigravityTurnError('insufficient '.repeat(10_000), DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
+    expect(classifyAntigravityTurnError(`${'insufficient '.repeat(5_000)}prepaid\nbalance`, DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
+    expect(performance.now() - prepaidStartMs).toBeLessThan(100);
   });
 });

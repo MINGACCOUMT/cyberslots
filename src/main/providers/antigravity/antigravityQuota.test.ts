@@ -4,6 +4,7 @@ import type { AntigravityHeadlessResult } from '../../engine/antigravity/antigra
 import {
   AntigravityUsageError,
   antigravityChannelForModel,
+  antigravityQuotaNotice,
   antigravityQuotaResetAt,
   antigravityQuotaStatus,
   antigravityRequiredQuotaWindows,
@@ -249,6 +250,12 @@ describe('antigravityQuota', () => {
     expect(isAntigravityQuotaNoticeText('5-hour third-party usage limit reached. Switch to Gemini models. Resets in 4h7m25s.')).toBe(true);
     expect(isAntigravityQuotaNoticeText('5-hour usage limit reached. Wait for your limit to reset. Resets in 45m.')).toBe(true);
     expect(isAntigravityQuotaNoticeText('Weekly third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 2d3h.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('⚠ 5-hour quota reached. Select another model or wait for your limit to reset. Resets in 4h.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('Weekly third-party quota reached. Switch to Gemini models or wait for your limit to reset. Resets in 2d.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('⚠ Individual quota reached. Resets in 54.3s.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('⚠ 5-hour usage limit reached. Resets in 4h7m25s.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('⚠ Usage limit reached. Resets in 30m.')).toBe(true);
+    expect(isAntigravityQuotaNoticeText('5-hour third-party usage limit reached. Switch to Gemini or wait for your limits to reset. Resets in 4h7m25s.')).toBe(true);
     expect(isAntigravityQuotaNoticeText('⚠ Usage limit reached. Wait for your limit to reset. Resets in 30m.')).toBe(true);
     expect(isAntigravityQuotaNoticeText('⚠ Quota limit reached. Wait for your limit to reset. Resets in 30m.')).toBe(true);
     expect(isAntigravityQuotaNoticeText('请分析 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 12h9m10s.')).toBe(false);
@@ -264,11 +271,22 @@ describe('antigravityQuota', () => {
     expect(hasAntigravityQuotaReachedHeader('Third-party quota reached')).toBe(true);
     expect(hasAntigravityQuotaReachedHeader('5-hour third-party usage limit reached')).toBe(true);
     expect(hasAntigravityQuotaReachedHeader('5-hour usage limit reached')).toBe(true);
+    expect(hasAntigravityQuotaReachedHeader('5-hour quota reached')).toBe(true);
     expect(hasAntigravityQuotaReachedHeader('Weekly individual usage limit reached')).toBe(true);
+    expect(hasAntigravityQuotaReachedHeader('agent executor error: 5-hour third-party usage limit reached.')).toBe(true);
+    expect(hasAntigravityQuotaReachedHeader('我先看文件。\n⚠ 5-hour quota reached. Custom unknown suffix.')).toBe(true);
     expect(hasAntigravityQuotaReachedHeader('GitHub API usage limit reached')).toBe(false);
     expect(hasAntigravityQuotaReachedHeader('GitHub API quota limit reached')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('GitHub API weekly usage limit reached')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('GitHub API: 5-hour quota reached')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('WorkflowError: daily quota reached')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('agent executor error: GitHub API: 5-hour quota reached. Resets in 30m.')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('5-hour quota reachedness')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('5-hour quota reached: customer exceeded limit')).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader('请分析 Individual quota reached. Custom unknown suffix.')).toBe(false);
     expect(hasAntigravityQuotaReachedHeader('non-individual quota reached')).toBe(false);
     expect(hasAntigravityQuotaReachedHeader('disk quota reached')).toBe(false);
+    expect(hasAntigravityUnrecognizedQuotaHeader('⚠ 5-hour quota reached. Custom unknown suffix.')).toBe(true);
     expect(hasAntigravityUnrecognizedQuotaHeader('⚠ Usage limit reached. Custom unknown suffix.')).toBe(true);
     expect(hasAntigravityUnrecognizedQuotaHeader('我先看文件。\n⚠ Quota limit reached. Custom unknown suffix.')).toBe(true);
     expect(hasAntigravityUnrecognizedQuotaHeader('Usage limit reached. Custom unknown suffix.')).toBe(false);
@@ -428,11 +446,108 @@ describe('antigravityQuota', () => {
       ),
     ).toBe(30 * 60 * 1000);
     expect(
+      parseAntigravityQuotaResetMs(
+        'Antigravity 当前账号或模型通道额度已耗尽：agent executor error: generating and executing: transport error (HTTP 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    ).toBe(30 * 60 * 1000);
+    expect(
+      parseAntigravityQuotaResetMs(
+        '⚠ 5-hour quota reached. Select another model or wait for your limit to reset. Resets in 4h.',
+      ),
+    ).toBe(4 * 3600 * 1000);
+    expect(
+      parseAntigravityQuotaResetMs('⚠ Individual quota reached. Resets in 54.3s.'),
+    ).toBe(54_300);
+    expect(
+      parseAntigravityQuotaResetMs('⚠ 5-hour usage limit reached. Resets in 4h7m25s.'),
+    ).toBe((4 * 3600 + 7 * 60 + 25) * 1000);
+    expect(
+      parseAntigravityQuotaResetMs(
+        '5-hour third-party usage limit reached. Switch to Gemini or wait for your limits to reset. Resets in 4h7m25s.',
+      ),
+    ).toBe((4 * 3600 + 7 * 60 + 25) * 1000);
+    expect(
+      parseAntigravityQuotaResetMs(
+        'transport error (429 Too Many Requests): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    ).toBe(30 * 60 * 1000);
+    expect(
+      parseAntigravityQuotaResetMs(
+        'transport error (ResourceExhausted, code 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    ).toBe(30 * 60 * 1000);
+    expect(
+      parseAntigravityQuotaResetMs('transport error (GitHub API): usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (ResourceExhausted GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (ResourceExhausted: GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (ResourceExhausted - upstream): 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (GitHub API 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('transport error (HTTP 429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
       parseAntigravityQuotaResetMs('GitHub API usage limit reached. Wait for your limit to reset. Resets in 1h.'),
     ).toBeUndefined();
     expect(
       parseAntigravityQuotaResetMs('GitHub API quota limit reached. Wait for your limit to reset. Resets in 1h.'),
     ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('GitHub API weekly usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('GitHub API: 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('agent executor error: GitHub API: 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('WorkflowError: daily quota reached. Resets in 1h.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('agent executor error: GitHub API: 5-hour quota reachedness. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('agent executor error: GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('agent executor error: GitHub API: generating and executing: Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('GitHub API: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('Here is a GitHub API error:\n5-hour quota reached. Resets in 30m.\nContinuing my analysis.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('Here is a GitHub API error:\n⚠ 5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('GitHub API returned:\nUsage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs('RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). GitHub API:\n5-hour quota reached. Resets in 30m.'),
+    ).toBeUndefined();
+    expect(
+      hasAntigravityQuotaReachedHeader('agent executor error: GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.'),
+    ).toBe(false);
+    expect(
+      hasAntigravityQuotaReachedHeader('Here is a GitHub API error:\n5-hour quota reached. Resets in 30m.\nContinuing my analysis.'),
+    ).toBe(false);
+    expect(
+      isAntigravityQuotaNoticeText('GitHub API returned:\nUsage limit reached. Wait for your limit to reset. Resets in 30m.'),
+    ).toBe(false);
     expect(
       parseAntigravityQuotaResetMs('GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.'),
     ).toBeUndefined();
@@ -446,6 +561,46 @@ describe('antigravityQuota', () => {
         'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 123.',
       ),
     ).toBeUndefined();
+
+    // ReDoS 防护：截断的 128KB 重复 429 / 空白 / 换行畸形输入必须在毫秒级线性返回
+    const malformed429 = `transport error (${'429 '.repeat(32_000)}x`;
+    const malformedResourceExhausted = `transport error (ResourceExhausted ${'a '.repeat(16_000)}x`;
+    const malformedSpaces = `\n${' '.repeat(32_000)}x`;
+    const malformedNewlines = `${'\n '.repeat(64_000)}x`;
+    const malformedWarningNewlines = `${'\n⚠ '.repeat(32_000)}x`;
+    const malformedTailNewlines = `Individual quota reached.${'\n '.repeat(64_000)}x`;
+    const manyWarningHeads = `${'⚠ 5-hour quota reached. \n'.repeat(5_000)}x`;
+    const manyWarningHeadsWithValidTail = `${'⚠ 5-hour quota reached. \n'.repeat(5_000)}⚠ 5-hour quota reached. Resets in 30m.`;
+    const manyWarningUnauth = `${'⚠ UNAUTHENTICATED (code 401): foo\n'.repeat(3_500)}x`;
+    const manyWarningTerminated = `${'⚠ Agent execution terminated due to error.\n'.repeat(3_000)}x`;
+    const startMs = performance.now();
+    expect(parseAntigravityQuotaResetMs(malformed429)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(malformedResourceExhausted)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(malformedSpaces)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(malformedNewlines)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(malformedWarningNewlines)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(malformedTailNewlines)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(manyWarningHeads)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(manyWarningHeadsWithValidTail)).toBe(30 * 60 * 1000);
+    expect(parseAntigravityQuotaResetMs(manyWarningUnauth)).toBeUndefined();
+    expect(parseAntigravityQuotaResetMs(manyWarningTerminated)).toBeUndefined();
+    expect(hasAntigravityQuotaReachedHeader(malformed429)).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader(malformedNewlines)).toBe(false);
+    expect(hasAntigravityQuotaReachedHeader(manyWarningUnauth)).toBe(false);
+    expect(hasAntigravityUnrecognizedQuotaHeader(malformedWarningNewlines)).toBe(false);
+    expect(isAntigravityQuotaNoticeText(malformedSpaces)).toBe(false);
+    expect(isAntigravityQuotaNoticeText(malformedNewlines)).toBe(false);
+    expect(isAntigravityQuotaNoticeText(manyWarningHeads)).toBe(false);
+    expect(isAntigravityQuotaNoticeText(manyWarningHeadsWithValidTail)).toBe(true);
+    expect(antigravityQuotaNotice(manyWarningHeadsWithValidTail)).toBe('⚠ 5-hour quota reached. Resets in 30m.');
+    expect(isAntigravityQuotaNoticeText(manyWarningUnauth)).toBe(false);
+    expect(isAntigravityQuotaNoticeText(manyWarningTerminated)).toBe(false);
+    expect(performance.now() - startMs).toBeLessThan(150);
+
+    // ⚠ 后携带大量空白再接已知包装头时，noticeOffset 不漏计前导 ⚠ 与空白长度，仍落在 2048 字符匹配窗内
+    expect(
+      parseAntigravityQuotaResetMs(`⚠${' '.repeat(2020)}agent executor error: 5-hour quota reached. Resets in 30m.`),
+    ).toBe(30 * 60 * 1000);
   });
 
   it('仅保留 Gemini 与 Claude/GPT 两组（Gemini 5h 耗尽时复位时间只取 5h 绝不锁一周）', () => {

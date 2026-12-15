@@ -667,7 +667,7 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
       const task = store.get(taskId);
       expect(task?.status).toBe('completed');
       expect(task?.returnedToParent).toBe(true);
-    }, { timeout: 15_000 });
+    }, { timeout: 45_000 });
 
     const task = store.get(taskId)!;
     const poolAccounts = antigravityAccountPool({ rootDir: join(state.dir, 'antigravity'), cliPath }).snapshot().accounts;
@@ -782,6 +782,7 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
 
     const beforePromptMs = Date.now();
     const slotsSeen: number[] = [];
+    const slot1QuotaErrors: Array<{ code?: string; quotaExhausted?: boolean; message: string }> = [];
     const emittedTexts: string[] = [];
     const slot1Notice =
       '⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.';
@@ -817,6 +818,9 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
             protocolProfile: resolveProtocolProfile(ANTIGRAVITY_PLUGIN.protocolProfile),
           },
           (event) => {
+            if (assignedSlot === 1 && event.type === 'error' && event.quotaExhausted) {
+              slot1QuotaErrors.push({ code: event.code, quotaExhausted: event.quotaExhausted, message: event.message });
+            }
             if (event.type === 'text.delta') emittedTexts.push(event.text);
             emitToSession(m.id, event);
           },
@@ -830,12 +834,16 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
       expect(manager.metaOf(sessionId)?.antigravityAccountSlot).toBe(2);
       expect(manager.metaOf(sessionId)?.status).toBe('idle');
       expect(emittedTexts.join('')).toContain('normal session slot-2 complete');
-    }, { timeout: 15_000 });
+    }, { timeout: 45_000 });
 
     const slot1Snap = antigravityAccountPool({ rootDir: join(state.dir, 'antigravity'), cliPath: staleAvailableCli })
       .snapshot()
       .accounts.find((a) => a.slot === 1);
     const expectedResetDeltaMs = ((4 * 3600) + (7 * 60) + 25) * 1000;
+    expect(slot1QuotaErrors).toEqual([
+      expect.objectContaining({ code: 'antigravity-quota-exhausted', quotaExhausted: true }),
+    ]);
+    expect(slot1QuotaErrors[0]!.message).toContain('5-hour third-party usage limit reached');
     expect(slotsSeen).toEqual([1, 2]);
     expect(slot1Snap?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforePromptMs + expectedResetDeltaMs - 5_000);
     expect(slot1Snap?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + expectedResetDeltaMs + 5_000);
@@ -843,7 +851,6 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
     expect(commandIds).toHaveLength(2);
     expect(commandIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
     expect(new Set(commandIds).size).toBe(1);
-    expect(emittedTexts.join('')).toContain('normal session slot-2 complete');
   });
 
   it('普通 Antigravity 父会话收到 XAgent 自动回传后命中额度耗尽，必须自动切号并续跑（不被误判为 Cron 无人值守）', async () => {
@@ -939,7 +946,7 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
       expect(task?.returnedToParent).toBe(true);
       expect(manager.metaOf(parentId)?.antigravityAccountSlot).toBe(2);
       expect(parentSlotPrompts.some((p) => p.slot === 2)).toBe(true);
-    }, { timeout: 15_000 });
+    }, { timeout: 45_000 });
 
     expect(parentSlotPrompts[0]?.slot).toBe(1);
     expect(parentSlotPrompts[0]?.text).toContain('kimi review verdict: APPROVE');

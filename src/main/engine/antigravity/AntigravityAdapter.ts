@@ -1768,7 +1768,6 @@ export class AntigravityAdapter
       quota: this.quota,
       failureLogMark: this.turnFailureLogMark,
       stderrTail: this.process?.stderrTail,
-      classifyTurnError: (notice) => this.classifyTurnError(notice),
       setTurnError: (error) => {
         this.turnError = error;
       },

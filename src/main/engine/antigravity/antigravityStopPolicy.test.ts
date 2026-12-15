@@ -97,6 +97,12 @@ describe('decidePromptStop', () => {
     expect(
       decidePromptStop({
         stopReason: 'end_turn',
+        tail: '⚠ 5-hour quota reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'end', unrecognizedQuota: true });
+    expect(
+      decidePromptStop({
+        stopReason: 'end_turn',
         tail: '⚠ Usage limit reached. Custom unknown suffix.',
       }),
     ).toEqual({ kind: 'end', unrecognizedQuota: true });
@@ -135,6 +141,12 @@ describe('decidePromptStop', () => {
       decidePromptStop({
         stopReason: 'cancelled',
         tail: '⚠ 5-hour third-party usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'cancelled' });
+    expect(
+      decidePromptStop({
+        stopReason: 'cancelled',
+        tail: '⚠ 5-hour quota reached. Custom unknown suffix.',
       }),
     ).toEqual({ kind: 'cancelled' });
     expect(

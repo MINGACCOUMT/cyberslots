@@ -87,10 +87,25 @@ describe('parseAntigravitySubagentQuotaFailure', () => {
       workerName: 'Codebase Researcher',
       detail: compoundGenericBareLimit,
     });
+    const http429WrappedOfficial =
+      'agent executor error: generating and executing: transport error (HTTP 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.';
+    expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, http429WrappedOfficial))).toEqual({
+      childId: CHILD,
+      workerName: 'Codebase Researcher',
+      detail: http429WrappedOfficial,
+    });
 
     // 通用 429 瞬时限流不得误归类为硬额度
     const generic429 = 'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).';
     expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, generic429))).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(
+          hardQuota,
+          'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). GitHub API: 5-hour quota reached. Resets in 30m.',
+        ),
+      ),
+    ).toBeUndefined();
     // 业务/磁盘/第三方 API quota 字样不得误归类为平台账号硬额度
     expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, 'disk quota exceeded on /tmp'))).toBeUndefined();
     expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, 'GitHub API usage limit exceeded'))).toBeUndefined();
@@ -108,6 +123,56 @@ describe('parseAntigravitySubagentQuotaFailure', () => {
     expect(
       parseAntigravitySubagentQuotaFailure(
         text.replace(hardQuota, 'WorkflowError: quota limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API: 5-hour quota reached. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'WorkflowError: daily quota reached. Resets in 1h.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API: 5-hour quota reachedness.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API weekly usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'transport error (GitHub API 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'transport error (ResourceExhausted GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'transport error (ResourceExhausted: GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'agent executor error: GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API returned:\nUsage limit reached. Wait for your limit to reset. Resets in 30m.'),
       ),
     ).toBeUndefined();
     // 正文夹带引用（非标准信封开头）、无 SYSTEM_MESSAGE 包裹、非 system 发送方均忽略
@@ -294,7 +359,6 @@ describe('settleAntigravitySpontaneousTurnStop', () => {
       tail: '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token.',
       model: 'gemini-4-hydrogen',
       quota: { quotaNotice: () => undefined, classifyAccountError: () => 'unavailable' },
-      classifyTurnError: () => ({ message: 'unused' }),
       setTurnError,
       finishTurn,
     });
@@ -302,6 +366,28 @@ describe('settleAntigravitySpontaneousTurnStop', () => {
       expect.objectContaining({
         code: 'antigravity-token-expired',
         transient: true,
+      }),
+    );
+    expect(finishTurn).toHaveBeenCalledWith('error');
+  });
+
+  it('decision.kind === quota 直接按 antigravity-quota-exhausted 结算（不二次受制于其他回退分类）', () => {
+    const setTurnError = vi.fn();
+    const finishTurn = vi.fn();
+    settleAntigravitySpontaneousTurnStop({
+      tail: 'CUSTOM_TRIGGER',
+      model: 'claude-opus-5-5',
+      quota: {
+        quotaNotice: (t) => (t.includes('CUSTOM_TRIGGER') ? 'custom trigger notice' : undefined),
+        classifyAccountError: () => 'unavailable',
+      },
+      setTurnError,
+      finishTurn,
+    });
+    expect(setTurnError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'antigravity-quota-exhausted',
+        quotaExhausted: true,
       }),
     );
     expect(finishTurn).toHaveBeenCalledWith('error');

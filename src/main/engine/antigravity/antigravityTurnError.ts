@@ -11,6 +11,8 @@
 import { L } from '../../i18n';
 import { isAntigravityAuthRequired } from './antigravityProtocol';
 import {
+  ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE,
+  hasAntigravityGrpcResourceExhaustedPrefix,
   hasAntigravityQuotaReachedHeader,
   parseAntigravityQuotaResetMs,
 } from '../../providers/antigravity/antigravityQuota';
@@ -21,19 +23,58 @@ const NOOP_QUOTA_CLASSIFIER: AntigravityQuotaClassifier = {
   classifyAccountError: () => 'unavailable',
 };
 
-const MODEL_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
-  /selected model\b.*\bnot among the models available/i,
-  /model\b.*\bnot in the user'?s model dropdown/i,
-  /failed to resolve model\b.*\bmodel not found/i,
-  /\bunknown model\b/i,
-  /\bmodel\b[^\n]*(?:is not available|not available to this account|not supported for this account|not eligible|requires?\b[^\n]*(?:pro|subscription|upgrade))/i,
-  /\bthinking level\b[^\n]*\bis not offered for model\b/i,
-  /\bthinking level\b[^\n]*\bis not available without an active model\b/i,
+const MODEL_UNAVAILABLE_STAGE_LIST: ReadonlyArray<readonly RegExp[]> = [
+  [/selected model\b/i, /\bnot among the models available/i],
+  [/model\b/i, /\bnot in the user'?s model dropdown/i],
+  [/failed to resolve model\b/i, /\bmodel not found/i],
+  [/\bunknown model\b/i],
+  [/\bmodel\b/i, /(?:is not available|not available to this account|not supported for this account|not eligible)/i],
+  [/\bmodel\b/i, /requires?\b/i, /(?:pro|subscription|upgrade)/i],
+  [/\bthinking level\b/i, /\bis not offered for model\b/i],
+  [/\bthinking level\b/i, /\bis not available without an active model\b/i],
 ];
+
+const PREPAID_BALANCE_STAGE_LIST: ReadonlyArray<readonly RegExp[]> = [
+  [/prepaid\s+balance\s+is\s+insufficient/i],
+  [/insufficient/i, /prepaid\s+balance/i],
+];
+
+function lineMatchesOrderedStages(line: string, stages: readonly RegExp[]): boolean {
+  let offset = 0;
+  for (const stage of stages) {
+    const match = stage.exec(offset === 0 ? line : line.slice(offset));
+    if (!match) return false;
+    offset += match.index + match[0].length;
+  }
+  return true;
+}
+
+function anyLineMatchesOrderedStages(
+  text: string,
+  stageList: ReadonlyArray<readonly RegExp[]>,
+  prefilter: RegExp,
+): boolean {
+  if (!prefilter.test(text)) return false;
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const nlIdx = text.indexOf('\n', lineStart);
+    const rawEnd = nlIdx === -1 ? text.length : nlIdx;
+    const end = rawEnd > lineStart && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    if (end > lineStart) {
+      const line = lineStart === 0 && end === text.length ? text : text.slice(lineStart, end);
+      if (stageList.some((stages) => lineMatchesOrderedStages(line, stages))) {
+        return true;
+      }
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  return false;
+}
 
 /** 错误文本是否明确表示「目标模型在当前账号不可用」（如 Pro 会员掉落 / 模型不在可用列表 / 思考档失配回落）。 */
 export function isAntigravityModelUnavailableDetail(detail: string): boolean {
-  return MODEL_UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(detail));
+  return anyLineMatchesOrderedStages(detail, MODEL_UNAVAILABLE_STAGE_LIST, /model/i);
 }
 
 /** 异常对象或其文案是否代表当前账号无法运行目标模型（含 `.code === 'antigravity-model-unavailable'` 标记）。 */
@@ -53,18 +94,54 @@ export interface AntigravityTurnError {
   modelUnavailable?: boolean;
 }
 
+const GENERIC_RESOURCE_EXHAUSTED_PREFIX_RE = new RegExp(
+  `(?:RESOURCE_EXHAUSTED\\s*\\(code\\s*429\\)|${ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE})`,
+  'i',
+);
+
 export function isAntigravityGenericResourceExhausted(detail: string): boolean {
   return (
-    /RESOURCE_EXHAUSTED\s*\(code\s*429\)/i.test(detail) &&
+    GENERIC_RESOURCE_EXHAUSTED_PREFIX_RE.test(detail) &&
     /Resource has been exhausted\s*\(e\.g\.\s*check quota\)/i.test(detail) &&
     !hasAntigravityQuotaReachedHeader(detail) &&
     parseAntigravityQuotaResetMs(detail) === undefined
   );
 }
 
+/** 构造统一的 Antigravity 平台级硬额度耗尽错误对象。 */
+export function antigravityQuotaExhaustedError(detail: string): AntigravityTurnError {
+  return {
+    message: L(
+      `Antigravity 当前账号或模型通道额度已耗尽：${detail}`,
+      `Antigravity quota is exhausted for the current account or model channel: ${detail}`,
+    ),
+    code: 'antigravity-quota-exhausted',
+    quotaExhausted: true,
+  };
+}
+
+/**
+ * 判断错误正文是否构成确凿的 Antigravity 平台级硬额度耗尽（排除通用 429 与第三方 API 限流）：
+ * 仅采信官方配额通知/重置时长、非通用 429 的 gRPC `RESOURCE_EXHAUSTED` 或预付费余额不足。
+ */
+export function isAntigravityConfirmedQuotaDetail(
+  detail: string,
+  quota: Pick<AntigravityQuotaClassifier, 'quotaNotice'> = NOOP_QUOTA_CLASSIFIER,
+): boolean {
+  const trimmed = detail.trim();
+  if (!trimmed || isAntigravityGenericResourceExhausted(trimmed)) return false;
+  return (
+    quota.quotaNotice(trimmed) !== undefined ||
+    hasAntigravityQuotaReachedHeader(trimmed) ||
+    parseAntigravityQuotaResetMs(trimmed) !== undefined ||
+    hasAntigravityGrpcResourceExhaustedPrefix(trimmed) ||
+    isAntigravityPrepaidBalanceDetail(trimmed)
+  );
+}
+
 /** Gemini Enterprise 预付费余额耗尽（agy 1.5.17+）。 */
 export function isAntigravityPrepaidBalanceDetail(detail: string): boolean {
-  return /prepaid\s+balance\s+is\s+insufficient|insufficient.*prepaid\s+balance/i.test(detail);
+  return anyLineMatchesOrderedStages(detail, PREPAID_BALANCE_STAGE_LIST, /prepaid\s+balance/i);
 }
 
 /** 上游容量过载 / 503 瞬时故障（agy 1.5.17 流式续接/退避目标）。 */
@@ -105,18 +182,8 @@ export function classifyAntigravityTurnError(
       transient: true,
     };
   }
-  if (
-    /resource_exhausted|resource has been exhausted|quota|usage limit/i.test(detail) ||
-    isAntigravityPrepaidBalanceDetail(detail)
-  ) {
-    return {
-      message: L(
-        `Antigravity 当前账号或模型通道额度已耗尽：${detail}`,
-        `Antigravity quota is exhausted for the current account or model channel: ${detail}`,
-      ),
-      code: 'antigravity-quota-exhausted',
-      quotaExhausted: true,
-    };
+  if (isAntigravityConfirmedQuotaDetail(detail, quota)) {
+    return antigravityQuotaExhaustedError(detail);
   }
   if (isAntigravityModelUnavailableDetail(detail)) {
     return {

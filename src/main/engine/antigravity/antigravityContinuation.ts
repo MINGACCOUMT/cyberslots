@@ -3,6 +3,7 @@ import type { PromptResponse } from '@agentclientprotocol/sdk';
 import { antigravityChannelForModel } from '@shared/antigravity';
 import { log } from '../../log/logger';
 import {
+  hasAntigravityGrpcResourceExhaustedPrefix,
   hasAntigravityQuotaReachedHeader,
   parseAntigravityQuotaResetMs,
 } from '../../providers/antigravity/antigravityQuota';
@@ -21,7 +22,9 @@ import { antigravityDiagnostic } from './antigravityProtocol';
 import type { SelfResumedWaitOutcome } from './antigravitySelfResumedQuiet';
 import { decidePromptStop } from './antigravityStopPolicy';
 import {
+  antigravityQuotaExhaustedError,
   isAntigravityGenericResourceExhausted,
+  isAntigravityPrepaidBalanceDetail,
   type AntigravityTurnError,
 } from './antigravityTurnError';
 
@@ -81,10 +84,14 @@ const SYSTEM_MESSAGE_ENVELOPE_RE =
 export function isAntigravitySubagentHardQuotaDetail(detail: string): boolean {
   const trimmed = detail.trim();
   if (!trimmed || isAntigravityGenericResourceExhausted(trimmed)) return false;
-  if (hasAntigravityQuotaReachedHeader(trimmed) || parseAntigravityQuotaResetMs(trimmed) !== undefined) {
+  if (
+    hasAntigravityQuotaReachedHeader(trimmed) ||
+    parseAntigravityQuotaResetMs(trimmed) !== undefined ||
+    isAntigravityPrepaidBalanceDetail(trimmed)
+  ) {
     return true;
   }
-  if (/\bRESOURCE_EXHAUSTED\b/i.test(trimmed) && /(?:quota|usage limit|resets?\s+in)/i.test(trimmed)) {
+  if (hasAntigravityGrpcResourceExhaustedPrefix(trimmed) && /(?:quota|usage limit|resets?\s+in)/i.test(trimmed)) {
     return true;
   }
   return false;
@@ -273,7 +280,6 @@ export interface SpontaneousTurnStopHost {
   readonly quota: AntigravityQuotaClassifier;
   readonly failureLogMark?: AntigravityFailureLogMark;
   readonly stderrTail?: readonly string[];
-  readonly classifyTurnError: (notice: string) => AntigravityTurnError;
   readonly setTurnError: (error: AntigravityTurnError) => void;
   readonly finishTurn: (stopReason: 'error' | 'background') => void;
   readonly onNormalEnd?: () => void;
@@ -289,7 +295,7 @@ export function settleAntigravitySpontaneousTurnStop(host: SpontaneousTurnStopHo
   });
   if (decision.kind === 'quota') {
     compatAudit.record('antigravity', 'protocol-mismatch', 'quota notice returned as assistant text', host.model);
-    host.setTurnError(host.classifyTurnError(decision.notice));
+    host.setTurnError(antigravityQuotaExhaustedError(decision.notice));
     host.finishTurn('error');
     return;
   }

@@ -241,6 +241,19 @@ describe('antigravityWarmup shared helpers', () => {
       nextWakeAt: NOW + 3_600_000,
     });
 
+    const floatNoiseExhausted5h = {
+      queriedAt: NOW,
+      windows: [
+        { channel: 'thirdParty' as const, window: '5h' as const, remainingFraction: 0.0005, resetsAt: NOW + 3_600_000 },
+        { channel: 'thirdParty' as const, window: 'weekly' as const, remainingFraction: 1 },
+      ],
+    };
+    expect(evaluateChannelWarmupNeed('thirdParty', floatNoiseExhausted5h, undefined, NOW)).toEqual({
+      action: 'skip',
+      outcome: 'skipped-cooldown',
+      nextWakeAt: NOW + 3_600_000,
+    });
+
     // 无立即回查场景：休眠预热只记 lastWarmedAt，随后 7d 窗口内首次观测到 resetsAt 归属本周期并跳过重复预热
     const full7dReset = NOW + 7 * 86_400_000;
     const delayedCheckQuota = {
@@ -463,6 +476,68 @@ describe('antigravityWarmup · 唤醒计划与滚动判定', () => {
     expect(planAntigravityChannelWake(dormant, { action: 'warm' }, undefined, NOW, stagger)).toBe(true);
     expect(dormant.plannedResetAt).toBeUndefined();
     expect(dormant.plannedWakeAt).toBe(NOW + 60_000);
+
+    // 休眠（resetsAt 缺失或已过期 <= NOW 且本周期内已预热）刚预热后必须沿用 12h 休眠冷却，不被 5m JUST_WARMED_GUARD_MS 覆盖
+    const expiredQuota = {
+      queriedAt: NOW,
+      windows: [
+        { channel: 'gemini' as const, window: '5h' as const, remainingFraction: 1 },
+        { channel: 'gemini' as const, window: 'weekly' as const, remainingFraction: 1, resetsAt: NOW - 120_000 },
+      ],
+    };
+    const justWarmedAt = NOW - 60_000;
+    expect(evaluateChannelWarmupNeed('gemini', expiredQuota, { lastWarmedAt: justWarmedAt }, NOW)).toEqual({
+      action: 'skip',
+      outcome: 'skipped-cooldown',
+      nextWakeAt: justWarmedAt + 12 * 3_600_000,
+    });
+    const dormantOkLedger: AntigravityWarmupChannelLedger = {
+      lastWarmedAt: justWarmedAt,
+      plannedWakeAt: justWarmedAt + 12 * 3_600_000 + 60_000,
+    };
+    expect(
+      planAntigravityChannelWake(
+        dormantOkLedger,
+        { action: 'skip', outcome: 'skipped-cooldown', nextWakeAt: justWarmedAt + 12 * 3_600_000 },
+        NOW - 120_000,
+        NOW,
+        stagger,
+      ),
+    ).toBe(false);
+    expect(dormantOkLedger.plannedResetAt).toBeUndefined();
+    expect(dormantOkLedger.plannedWakeAt).toBe(justWarmedAt + 12 * 3_600_000 + 60_000);
+
+    // 过期 weekly.resetsAt <= NOW 且已有到点休眠计划时，不得被重复推迟
+    const dueExpiredLedger: AntigravityWarmupChannelLedger = { plannedWakeAt: NOW - 1_000 };
+    expect(planAntigravityChannelWake(dueExpiredLedger, { action: 'warm' }, NOW - 10_000, NOW, stagger)).toBe(false);
+    expect(dueExpiredLedger.plannedWakeAt).toBe(NOW - 1_000);
+
+    // 错误显式冷却期（含刚刚到期）不得被新一轮 weekly reset plan 推回 now + stagger
+    const activeErrorCooldown: AntigravityWarmupChannelLedger = {
+      plannedResetAt: NOW + 4 * 3_600_000,
+      plannedWakeAt: NOW + 5 * 3_600_000,
+      lastResult: { channel: 'thirdParty', outcome: 'error', error: '5h limit', at: NOW },
+    };
+    expect(planAntigravityChannelWake(activeErrorCooldown, { action: 'warm' }, resetAt, NOW, stagger)).toBe(false);
+    expect(activeErrorCooldown.plannedWakeAt).toBe(NOW + 5 * 3_600_000);
+
+    // 刚到期的周期回落到 dormant(undefined) 时，清除已过期 plannedResetAt 并保留既有唤醒时间，不得二次叠加 stagger
+    const expiredCycleToDormant: AntigravityWarmupChannelLedger = {
+      plannedResetAt: NOW - 10_000,
+      plannedWakeAt: NOW,
+    };
+    expect(planAntigravityChannelWake(expiredCycleToDormant, { action: 'warm' }, undefined, NOW, stagger)).toBe(true);
+    expect(expiredCycleToDormant.plannedResetAt).toBeUndefined();
+    expect(expiredCycleToDormant.plannedWakeAt).toBe(NOW);
+
+    // 未来 resetsAt 被清空回 dormant 时，仍立即清除并重排 stagger，不死等原未来周期
+    const futureCycleDropped: AntigravityWarmupChannelLedger = {
+      plannedResetAt: NOW + 86_400_000,
+      plannedWakeAt: NOW + 86_460_000,
+    };
+    expect(planAntigravityChannelWake(futureCycleDropped, { action: 'warm' }, undefined, NOW, stagger)).toBe(true);
+    expect(futureCycleDropped.plannedResetAt).toBeUndefined();
+    expect(futureCycleDropped.plannedWakeAt).toBe(NOW + 60_000);
   });
 
   it('areAllEnabledWarmupChannelsRolling：全禁用、quota 窗口、台账与观测滚动', () => {

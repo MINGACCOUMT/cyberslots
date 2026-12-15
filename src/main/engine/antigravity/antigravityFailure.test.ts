@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   antigravityFailureError,
@@ -12,6 +12,8 @@ import {
   parseAntigravityTerminalNotice,
   readAntigravityFailureLog,
 } from './antigravityFailure';
+import { AntigravityRecovery, type AntigravityRecoveryHost } from './antigravityRecovery';
+import { parseAntigravityQuotaResetMs } from '../../providers/antigravity/antigravityQuota';
 
 const roots: string[] = [];
 
@@ -234,7 +236,7 @@ describe('pollAntigravityFailureLog', () => {
     });
   });
 
-  it('识别无 gRPC code 前缀的 agent executor error Quota reached 文案为 quota', () => {
+  it('识别无 gRPC code 前缀的 agent executor error Quota reached 文案为 quota', async () => {
     const bareThirdPartyLog = parseAntigravityFailureLog(
       'E1126 17:17:30.000000 101 errorreport.go:307] agent executor error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h56m47s.',
     );
@@ -302,6 +304,152 @@ describe('pollAntigravityFailureLog', () => {
     expect(antigravityFailureError(compoundGenericWithBareUsageLog)).toMatchObject({
       code: 'antigravity-quota-exhausted',
       quotaExhausted: true,
+    });
+
+    const http429TransportUsageLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (HTTP 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(http429TransportUsageLog).toMatchObject({ kind: 'quota' });
+    const http429TransportErr = antigravityFailureError(http429TransportUsageLog);
+    expect(http429TransportErr).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
+    expect(parseAntigravityQuotaResetMs(http429TransportErr.message)).toBe(30 * 60 * 1000);
+
+    const nestedExecutorUsageLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: failed to construct executor: generating and executing: Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(nestedExecutorUsageLog).toMatchObject({ kind: 'quota' });
+    expect(parseAntigravityQuotaResetMs(antigravityFailureError(nestedExecutorUsageLog).message)).toBe(30 * 60 * 1000);
+
+    const thirdPartyTransportLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: transport error (GitHub API): usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(thirdPartyTransportLog).toMatchObject({ kind: 'upstream' });
+
+    const bare5hQuotaLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: 5-hour quota reached. Resets in 4h.',
+    );
+    expect(bare5hQuotaLog).toMatchObject({ kind: 'quota' });
+    expect(parseAntigravityQuotaResetMs(antigravityFailureError(bare5hQuotaLog).message)).toBe(4 * 3600 * 1000);
+
+    // 超长执行器包装头超过 300 字时仍应保留尾部的 Resets in resetMs
+    const longWrappedQuotaLog = parseAntigravityFailureLog(
+      `E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: failed to construct executor: generating and executing: ${'x '.repeat(130)}5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.`,
+    );
+    expect(longWrappedQuotaLog).toBeDefined();
+
+    const longExecutorPrefixRealNotice = parseAntigravityFailureLog(
+      `E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: failed to construct executor: generating and executing: 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s. ${'detail '.repeat(30)}`,
+    );
+    expect(longExecutorPrefixRealNotice).toMatchObject({ kind: 'quota' });
+
+    const longDetailKeepingResetMs = parseAntigravityFailureLog(
+      `E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: failed to construct executor: generating and executing: transport error (HTTP 429): Usage limit reached. Wait for your limit to reset. Resets in 4h7m25s.`,
+    );
+    expect(longDetailKeepingResetMs).toMatchObject({ kind: 'quota' });
+    expect(parseAntigravityQuotaResetMs(antigravityFailureError(longDetailKeepingResetMs).message)).toBe((4 * 3600 + 7 * 60 + 25) * 1000);
+
+    // 大量换行空白与带触发行尾随空格的畸形输入对 antigravityTerminalFailure 不应退化为 O(N^2)
+    const termStartMs = performance.now();
+    expect(antigravityTerminalFailure(`${'\n '.repeat(64_000)}x`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ agent executor error: ${' '.repeat(64_000)}\n${' '.repeat(64_000)}x`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ agent executor error: foo${' '.repeat(64_000)}\nx`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ failed to construct executor: ${' '.repeat(64_000)}\nx`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ agent executor error: ${' '.repeat(64_000)}\u3000`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ failed to construct executor: ${' '.repeat(64_000)}\u00A0`)).toBeUndefined();
+    expect(antigravityTerminalFailure(`⚠ agent executor error: ${' '.repeat(64_000)}\rx`)).toBeUndefined();
+    expect(antigravityTerminalFailure('⚠ agent executor error:   \n')).toBeUndefined();
+    expect(performance.now() - termStartMs).toBeLessThan(100);
+
+    // 第三方包装/上下文与未授权 429/ResourceExhausted 服务名绝不误升级为 quota 或触发 AntigravityRecovery.findFailover
+    const bogusQuotaLines = [
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: 5-hour quota reached. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: generating and executing: Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: WorkflowError: daily quota reached. Resets in 1h.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: 5-hour quota reachedness.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: INTERNAL (code 500): GitHub API: 5-hour quota reached. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (GitHub API 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (HTTP 429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted: GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted - upstream): 5-hour quota reached. Resets in 30m.',
+    ];
+    for (const line of bogusQuotaLines) {
+      const parsed = parseAntigravityFailureLog(line);
+      expect(parsed).toMatchObject({ kind: 'upstream' });
+      const err = antigravityFailureError(parsed);
+      expect(err.code).toBe('antigravity-upstream-terminated');
+      expect(err.quotaExhausted).toBeUndefined();
+      expect(parseAntigravityQuotaResetMs(err.message)).toBeUndefined();
+    }
+
+    // 第三方前缀直接出现在 gRPC 或未锚定 executor 前部时（无外层 agent executor error 包裹），通知与 glog 均须直接拒认（绝不截取后半段升级为 quota）
+    const midLineThirdPartyPrefixes = [
+      'GitHub API: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.',
+      'GitHub API: agent executor error: 5-hour quota reached. Resets in 30m.',
+      'GitHub API: agent executor error: RESOURCE_EXHAUSTED (code 429): 5-hour quota reached. Resets in 30m.',
+      'GitHub API: failed to construct executor: Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    ];
+    for (const raw of midLineThirdPartyPrefixes) {
+      expect(parseAntigravityTerminalNotice(raw)).toBeUndefined();
+      expect(parseAntigravityFailureLog(`E1215 12:11:43.621451 794 errorreport.go:287] ${raw}`)).toBeUndefined();
+    }
+
+    // 包装后的 HTTP 429 通用资源耗尽与主回合口径统一为 transient
+    const http429GenericLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (HTTP 429): Resource has been exhausted (e.g. check quota).',
+    );
+    expect(http429GenericLog).toMatchObject({ kind: 'transient' });
+    expect(antigravityFailureError(http429GenericLog)).toMatchObject({
+      code: 'antigravity-transient',
+      transient: true,
+    });
+    expect(antigravityFailureError(http429GenericLog).quotaExhausted).toBeUndefined();
+
+    // 下游 AntigravityRecovery 接缝断言：第三方错误绝不触发 findFailover；真实 HTTP 429 官方通知准确传出 quotaResetMs
+    const findFailover = vi.fn(async () => ({ kind: 'unconfirmed' as const }));
+    const host: AntigravityRecoveryHost = {
+      session: vi.fn(() => ({ slot: 1 as const, modelId: 'claude-opus-5-5' })),
+      autoSwitchEnabled: vi.fn(() => true),
+      findFailover,
+      cancelProbe: vi.fn(async () => undefined),
+      markRestricted: vi.fn(),
+      handover: vi.fn(async () => undefined),
+      announce: vi.fn(async () => undefined),
+      resume: vi.fn(async () => undefined),
+      resumeGoal: vi.fn(async () => undefined),
+    };
+    const recovery = new AntigravityRecovery(host);
+    for (const [idx, line] of bogusQuotaLines.entries()) {
+      const err = antigravityFailureError(parseAntigravityFailureLog(line));
+      recovery.notePrompt(`s-bogus-${idx}`, { text: 'task' });
+      recovery.observe(`s-bogus-${idx}`, { type: 'turn.started', turnId: 1 });
+      recovery.observe(`s-bogus-${idx}`, { type: 'error', turnId: 1, source: 'provider', ...err });
+      recovery.observe(`s-bogus-${idx}`, { type: 'turn.ended', turnId: 1, stopReason: 'error' });
+      await recovery.pending(`s-bogus-${idx}`);
+    }
+    expect(findFailover).not.toHaveBeenCalled();
+
+    recovery.notePrompt('s-real-http429', { text: 'task' });
+    recovery.observe('s-real-http429', { type: 'turn.started', turnId: 1 });
+    recovery.observe('s-real-http429', { type: 'error', turnId: 1, source: 'provider', ...http429TransportErr });
+    recovery.observe('s-real-http429', {
+      type: 'turn.ended',
+      turnId: 1,
+      stopReason: 'error',
+      quotaExhausted: true,
+      resolvedModel: 'claude-opus-5-5',
+    });
+    await recovery.pending('s-real-http429');
+    expect(findFailover).toHaveBeenCalledTimes(1);
+    expect(findFailover).toHaveBeenCalledWith(1, 'claude-opus-5-5', {
+      sessionId: 's-real-http429',
+      quotaResetMs: 30 * 60 * 1000,
     });
   });
 });

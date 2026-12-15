@@ -21,6 +21,7 @@ import {
 import { createFakeAntigravityAcpProcess } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
 
 import { SettingsStore } from '../../config/settings';
+import { compatAudit } from '../compatAudit';
 import { validateAndMergeWarmupPatch } from '../../remote/antigravityWarmupRpc';
 import type { AntigravityAccountEnvironment } from '../../providers/antigravity/accountEnvironment';
 import { AntigravityAccountPool } from '../../providers/antigravity/accountPool';
@@ -1615,6 +1616,248 @@ rl.on('line', (line) => {
     });
     expect(resThirdParty.thirdParty).toMatchObject({ outcome: 'error', quotaExhausted: true });
 
+    // 1c) 新版 5-hour third-party usage limit reached 与包装后的 Quota limit reached（无 429）也必须判定为 quotaExhausted
+    let rollingHandlers: WarmupCreateOpts['handlers'] | undefined;
+    const rollingProc = createFakeAntigravityAcpProcess({
+      pid: 80,
+      initialize: async () => ({ protocolVersion: 1, authMethods: [] }),
+      newSession: async () => makeCatalogSession('rolling-s-1'),
+      unstable_setSessionModel: async () => ({}),
+      setSessionConfigOption: async () => ({ configOptions: [] }),
+      prompt: async (params) => {
+        const sid = (params as { sessionId: string }).sessionId;
+        await rollingHandlers?.sessionUpdate({
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: '⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.',
+            },
+          },
+        });
+        return { stopReason: 'end_turn' };
+      },
+      closeSession: async () => ({}),
+    });
+    const resRolling = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'thirdParty',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: (opts) => {
+        rollingHandlers = opts.handlers;
+        return rollingProc;
+      },
+    });
+    expect(resRolling).toMatchObject({
+      outcome: 'error',
+      quotaExhausted: true,
+      quotaResetMs: (4 * 3600 + 7 * 60 + 25) * 1000,
+    });
+
+    const bareQuotaProc = fakeAcpSession({
+      promptError: new RequestError(
+        -32000,
+        'agent executor error: Quota limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    }).proc;
+    const resBareQuota = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'gemini',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: () => bareQuotaProc,
+    });
+    expect(resBareQuota).toMatchObject({
+      outcome: 'error',
+      quotaExhausted: true,
+      quotaResetMs: 30 * 60 * 1000,
+    });
+
+    // 1d) 不含 "usage limit"/"429" 兜底词的窗口额度通知与预付费余额不足同样标为 quotaExhausted；普通 429 / 通用 RESOURCE_EXHAUSTED / 第三方限流不得标为 quotaExhausted
+    let winHandlers: WarmupCreateOpts['handlers'] | undefined;
+    const winQuotaProc = createFakeAntigravityAcpProcess({
+      pid: 81,
+      initialize: async () => ({ protocolVersion: 1, authMethods: [] }),
+      newSession: async () => makeCatalogSession('win-s-1'),
+      unstable_setSessionModel: async () => ({}),
+      setSessionConfigOption: async () => ({ configOptions: [] }),
+      prompt: async (params) => {
+        const sid = (params as { sessionId: string }).sessionId;
+        await winHandlers?.sessionUpdate({
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '⚠ 5-hour quota reached. Resets in 4h.' },
+          },
+        });
+        return { stopReason: 'end_turn' };
+      },
+      closeSession: async () => ({}),
+    });
+    const resWindowQuota = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'thirdParty',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: (opts) => {
+        winHandlers = opts.handlers;
+        return winQuotaProc;
+      },
+    });
+    expect(resWindowQuota).toMatchObject({
+      outcome: 'error',
+      quotaExhausted: true,
+      quotaResetMs: 4 * 3600 * 1000,
+    });
+
+    const prepaidProc = fakeAcpSession({
+      promptError: new RequestError(
+        -32000,
+        "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+      ),
+    }).proc;
+    const resPrepaid = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'gemini',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: () => prepaidProc,
+    });
+    expect(resPrepaid).toMatchObject({ outcome: 'error', quotaExhausted: true });
+
+    for (const transientMsg of [
+      'rate limit hit (429)',
+      'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).',
+      'GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    ]) {
+      const proc = fakeAcpSession({
+        promptError: new RequestError(-32000, transientMsg),
+      }).proc;
+      const nonQuotaRes = await runAntigravityWarmupPrompt({
+        account: fakeAccount(2, root),
+        cwd: root,
+        prompt: 'hi',
+        channel: 'gemini',
+        quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+        resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+        createProcess: () => proc,
+      });
+      expect(nonQuotaRes).toMatchObject({ outcome: 'error' });
+      if (nonQuotaRes.outcome === 'error') {
+        expect(nonQuotaRes.quotaExhausted).toBeUndefined();
+        expect(nonQuotaRes.quotaResetMs).toBeUndefined();
+      }
+    }
+
+    // 1e) 超长前缀（>300 字）下仍保留 Resets in 提取；terminal auth 日志透传 authRequired；end_turn 未识别配额后缀写 compatAudit
+    const longRpcError = new RequestError(-32000, 'Internal error', {
+      details: 'Antigravity quota is exhausted for the current account or model channel: agent executor error: failed to construct executor: generating and executing: transport error (ResourceExhausted, code 429): ⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.',
+    });
+    const longRpcProc = fakeAcpSession({ promptError: longRpcError }).proc;
+    const resLongRpc = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'thirdParty',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: () => longRpcProc,
+    });
+    expect(resLongRpc).toMatchObject({
+      outcome: 'error',
+      quotaExhausted: true,
+      quotaResetMs: (4 * 3600 + 7 * 60 + 25) * 1000,
+    });
+
+    let termAuthHandlers: WarmupCreateOpts['handlers'] | undefined;
+    const termAuthProc = {
+      ...createFakeAntigravityAcpProcess({
+        pid: 82,
+        initialize: async () => ({ protocolVersion: 1, authMethods: [] }),
+        newSession: async () => makeCatalogSession('term-auth-1'),
+        unstable_setSessionModel: async () => ({}),
+        setSessionConfigOption: async () => ({ configOptions: [] }),
+        prompt: async (params) => {
+          const sid = (params as { sessionId: string }).sessionId;
+          await termAuthHandlers?.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '⚠ Agent execution terminated due to error.' },
+            },
+          });
+          return { stopReason: 'end_turn' };
+        },
+        closeSession: async () => ({}),
+      }),
+      stderrTail: [
+        'E1123 14:27:39.914543 1024078 errorreport.go:307] agent executor error: generating and executing: UNAUTHENTICATED (code 401): Request had invalid authentication credentials.',
+        'W1123 14:27:40.000000 1024078 browser.go:265] oauth2: "invalid_grant" Token has been expired or revoked.',
+      ],
+    };
+    const resTermAuth = await runAntigravityWarmupPrompt({
+      account: fakeAccount(2, root),
+      cwd: root,
+      prompt: 'hi',
+      channel: 'gemini',
+      quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+      resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+      createProcess: (opts) => {
+        termAuthHandlers = opts.handlers;
+        return termAuthProc;
+      },
+    });
+    expect(resTermAuth).toMatchObject({ outcome: 'error', authRequired: true });
+
+    const auditSpy = vi.spyOn(compatAudit, 'record');
+    try {
+      let unrecHandlers: WarmupCreateOpts['handlers'] | undefined;
+      const unrecProc = createFakeAntigravityAcpProcess({
+        pid: 83,
+        initialize: async () => ({ protocolVersion: 1, authMethods: [] }),
+        newSession: async () => makeCatalogSession('unrec-1'),
+        unstable_setSessionModel: async () => ({}),
+        setSessionConfigOption: async () => ({ configOptions: [] }),
+        prompt: async (params) => {
+          const sid = (params as { sessionId: string }).sessionId;
+          await unrecHandlers?.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '⚠ Usage limit reached. Custom unknown suffix.' },
+            },
+          });
+          return { stopReason: 'end_turn' };
+        },
+        closeSession: async () => ({}),
+      });
+      await runAntigravityWarmupPrompt({
+        account: fakeAccount(2, root),
+        cwd: root,
+        prompt: 'hi',
+        channel: 'gemini',
+        quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+        resolveSpawn: () => ({ command: 'agy', args: ['acp'], label: 'agy', installType: 'native' }),
+        createProcess: (opts) => {
+          unrecHandlers = opts.handlers;
+          return unrecProc;
+        },
+      });
+      expect(auditSpy.mock.calls.filter(([, , msg]) => msg === 'unrecognized quota notice suffix')).toHaveLength(1);
+    } finally {
+      auditSpy.mockRestore();
+    }
+
     // 2) 第 1 通道在中途执行失败后，第 2 通道必须关闭污染会话并重开新 newSession，绝不复用已污染的 clean-1
     let newSessCount = 0;
     let promptAttempt = 0;
@@ -1809,5 +2052,264 @@ rl.on('line', (line) => {
     await svc2.tickAuto(false);
     expect(batchCount).toBe(1);
     expect(svc2.status().nextCheckAt).toBe(now + 3_600_000);
+  });
+
+  it('预热命中 5h / weekly 显式重置额度时隔离冷却兄弟通道、不叠加错峰且普通 429 与休眠生命周期无无限推迟', async () => {
+    const root = tempDir();
+    const startNow = 1_800_000_000_000;
+    let now = startNow;
+    const weeklyReset = startNow + 7 * 86_400_000;
+    const credDir = join(root, 'accounts', 'slot-2', 'home', '.gemini', 'antigravity-cli');
+    mkdirSync(credDir, { recursive: true });
+    writeFileSync(join(credDir, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'warmup-reset@example.com' }));
+
+    let customWindows: AntigravityAccountQuotaView['windows'] = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+      { channel: 'thirdParty', window: '5h', remainingFraction: 1 },
+      { channel: 'thirdParty', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+    ];
+    const pool = new AntigravityAccountPool({
+      rootDir: root,
+      isolatedCredentialsSupported: true,
+      now: () => now,
+      queryUsage: async () => ({
+        queriedAt: now,
+        windows: customWindows,
+      }),
+    });
+    pools.push(pool);
+
+    let phase: '5h' | 'generic429' | 'ok' = '5h';
+    const seenBatchChannels: string[][] = [];
+    const svc = new AntigravityWarmupService({
+      rootDir: root,
+      getSettings: () =>
+        mergeAntigravityWarmupPatch(defaultAntigravityWarmupSettings(), {
+          enabled: true,
+          slots: [2],
+          channels: { thirdParty: { enabled: true }, gemini: { enabled: true }, argon: { enabled: false } },
+        }),
+      getCliPath: () => 'agy',
+      getPool: () => pool,
+      now: () => now,
+      staggerRangeMs: [3_600_000, 3_600_000],
+      crossSlotGapRangeMs: [0, 0],
+      startupDelayRangeMs: [0, 0],
+      warmCatalog: async () => ({ ok: true, models: 0 }),
+      executeBatch: async (opts) => {
+        const chs = opts.channels.map((c) => c.channel);
+        seenBatchChannels.push(chs);
+        if (phase === '5h') {
+          return {
+            thirdParty: {
+              outcome: 'error',
+              error: '⚠ 5-hour usage limit reached. Resets in 4h.',
+              quotaExhausted: true,
+              quotaResetMs: 4 * 3_600_000,
+            },
+            gemini: {
+              outcome: 'error',
+              error: '⚠ Weekly usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 2d.',
+              quotaExhausted: true,
+              quotaResetMs: 2 * 86_400_000,
+            },
+          };
+        }
+        if (phase === 'generic429') {
+          return Object.fromEntries(
+            chs.map((ch) => [ch, { outcome: 'error' as const, error: 'rate limit hit (429)' }]),
+          );
+        }
+        return Object.fromEntries(
+          chs.map((ch) => [ch, { outcome: 'ok' as const, modelId: ch === 'thirdParty' ? 'claude-opus-5-5' : 'gemini-3-flash' }]),
+        );
+      },
+    });
+    services.push(svc);
+    svc.start();
+
+    const readChannels = () =>
+      (
+        JSON.parse(readFileSync(join(root, 'warmup-state.json'), 'utf8')) as {
+          accounts: Record<string, { channels: Record<string, { plannedWakeAt?: number; plannedResetAt?: number }> }>;
+        }
+      ).accounts['2']!.channels;
+
+    await svc.runNow([2]);
+    expect(seenBatchChannels).toEqual([['thirdParty', 'gemini']]);
+    expect(readChannels().thirdParty?.plannedResetAt).toBe(startNow + 4 * 3_600_000);
+    expect(readChannels().thirdParty?.plannedWakeAt).toBe(startNow + 5 * 3_600_000);
+    expect(readChannels().gemini?.plannedResetAt).toBe(startNow + 2 * 86_400_000);
+    expect(readChannels().gemini?.plannedWakeAt).toBe(startNow + 2 * 86_400_000 + 3_600_000);
+    expect(svc.status().nextCheckAt).toBe(startNow + 5 * 3_600_000);
+
+    // 若 /usage 刷新出 thirdParty 5h=0（同一重置时间），不得二次叠加错峰
+    now += 60_000;
+    customWindows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+      { channel: 'thirdParty', window: '5h', remainingFraction: 0, resetsAt: startNow + 4 * 3_600_000 },
+      { channel: 'thirdParty', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+    ];
+    await pool.queryAccount(2, true);
+    expect(readChannels().thirdParty?.plannedWakeAt).toBe(startNow + 5 * 3_600_000);
+
+    // 推进到 +5h（先恢复 5h=1）：只允许重跑到期通道 thirdParty，绝不得提前重跑仍在 2d 冷却的 gemini
+    now = startNow + 5 * 3_600_000;
+    customWindows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+      { channel: 'thirdParty', window: '5h', remainingFraction: 1 },
+      { channel: 'thirdParty', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+    ];
+    await pool.queryAccount(2, true);
+    phase = 'generic429';
+    await svc.tickAuto(false);
+    expect(seenBatchChannels).toEqual([['thirdParty', 'gemini'], ['thirdParty']]);
+    expect(readChannels().thirdParty?.plannedResetAt).toBeUndefined();
+    expect(readChannels().thirdParty?.plannedWakeAt).toBe(now + 3_600_000);
+    expect(readChannels().gemini?.plannedWakeAt).toBe(startNow + 2 * 86_400_000 + 3_600_000);
+
+    // 再推进 1h（仍早于 gemini 2d+1h）：thirdParty 到期跑 ok；gemini 依然保持未执行
+    now += 3_600_000;
+    phase = 'ok';
+    await svc.tickAuto(false);
+    expect(seenBatchChannels).toEqual([['thirdParty', 'gemini'], ['thirdParty'], ['thirdParty']]);
+    expect(readChannels().thirdParty?.plannedWakeAt).toBe(weeklyReset + 3_600_000);
+
+    // 推进到 gemini 2d+1h 到期：gemini 才按时唤醒执行 ok
+    now = startNow + 2 * 86_400_000 + 3_600_000;
+    await svc.tickAuto(false);
+    expect(seenBatchChannels).toEqual([['thirdParty', 'gemini'], ['thirdParty'], ['thirdParty'], ['gemini']]);
+    expect(readChannels().gemini?.plannedWakeAt).toBe(weeklyReset + 3_600_000);
+
+    // 若兄弟通道进入 error 后 /usage 刷新为 skipped-cooldown（weekly < 1），在另一通道到期触发 processSlot 时须清除滞留 error 状态
+    now = weeklyReset + 3_600_000;
+    const nextWeeklyReset = now + 7 * 86_400_000;
+    customWindows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+      { channel: 'thirdParty', window: '5h', remainingFraction: 1 },
+      { channel: 'thirdParty', window: 'weekly', remainingFraction: 1, resetsAt: weeklyReset },
+    ];
+    await pool.queryAccount(2, true);
+    phase = '5h';
+    await svc.tickAuto(false);
+    expect(svc.status().accounts.find((a) => a.slot === 2)?.results?.gemini?.outcome).toBe('error');
+
+    now += 60_000;
+    customWindows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 0.9, resetsAt: nextWeeklyReset },
+      { channel: 'thirdParty', window: '5h', remainingFraction: 1 },
+      { channel: 'thirdParty', window: 'weekly', remainingFraction: 1, resetsAt: nextWeeklyReset },
+    ];
+    await pool.queryAccount(2, true);
+    now = weeklyReset + 3_600_000 + 4 * 3_600_000 + 3_600_000;
+    phase = 'ok';
+    await svc.tickAuto(false);
+    expect(svc.status().accounts.find((a) => a.slot === 2)?.results?.gemini?.outcome).toBe('skipped-cooldown');
+  });
+
+  it('休眠 ok 保持 12h 冷却不被 5m 守卫覆盖；过期 resetsAt 与周期切换休眠均如期唤醒无死循环', async () => {
+    const root = tempDir();
+    const startNow = 1_800_000_000_000;
+    let now = startNow;
+    const credDir = join(root, 'accounts', 'slot-2', 'home', '.gemini', 'antigravity-cli');
+    mkdirSync(credDir, { recursive: true });
+    writeFileSync(join(credDir, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'dormant-cycle@example.com' }));
+
+    let windows: AntigravityAccountQuotaView['windows'] = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1 },
+    ];
+    const pool = new AntigravityAccountPool({
+      rootDir: root,
+      isolatedCredentialsSupported: true,
+      now: () => now,
+      queryUsage: async () => ({ queriedAt: now, windows }),
+    });
+    pools.push(pool);
+
+    let batchOutcome: 'ok' | '429' = 'ok';
+    let calls = 0;
+    const svc = new AntigravityWarmupService({
+      rootDir: root,
+      getSettings: () =>
+        mergeAntigravityWarmupPatch(defaultAntigravityWarmupSettings(), {
+          enabled: true,
+          slots: [2],
+          channels: { thirdParty: { enabled: false }, gemini: { enabled: true }, argon: { enabled: false } },
+        }),
+      getCliPath: () => 'agy',
+      getPool: () => pool,
+      now: () => now,
+      staggerRangeMs: [3_600_000, 3_600_000],
+      crossSlotGapRangeMs: [0, 0],
+      startupDelayRangeMs: [0, 0],
+      warmCatalog: async () => ({ ok: true, models: 0 }),
+      executeBatch: async () => {
+        calls += 1;
+        return batchOutcome === 'ok'
+          ? { gemini: { outcome: 'ok', modelId: 'gemini-3-flash' } }
+          : { gemini: { outcome: 'error', error: 'rate limit hit (429)' } };
+      },
+    });
+    services.push(svc);
+    svc.start();
+
+    const readGemini = () =>
+      (
+        JSON.parse(readFileSync(join(root, 'warmup-state.json'), 'utf8')) as {
+          accounts: Record<string, { channels: { gemini?: { plannedWakeAt?: number; plannedResetAt?: number } } }>;
+        }
+      ).accounts['2']!.channels.gemini!;
+
+    // 1) W4: 休眠 ok 必须保持 12h + 1h stagger = +13h，且 plannedResetAt 保持 undefined
+    await svc.runNow([2]);
+    expect(calls).toBe(1);
+    expect(readGemini().plannedResetAt).toBeUndefined();
+    expect(readGemini().plannedWakeAt).toBe(startNow + 13 * 3_600_000);
+
+    // 到期后 +13h 如期执行（无额外推迟）
+    now = startNow + 13 * 3_600_000;
+    await svc.tickAuto(false);
+    expect(calls).toBe(2);
+
+    // 2) W2b: 进入带 futureReset 的周期后再跌回 dormant(undefined) + 429 错误，不得残存旧 plannedResetAt 阻塞唤醒
+    const cycleReset = now + 7 * 86_400_000;
+    windows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: cycleReset },
+    ];
+    await pool.queryAccount(2, true);
+    now = cycleReset + 3_600_000;
+    windows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1 },
+    ];
+    await pool.queryAccount(2, true);
+    batchOutcome = '429';
+    await svc.tickAuto(false);
+    expect(calls).toBe(3);
+    expect(readGemini().plannedResetAt).toBeUndefined();
+    expect(readGemini().plannedWakeAt).toBe(now + 3_600_000);
+
+    now += 3_600_000;
+    batchOutcome = 'ok';
+    await svc.tickAuto(false);
+    expect(calls).toBe(4);
+
+    // 3) W3: weekly.resetsAt <= now 且 lastWarmedAt >= weekly.resetsAt，推进 13h 后必须执行而非无限顺延
+    const expiredReset = now - 10_000;
+    windows = [
+      { channel: 'gemini', window: '5h', remainingFraction: 1 },
+      { channel: 'gemini', window: 'weekly', remainingFraction: 1, resetsAt: expiredReset },
+    ];
+    await pool.queryAccount(2, true);
+    now += 13 * 3_600_000;
+    await svc.tickAuto(false);
+    expect(calls).toBe(5);
   });
 });

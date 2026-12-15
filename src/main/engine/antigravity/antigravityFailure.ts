@@ -4,24 +4,22 @@ import { join } from 'node:path';
 
 import { L } from '../../i18n';
 import {
-  hasAntigravityQuotaReachedHeader,
+  ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE,
   parseAntigravityQuotaResetMs,
 } from '../../providers/antigravity/antigravityQuota';
 import { antigravityDiagnostic } from './antigravityProtocol';
 import {
+  isAntigravityConfirmedQuotaDetail,
   isAntigravityGenericResourceExhausted,
   isAntigravityModelUnavailableDetail,
-  isAntigravityPrepaidBalanceDetail,
   isAntigravityTransientCapacityDetail,
 } from './antigravityTurnError';
 
-const TERMINAL_FAILURE_PATTERN =
-  /(?:^|\n)\s*(?:⚠?\s*(?:Agent execution terminated due to error\.|NOT_FOUND \(code 404\): Requested entity was not found\.)|⚠\s+(?:agent executor error|failed to construct executor):[^\n]+)\s*$/i;
-const TERMINAL_GRPC_NOTICE_RE =
-  /(?:^|\n)\s*⚠\s+(?:FAILED_PRECONDITION|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INVALID_ARGUMENT|INTERNAL|UNAVAILABLE)\s+\(code\s+\d{3}\):[\x20-\x7E]+\s*$/;
+const TERMINAL_FAILURE_LINE_RE =
+  /^(?:(?:⚠[ \t]*)?(?:Agent execution terminated due to error\.|NOT_FOUND \(code 404\): Requested entity was not found\.)|⚠[ \t]+(?:agent executor error|failed to construct executor):[^\r\n]*\S)$/i;
+const TERMINAL_GRPC_NOTICE_LINE_RE =
+  /^⚠[ \t]+(?:FAILED_PRECONDITION|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INVALID_ARGUMENT|INTERNAL|UNAVAILABLE)[ \t]+\(code[ \t]+\d{3}\):[^\r\n]*[\x21-\x7E]$/;
 const LOG_TAIL_BYTES = 128 * 1024;
-const GRPC_STATUS_RE =
-  /\b((?:FAILED_PRECONDITION|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INVALID_ARGUMENT|NOT_FOUND|INTERNAL|UNAVAILABLE)\b.*)$/;
 const EXECUTOR_LINE_RE = /agent executor error|failed to construct executor|generating and executing/i;
 const BACKGROUND_NOISE_RE = /(?::(?:fetchUserInfo|recordTrajectoryAnalytics)\b|\b(?:ListExperiments|FetchConfig)\b)/i;
 const AUTH_REVOKED_RE =
@@ -112,9 +110,28 @@ export function antigravityFailureError(detail?: AntigravityFailureDetail): Anti
   };
 }
 
+function lastNonEmptyLine(text: string): string | undefined {
+  let end = text.length;
+  while (end > 0) {
+    const ch = text.charCodeAt(end - 1);
+    if (ch !== 32 && ch !== 9 && ch !== 13 && ch !== 10) break;
+    end -= 1;
+  }
+  if (end === 0) return undefined;
+  const nl = text.lastIndexOf('\n', end - 1);
+  const start = nl === -1 ? 0 : nl + 1;
+  const line = text.slice(start, end).replace(/^[ \t]+/, '');
+  return line.length > 0 ? line : undefined;
+}
+
 /** agy 会把部分上游错误压成普通 assistant 文本 + end_turn；只认末尾完整的终止句或官方状态行。 */
 export function antigravityTerminalFailure(text: string): string | undefined {
-  return (TERMINAL_FAILURE_PATTERN.exec(text) ?? TERMINAL_GRPC_NOTICE_RE.exec(text))?.[0].trim();
+  const line = lastNonEmptyLine(text);
+  if (!line) return undefined;
+  if (TERMINAL_FAILURE_LINE_RE.test(line) || TERMINAL_GRPC_NOTICE_LINE_RE.test(line)) {
+    return line;
+  }
+  return undefined;
 }
 
 function extractDetectedLocation(text: string): string | undefined {
@@ -141,7 +158,7 @@ function classifyAntigravityGrpcDetail(
   if (isAntigravityGenericResourceExhausted(detail) || isAntigravityTransientCapacityDetail(detail)) {
     return { kind: 'transient', detail };
   }
-  if (/RESOURCE_EXHAUSTED|quota|usage limit/i.test(detail) || isAntigravityPrepaidBalanceDetail(detail)) {
+  if (isAntigravityConfirmedQuotaDetail(detail)) {
     return { kind: 'quota', detail };
   }
   if (OAUTH_TOKEN_EXPIRED_RE.test(detail) && !AUTH_REVOKED_RE.test(contextText ?? detail)) {
@@ -152,36 +169,89 @@ function classifyAntigravityGrpcDetail(
   return { kind: 'upstream', detail };
 }
 
+const GLOG_LINE_PREFIX_RE =
+  /^[EIWF](?:\d{4})?[ \t]+(?:\S+[ \t]+){0,3}[^\s\]:]+\.go(?::\d+)?[\]:][ \t]*/;
+const DIRECT_GRPC_STATUS_HEAD_RE =
+  /^(?:FAILED_PRECONDITION|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INVALID_ARGUMENT|NOT_FOUND|INTERNAL|UNAVAILABLE)\b/;
+
+const EXECUTOR_WRAPPER_PREFIX_RE = new RegExp(
+  `^(?:(?:failed[ \\t]+to[ \\t]+construct[ \\t]+executor|agent[ \\t]+executor[ \\t]+error|generating[ \\t]+and[ \\t]+executing)[ \\t]*:|${ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE})[ \\t]*`,
+  'i',
+);
+
 function stripAntigravityExecutorWrapper(detail: string): string {
-  return detail
-    .replace(/^(?:failed to construct executor|agent executor error):\s*/i, '')
-    .replace(/^generating and executing:\s*/i, '')
-    .replace(/^transport error\s*\([^()\n]*\):\s*/i, '');
+  let stripped = detail;
+  for (;;) {
+    const next = stripped.replace(EXECUTOR_WRAPPER_PREFIX_RE, '');
+    if (next === stripped) return stripped;
+    stripped = next;
+  }
 }
 
-/** 当日志尚未落盘或为空时，直接解析末尾官方状态行（例如 `⚠ UNAUTHENTICATED (code 401): ...`）。 */
-function parseAntigravityExecutorError(text: string): AntigravityFailureDetail | undefined {
-  const executorMatch = /((?:failed to construct executor|agent executor error):\s*.+)$/i.exec(text);
-  if (!executorMatch?.[1]) return undefined;
-  const detail = antigravityDiagnostic(executorMatch[1]);
+interface AnchoredFailureLine {
+  rawFromTrustedHead: string;
+  stripped: string;
+  hasTrustedWrapper: boolean;
+}
+
+function stripAnchoredLineContext(rawLine: string, allowGlog: boolean): AnchoredFailureLine {
+  let cur = rawLine.replace(/^[ \t]+/, '');
+  if (allowGlog) cur = cur.replace(GLOG_LINE_PREFIX_RE, '');
+  if (cur.startsWith('⚠')) cur = cur.slice(1).replace(/^[ \t]+/, '');
+  const stripped = stripAntigravityExecutorWrapper(cur);
+  return {
+    rawFromTrustedHead: cur,
+    stripped,
+    hasTrustedWrapper: stripped !== cur,
+  };
+}
+
+function classifyAnchoredExecutorPayload(
+  rawFromTrustedHead: string,
+  stripped: string,
+): AntigravityFailureDetail {
+  let detail = antigravityDiagnostic(rawFromTrustedHead);
   if (
-    hasAntigravityQuotaReachedHeader(detail) ||
-    parseAntigravityQuotaResetMs(stripAntigravityExecutorWrapper(detail)) !== undefined
+    parseAntigravityQuotaResetMs(rawFromTrustedHead) !== undefined &&
+    parseAntigravityQuotaResetMs(detail) === undefined &&
+    parseAntigravityQuotaResetMs(stripped) !== undefined
   ) {
+    detail = antigravityDiagnostic(stripped);
+  }
+  const detailStripped = stripAntigravityExecutorWrapper(detail);
+  if (isAntigravityGenericResourceExhausted(detail) || isAntigravityTransientCapacityDetail(detailStripped)) {
+    return { kind: 'transient', detail };
+  }
+  if (isAntigravityConfirmedQuotaDetail(detail) || isAntigravityConfirmedQuotaDetail(detailStripped)) {
     return { kind: 'quota', detail };
   }
-  if (isAntigravityModelUnavailableDetail(detail)) return { kind: 'model-unavailable', detail };
+  if (isAntigravityModelUnavailableDetail(detailStripped)) return { kind: 'model-unavailable', detail };
   return { kind: 'upstream', detail };
+}
+
+function classifyAnchoredFailureLine(
+  rawLine: string,
+  contextText: string | undefined,
+  detectedLocation: string | undefined,
+  allowGlog: boolean,
+): AntigravityFailureDetail | undefined {
+  const locationPhrase = /User location is not supported for the API use\.|Your location is not eligible for this service at this time\./i.exec(rawLine);
+  if (locationPhrase) return buildLocationFailure(locationPhrase[0], detectedLocation);
+
+  const anchored = stripAnchoredLineContext(rawLine, allowGlog);
+  // 只允许位于行首 / glog / ⚠ / 受信任包装头之后的官方 gRPC 状态头进入 gRPC 分类；禁止跳过第三方服务名前缀从行中截取。
+  if (DIRECT_GRPC_STATUS_HEAD_RE.test(anchored.stripped)) {
+    return classifyAntigravityGrpcDetail(anchored.stripped, contextText, detectedLocation);
+  }
+  if (!anchored.hasTrustedWrapper) return undefined;
+  return classifyAnchoredExecutorPayload(anchored.rawFromTrustedHead, anchored.stripped);
 }
 
 export function parseAntigravityTerminalNotice(notice: string | undefined): AntigravityFailureDetail | undefined {
   if (!notice) return undefined;
-  const detected = extractDetectedLocation(notice);
-  const locationPhrase = /User location is not supported for the API use\.|Your location is not eligible for this service at this time\./i.exec(notice);
-  if (locationPhrase) return buildLocationFailure(locationPhrase[0], detected);
-  const match = GRPC_STATUS_RE.exec(notice);
-  if (match?.[1]) return classifyAntigravityGrpcDetail(match[1], notice, detected);
-  return parseAntigravityExecutorError(notice);
+  const trimmed = notice.trim();
+  if (!trimmed) return undefined;
+  return classifyAnchoredFailureLine(trimmed, trimmed, extractDetectedLocation(trimmed), false);
 }
 
 function antigravityTokenExpiredError(detail: AntigravityFailureDetail): AntigravityFailureError {
@@ -203,15 +273,8 @@ export function parseAntigravityFailureLog(text: string): AntigravityFailureDeta
     .split(/\r?\n/)
     .filter((line) => EXECUTOR_LINE_RE.test(line) || (/errorreport\.go/i.test(line) && !BACKGROUND_NOISE_RE.test(line)));
   for (const line of lines.reverse()) {
-    const locationPhrase = /User location is not supported for the API use\.|Your location is not eligible for this service at this time\./i.exec(line);
-    if (locationPhrase) return buildLocationFailure(locationPhrase[0], detected);
-    const match = GRPC_STATUS_RE.exec(line);
-    if (!match?.[1]) {
-      const executorFailure = parseAntigravityExecutorError(line);
-      if (executorFailure) return executorFailure;
-      continue;
-    }
-    return classifyAntigravityGrpcDetail(match[1], text, detected);
+    const parsed = classifyAnchoredFailureLine(line, text, detected, true);
+    if (parsed) return parsed;
   }
   return undefined;
 }

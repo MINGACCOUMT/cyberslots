@@ -24,7 +24,7 @@ import { detectTransientAuthNetworkError } from '../../providers/antigravity/acc
 import type { AntigravityAccountEnvironment } from '../../providers/antigravity/accountEnvironment';
 import {
   DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
-  hasAntigravityQuotaReachedHeader,
+  parseAntigravityQuotaResetMs,
 } from '../../providers/antigravity/antigravityQuota';
 import type { AntigravityQuotaClassifier } from '../../providers/antigravity/ports';
 import {
@@ -42,12 +42,15 @@ import {
   extractAntigravityCatalogFromSession,
   fallbackModelOptions,
 } from './antigravityCatalogProbe';
+import { compatAudit } from '../compatAudit';
 import {
   antigravityCliLogDir,
   antigravityFailureLogMark,
   antigravityTerminalFailure,
   parseAntigravityFailureLog,
+  parseAntigravityTerminalNotice,
   readAntigravityFailureLog,
+  type AntigravityFailureDetail,
 } from './antigravityFailure';
 import { configOption, configValues } from '../acp/acpWire';
 import {
@@ -56,6 +59,7 @@ import {
   str,
 } from './antigravityProtocol';
 import { decidePromptStop } from './antigravityStopPolicy';
+import { isAntigravityConfirmedQuotaDetail } from './antigravityTurnError';
 import {
   antigravityCliMissingMessage,
   antigravitySpawnEnv,
@@ -119,6 +123,7 @@ export type AntigravityWarmupExecuteResult =
       authRequired?: boolean;
       restricted?: boolean;
       quotaExhausted?: boolean;
+      quotaResetMs?: number;
     };
 
 export type AntigravityWarmupBatchExecuteResult = Partial<Record<AntigravityQuotaChannel, AntigravityWarmupExecuteResult>>;
@@ -171,7 +176,7 @@ function resolveChannelWarmupModel(
     : { skipReason: `no available models for channel ${req.channel}` };
 }
 
-function extractWarmupErrorText(error: unknown): string {
+function extractWarmupErrorTexts(error: unknown): { combined: string; detailsOnly?: string } {
   if (typeof error === 'object' && error !== null) {
     const rec = error as { message?: unknown; data?: unknown };
     const msg = typeof rec.message === 'string' ? rec.message : error instanceof Error ? error.message : '';
@@ -187,10 +192,12 @@ function extractWarmupErrorText(error: unknown): string {
           : typeof dataObj?.message === 'string'
             ? dataObj.message
             : '';
-    if (msg && dataStr && !msg.includes(dataStr)) return `${msg}: ${dataStr}`;
-    if (msg || dataStr) return msg || dataStr;
+    if (msg && dataStr && !msg.includes(dataStr)) {
+      return { combined: `${msg}: ${dataStr}`, detailsOnly: dataStr };
+    }
+    if (msg || dataStr) return { combined: msg || dataStr };
   }
-  return error instanceof Error ? error.message : String(error);
+  return { combined: error instanceof Error ? error.message : String(error) };
 }
 
 function classifyWarmupError(
@@ -201,7 +208,9 @@ function classifyWarmupError(
   stderrTail?: readonly string[],
 ): Extract<AntigravityWarmupExecuteResult, { outcome: 'error' }> {
   const classifier = options.quota ?? DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER;
-  let rawMessage = diagnostic(extractWarmupErrorText(error));
+  const extracted = extractWarmupErrorTexts(error);
+  const fullText = extracted.combined.slice(0, 4096);
+  let rawMessage = diagnostic(fullText);
   if (
     stderrTail?.length &&
     /ACP connection closed|process exited|Unexpected end of JSON input/i.test(rawMessage)
@@ -211,8 +220,16 @@ function classifyWarmupError(
       rawMessage = diagnostic(`${rawMessage} (${tailSnippet})`);
     }
   }
-  const kind = classifier.classifyAccountError(rawMessage);
-  let authRequired = isAntigravityAuthRequired(error) || kind === 'auth-required';
+  const failureDetail =
+    typeof error === 'object' && error !== null
+      ? (error as { failureDetail?: AntigravityFailureDetail }).failureDetail
+      : undefined;
+  const classifyTarget =
+    extracted.detailsOnly && /^Internal error$/i.test(extracted.combined.slice(0, extracted.combined.indexOf(':')))
+      ? extracted.detailsOnly.slice(0, 4096)
+      : fullText;
+  const kind = classifier.classifyAccountError(fullText);
+  let authRequired = isAntigravityAuthRequired(error) || kind === 'auth-required' || failureDetail?.kind === 'auth';
   let message = rawMessage;
   if (authRequired && !options.createProcess) {
     const geminiHome = options.account.slot === 1
@@ -234,22 +251,30 @@ function classifyWarmupError(
     }
   }
   const restricted = !authRequired && kind === 'restricted';
+  const resetMs =
+    parseAntigravityQuotaResetMs(fullText) ?? parseAntigravityQuotaResetMs(classifyTarget);
+  const quotaNoticeHit =
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { quotaNoticeHit?: unknown }).quotaNoticeHit === true;
   const quotaExhausted =
     !authRequired &&
     !restricted &&
     Boolean(
-      classifier.quotaNotice(rawMessage) ||
-      hasAntigravityQuotaReachedHeader(rawMessage) ||
-      /resource_exhausted|resource has been exhausted|quota exceeded|usage limit|\b429\b/i.test(
-        rawMessage,
-      ),
+      quotaNoticeHit ||
+      failureDetail?.kind === 'quota' ||
+      resetMs !== undefined ||
+      isAntigravityConfirmedQuotaDetail(fullText, classifier) ||
+      isAntigravityConfirmedQuotaDetail(classifyTarget, classifier),
     );
+  const quotaResetMs = quotaExhausted ? resetMs : undefined;
   log.warn('engine.antigravity', 'warmup prompt failed', {
     slot: options.account.slot,
     ...(channel ? { channel } : {}),
     authRequired,
     restricted,
     quotaExhausted,
+    ...(quotaResetMs !== undefined ? { quotaResetMs } : {}),
     error: message,
     durationMs: Date.now() - startedAt,
   });
@@ -259,6 +284,7 @@ function classifyWarmupError(
     ...(authRequired ? { authRequired: true } : {}),
     ...(restricted ? { restricted: true } : {}),
     ...(quotaExhausted ? { quotaExhausted: true } : {}),
+    ...(quotaResetMs !== undefined ? { quotaResetMs } : {}),
   };
 }
 
@@ -585,15 +611,26 @@ export async function runAntigravityWarmupBatch(
           quotaNotice: classifier.quotaNotice(turnTextTail) ?? undefined,
           terminalFailure: antigravityTerminalFailure(turnTextTail),
         });
+        if (stopDecision.kind === 'end' && stopDecision.unrecognizedQuota) {
+          compatAudit.record(
+            'antigravity',
+            'protocol-mismatch',
+            'unrecognized quota notice suffix',
+            turnTextTail.length,
+          );
+        }
         if (stopDecision.kind === 'quota') {
-          throw new Error(stopDecision.notice);
+          throw Object.assign(new Error(stopDecision.notice), { quotaNoticeHit: true });
         }
         if (stopDecision.kind === 'terminal') {
+          const termFailure = antigravityTerminalFailure(turnTextTail);
           const logDetail =
             (logMark ? readAntigravityFailureLog(logMark) : undefined) ??
-            parseAntigravityFailureLog((acpProcess.stderrTail ?? []).slice(-12).join('\n'));
-          throw new Error(
-            logDetail?.detail ?? antigravityTerminalFailure(turnTextTail) ?? 'Agent execution terminated due to error.',
+            parseAntigravityFailureLog((acpProcess.stderrTail ?? []).slice(-12).join('\n')) ??
+            parseAntigravityTerminalNotice(termFailure);
+          throw Object.assign(
+            new Error(logDetail?.detail ?? termFailure ?? 'Agent execution terminated due to error.'),
+            ...(logDetail ? [{ failureDetail: logDetail }] : []),
           );
         }
         if (stopDecision.kind === 'cancelled') {

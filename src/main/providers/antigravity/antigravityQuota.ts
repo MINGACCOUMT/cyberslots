@@ -186,58 +186,243 @@ export function parseAntigravityUsage(result: AntigravityHeadlessResult, queried
   return { windows, queriedAt };
 }
 
+/** 仅受信任的 Antigravity / gRPC 429 传输包装前缀（严格限定状态词与线性边界，避免误吞第三方错误或回溯）。 */
+export const ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE =
+  'transport[ \\t]+error[ \\t]*\\([ \\t]*(?:ResourceExhausted(?:[ \\t]*(?:[,:-][ \\t]*)?(?:code[ \\t]+)?429)?|(?:HTTP(?:\\/\\d(?:\\.\\d)?)?[ \\t]+)?429(?:[ \\t]*(?:[-:,][ \\t]*)?Too[ \\t]+Many[ \\t]+Requests)?)[ \\t]*\\)[ \\t]*:';
+
 /** agy /usage 返回单精度浮点余量，偶现 0.0004–0.0008（UI 取整为 0%）却已拒收；仅吸收浮点底噪，不影响 1%+ 真余量。 */
 const ANTIGRAVITY_QUOTA_EXHAUSTED_EPSILON = 0.001;
 const QUOTA_NOTICE_DURATION_SOURCE =
   '(?=\\d+(?:\\.\\d+)?[dhms])(?:(\\d+)d)?(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?(?![0-9A-Za-z_])';
-const QUOTA_NOTICE_WINDOW_PREFIX_SOURCE = '(?:5[-\\s]?hour|weekly|daily)';
+const QUOTA_NOTICE_WINDOW_PREFIX_SOURCE = '(?:5[- \\t]?hour|weekly|daily)';
 const QUOTA_NOTICE_SCOPE_SOURCE = '(?:individual|third-party)';
-const QUOTA_NOTICE_LIMIT_PHRASE_SOURCE = '(?:usage|quota)\\s+limit\\s+reached';
-const QUOTA_NOTICE_HEAD_SOURCE =
-  `(?<![A-Za-z0-9_-])(?:${QUOTA_NOTICE_SCOPE_SOURCE}\\s+quota\\s+reached|(?:${QUOTA_NOTICE_WINDOW_PREFIX_SOURCE}\\s+(?:${QUOTA_NOTICE_SCOPE_SOURCE}\\s+)?|${QUOTA_NOTICE_SCOPE_SOURCE}\\s+)${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE})`;
-const QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE = QUOTA_NOTICE_LIMIT_PHRASE_SOURCE;
+const QUOTA_NOTICE_LIMIT_PHRASE_SOURCE = '(?:usage|quota)[ \\t]+limit[ \\t]+reached';
+const QUOTA_NOTICE_END_BOUNDARY_SOURCE = '\\b(?=[.!?,;\\r\\n]|$)';
+const QUOTA_NOTICE_HEAD_CORE_SOURCE =
+  `(?:${QUOTA_NOTICE_WINDOW_PREFIX_SOURCE}[ \\t]+(?:${QUOTA_NOTICE_SCOPE_SOURCE}[ \\t]+)?|${QUOTA_NOTICE_SCOPE_SOURCE}[ \\t]+)(?:quota[ \\t]+reached|${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE})${QUOTA_NOTICE_END_BOUNDARY_SOURCE}`;
+const QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE =
+  `${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE}${QUOTA_NOTICE_END_BOUNDARY_SOURCE}`;
 const QUOTA_NOTICE_KNOWN_PREFIX_SOURCE =
-  '(?:RESOURCE_EXHAUSTED(?:\\s*\\(code\\s*\\d{3}\\))?\\s*:|Resource\\s+has\\s+been\\s+exhausted\\s*\\(e\\.g\\.\\s*check\\s+quota\\)\\.|Antigravity\\s+(?:当前账号或模型通道额度已耗尽\\s*：|quota\\s+is\\s+exhausted(?:\\s+for\\s+the\\s+current\\s+account\\s+or\\s+model\\s+channel)?\\s*:)|(?:agent\\s+executor\\s+error|failed\\s+to\\s+construct\\s+executor|generating\\s+and\\s+executing)\\s*:|transport\\s+error\\s*\\(\\s*ResourceExhausted\\b[^()\\n]*\\)\\s*:)';
-const QUOTA_NOTICE_CONTEXT_USAGE_HEAD_SOURCE =
-  `(?:(?:^|\\n)\\s*⚠?|⚠|${QUOTA_NOTICE_KNOWN_PREFIX_SOURCE})\\s*${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE}`;
+  `(?:RESOURCE_EXHAUSTED(?:[ \\t]*\\(code[ \\t]*\\d{3}\\))?[ \\t]*:|Resource[ \\t]+has[ \\t]+been[ \\t]+exhausted[ \\t]*\\(e\\.g\\.[ \\t]*check[ \\t]+quota\\)\\.|Antigravity[ \\t]+(?:当前账号或模型通道额度已耗尽[ \\t]*：|quota[ \\t]+is[ \\t]+exhausted(?:[ \\t]+for[ \\t]+the[ \\t]+current[ \\t]+account[ \\t]+or[ \\t]+model[ \\t]+channel)?[ \\t]*:)|(?:agent[ \\t]+executor[ \\t]+error|failed[ \\t]+to[ \\t]+construct[ \\t]+executor|generating[ \\t]+and[ \\t]+executing)[ \\t]*:|${ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE})`;
 const QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE =
-  '(?:upgrade\\s+your\\s+subscription(?:\\s+to\\s+increase\\s+your\\s+limits)?|wait\\s+for\\s+your\\s+limit\\s+to\\s+reset)';
+  '(?:upgrade\\s+your\\s+subscription(?:\\s+to\\s+increase\\s+your\\s+limits)?|wait\\s+for\\s+your\\s+limits?\\s+to\\s+reset)';
 const QUOTA_NOTICE_ACTION_SOURCE =
-  `(?:Please\\s+)?(?:(?:switch\\s+to|select)\\s+(?:Gemini\\s+models|another\\s+model)(?:\\s+or\\s+${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})?|${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})`;
+  `(?:Please\\s+)?(?:(?:switch\\s+to|select)\\s+(?:Gemini(?:\\s+models)?|another\\s+model)(?:\\s+or\\s+${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})?|${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})`;
 const QUOTA_NOTICE_TAIL_SOURCE =
-  `\\.\\s+${QUOTA_NOTICE_ACTION_SOURCE}\\.\\s+Resets\\s+in\\s+${QUOTA_NOTICE_DURATION_SOURCE}`;
+  `(?:\\.\\s+${QUOTA_NOTICE_ACTION_SOURCE})?\\.\\s+Resets\\s+in\\s+${QUOTA_NOTICE_DURATION_SOURCE}`;
 
-/** agy 1.5.3+ 会把硬额度耗尽作为普通 assistant 文本 + end_turn 返回（含旧版 Individual / Third-party quota reached 与新版 5-hour / weekly usage limit reached 模板）。
- *  只认末尾独立的官方通知段；正文里提到 quota 或逐行分析通知时不误判。 */
-const QUOTA_NOTICE_HEAD_PATTERN = new RegExp(QUOTA_NOTICE_HEAD_SOURCE, 'i');
-const UNRECOGNIZED_QUOTA_LINE_PATTERN = new RegExp(`(?:^|\\n)\\s*⚠\\s*${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE}\\b`, 'i');
-const QUOTA_NOTICE_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*⚠?\\s*(?:${QUOTA_NOTICE_HEAD_SOURCE}|${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?\\s*$`,
+const GLOG_LINE_PREFIX_RE =
+  /^[EIWF]\d{4}[ \t]+\d{2}:\d{2}:\d{2}(?:\.\d+)?[ \t]+\d+[ \t]+[^\s\]]+\][ \t]*/;
+const QUOTA_KNOWN_PREFIX_STEP_RE = new RegExp(`^(?:${QUOTA_NOTICE_KNOWN_PREFIX_SOURCE})[ \\t]*`, 'i');
+const QUOTA_NOTICE_HEAD_CORE_RE = new RegExp(`^${QUOTA_NOTICE_HEAD_CORE_SOURCE}`, 'i');
+const QUOTA_NOTICE_BARE_USAGE_HEAD_RE = new RegExp(`^${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE}`, 'i');
+const QUOTA_NOTICE_FULL_RE = new RegExp(
+  `^(?:${QUOTA_NOTICE_HEAD_CORE_SOURCE}|${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?[ \\t\\r\\n]*$`,
   'i',
 );
-const QUOTA_RESET_DETAIL_PATTERN = new RegExp(
-  `(?:${QUOTA_NOTICE_HEAD_SOURCE}|${QUOTA_NOTICE_CONTEXT_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?`,
-  'i',
-);
+
+/** 完整配额通知（头部 + 可选行动提示 + `Resets in ...`）在剥离受信任前缀后的最大合理字符长度；用于阻止多行长文本上的全尾切片二次退化。 */
+const MAX_QUOTA_NOTICE_MATCH_LEN = 2048;
+
+interface TrustedQuotaLineScan {
+  candidate: string;
+  lineStart: number;
+  lineEnd: number;
+  noticeStart: number;
+  hadWarningMark: boolean;
+  hadTrustedPrefix: boolean;
+}
+
+function stripTrustedQuotaLinePrefixes(trimmedLeft: string): {
+  candidate: string;
+  noticeOffset: number;
+  hadWarningMark: boolean;
+  hadTrustedPrefix: boolean;
+} {
+  let cur = trimmedLeft;
+  let noticeOffset = 0;
+  let hadWarningMark = false;
+  let hadTrustedPrefix = false;
+  const glogMatch = GLOG_LINE_PREFIX_RE.exec(cur);
+  if (glogMatch) {
+    cur = cur.slice(glogMatch[0].length);
+    noticeOffset += glogMatch[0].length;
+  }
+  let initialWarnDelta = 0;
+  const consumeWarn = (): void => {
+    if (!cur.startsWith('⚠')) return;
+    hadWarningMark = true;
+    const after = cur.slice(1).replace(/^[ \t]+/, '');
+    const delta = cur.length - after.length;
+    if (!hadTrustedPrefix) {
+      // 未经历包装头时的 ⚠ 保留为公告文本起点，兼容既有 notice 字符串切片口径；
+      // 若后续识别到受信任包装头，则补计该前导 ⚠ 与空白偏移。
+      initialWarnDelta = delta;
+    } else {
+      noticeOffset += delta;
+    }
+    cur = after;
+  };
+  consumeWarn();
+  for (let i = 0; i < 8; i += 1) {
+    const step = QUOTA_KNOWN_PREFIX_STEP_RE.exec(cur);
+    if (!step) break;
+    if (!hadTrustedPrefix && initialWarnDelta > 0) {
+      noticeOffset += initialWarnDelta;
+    }
+    hadTrustedPrefix = true;
+    cur = cur.slice(step[0].length);
+    noticeOffset += step[0].length;
+    consumeWarn();
+  }
+  if (!hadTrustedPrefix && trimmedLeft.startsWith('⚠')) {
+    noticeOffset = glogMatch ? glogMatch[0].length : 0;
+  }
+  return { candidate: cur, noticeOffset, hadWarningMark, hadTrustedPrefix };
+}
+
+/** 逐行扫描受信任的配额上下文（行首或受信任包装头串联后，禁止前一行冒号引出或行中第三方前缀夹带）。 */
+function scanTrustedQuotaLines(text: string): TrustedQuotaLineScan[] {
+  const results: TrustedQuotaLineScan[] = [];
+  let lineStart = 0;
+  let seenNonEmptyPrevLine = false;
+  let prevLineEndedWithColon = false;
+  while (lineStart <= text.length) {
+    const nlIdx = text.indexOf('\n', lineStart);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const rawLine = text.slice(lineStart, lineEnd).replace(/\r$/, '');
+    const leadingWsMatch = /^[ \t]*/.exec(rawLine);
+    const leadingWsLen = leadingWsMatch ? leadingWsMatch[0].length : 0;
+    const trimmedLeft = rawLine.slice(leadingWsLen);
+    if (trimmedLeft.length > 0) {
+      const stripped = stripTrustedQuotaLinePrefixes(trimmedLeft);
+      const eligible = !seenNonEmptyPrevLine || ((stripped.hadWarningMark || stripped.hadTrustedPrefix) && !prevLineEndedWithColon);
+      if (eligible && stripped.candidate.length > 0) {
+        const noticeStart = lineStart + leadingWsLen + stripped.noticeOffset;
+        results.push({
+          candidate: stripped.candidate,
+          lineStart,
+          lineEnd,
+          noticeStart,
+          hadWarningMark: stripped.hadWarningMark,
+          hadTrustedPrefix: stripped.hadTrustedPrefix,
+        });
+      }
+      seenNonEmptyPrevLine = true;
+      prevLineEndedWithColon = /[:：][ \t]*$/.test(trimmedLeft) && !(stripped.hadTrustedPrefix && stripped.candidate.length === 0);
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  return results;
+}
+
+const QUOTA_WRAPPER_ONLY_STEP_RE =
+  /^(?:Antigravity[ \t]+(?:当前账号或模型通道额度已耗尽[ \t]*：|quota[ \t]+is[ \t]+exhausted(?:[ \t]+for[ \t]+the[ \t]+current[ \t]+account[ \t]+or[ \t]+model[ \t]+channel)?[ \t]*:)|(?:agent[ \t]+executor[ \t]+error|failed[ \t]+to[ \t]+construct[ \t]+executor|generating[ \t]+and[ \t]+executing)[ \t]*:|transport[ \t]+error[ \t]*\([ \t]*(?:ResourceExhausted(?:[ \t]*(?:[,:-][ \t]*)?(?:code[ \t]+)?429)?|(?:HTTP(?:\/\d(?:\.\d)?)?[ \t]+)?429(?:[ \t]*(?:[-:,][ \t]*)?Too[ \t]+Many[ \t]+Requests)?)[ \t]*\)[ \t]*:)[ \t]*/i;
+const GRPC_RESOURCE_EXHAUSTED_HEAD_RE = /^(?:429[ \t]+)?RESOURCE_EXHAUSTED\b/i;
+
+/** 是否在行首或受信任 Antigravity 包装头之后出现 gRPC `RESOURCE_EXHAUSTED`（排除 `GitHub API: RESOURCE_EXHAUSTED` 等第三方错误）。 */
+export function hasAntigravityGrpcResourceExhaustedPrefix(text: string): boolean {
+  let lineStart = 0;
+  let seenNonEmptyPrevLine = false;
+  let prevLineEndedWithColon = false;
+  while (lineStart <= text.length) {
+    const nlIdx = text.indexOf('\n', lineStart);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const trimmedLeft = text.slice(lineStart, lineEnd).replace(/\r$/, '').replace(/^[ \t]+/, '');
+    if (trimmedLeft.length > 0) {
+      let cur = trimmedLeft;
+      let hadWarningMark = false;
+      let hadTrustedWrapper = false;
+      const glog = GLOG_LINE_PREFIX_RE.exec(cur);
+      if (glog) cur = cur.slice(glog[0].length);
+      if (cur.startsWith('⚠')) {
+        hadWarningMark = true;
+        cur = cur.slice(1).replace(/^[ \t]+/, '');
+      }
+      for (let i = 0; i < 8; i += 1) {
+        const step = QUOTA_WRAPPER_ONLY_STEP_RE.exec(cur);
+        if (!step) break;
+        hadTrustedWrapper = true;
+        cur = cur.slice(step[0].length);
+        if (cur.startsWith('⚠')) {
+          hadWarningMark = true;
+          cur = cur.slice(1).replace(/^[ \t]+/, '');
+        }
+      }
+      const eligible = !seenNonEmptyPrevLine || ((hadWarningMark || hadTrustedWrapper) && !prevLineEndedWithColon);
+      if (eligible && GRPC_RESOURCE_EXHAUSTED_HEAD_RE.test(cur)) {
+        return true;
+      }
+      seenNonEmptyPrevLine = true;
+      prevLineEndedWithColon = /[:：][ \t]*$/.test(trimmedLeft) && !(hadTrustedWrapper && cur.length === 0);
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  return false;
+}
 
 export function isAntigravityQuotaFractionExhausted(remainingFraction: number): boolean {
   return remainingFraction <= ANTIGRAVITY_QUOTA_EXHAUSTED_EPSILON;
 }
 
-/** 是否包含 Antigravity 官方硬额度提示头（如 `Individual/Third-party quota reached` 或 `5-hour (third-party) usage limit reached`）。 */
+/** 是否包含受信任上下文下的 Antigravity 官方硬额度提示头（如 `Individual/Third-party quota reached` 或 `5-hour (third-party) usage limit reached`）。 */
 export function hasAntigravityQuotaReachedHeader(text: string): boolean {
-  return QUOTA_NOTICE_HEAD_PATTERN.test(text);
+  return scanTrustedQuotaLines(text).some((line) => QUOTA_NOTICE_HEAD_CORE_RE.test(line.candidate));
 }
 
 /** 是否包含应记入协议漂移审计的硬额度提示头（含独立通知行上带 `⚠` 前缀的裸 `Usage/Quota limit reached`）。 */
 export function hasAntigravityUnrecognizedQuotaHeader(text: string): boolean {
-  return hasAntigravityQuotaReachedHeader(text) || UNRECOGNIZED_QUOTA_LINE_PATTERN.test(text);
+  return scanTrustedQuotaLines(text).some(
+    (line) =>
+      QUOTA_NOTICE_HEAD_CORE_RE.test(line.candidate) ||
+      (line.hadWarningMark && QUOTA_NOTICE_BARE_USAGE_HEAD_RE.test(line.candidate)),
+  );
 }
 
-/** 从官方硬额度通知原文（含 `Resets in ...`）提取重置剩余毫秒数；非官方额度原文返回 undefined。 */
+function trimmedTextEndIndex(text: string): number {
+  let end = text.length;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code !== 32 && code !== 9 && code !== 13 && code !== 10) break;
+    end -= 1;
+  }
+  return end;
+}
+
+/** 仅按需从末尾向上校验 `QUOTA_NOTICE_FULL_RE`，避免每行预先构造全尾串导致的 O(N^2) 切片。 */
+function matchTrustedQuotaNotice(
+  text: string,
+  options?: { rejectTrustedPrefix?: boolean },
+): { match: RegExpExecArray; noticeText: string } | undefined {
+  const trimmedEnd = trimmedTextEndIndex(text);
+  if (trimmedEnd === 0) return undefined;
+  const lines = scanTrustedQuotaLines(text);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    if (trimmedEnd - line.noticeStart > MAX_QUOTA_NOTICE_MATCH_LEN) break;
+    if (options?.rejectTrustedPrefix && line.hadTrustedPrefix) continue;
+    if (!QUOTA_NOTICE_HEAD_CORE_RE.test(line.candidate) && !QUOTA_NOTICE_BARE_USAGE_HEAD_RE.test(line.candidate)) {
+      continue;
+    }
+    const remainder =
+      line.lineEnd >= trimmedEnd ? line.candidate : line.candidate + text.slice(line.lineEnd, trimmedEnd);
+    const match = QUOTA_NOTICE_FULL_RE.exec(remainder);
+    if (!match) continue;
+    return {
+      match,
+      noticeText: text.slice(line.noticeStart, trimmedEnd),
+    };
+  }
+  return undefined;
+}
+
+/** 从官方硬额度通知原文（含 `Resets in ...`）提取重置剩余毫秒数；非官方额度原文或尾部夹带正文时返回 undefined。 */
 export function parseAntigravityQuotaResetMs(text: string): number | undefined {
-  const match = QUOTA_RESET_DETAIL_PATTERN.exec(text);
-  if (!match) return undefined;
+  const matched = matchTrustedQuotaNotice(text);
+  if (!matched) return undefined;
+  const { match } = matched;
   const days = match[1] ? Number(match[1]) : 0;
   const hours = match[2] ? Number(match[2]) : 0;
   const minutes = match[3] ? Number(match[3]) : 0;
@@ -247,7 +432,7 @@ export function parseAntigravityQuotaResetMs(text: string): number | undefined {
 }
 
 export function antigravityQuotaNotice(text: string): string | undefined {
-  return QUOTA_NOTICE_PATTERN.exec(text)?.[0].trim();
+  return matchTrustedQuotaNotice(text, { rejectTrustedPrefix: true })?.noticeText;
 }
 
 export function isAntigravityQuotaNoticeText(text: string): boolean {

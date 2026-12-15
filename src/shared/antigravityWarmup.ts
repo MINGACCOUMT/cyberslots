@@ -32,6 +32,7 @@ export const ANTIGRAVITY_WARMUP_INTERVAL_MS = 6 * 3_600_000;
 export const ANTIGRAVITY_WARMUP_CHANNELS: readonly AntigravityQuotaChannel[] = ANTIGRAVITY_QUOTA_CHANNELS;
 
 const FULL_WEEKLY_FRACTION = 0.999;
+const QUOTA_EXHAUSTED_EPSILON = 0.001;
 const DORMANT_WARM_COOLDOWN_MS = 12 * 3_600_000;
 const JUST_WARMED_GUARD_MS = 5 * 60_000;
 const WEEKLY_CYCLE_MATCH_WINDOW_MS = 7 * 86_400_000 + 3_600_000;
@@ -360,7 +361,7 @@ export function evaluateChannelWarmupNeed(
   for (const winId of required) {
     const win = channelWindows.find((item) => item.window === winId);
     if (!win) return { action: 'skip', outcome: 'skipped-tier' };
-    if (win.remainingFraction <= 0 && (win.resetsAt === undefined || win.resetsAt > now)) {
+    if (win.remainingFraction <= QUOTA_EXHAUSTED_EPSILON && (win.resetsAt === undefined || win.resetsAt > now)) {
       if (win.resetsAt !== undefined && win.resetsAt > now) exhaustedWait.push(win.resetsAt);
       else return { action: 'skip', outcome: 'skipped-cooldown' };
     }
@@ -378,13 +379,7 @@ export function evaluateChannelWarmupNeed(
     return { action: 'skip', outcome: 'skipped-cooldown', nextWakeAt: futureWeeklyReset };
   }
 
-  if (ledger?.lastWarmedAt !== undefined && now - ledger.lastWarmedAt < JUST_WARMED_GUARD_MS) {
-    const guardWakeAt = ledger.lastWarmedAt + JUST_WARMED_GUARD_MS;
-    const nextWakeAt = futureWeeklyReset !== undefined ? Math.min(futureWeeklyReset, guardWakeAt) : guardWakeAt;
-    return { action: 'skip', outcome: 'skipped-cooldown', nextWakeAt };
-  }
-
-  if (weekly.resetsAt === undefined || weekly.resetsAt <= now) {
+  if (futureWeeklyReset === undefined) {
     const dormantAlreadyWarmed =
       ledger?.lastWarmedAt !== undefined &&
       (ledger.lastWarmedResetsAt === undefined || ledger.lastWarmedResetsAt <= ledger.lastWarmedAt) &&
@@ -392,10 +387,19 @@ export function evaluateChannelWarmupNeed(
     if (dormantAlreadyWarmed && now - ledger!.lastWarmedAt! < DORMANT_WARM_COOLDOWN_MS) {
       return { action: 'skip', outcome: 'skipped-cooldown', nextWakeAt: ledger!.lastWarmedAt! + DORMANT_WARM_COOLDOWN_MS };
     }
+  }
+
+  if (ledger?.lastWarmedAt !== undefined && now - ledger.lastWarmedAt < JUST_WARMED_GUARD_MS) {
+    const guardWakeAt = ledger.lastWarmedAt + JUST_WARMED_GUARD_MS;
+    const nextWakeAt = futureWeeklyReset !== undefined ? Math.min(futureWeeklyReset, guardWakeAt) : guardWakeAt;
+    return { action: 'skip', outcome: 'skipped-cooldown', nextWakeAt };
+  }
+
+  if (futureWeeklyReset === undefined) {
     return { action: 'warm' };
   }
 
-  return { action: 'warm', nextWakeAt: weekly.resetsAt };
+  return { action: 'warm', nextWakeAt: futureWeeklyReset };
 }
 
 /** 为单个额度通道写入或维持错峰唤醒计划，返回台账是否发生变更。 */
@@ -406,6 +410,7 @@ export function planAntigravityChannelWake(
   now: number,
   rollStaggerMs: () => number,
 ): boolean {
+  const effectiveWeeklyReset = weeklyResetsAt !== undefined && weeklyResetsAt > now ? weeklyResetsAt : undefined;
   if (evalResult.action === 'skip') {
     if (evalResult.outcome === 'skipped-tier') {
       if (chLedger.plannedResetAt === undefined && chLedger.plannedWakeAt === undefined) return false;
@@ -414,11 +419,18 @@ export function planAntigravityChannelWake(
       return true;
     }
     if (evalResult.nextWakeAt !== undefined) {
-      const valid =
+      const matchesExplicitReset =
         chLedger.plannedResetAt === evalResult.nextWakeAt &&
         chLedger.plannedWakeAt !== undefined &&
         chLedger.plannedWakeAt >= evalResult.nextWakeAt;
-      if (valid) return false;
+      const matchesDormantCooldown =
+        effectiveWeeklyReset === undefined &&
+        chLedger.plannedResetAt === undefined &&
+        chLedger.plannedWakeAt !== undefined &&
+        chLedger.plannedWakeAt >= evalResult.nextWakeAt &&
+        chLedger.lastWarmedAt !== undefined &&
+        evalResult.nextWakeAt === chLedger.lastWarmedAt + DORMANT_WARM_COOLDOWN_MS;
+      if (matchesExplicitReset || matchesDormantCooldown) return false;
       chLedger.plannedResetAt = evalResult.nextWakeAt;
       chLedger.plannedWakeAt = evalResult.nextWakeAt + rollStaggerMs();
       return true;
@@ -429,20 +441,38 @@ export function planAntigravityChannelWake(
     return true;
   }
 
-  const matchingResetPlan =
-    weeklyResetsAt !== undefined &&
-    chLedger.plannedResetAt === weeklyResetsAt &&
+  const matchingErrorCooldownPlan =
+    chLedger.lastResult?.outcome === 'error' &&
     chLedger.plannedWakeAt !== undefined &&
-    (chLedger.lastWarmedAt === undefined || chLedger.lastWarmedAt < weeklyResetsAt);
+    chLedger.plannedWakeAt > now - DORMANT_PLAN_STALE_MS &&
+    chLedger.lastResult.at <= chLedger.plannedWakeAt;
+  const matchingResetPlan =
+    effectiveWeeklyReset !== undefined &&
+    chLedger.plannedResetAt === effectiveWeeklyReset &&
+    chLedger.plannedWakeAt !== undefined &&
+    (chLedger.lastWarmedAt === undefined || chLedger.lastWarmedAt < effectiveWeeklyReset);
   const matchingDormantPlan =
-    weeklyResetsAt === undefined &&
+    effectiveWeeklyReset === undefined &&
     chLedger.plannedResetAt === undefined &&
     chLedger.plannedWakeAt !== undefined &&
     chLedger.plannedWakeAt > now - DORMANT_PLAN_STALE_MS &&
     (chLedger.lastWarmedAt === undefined || chLedger.lastWarmedAt < chLedger.plannedWakeAt);
-  if (matchingResetPlan || matchingDormantPlan) return false;
+  if (matchingErrorCooldownPlan || matchingResetPlan || matchingDormantPlan) return false;
 
-  if (weeklyResetsAt !== undefined) chLedger.plannedResetAt = weeklyResetsAt;
+  // 若旧周期已到期（plannedResetAt <= now）且错峰唤醒时刻仍有效/刚到期，只清掉过期 reset 标记，不二次叠加 stagger。
+  const matchingExpiredResetToDormant =
+    effectiveWeeklyReset === undefined &&
+    chLedger.plannedResetAt !== undefined &&
+    chLedger.plannedResetAt <= now &&
+    chLedger.plannedWakeAt !== undefined &&
+    chLedger.plannedWakeAt > now - DORMANT_PLAN_STALE_MS &&
+    (chLedger.lastWarmedAt === undefined || chLedger.lastWarmedAt < chLedger.plannedWakeAt);
+  if (matchingExpiredResetToDormant) {
+    delete chLedger.plannedResetAt;
+    return true;
+  }
+
+  if (effectiveWeeklyReset !== undefined) chLedger.plannedResetAt = effectiveWeeklyReset;
   else delete chLedger.plannedResetAt;
   chLedger.plannedWakeAt = now + rollStaggerMs();
   return true;

@@ -57,6 +57,7 @@ import { agyRecord, parseAgyJsonUnknown } from './dialect/wireParse';
 import { getAntigravityCatalog } from './antigravityCatalog';
 import { warmAntigravityCatalog } from './antigravityCatalogProbe';
 import type { AntigravityAccountPool } from '../../providers/antigravity/accountPool';
+import { parseAntigravityQuotaResetMs } from '../../providers/antigravity/antigravityQuota';
 import type { AntigravityQuotaClassifier } from '../../providers/antigravity/ports';
 import {
   runAntigravityWarmupBatch,
@@ -792,7 +793,13 @@ export class AntigravityWarmupService {
       }
       if (assignPlan && isTarget && settings.channels[ch]?.enabled !== false) {
         const evalResult = evaluateChannelWarmupNeed(ch, view.quota, cur, now);
-        if (this.planChannelWake(cur, evalResult, weekly.resetsAt, now)) {
+        const keepErrorCooldown =
+          evalResult.action === 'warm' &&
+          cur.lastResult?.outcome === 'error' &&
+          cur.plannedWakeAt !== undefined &&
+          cur.plannedWakeAt > now;
+        const effectiveWeeklyReset = weekly.resetsAt !== undefined && weekly.resetsAt > now ? weekly.resetsAt : undefined;
+        if (!keepErrorCooldown && this.planChannelWake(cur, evalResult, effectiveWeeklyReset, now)) {
           changed = true;
         }
       }
@@ -957,18 +964,31 @@ export class AntigravityWarmupService {
       }
       entry.channels[ch] = nextChLedger;
     } else if (outcome.outcome === 'skipped-no-model') {
-      entry.channels[ch] = {
+      const nextSkipped: AntigravityWarmupChannelLedger = {
         ...entry.channels[ch],
         lastResult: { channel: ch, outcome: 'skipped-no-model', at: finishAt },
         plannedWakeAt: finishAt + this.rollStaggerMs(),
       };
+      delete nextSkipped.plannedResetAt;
+      entry.channels[ch] = nextSkipped;
     } else {
       if (outcome.authRequired) pool.noteAuthRequired?.(slot);
       if (outcome.restricted) pool.markRestricted?.(slot);
+      const prevFutureReset = prevResetsAt !== undefined && prevResetsAt > finishAt ? prevResetsAt : undefined;
+      const explicitResetMs = outcome.quotaResetMs ?? parseAntigravityQuotaResetMs(outcome.error);
+      const explicitResetAt =
+        outcome.quotaExhausted && explicitResetMs !== undefined && explicitResetMs >= 0
+          ? finishAt + explicitResetMs
+          : undefined;
       const baseCooldown = outcome.quotaExhausted
-        ? (prevResetsAt && prevResetsAt > finishAt ? prevResetsAt : finishAt + ANTIGRAVITY_WARMUP_DORMANT_COOLDOWN_MS)
+        ? (explicitResetAt ?? prevFutureReset ?? finishAt + ANTIGRAVITY_WARMUP_DORMANT_COOLDOWN_MS)
         : finishAt;
-      entry.channels[ch] = {
+      const nextResetPlan = outcome.quotaExhausted
+        ? (explicitResetAt !== undefined
+            ? (explicitResetAt > finishAt ? explicitResetAt : undefined)
+            : prevFutureReset)
+        : undefined;
+      const nextErrorLedger: AntigravityWarmupChannelLedger = {
         ...entry.channels[ch],
         lastResult: {
           channel: ch,
@@ -980,6 +1000,9 @@ export class AntigravityWarmupService {
         },
         plannedWakeAt: baseCooldown + this.rollStaggerMs(),
       };
+      if (nextResetPlan !== undefined) nextErrorLedger.plannedResetAt = nextResetPlan;
+      else delete nextErrorLedger.plannedResetAt;
+      entry.channels[ch] = nextErrorLedger;
     }
     this.persistLedger();
     this.notifyStatus();
@@ -1020,16 +1043,23 @@ export class AntigravityWarmupService {
         ledgerChanged = true;
         continue;
       }
-      const evalResult = evaluateChannelWarmupNeed(ch, view.quota, entry.channels[ch], now);
+      const chLedger = entry.channels[ch];
+      const evalResult = evaluateChannelWarmupNeed(ch, view.quota, chLedger, now);
+      const errorCooldownActive =
+        !manual &&
+        chLedger?.lastResult?.outcome === 'error' &&
+        chLedger.plannedWakeAt !== undefined &&
+        chLedger.plannedWakeAt > now;
       if (evalResult.action === 'warm') {
+        if (errorCooldownActive) continue;
         toRun.push(ch);
       } else if (
         manual ||
         (chCfg?.enabled &&
-          (!entry.channels[ch]?.lastResult || entry.channels[ch]!.lastResult!.outcome !== evalResult.outcome))
+          (!chLedger?.lastResult || chLedger.lastResult.outcome !== evalResult.outcome))
       ) {
         entry.channels[ch] = {
-          ...entry.channels[ch],
+          ...chLedger,
           lastResult: {
             channel: ch,
             outcome: evalResult.outcome,
