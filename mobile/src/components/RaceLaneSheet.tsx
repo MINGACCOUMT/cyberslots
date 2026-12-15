@@ -843,9 +843,9 @@ export default function RaceLaneSheet({
         ? 'var(--warn)'
         : 'var(--ink-faint)';
   // 模型位走 engineRoleModelLabel：claude 别名槽位被网关转接时显示真实模型名
-  // （裸 sonnet 会被误读成「跑的就是 Sonnet」）。
+  // （裸 sonnet 会被误读成「跑的就是 Sonnet」）；引擎已有左侧图标，副标题不再重复引擎名，避免挤掉思考深度。
   const modelText = cfg ? engineRoleModelLabel(cfg.engine, cfg.modelId, race?.modelLabels, locale, { short: true }) : '';
-  const meta = [cfg?.engine, modelText, cfg?.effort].filter(Boolean).join(' · ');
+  const effortText = cfg?.effort ?? '';
   const roleLabel = shownRole ? t(MOBILE_ROLE_KEYS[shownRole]) : '';
   const firstLoad = fetchState === 'loading';
   const planDock = Boolean(approvalCard && isPlanReviewSurface(approvalCard));
@@ -881,9 +881,14 @@ export default function RaceLaneSheet({
                     {roleLabel} · {t('racePageLaneMessages')}
                   </span>
                 </div>
-                {meta && (
-                  <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-faint">
-                    {meta}
+                {(modelText || effortText) && (
+                  <div
+                    data-testid="race-lane-meta"
+                    className="mt-0.5 flex min-w-0 items-center font-mono text-[10.5px] text-ink-faint"
+                  >
+                    {modelText && <span className="min-w-0 truncate">{modelText}</span>}
+                    {modelText && effortText && <span className="shrink-0 whitespace-pre"> · </span>}
+                    {effortText && <span className="shrink-0">{effortText}</span>}
                   </div>
                 )}
               </div>

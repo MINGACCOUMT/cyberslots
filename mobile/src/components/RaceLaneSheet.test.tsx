@@ -289,6 +289,29 @@ describe("RaceLaneSheet 执行过程渲染", () => {
     expect(text).not.toContain("Let me locate the target project.");
   });
 
+  it("头部副标题不再重复显示引擎名（已有图标），长模型名只截断模型位、保住思考深度", async () => {
+    const raceWithEffort: RaceViewModel<string> = {
+      ...RACE,
+      roles: {
+        racerB: {
+          engine: "dsh",
+          modelId: "deepseek-official/deepseek-flash",
+          effort: "minimal",
+        },
+      },
+    };
+    const r = await renderSheet(CLOSED_MSGS, { role: "racerB", race: raceWithEffort });
+    root = r.root;
+    const metaEl = r.host.querySelector('[data-testid="race-lane-meta"]');
+    expect(metaEl).not.toBeNull();
+    expect(metaEl?.textContent).toBe("deepseek-official/deepseek-flash · minimal");
+    expect(metaEl?.textContent).not.toContain("dsh");
+    const spans = metaEl?.querySelectorAll("span") ?? [];
+    expect(spans[0]?.className).toContain("truncate");
+    expect(spans[spans.length - 1]?.className).toContain("shrink-0");
+    expect(spans[spans.length - 1]?.textContent).toBe("minimal");
+  });
+
   it("进行中回合显示活动窗，思考可点开原文", async () => {
     const r = await renderSheet(RUNNING_MSGS);
     root = r.root;

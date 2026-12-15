@@ -562,10 +562,16 @@ describe('RaceFireSheet DSH 思考深度与模式附属行', () => {
       await new Promise((r) => setTimeout(r, 80));
     });
 
-    // designateComment 被完整恢复进指定策略评语输入框
+    // designateComment 被完整恢复进指定策略评语输入框，且底部区域与指定策略区去硬线（无 border / border-t）
     const commentInput = Array.from(host.querySelectorAll('textarea'))[1] as HTMLTextAreaElement;
     expect(commentInput).toBeDefined();
     expect(commentInput.value).toBe('保留异常边界测试');
+    expect(commentInput.style.border).toBe('');
+    const strategyBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('预置采纳策略'),
+    );
+    expect(strategyBtn).toBeDefined();
+    expect(strategyBtn?.className).not.toContain('border');
     expect(host.textContent).toContain('以 C 为准，结合其余');
 
     // 取消勾选选手 C -> 策略立即收敛为 adoptA
@@ -579,6 +585,7 @@ describe('RaceFireSheet DSH 思考深度与模式附属行', () => {
 
     type(host.querySelector('textarea')!, '测试克隆关闭 C 策略收敛');
     const submitBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('发令'))!;
+    expect(submitBtn.parentElement?.className).not.toContain('border-t');
     click(submitBtn);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));

@@ -740,23 +740,24 @@ export default function RaceFireSheet({
               </div>
             )}
             {preJudgeMode === 'designate' && (
-              <div className="mt-2 space-y-1.5">
+              <div className="mt-2 space-y-2">
                 <button
                   type="button"
                   onClick={() => setStrategyOpen(true)}
-                  className="flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11.5px]"
-                  style={{ borderColor: 'var(--line)', color: 'var(--ink-soft)' }}
+                  className="flex w-full items-center justify-between rounded-xl bg-bg-panel/75 px-3 py-2 text-[12px] transition active:bg-bg-hover"
+                  style={{ color: 'var(--ink-soft)' }}
                 >
                   <span>{t('raceFireDesignateStrategy')}</span>
-                  <span>{adoptOptions.find((o) => o.value === designateStrategy)?.label ?? designateStrategy}</span>
+                  <span className="font-medium" style={{ color: 'var(--ink)' }}>
+                    {adoptOptions.find((o) => o.value === designateStrategy)?.label ?? designateStrategy}
+                  </span>
                 </button>
                 <textarea
                   value={designateComment}
                   onChange={(e) => setDesignateComment(e.target.value)}
                   rows={2}
                   placeholder={t('raceFireDesignateCommentPlaceholder')}
-                  className="w-full resize-none rounded-lg px-2.5 py-1.5 text-[12px] outline-none"
-                  style={{ border: '1px solid var(--line)', background: 'var(--bg-input)', color: 'var(--ink)' }}
+                  className="no-scrollbar w-full resize-none rounded-xl bg-bg-panel/75 px-3 py-2 text-[12px] text-ink outline-none transition placeholder:text-ink-faint focus:ring-1 focus:ring-accent/40"
                 />
               </div>
             )}
@@ -769,7 +770,14 @@ export default function RaceFireSheet({
           )}
         </div>
 
-        <div className="shrink-0 border-t px-4 py-2.5" style={{ borderColor: 'var(--line)' }}>
+        <div
+          className="shrink-0 px-4 pb-3 pt-2"
+          style={{
+            background: 'color-mix(in srgb, var(--bg) 88%, transparent)',
+            backdropFilter: 'blur(20px)',
+            WebkitBackdropFilter: 'blur(20px)',
+          }}
+        >
           <button
             type="button"
               disabled={sending || loading}
