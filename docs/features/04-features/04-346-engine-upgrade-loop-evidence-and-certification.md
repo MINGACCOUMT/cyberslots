@@ -206,4 +206,13 @@ dsh 0.2.2-rc.1 / kimi 2.5.2 / omp 18.18.6 各六场景重录（本机 kimi 由 2
 
 **行为口诀**：**「核查渠道要指到逐版本的发布流水，不是指到官网首页 —— 闭源引擎的 changelog 真源错了，S1b 就等于没有增量输入」**。
 
+## 十、2026-12-15 追加：native 能力面缺口棘轮支持 Canary 单测覆盖（契约 824）
+
+**背景与判据**：并行会话为全 8 引擎新增 `readOnlyAttestation` native 能力面（证据为 `src/main/engine/readOnlyCanary.test.ts` 的协议级 Canary 单测），但该面的契约是适配器方法断言，无法在正常可写回合的录制 wire 中观测，也没有对应录制场景；`buildNativeCapabilityGaps` 只按「能力面 → 已录场景」统计，导致每个引擎各多 1 个缺口（总数 17 > 基线 9），所有引擎的 `--promote --write` 都被 fail-closed 拒绝。属「能力面覆盖模型只规划了场景证据，未规划单测 Canary 证据」的功能设计遗漏。
+
+- **① Canary 覆盖登记（`scripts/engine-scenario-coverage.mjs`）** —— 新增 `CAPABILITY_FACE_CANARY_TESTS`（当前登记 `readOnlyAttestation → src/main/engine/readOnlyCanary.test.ts`），为每个引擎配置 `it('<Engine>：…')` 用例标记；缺测试文件、缺该引擎用例或只有空文件 / 注释仍分别产出 `missing-canary-test` / `missing-canary-engine-case` 缺口，不得冒充 covered。只有显式登记的能力面才走 canary 分支，其余 native 面仍必须由已录场景证明。
+- **② 自检与基线** —— `--selftest` 增加正反例：有逐引擎 Canary 用例时不计缺口；删掉引擎用例 / 删掉文件时重新计缺口并给出对应 reason。修复后总缺口回到 9/9，`scripts/engine-capability-scenario-baseline.json` 仅同步 `faceCount` / `totalNative` / `coveredNative` 元数据（`totalGaps` 与 `byEngine` 不变，棘轮只降不升）。
+- **③ 验证** —— `node scripts/engine-scenario-coverage.mjs --selftest`、`--check --fail-on-drift`、`node scripts/baseline-ratchet-guard.mjs` 通过；`run-gates engine-upgrade --engine dsh --no-fail-fast` 的 `engine-scenario-coverage:check` 与 dsh `decoder` / `replay` / `smoke` / `invariants` 全绿；dsh `0.3.0-rc.2` 转正不再被该棘轮阻断；按契约 417 未跑全量。
+
+**行为口诀**：**「能力面能在 wire 里看见就录场景；看不见但适配器有断言，就登记逐引擎 Canary 用例 —— 缺文件、缺引擎用例都还算缺口，棘轮不降不许晋级」**。
 

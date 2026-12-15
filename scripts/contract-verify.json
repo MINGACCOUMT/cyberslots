@@ -4782,7 +4782,9 @@
       "kind": "invariant",
       "verify": [
         "src/main/engine/changeTracker.historicalRecovery.test.ts",
-        "src/main/engine/fileMutationRisk.test.ts"
+        "src/main/engine/fileMutationRisk.test.ts",
+        "src/main/engine/changeTrackerClaimArbiter.test.ts",
+        "src/main/engine/changeTracker.attributionRaces.test.ts"
       ],
       "owner": [
         "src/main/engine/changeTrackerHistorical.ts",
@@ -4796,7 +4798,8 @@
         "src/main/engine/changeTracker.ts",
         "src/main/engine/fileMutationRisk.ts",
         "src/main/engine/session/sessionLifecycleOpsCoordinator.ts",
-        "src/main/engine/session/sessionCoordinatorAssembly.ts"
+        "src/main/engine/session/sessionCoordinatorAssembly.ts",
+        "src/main/engine/changeTrackerClaimArbiter.ts"
       ]
     },
     "788": {
@@ -5155,7 +5158,9 @@
         "src/renderer/src/components/workspace/WorkspacePanel.multiTab.test.tsx",
         "src/renderer/src/components/workspace/WorkspacePanel.committed.test.tsx",
         "src/renderer/src/components/workspace/FilePreview.switchSave.test.tsx",
-        "src/renderer/src/components/workspace/FilePreview.toolbarAndDiffOverview.test.tsx"
+        "src/renderer/src/components/workspace/FilePreview.toolbarAndDiffOverview.test.tsx",
+        "src/renderer/src/components/RightDock.widthIsolation.test.tsx",
+        "src/renderer/src/store/chatStore.webOpenPopped.test.ts"
       ],
       "owner": [
         "src/renderer/src/components/workspace/workspaceTabs.ts",
@@ -5169,7 +5174,11 @@
         "src/renderer/src/components/workspace/fileSaveCoordinator.ts",
         "src/renderer/src/components/workspace/fsEventPlan.ts",
         "src/renderer/src/components/RightDock.tsx",
-        "src/renderer/src/shortcuts.ts"
+        "src/renderer/src/shortcuts.ts",
+        "src/renderer/src/store/chatStore.ts",
+        "src/renderer/src/store/chatStoreHelpers.ts",
+        "src/renderer/src/store/chatStoreTypes.ts",
+        "src/renderer/src/store/sessionMemoryLifecycle.ts"
       ]
     },
     "812": {
@@ -5242,6 +5251,234 @@
         "docs/bug-patterns/index.md",
         "docs/bug-patterns/archive.md",
         "scripts/doc-budget-guard.mjs"
+      ]
+    },
+    "816": {
+      "kind": "invariant",
+      "verify": [
+        "test/conformance/conversationSurfaces.conformance.test.ts",
+        "src/renderer/src/components/stream/StreamViewport.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/chatColumnLayout.ts",
+        "src/renderer/src/components/stream/conversationSurface.ts",
+        "src/renderer/src/components/stream/ConversationColumnShell.tsx",
+        "src/renderer/src/components/stream/StreamViewport.tsx",
+        "src/renderer/src/layers/LayerSurface.tsx",
+        "src/renderer/src/components/PopoverSurface.tsx",
+        "src/renderer/src/components/Tip.tsx",
+        "src/renderer/src/components/Select.tsx",
+        "src/renderer/src/components/UndoConfirmDialog.tsx",
+        "src/renderer/src/components/Composer.tsx",
+        "src/renderer/src/components/ChatView.tsx",
+        "src/renderer/src/components/SideChatPanel.tsx",
+        "src/renderer/src/components/mission/SessionStreamBody.tsx",
+        "src/renderer/src/components/mission/MissionControlQuickZoom.tsx",
+        "src/renderer/src/components/mission/LiveSessionCard.tsx"
+      ]
+    },
+    "817": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/htmlPreview.test.ts",
+        "src/renderer/src/components/workspace/FilePreviewPanels.mdHtml.test.tsx",
+        "src/renderer/src/components/workspace/FilePreview.toolbarAndDiffOverview.test.tsx"
+      ],
+      "owner": [
+        "src/shared/htmlPreview.ts",
+        "src/renderer/src/components/workspace/FilePreviewPanels.tsx",
+        "src/renderer/src/components/workspace/FilePreviewChrome.tsx",
+        "src/renderer/src/components/workspace/FilePreview.tsx"
+      ]
+    },
+    "818": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/Composer.dispatchLatch.test.tsx",
+        "src/renderer/src/store/desktopEventProjector.test.ts",
+        "src/main/engine/session/sessionCoordinators.unit.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/session/sessionPromptCoordinator.ts",
+        "src/main/engine/session/sessionCoordinatorAssembly.ts",
+        "src/renderer/src/store/chatStore.ts",
+        "src/renderer/src/store/chatStoreHelpers.ts",
+        "src/renderer/src/store/chatStoreTypes.ts",
+        "src/renderer/src/store/chatStoreRuntime.ts",
+        "src/renderer/src/store/chatStoreCatalogInit.ts",
+        "src/renderer/src/store/desktopEventProjector.ts",
+        "src/renderer/src/store/sessionMemoryLifecycle.ts",
+        "src/renderer/src/components/Composer.tsx",
+        "src/renderer/src/components/composer/ComposerBars.tsx",
+        "src/renderer/src/shortcuts.ts"
+      ]
+    },
+    "819": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/SessionManager.engineSwitch.test.ts",
+        "src/renderer/src/components/mission/collapseChains.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/session/sessionSwitchCoordinator.ts",
+        "src/shared/boardSessions.ts",
+        "src/renderer/src/components/Sidebar.tsx",
+        "src/renderer/src/App.tsx"
+      ]
+    },
+    "820": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/engineSwitch.test.ts",
+        "src/renderer/src/components/ErrorCard.historical.test.tsx",
+        "mobile/src/components/MessageBubble.historicalError.test.tsx"
+      ],
+      "owner": [
+        "src/shared/engineSwitch.ts",
+        "src/shared/i18n/sharedUi.ts",
+        "src/renderer/src/components/MessageList.tsx",
+        "src/renderer/src/components/MessageItem.tsx",
+        "src/renderer/src/components/stream/leaves/ErrorCard.tsx",
+        "mobile/src/components/streamContext.ts",
+        "mobile/src/components/StreamItems.tsx",
+        "mobile/src/components/MessageBubble.tsx",
+        "mobile/src/pages/SessionPage.tsx",
+        "mobile/src/components/SideChatOverlay.tsx"
+      ]
+    },
+    "822": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/raceViewModel.test.ts",
+        "src/renderer/src/components/race/RaceCircuit.test.tsx",
+        "src/renderer/src/components/race/RaceView.interruptedTune.test.tsx",
+        "mobile/src/pages/RacePage.test.tsx"
+      ],
+      "owner": [
+        "src/shared/raceViewModel.ts",
+        "src/renderer/src/components/race/RaceCircuit.tsx",
+        "src/renderer/src/components/race/RaceView.tsx",
+        "src/renderer/src/components/race/JudgePanel.tsx",
+        "mobile/src/pages/RacePage.tsx",
+        "mobile/src/components/RaceDecisionCard.tsx",
+        "mobile/src/components/RaceAuditCard.tsx"
+      ]
+    },
+    "823": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/race/racePrompts.test.ts",
+        "src/main/race/RaceRepository.test.ts",
+        "src/main/race/RaceOrchestrator.repairLedger.test.ts",
+        "src/main/config/schemaVersion.test.ts"
+      ],
+      "owner": [
+        "src/shared/raceAuditParser.ts",
+        "src/shared/race.ts",
+        "src/shared/raceReducer.ts",
+        "src/shared/raceViewModel.ts",
+        "src/main/config/schemaVersion.ts",
+        "src/main/race/racePrompts.ts",
+        "src/main/race/raceReopenSupport.ts",
+        "src/main/race/RoleTurnRunner.ts",
+        "src/main/race/RaceOrchestrator.ts",
+        "src/main/race/RaceRepository.ts",
+        "src/renderer/src/components/race/RaceView.tsx",
+        "mobile/src/components/RaceAuditCard.tsx",
+        "mobile/src/components/RaceStageReview.tsx"
+      ]
+    },
+    "824": {
+      "kind": "invariant",
+      "verify": [
+        "scripts/engine-scenario-coverage.mjs"
+      ],
+      "owner": [
+        "scripts/engine-scenario-coverage.mjs",
+        "scripts/engine-capability-scenario-baseline.json"
+      ]
+    },
+    "825": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/raceViewModel.test.ts",
+        "src/shared-ui/hooks/useRaceAuditOverrideController.test.tsx",
+        "src/main/race/RoleTurnRunner.test.ts",
+        "src/main/race/RaceOrchestrator.roleTune.test.ts",
+        "src/main/remote/rpcHandler.raceM3.test.ts",
+        "src/renderer/src/components/race/RaceView.auditCard.test.tsx",
+        "mobile/src/components/RaceAuditCard.test.tsx",
+        "test/parity/raceViewModelCrossEnd.test.ts"
+      ],
+      "owner": [
+        "src/shared/raceMachine.ts",
+        "src/shared/raceViewModel.ts",
+        "src/shared-ui/hooks/useRaceAuditOverrideController.ts",
+        "src/main/race/raceRoleSupport.ts",
+        "src/main/race/RoleTurnRunner.ts",
+        "src/main/race/RaceOrchestrator.ts",
+        "src/renderer/src/components/race/RaceView.tsx",
+        "mobile/src/components/RaceAuditCard.tsx",
+        "mobile/src/components/RaceStopRoleButton.tsx"
+      ]
+    },
+    "826": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/webbrowser/chromeImport.test.ts",
+        "src/main/webbrowser/webPopupBringToFront.test.ts",
+        "src/renderer/src/components/bookmarks/BookmarkUI.test.tsx",
+        "src/renderer/src/popup/popupBookmarks.test.ts"
+      ],
+      "owner": [
+        "src/shared/bookmarks.ts",
+        "src/main/webbrowser/bookmarks.ts",
+        "src/main/webbrowser/webBookmarkHost.ts",
+        "src/main/webbrowser/webBookmarkMenu.ts",
+        "src/main/webbrowser/WebBrowserService.ts",
+        "src/main/webbrowser/webSessionPartition.ts",
+        "src/renderer/src/components/bookmarks/useWebBookmarks.ts",
+        "src/renderer/src/components/bookmarks/BookmarkBar.tsx",
+        "src/renderer/src/components/bookmarks/BookmarkManagerDialog.tsx",
+        "src/renderer/src/popup/popupBookmarks.ts"
+      ]
+    },
+    "827": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/session/sessionChangeRollupCoordinator.test.ts",
+        "src/main/engine/changeTrackerClaimArbiter.test.ts",
+        "src/main/engine/changeTracker.attributionRaces.test.ts",
+        "src/main/engine/session/sessionLifecycleOpsCoordinator.changes.test.ts",
+        "src/main/engine/fileMutationRisk.test.ts",
+        "src/main/engine/codex/codexSubagents.test.ts",
+        "src/main/engine/opencode/opencodeSubagents.test.ts",
+        "src/renderer/src/components/workspace/useChangedFiles.test.tsx"
+      ],
+      "owner": [
+        "src/shared/sessionPolicy.ts",
+        "src/main/engine/session/sessionChangeRollupCoordinator.ts",
+        "src/main/engine/session/sessionCoordinatorAssembly.ts",
+        "src/main/engine/session/sessionLifecycleOpsCoordinator.ts",
+        "src/main/engine/session/sessionEventHandlers.ts",
+        "src/main/engine/session/domainEventPort.ts",
+        "src/main/engine/changeTrackerClaimArbiter.ts",
+        "src/main/engine/changeTracker.ts",
+        "src/main/engine/changeTrackerTurnScan.ts",
+        "src/main/engine/changeTrackerAttribution.ts",
+        "src/main/engine/changeTrackerHistorical.ts",
+        "src/main/engine/changeTrackerList.ts",
+        "src/main/engine/changeTrackerUndo.ts",
+        "src/main/engine/fileMutationRisk.ts",
+        "src/main/engine/fileMutationRiskPaths.ts",
+        "src/main/engine/codex/dialect/inbound.ts",
+        "src/main/engine/codex/codexSubagents.ts",
+        "src/main/engine/opencode/opencodeSubagents.ts",
+        "src/main/app/domainEventBus.ts",
+        "src/main/app/DesktopShellSubscriber.ts",
+        "src/main/remote/RemoteProjectionSubscriber.ts",
+        "src/renderer/src/components/workspace/useChangedFiles.ts",
+        "mobile/src/pages/SessionPage.tsx"
       ]
     }
   }

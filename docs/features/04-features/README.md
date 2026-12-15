@@ -1,4 +1,4 @@
-本章 361 个功能模块（编号至 4.379）已按模块拆分为独立文件：
+本章 369 个功能模块（编号至 4.387）已按模块拆分为独立文件：
 
 | 模块 | 文件 |
 |---|---|
@@ -363,3 +363,11 @@
 | 4.377 跨对话互读与直接委派（SessionLink：去程可附带源对话上下文快照 · 回程严格解析 + 单张可展开回执卡 · `@@` 候选树复用自动任务层级与运行态 · 双端跳转门禁与降级胶囊 · 协议 v2 · 40K 共享预算 · 多轮只读审核加固） | [04-377-session-link-cross-session-collaboration.md](04-377-session-link-cross-session-collaboration.md) |
 | 4.378 用户交互状态中心与第一档 UI 偏好收编（Rail 展开/折叠按对话记忆 · 右侧面板宽度并入中心 · 双端 `useRailExpanded` · 桌面 15 项 / 移动端 4+3 项偏好收编 · host 隔离信封 · UI 偏好 key 棘轮，契约 804） | [04-378-ui-interaction-state-center-and-preference-migration.md](04-378-ui-interaction-state-center-and-preference-migration.md) |
 | 4.379 桌面工作区文件面板多开编辑（左树 + 右多标签 · 文件树/变更列表主动收起 `Ctrl+B` · 代码默认直编与 Markdown 预览⇄编辑 · 跨挂载串行写盘与关闭前磁盘校验 · 右栏一键放大上提全 Tab 共享，契约 751 / 811） | [04-379-desktop-workspace-multitab-editor-and-tree-collapse.md](04-379-desktop-workspace-multitab-editor-and-tree-collapse.md) |
+| 4.380 commit-then-doc 技能（先纯代码提交、再写文档留工作区待批量提交：代码 commit 零 `docs/**` 混入 · 文档落盘对齐 D1–D5 体量门禁与攒批叠加安全规则 · 批量提交全仓 `docs/` 指引，保留 `doc-and-commit` 按需选用） | [04-380-commit-then-doc-skill.md](04-380-commit-then-doc-skill.md) |
+| 4.381 Claude Code 引擎升级适配与认证转正（`2.1.331` → `2.1.347`：14 场景 probe 取证 · 纯加性可选字段 · `CLAUDE_CAPABILITY_CATALOG` 补登 5 个 init 能力位 · S1b 复查结论随台账 `capabilityAudit` 落盘 · 台账 `live(certified)` 与认证清单 `claude:['2.1.347']` 收口） | [04-381-claude-code-engine-upgrade.md](04-381-claude-code-engine-upgrade.md) |
+| 4.382 对话列宿主统一视口与跨 Portal 上下文归零（`SURFACE_PROFILES` 四宿主档位单一真源 · `ConversationColumnShell` 零 DOM 上下文 + `ConversationSurfaceReset` 跨 Portal 归零 · `StreamViewport` 受控视口统一装配 `TurnRail`/`QuestionPin`/`BackToBottom`/`PermissionSheet` · 四宿主迁移与 SideChat window 作用域 · Quick Zoom 离场保草稿 `hidden+inert` · 跨端 `turnOutline`/`TurnOutlineSheet` 同文去重收紧与选择器转义 · 几何模拟器合并与 Conformance AST 门禁，契约 111/790/798 修订 + 816 新增） | [04-382-conversation-surface-unification.md](04-382-conversation-surface-unification.md) |
+| 4.383 赛马顶部进度条等待人工确认态与定位聚焦交互（共享七态/动作真源 · 等待态停转呼吸问号 1A · 不吸顶 · 覆盖决策/定稿/未交付关口并点击退出回看定位高亮目标卡 · 报错/打断停转 · 契约 822） | [04-383-race-circuit-awaiting-interaction.md](04-383-race-circuit-awaiting-interaction.md) |
+| 4.384 赛马审计问题分层解析、截断元数据贯通与在途修复续跑补发（`@shared/raceAuditParser` 层级折叠/块指纹去重/legacy 重放纠偏 · `MAX_AUDIT_ISSUES=100` + `issuesTruncated` 贯通双端 `100+` 与修复提示 · `SCHEMA_VERSION` v3→v4 迁移留 `.v3.bak` · `triggerReconciledPending` 续跑补遗待引擎受理确认 · 契约 823） | [04-384-race-audit-issue-parsing-truncation-and-repair-resume.md](04-384-race-audit-issue-parsing-truncation-and-repair-resume.md) |
+| 4.385 赛马修复回环人工放行门控与先停后放交互（执行者准备/运行/后台挂起/工作区写事务硬拦截 4009 · 双端平时仅灰置放行、点击后就地展开提示与停止修复 · 共享控制器验签与取消拒绝兜底 · completing 停止阻断续推 · 契约 825） | [04-385-race-repair-override-gate-and-stop-first.md](04-385-race-repair-override-gate-and-stop-first.md) |
+| 4.386 内置浏览器 Chrome 风格书签管理与弹出窗书签栏（V2 双根嵌套文件夹模型与纯逻辑 · V1 迁移排他原子备份与高版本只读锁 · 主进程快照广播双端同步 · Dock 书签栏 / 右键菜单 / 双栏管理器 · 弹出窗书签栏与叠加层按来源计数 · 契约 826） | [04-386-builtin-browser-bookmarks-and-popup-bookmarks-bar.md](04-386-builtin-browser-bookmarks-and-popup-bookmarks-bar.md) |
+| 4.387 赛马 / XAgent / 原生子代理变更统一归并、实时仲裁与双端刷新闭环（`changesRollupToParent` 策略真源 + `SessionChangeRollupCoordinator` 自动挂接/删除前等稳吸纳/家族根解析/失效上卷 · 纯函数 `changeTrackerClaimArbiter` 同家族免互斥、实时强 E3 突破陈旧台账、递归 `linked` 子图 · 具名写路径 Python/Node/Heredoc 补齐 · Codex/Opencode 子代理转录与后台跨回合归因段 · `session.changesInvalidated` 领域事件驱动双端刷新，契约 787 修订 + 827 新增） | [04-387-race-xagent-subagent-change-rollup.md](04-387-race-xagent-subagent-change-rollup.md) |

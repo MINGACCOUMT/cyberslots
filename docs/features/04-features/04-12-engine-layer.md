@@ -151,20 +151,20 @@
 
 ## 引擎 CLI 升级的「真实活动」超时与在途状态恢复：npm 安装按日志增长判停滞（2 分钟）· 总上限 45 分钟 · 进度与终态随快照下发，设置页重挂载不再只剩「Updating」（2026-12-01，功能设计遗漏补齐）
 
-**背景与现场**：用户报「opencode 引擎升级，我点击后回到对话再回到设置，就只有 Updating 这个信息了，现在好像卡住了」。截图里 opencode 行显示 `2.4.1 → 2.4.3` + 「Updating」，兼容性诊断卡也显示升级中；主日志时间线为 `22:37:30` 开始 → `22:42:33` `engine CLI upgrade timed out` → `22:42:41` 自动回滚到 `2.4.1`；版本始终停在 `2.4.1`。
+**背景与现场**：用户报「opencode 引擎升级，我点击后回到对话再回到设置，就只有 Updating 这个信息了，现在好像卡住了」。截图里 opencode 行显示 `2.4.1 → 2.4.3` + 「Updating」；主日志时间线为 `22:37:30` 开始 → `22:42:33` `engine CLI upgrade timed out` → `22:42:41` 自动回滚到 `2.4.1`；版本始终停在 `2.4.1`。
 
 **判据：两处功能设计遗漏（非纯代码 bug）** ——
 
-1. **npm 安装只按「固定墙钟」规划，没规划「慢但仍在动」与「挂死」的区分** —— `@opencode/cli` 本体只有 8KB，真正的二进制在 13 个平台 optionalDependencies 里；其中 linux-x64 的 4 个包只声明 `os:["linux"], cpu:["x64"]`（不区分 glibc / musl、不区分 AVX2），npm 四个全装：每个解包 263MB、压缩 130MB ⇒ 单次升级约 520MB。实测该镜像当时 130MB / 294s ≈ 440KB/s，npm 缓存里 `cli-linux-x64-2.4.3.tgz` 落盘于 `22:42:29`（离 5 分钟上限只剩 4 秒），即正常下载被墙钟在 4/5 处杀掉。npm 非 TTY 下不打印进度条，旧实现既无字节进度、也无真实活动判据，「慢下载」和「连接挂死」完全同形。
+1. **npm 安装只按「固定墙钟」规划，没规划「慢但仍在动」与「挂死」的区分** —— `@opencode/cli` 本体只有 8KB，二进制在 13 个平台 optionalDependencies 里；其中 linux-x64 的 4 个包只声明 `os:["linux"], cpu:["x64"]`（不区分 glibc / musl、不区分 AVX2），npm 四个全装：单次升级约 520MB。实测该镜像当时 130MB / 294s ≈ 440KB/s，npm 缓存里 `cli-linux-x64-2.4.3.tgz` 落盘于 `22:42:29`（距 5 分钟上限 4 秒），正常下载被墙钟在 4/5 处杀掉。npm 非 TTY 不打印进度条，旧实现无字节进度与真实活动判据，「慢下载」和「连接挂死」完全同形。
 2. **长耗时操作的在途状态只规划了「组件内存」** —— `progress` / `failures` / `notes` 全是 `EngineCliVersionSection` 的局部 state，而设置页是「关即卸载」的覆盖层（`SettingsView` 直接 `return null`）。离开再回来时只能从主进程快照拿到 `updating: ['opencode']`，行内进度行因 `isUpdating && live` 缺 `live` 而整块不渲染 ⇒ 只剩一句「升级中」；超时终态到达时页面已卸载，失败原因（npm 超时、已自动回滚）也就永远没有入口展示，用户看到的是「无声恢复成 Update 按钮」。
 
 **改法（主进程活动真源 + 账本化 + 双端呈现）** ——
 
-- **npm 侧活动真源（`src/main/engine/cliUpdateDiscovery.ts`）**：新增 `npmCacheDir()`（env `npm_config_cache` 优先，否则 `~/.npm`）与 `newestNpmDebugLog()` —— npm 每条网络 / 解包动作都会追加写入 `<cache>/_logs/*-debug-0.log`，取 `sinceMs` 之后最近被写过的那个文件及其字节数。
-- **停滞超时与进度推送（`src/main/engine/cliUpdateExecutors.ts` / `cliUpdateState.ts`）**：`spawnNpmInstall` 由 `spawnProbe(5min)` 改为 `spawnProbeWithProgress` —— `NPM_INSTALL_TIMEOUT_MS` 由 5 分钟放宽到 **45 分钟**（总上限兜底），新增 `NPM_INSTALL_STALL_TIMEOUT_MS = 2 分钟`；每 1s tick 观测日志字节增长，有增长即续命并推 `{ phase: 'installing', via: 'npm', receivedBytes, bytesPerSec }`；**日志量不是下载量，`totalBytes` 缺省，UI 不画百分比**；同时把 `spawnNpmInstall` 的 kill 句柄接进 `aborters`（npm 安装阶段此前不可取消）。
-- **停滞与总上限文案分岔（`engineCliUpdate.ts` / `cliUpdateRollback.ts`）**：`res.stalled` 为真时输出「npm 安装 N 分钟无任何进展（无输出、npm 日志无新增），通常是镜像无响应或连接挂死，可更换更新源后重试」；否则仍报「npm 安装超时（M 分钟）」。回退安装走同一口径。
+- **npm 侧活动真源（`src/main/engine/cliUpdateDiscovery.ts`）**：新增 `npmCacheDir()`（env `npm_config_cache` → `npm config get cache`（缓存可作废）→ `~/.npm`）与 `newestNpmDebugLog()`（回传 `logs-dir-missing` / `logs-dir-unreadable` / `no-debug-log` 诊断）—— npm 动作会追加写 `<cache>/_logs/*-debug-0.log`，取 `sinceMs` 后最近被写过的那个文件及其字节数。
+- **停滞超时与进度推送（`src/main/engine/cliUpdateExecutors.ts` / `cliUpdateState.ts`）**：`spawnNpmInstall` 由 `spawnProbe(5min)` 改为 `spawnProbeWithProgress` —— `NPM_INSTALL_TIMEOUT_MS` 由 5 分钟放宽到 **45 分钟**（总上限兜底），新增 `NPM_INSTALL_STALL_TIMEOUT_MS = 2 分钟`；每 1s tick 观测日志字节增长，有增长即续命并推 `{ phase: 'installing', via: 'npm', receivedBytes, bytesPerSec }`；**日志量不是下载量，`totalBytes` 缺省，UI 不画百分比**；同时把 `spawnNpmInstall` 的 kill 句柄接进 `aborters`（此前不可取消）。
+- **停滞与总上限文案分岔（`engineCliUpdateParsers.ts` / `engineCliUpdate.ts` / `cliUpdateRollback.ts`）**：`res.stalled` 为真时经 `formatNpmTimeoutMessage` 按日志诊断分岔 —— 日志目录缺失/不可读或无本次 debug 日志时如实点名路径与配置/权限，其余才提示网络或更新源无响应；否则报「npm 安装超时（M 分钟）」，回退同口径。
 - **在途进度与终态账本（`cliUpdateState.ts` / `engine.ipc.ts` / `src/shared/domain/engine.ts`）**：新增 `progressCurrent`（每引擎最新一次完整进度，`beginProgress` / `endProgress` 同步清空）与 `terminals`（每引擎最近一次终态，附 `endedAt` 时间锚；新操作与入队时清除）；`EngineCliVersionsSnapshot` 增 `progress` / `terminals`，`EngineCliUpdateResult` 增 `endedAt`，`EngineCliUpdateProgress.via` 增 `'npm'`，随 `engine-cli:versions-get` 一并下发。
-- **重挂载恢复（`src/renderer/src/components/EngineCliVersionSection.tsx`）**：新增 `adoptSnap()` —— 按主进程 `startedAt` / `updatedAt` / `endedAt` 判代次恢复在途进度与错过的失败卡；进度推送与 `clearProgress` 改用**代次（`startedAt`）判据**，不再用本地 `Date.now()` 当界（否则会吞掉紧接着发起的新代次）。npm 通道行内显示「npm 安装」徽标 + 「npm 活动 N（日志量，非下载量）」，保持不确定态脉冲条。
+- **重挂载恢复（`src/renderer/src/components/EngineCliVersionSection.tsx`）**：新增 `adoptSnap()` —— 按主进程 `startedAt` / `updatedAt` / `endedAt` 判代次恢复在途进度与错过的失败卡；进度推送与 `clearProgress` 改用**代次（`startedAt`）判据**，不再用本地 `Date.now()` 当界。npm 通道行内显示「npm 安装」徽标 + 「npm 活动 N（日志量，非下载量）」，保持不确定态脉冲条。
 - **审计卡同步（`SettingsEngineCards.tsx`）**：`CompatAuditCard` 也消费快照里的回退终态，回退失败原因在重进设置后仍可见。
 - **i18n（`src/renderer/src/i18n/domains/settings.ts`）**：新增 `cliNpmInstall`（npm 安装 / npm install）与 `cliNpmActivity`（npm 活动 {size}（日志量，非下载量）/ npm activity {size} (log volume, not download bytes)）中英双语。
 

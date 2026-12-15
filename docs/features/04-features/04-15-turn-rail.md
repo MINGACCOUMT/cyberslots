@@ -10,4 +10,6 @@
 - 实现：`src/renderer/src/components/TurnRail.tsx`（挂载于 ChatView 消息滚动区左缘）；i18n 词条 `turnRailJump` / `turnRailPending`（zh+en）；显示门槛的边界由 `src/renderer/src/components/TurnRail.test.tsx` 钉住（1 轮不渲染 / 2·3·4 轮分别渲染 2·3·4 根刻度）
 - 跨端单一真源与同源下沉（2026-10-26）：显示门槛 `MIN_TURNS = 2` 与回合提炼算法 `collectTurnOutline` 整体下沉至 `src/shared/turnOutline.ts`（契约 202），桌面 `TurnRail.tsx` 移除本地重复提取代码，与移动端标题菜单「回合目录」抽屉（`TurnOutlineSheet`）共用同一套判据与数据模型；详见 [4.333 移动端对话正文零布局占用滚动指示线与跨端同源回合目录抽屉](04-333-mobile-session-zero-layout-scrollbar-and-turn-outline.md)
 
+- 统一视口接入与紧凑命中（2026-12-15，契约 816）：桌面四类统一宿主经 `StreamViewport` 按 `SURFACE_PROFILES` 装配 `TurnRail` —— `main`（`ChatView`）与 `sidechat`（`SideChatPanel`，严格按 `forkSeedCount` 切片）静息命中宽 `w-9`，`mission-zoom`（Quick Zoom）启用 `compactHit`（静息 `w-5` → 悬停 `w-6`、波形最大宽 22px，外层 `pl-1` 使右缘 ≤ 28px 不压正文左缘）；`mission-card` 显式关闭（400px 紧凑卡仅 2 轮，见 `SURFACE_PROFILES` 的 `reason`）。悬停态改以 `hoveredTurnId` 反查下标（>24 轮抽稀重排不漂移），切会话或回落 `< 2` 轮复位悬停；悬浮预览卡按流区高度上下限幅；`[data-msg-id]` 统一走共享 `escapeCssAttrValue`；`TurnRail` / `QuestionPin` 与 `MessageList` 消费同一份含 `pendingMessages` 的消息数组。回归锚点：`TurnRail.test.tsx`、`SideChatPanel.layout.test.tsx`、`MissionControlQuickZoom.align.test.tsx`、`StreamViewport.test.tsx`。
+
 > [← 返回总览](../index.md)

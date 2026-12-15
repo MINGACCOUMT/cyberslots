@@ -790,6 +790,35 @@ Swarm 场景下两者叠加即成循环：Worker 429 → 主会话红卡 → `/u
 
 **行为口诀**：**「握手多广告一个能力位不等于要按位门控；中途用量帧报的是累计值，先清再写才不会双计；原生文档要有版本门与体积门，超了退回路径引用」**。
 
+## 36. 2026-12-15：agy `1.5.30` → `1.5.31` 对接与观察期转正（纯补丁加性 · ACP `/usage` 命令透传 · 侧信道 `thinking` 键复核）
+
+**背景**：用户先提出「`/engine-upgrade` antigravity升级了做适配并晋级」，观察期写入后再提出「转正」。`engine:doctor --status --engine antigravity` 停在 `T1 | 1.5.30 | probe | CERTIFIED`，本机 `agy --version` 已 `1.5.31`。本次判级 **Class-A 零适配**：官方 Changelog 与 ACP 握手核对，`1.5.31` 与 ACP 相关的变更只有三类 —— `agy acp` 新增 `/usage` 命令（经 `available_commands_update` 下发，既有 `commands.update` 自动透传，命令目录 24→27 条）、非默认模型族改用服务端默认 reasoning effort（本端显式档位与握手未变）、修复 ACP 认证重绑 / 关闭时挂起回合与孤儿交互；无新协议方法，`src/main/engine/antigravity/**` / `dialect` / 解码器与 `versionOverrides` **零改动**。
+
+**判据：版本兼容维护（非功能设计遗漏 / 非纯代码 bug）**
+
+- 1.5.31 为补丁版本，协议结构 0 差异、能力面 0 解锁；不触发 `engine-onboard`，不写契约与避坑条目。
+
+**取证与 S1b 复查（`required`）**
+
+- **录制** —— 12 个 T1 正式场景（`approval` / `background` / `basic-turn` / `cancel` / `edit` / `plan` / `question` / `question-multi` / `resume` / `shell` / `shell-error` / `subagent`）在 `agy 1.5.31`（探针 `gemini-4-hydrogen`）真机录制，`engineVersionSource=probe`、同版本复录结构方差 0、`candidate-eval` 12/12 `drive=ok`、wire 结构差异 0、`unclassifiedFrames=0`。
+- **S1b 触发与结论** —— `sideChannelSchema` 新增键 `antigravity.subagent.brain:thinking` 触发 `required`：该键已由既有 `antigravityTranscriptWatch` 的 `PLANNER_RESPONSE.thinking` 解析消费，非新能力面；`engine-capability-evidence --check --engine antigravity` 仍 `proven=0 / unproven=3`（`totalTokens` / `totalDurationMs` / `totalToolUseCount`）、`contradiction=0 / regressions=0 / sideChannelErrors=0`；`ENGINE_CAPABILITIES` 19 项 `unsupported`、1 项 `emulated`（`commandCatalog`）、`SUBAGENT_CARD_FIELDS.name`、8 项 waived 与 `compact` unrecordable 全部维持原判。
+- **Staging 审阅** —— 12/12 `SEMANTIC_CHANGED`：初始化通知（`commands.update` / `models.update` / `thinking.update` / `modes.update` / `usage.update`）到达顺序抖动、`used` / `usage` 数值波动、正文分块与 `thinking.delta` 有无，以及 `available_commands_update` 24→27 条（`/usage` 等纯加性命令）；`question` 在 `cachedReadTokens=0` 时 IR 省略 `cachedInputTokens` 属值依赖。`--accept-review` 逐场景审阅接受，`--accept-capability-audit` 记录 S1b 结论（台账独立 `capabilityAudit` 字段，`triggerLevel: required`）。
+
+**唯一写口晋级与转正**
+
+- **观察期** —— `--promote --write`：12 场景三件套刷新为 `1.5.31`（`evidenceSha256=0143e739b8ba1a24c6e0ffca78398ffaecf383e8d8f18771c5c52d920ea7ec06`）、`1.5.30` 全量归档 `test/snapshots/_archive/antigravity/1.5.30/`、台账 `1.5.30 live(certified) → superseded` / 新增 `1.5.31 live(probation)`、`ENGINE_PROBATION_VERSIONS.antigravity = ['1.5.31']`（认证清单 `[]`）。
+- **转正** —— 复用同一候选零重录 `--promote --graduate --write`（`--from` 同一录制目录）：Staging 重算 `expected.json` 12/12 **CLEAN**；台账新增 `1.5.31 live(certified)`（原 probation 条目转 `superseded`，`capabilityAudit.triggerLevel` 记 `none`）、`ENGINE_CERTIFIED_VERSIONS.antigravity = ['1.5.31']` 且观察期清单移除 antigravity；旧观察期三件套归档 `test/snapshots/_archive/antigravity/1.5.31/`，live 12 场景刷新，覆盖总表 antigravity 12 格同步 `1.5.31`（辅助探针 `capability-probe` 1.5.12 留 live）。`rollbackCompatible: true`（1.5.12–1.5.31 逐版本回放通过；1.5.8 因历史 `steer` 场景按预期 `false`）/ `wireCompatible: false` 如实记账。
+- **认证断言同步** —— `src/shared/engineCertification.test.ts` 的 antigravity 断言改为 certified `1.5.31`，观察期命中用例改动态取当前仍在观察期的引擎（避免每代转正手改硬编码版本号）；`test/engineCertification.snapshots.test.ts` 的 antigravity 期望版本同步 `1.5.31`。
+
+**验证**
+
+- 定向：`test/snapshot/antigravity.replay.test.ts` 24/24、`productionComposition.smoke`（antigravity · 2/2）、`journey` + `projectionParity` 58/58、`engine-upgrade` 聚合 `decoder` / `replay` / `smoke` / `invariants`（271/271）全绿；`verify:artifacts` / `engine:lifecycle:guard` / `engine-capability-evidence --check` / `engine-scenario-coverage --check --fail-on-drift` 通过；`engine:doctor --status --engine antigravity` 报 `T1 | 1.5.31 | probe | CERTIFIED | CLEAN (eval=PASS)`。`engine-upgrade` 聚合另两项红（`engine-compatibility-guard`、`engine-scenario-coverage:check`）来自同工作树并行会话在途改动（`readOnlyAttestation` / sidechat 等），与本轮无关；按契约 417 **未跑全量**。
+- **待用户实测**：① 设置 › 引擎显示 `antigravity 1.5.31` 为已认证（无观察期标记、一键升级闸放行）；② 新建会话跑普通问答 + 工具审批 + 提问卡 + 子代理 / 后台任务，卡片终态与 `turn_end` 用量正常；③ 斜杠命令菜单出现 `/usage` 等新增命令。
+
+**关键文件**：`src/shared/engineCertification.ts`、`scripts/engine-certification-ledger.json`、`scripts/engine-scenario-coverage.json`、`test/snapshots/antigravity/**`、`test/snapshots/_archive/antigravity/{1.5.30,1.5.31}/**`、`src/shared/engineCertification.test.ts`、`test/engineCertification.snapshots.test.ts`。
+
+**行为口诀**：**「补丁版零结构差异也要走完真机取证与 S1b；侧信道新键先查既有消费点再判能力面；观察期写入与转正复用同一候选零重录，转正后认证清单收口为 `1.5.31`、观察期清单清空」**。
+
 ## 行为口诀
 
 **「对话只走 ACP，额度只读 stream-json；账号按槽隔离，退出先删再改账；额度通知认末尾，真实原因读本回合；工具身份看结构，后台管理不冒充子代理；空回执不是终态，子会话消息才收卡；额度失败要连座收卡，迟到帧不许复活；Worker 失败只收自己那张卡，通用 429 只是暂时不是没额度；自起接续有产出，统计行照常出；能 resume 就不 load，回放没静不派发；yolo 提问中段也续流；回合挂着也要找绑定，收口前先读最终日志；一条通知只认一轮，复醒换波次键；Google 凭据只走官仓 `agy`，受限永久锁死，后台低频串行、Cron 禁自动切号」**

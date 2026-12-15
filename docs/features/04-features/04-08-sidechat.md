@@ -182,4 +182,32 @@
 
 **验证与待实测**：新增 `SideChatPanel.scrollPin.test.tsx`，与手机端合计 **29 文件 / 219 例全绿**（未跑全量）；**待用户实测**：分支多轮长回答上翻 → 胶囊出现并可平滑回跳、离底出现 `↓` 可回底。
 
+## 统一视口接入、分支 TurnRail 与作用域隔离（2026-12-15 追加，契约 790 / 816）
+
+- **① 视口与列壳收口（`SideChatPanel.tsx`）** —— 删除手拼滚动容器 / `QuestionPin` / `BackToBottom` / `PermissionSheet`，改由 `<ConversationColumnShell surface="sidechat">` + `<StreamViewport surface="sidechat">`（`prependBefore=<ForkSeam>`）统一装配；几何改由 `resolveChatColumnLayout(SURFACE_PROFILES.sidechat.columnMode)` 派生，mini composer 显式豁免（`composerHostMode: 'sidechat-exempt'`）但仍消费同一真源。
+- **② 分支 TurnRail 补齐** —— 分支内 ≥2 轮自动出现左缘 `TurnRail`，严格按 `forkSeedCount` 切片（不含父会话历史）；静息 `w-9` + 外层 `pl-1` 保证 360/400px 窄面板命中右缘不越入正文左缘。
+- **③ 列内浮层作用域隔离** —— 面板子树包 `<LayerScopeProvider scope="window">`，使分支内 `ColumnOverlay`（如撤销确认框）按「父 W 提升」进入 window root，不再落进主对话列的 `LayerRoot scope="column"`；跨 Portal 弹层经 `<ConversationSurfaceReset>` 归零，不继承 `sidechat` 档位。
+- **验证**：`SideChatPanel.layout.test.tsx`（含 360/400px 窄栏命中与 `ForkSeam` 跳转）、`SideChatPanel.scrollPin.test.tsx`、`SideChatPanel.undo.test.tsx`、`StreamViewport.test.tsx` 全绿；按契约 417 未跑全量；**待用户实测**：分支 ≥2 轮出现刻度条且不含父历史，窄面板刻度不压正文，分支内撤销确认框居中于 window 层。
+
+## 全 8 引擎 SideChat 统一收敛为不可解锁写权限的只读分支（2026-12-15 追加，取代旧「取消只读隔离」，契约 705）
+
+**背景与判据（功能设计收口与架构重构）**：此前 SideChat 走全引擎 `sidechatIsolation === 'none'` 并继承父会话权限（旧契约 705），从 `yolo` 或可写父会话打开的临时分支仍可直接改写项目代码、执行危险命令、触发外部 MCP / 跨会话派发或建孤儿 worktree。现将全 8 类引擎的 SideChat 统一收敛为**不可在分支内解锁写权限的临时只读问答分支**（取代旧契约 705），并按四层正交结构重构，实现单点收口与零引擎名散落分支（不改动普通会话与普通 fork 的权限/Plan 继承语义，也不改动赛马角色/无人值守规则）。
+
+**实现**：
+- **① 共享策略真源与编译期清单（`src/shared/sessionPolicy.ts` / `src/shared/engines/readOnlySpec.ts` / `manifest.ts` / `sidechat.ts`）**：在 `sessionPolicyFor` 扩展 `accessMode`（`'read-only' | 'read-write'`）、`modeMutable`、`allowBuiltinMcp`、`allowExternalMcp`、`allowWriteControlOps`、`allowFileRollback`（`sidechat: true` 固定锁定只读且 `unattended: false`）；以编译期穷举的 `readOnlySpec`（`enforcement`：`native-tool-fence` / `os-sandbox` / `permission-ruleset` / `approval-veto`；`guarantee`：`hard` / `best-effort`；`requiresTurnGuard`）替代旧 `sidechatIsolation`，未知引擎默认 fail-closed；`sidechat.ts` 保留 `LEGACY_SIDECHAT_GUARD`（兼容 `SIDECHAT_GUARD` 导出）仅用于历史落盘消息加载期剥离（契约 309），不做 `SessionMeta` 破坏性 schema 迁移。
+- **② 主进程总闸、旁路收口与全生命周期断言（`src/main/engine/` & `src/main/app/`）**：
+  - 新增 `src/main/engine/session/sessionAccessGuard.ts`，统一拒止 `setMode` / `setPlanMode` / `setGoal` / `setSwarm` / `setTower` / `worktreeIsolate` / `worktreeMigrate` / `quickCommit` / `workspaceUpdate` 与文件级回退（`undoRevert` / `revert` / `undoLastRevert` / `accept`，保留纯消息回退），抛出 `AppCodedError('sidechat-guard')`（远程映射 `4030`）。
+  - `SessionManager.buildAdapter` 单点按 `sessionPolicyFor(meta)` 跳过内置 MCP（封死 `browser` / `computer` / `xagent` / `sessionLink`）并置空外部 `mcpEntries`，将冻结的 `readOnly` 注入 `EngineAdapterBuildContext`；`SessionSwitchCoordinator` 令 sidechat 共享父 `cwd`/`worktree`（不调 `worktree.forkFrom` / 不登记 ownership，删除不清理共享检出）并锁定 `permissionMode: 'default'`、`planMode: false`（保留独立思考深度）；`ChangeTracker` 保留只读审计快照，仅在回退闸口拦截文件写回退。
+  - 新增 `src/main/engine/sessionConstraints.ts` 在 `promptInner`（`sessionPromptCoordinator.ts`）为 `requiresTurnGuard: true` 引擎瞬态前置只读约束（不落库、不进 `displayText`），移除 `sessionDispatch.ts` 旧拼文。
+  - `EngineAdapter.ts` 新增独立可选 facet `ReadOnlyAttestable`（`assertReadOnlyEnforced`，登记于 `CapabilityFaceId` / `FACE_ADAPTER_MEMBER`），`sessionRuntimeLifecycle.ts` 于首启/原生 fork 接管/懒唤醒/恢复/热重启/重连全链路校验，缺失或断言失败一律 fail-closed 阻断投递；`sessionEventRouter.ts` 在断言通过后持续监听模式漂移，确认脱离只读态立即取消回合并阻断后续 `prompt`（记摘要审计日志，不落正文/路径/payload）。
+- **③ 全 8 引擎只读策略与适配器落位（`src/main/engine/readOnlyPolicy.ts` & `src/main/engine/<id>/`）**：
+  - 新增共享纯函数叶模块 `readOnlyPolicy.ts`，统一只读系统指令、拒止文案、归一化 `ToolAction` 分类与默认拒绝白名单裁决器（优先级高于 `auto`/`yolo`/`unattended`，拒绝时原子完成引擎应答与挂起结算，不出审批卡、不留 `awaiting`）。
+  - **6 家 `hard` 引擎**：`claude`（`--disallowedTools` 剥离写/执行/子代理/计划工具 + 去免审 + 锁 `--permission-mode default` + `init` 帧核验 + L2 白名单秒拒）；`codex`（`sandbox: 'read-only'` + `approvalPolicy: 'never'` + `collaborationMode: 'default'` + 禁多代理 + L2 `decline`）；`opencode`（创建与原生 fork 首启下发 v2 `permissions` 只读规则集，服务端拒收 fail-closed + `agent: 'build'`）；`omp`（`--no-tools --tools=read,grep,glob,find,web_search,lsp,ast_grep,ask` + `--approval-mode always-ask` + `onApprovalRequest` 在 `tool.upsert` 前秒拒 + 工具面断言）；`pi`（首选读白名单 `read,grep,find,ls` + 无 MCP/扩展，无法实证时安全回落 `--no-tools --no-mcp --no-extensions --no-skills`）；`dsh`（`DshServerHost` `--patch` 注册 `read-only` 预设含无 patch 重启兜底 + `/permission read-only` fail-closed + `surfaceDshApproval` 秒拒，Windows 附 `partial` 子进程沙箱披露）。
+  - **2 家 `best-effort` 引擎**：`kimi`（坚持 1:1 独立会话模型，锁定 `permission_mode: 'manual'` + `plan_mode: false` + 秒拒 + 断言后漂移守卫，披露 `policy.toml` 边界）；`antigravity`（禁 `--dangerously-skip-permissions` + `--sandbox` + 锁 ACP `mode: 'plan'` 作底层围栏 + 零 `mcpServers` + 秒拒 + `systemPrompt` 禁写，前端隐藏计划实施写入口）。
+- **④ 远程 RPC 与双端 UI 对齐（`src/main/remote/`、`src/renderer/`、`mobile/`）**：远程控制 RPC 放行 Sidechat 至主进程闸门统一返回 `4030`；双端按 `sessionPolicyFor` 与 `readOnlySpecOf` 零引擎分支渲染只读锁标与分级保障 Tooltip（Pi 工具关闭态独立明示），隐藏权限档选择器、Plan 开关及 `PlanDocCard` / `PlanDocPanel` / `MessageBubble` 的「按此计划实施」与批注重审写入口，保留模型与思考深度独立切换。
+
+**关键文件**：`src/shared/{sessionPolicy,sidechat,remote,engineCapabilities}.ts`、`src/shared/engines/{readOnlySpec,manifest,*.manifest}.ts`、`src/main/engine/{readOnlyPolicy,sessionConstraints,EngineAdapter,SessionManager}.ts`、`src/main/engine/session/{sessionAccessGuard,sessionPromptCoordinator,sessionSwitchCoordinator,sessionRuntimeLifecycle,sessionEventRouter,sessionSubagentCoordinator,sessionLifecycleOpsCoordinator,sessionWorktreeCoordinator}.ts`、`src/main/engine/plugins/*.plugin.ts`、8 引擎适配器与只读辅助模块、`src/main/remote/rpcSession*.ts`、双端 `PlanDoc*` / `SideChatOverlay` / `MessageBubble` 及中英 i18n。
+
+**验证**：代码提交 `d633db7d`（112 文件）；定向 Vitest 8 文件 **90 例全绿**（`readOnlyCanary.test.ts`、`readOnlyPolicy.test.ts`、`SessionManager.sidechatReadOnly.test.ts`、`SessionManager.sidechatDefaults.test.ts`、`sessionPolicy.test.ts`、`sidechat.test.ts`、`rpcHandler.sessionLifecycle.test.ts`、`SideChatOverlay.attachments.test.tsx`）；`typecheck:node` 通过，`tsc -p tsconfig.web.json --composite false` 与 `typecheck:mobile` 本任务文件零报错（整链 7 处报错属并行会话在途 `RaceManager.ts` / `RaceOrchestrator.ts`）；`agents-md check` / `contract-verify` / `doc-budget-guard` 通过；按契约 417 **未跑全量**。**待用户实测**：① 从 `yolo` / `planMode=true` / 隔离 `worktree` 父会话打开双端 SideChat，确认无权限与 Plan 开关、仅保留模型与思考深度及只读锁标/分级 Tooltip，Plan 卡片无「按此计划实施」入口；② 逐引擎在 SideChat 内要求创建/修改文件、执行写命令或调内置浏览器/跨引擎子代理，确认无审批弹窗、无文件改动且收到明确只读拒答；③ 手机端发 `session.setMode`/`session.setPlanMode` RPC 返回 `4030`，退出/删除 SideChat 不破坏父会话未提交改动与 worktree。
+
 > [← 返回总览](../index.md)

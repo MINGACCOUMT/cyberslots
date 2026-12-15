@@ -96,3 +96,35 @@
 ## 行为口诀
 
 **「先录一份真报文，再比字段不比值；候选隔离跑 doctor，未认证不许升；装坏就滚回旧版，门禁只认真扫描」**。
+
+## 补充：npm 全局升级同 prefix 串行化与离线快照回退（2026-12-15 追加）
+
+**背景（功能设计遗漏）**：2026-12-15 实测中，应用对共用同一 npm 全局 prefix 的 opencode / kimi / dsh / codex 并发发起升级，四个 npm 进程同时写同一全局 `node_modules`；约两分钟后全部超时/停滞。随后 dsh 自动回滚又超时（仅剩 `npm warn Unknown cli config "--allow-scripts"`），留下 Arborist reify 半拆状态 —— `@deepseek-ai/dsh` 包目录只剩 `docs/` 与 `node_modules/`，`package.json` / `lib/` / `src/` 被挪进残留临时目录（`.dsh-*`），全局 `dsh` / `dsh.cmd` / `dsh.ps1` shim 全部消失，后续 dsh 会话启动直接报 `cli.not-found`。原设计只按引擎维度互斥（不同引擎可并发），且 npm 回滚只会整包重装、无法从半拆状态离线恢复。
+
+**落地**：
+
+- **新增 `src/main/engine/cliUpdateNpmBackup.ts`（全异步 `node:fs/promises`，满足 `perf-hygiene` P1 规则）** ——
+  - `npmPrefixLockKey` 按 `pathKeyOf` 归一（跨盘符/大小写视为同一 prefix）；`withNpmPrefixLock` 对同一 prefix 按 FIFO 异步串行，不同 prefix 仍可并发；等待锁期间通过 `aborters` 支持立即取消并抛 `NpmPrefixWaitCancelledError`，不阻塞前置任务与后续排队者；
+  - `createNpmPackageBackup` 在破坏性安装前把目标包目录与关联 bin shim（含 symlink 目标、脚本内容、可执行权限位）独立复制到同文件系统备份目录，并裁剪 >24h 旧备份；`restoreNpmPackageBackup` 经同级暂存 + 原子 rename 恢复包目录与全套 shim，恢复后校验 `package.json` 版本与 shim 完整；`hasBrokenNpmInstallState` 判定缺 `package.json` / 缺 shim / 半拆残留；`cleanArboristPackageArtifacts` 清理 `.pkg-*` / `.bin-*` 临时目录。
+- **升级编排（`src/main/engine/engineCliUpdate.ts`）** —— npm 形态在拿到 `plan.prefix` 后进入 `withNpmPrefixLock`，入锁后复检取消/外部实例/会话忙闸；安装前拍快照并清理陈旧 Arborist 残留；升级成功或未执行安装即取消时清理临时备份。
+- **失败回退（`src/main/engine/cliUpdateExecutors.ts` / `rollbackDestructiveFailure`）** —— 优先从本次升级快照离线原子恢复并校验（零网络重装），并清理半拆残留；仅无本地快照或离线恢复失败时，才清理残留后兜底执行 `npm install <pkg>@<精确旧版本>`。
+- **用户主动回退（`src/main/engine/cliUpdateRollback.ts`）** —— 同样走 `withNpmPrefixLock` 与回退前快照；回退超时、失败或回退后版本不可读且检测到半拆/缺 shim 时，自动恢复回退前版本并校验。
+
+**回归锚点与验证**：新增 `src/main/engine/cliUpdateNpmBackup.test.ts`（8 例：同 prefix FIFO、不同 prefix 并发、等待期取消、异常释放锁、半拆+残留目录+丢 shim 离线恢复、shim 权限位、版本不符拒绝恢复、`.pkg-*` 清理）；`engineCliUpdate.test.ts` 新增 3 例（dsh+codex 同 prefix 并发严格 FIFO、排队等待锁期间取消、Arborist 半拆目录+残留临时目录+丢 shim 自动回退离线恢复且零二次 npm 调用）；`cliUpdateRollback.test.ts` 补充用户回退同 prefix 与恢复用例。定向 `cliUpdateNpmBackup.test.ts` / `cliUpdateRollback.test.ts` / `engineCliUpdate.test.ts` **3 文件 166 例全绿**；`npm run typecheck` 四段（node / web 含静态守卫 / mobile / tests）与 `perf-hygiene-guard`（含 `--selftest`）通过；按契约 417 **未跑全量**。**待用户实测**：设置页同时升级多个 npm 引擎应串行安装；升级/回退超时后原包目录与 `dsh` / `dsh.cmd` / `dsh.ps1` shim 完整可启动，且无 `.dsh-*` 残留。
+
+**行为口诀**：**「同一个 npm prefix 一次只许一个进程动：先拍快照再安装，装坏先离线原样搬回来，没有快照才去重装」**。
+
+## 补充：npm cache 目录解析与停滞分型诊断 + OMP 直连 0 字节连接超时重试/回退（2026-12-15 追加）
+
+**背景（功能设计遗漏）**：用户反馈 npm 形态引擎（opencode / Kimi Code / Codex / DSH）点升级约 2 分钟必报 `npm install made no progress for 2 minutes (no output, no npm log growth); aborted. The registry mirror is likely unresponsive`。排查结论不是网络/镜像问题：`npmCacheDir()` 只读 `npm_config_cache` 环境变量、否则固定 `~/.npm`，未读取 `npm config get cache`；当用户 `.npmrc` 配置了自定义 `cache` 目录时，npm 实际把 debug 日志写到 `<cache>/_logs/*-debug-0.log`，升级流程却一直扫描 `~/.npm/_logs`，在安装持续有进度时仍被 2 分钟停滞超时误杀并触发回滚（回滚复用同一 npm 执行路径也会被同样误杀，可能留下残缺包目录与缺失 shim）。另一处：OMP 原生可续传直连下载在 0 字节阶段遇到连接超时直接失败，不重试也不回退厂商更新器，日志只有 `resumable direct download failed`（`partialBytes: 0`）缺原始错误文本，界面直接暴露 `net::ERR_CONNECTION_TIMED_OUT`。
+
+**落地**：
+
+- **npm cache 目录解析（`src/main/engine/cliUpdateDiscovery.ts`）** —— `npmCacheDir(prefix?)` 按 npm 自身配置优先级解析：`npm_config_cache` 环境变量（键名不区分大小写）→ `npm config get cache`（经共享 `runNpmSync` 复用同一 prefix 下的 `npm-cli.js`；成功结果按 prefix 缓存，失败 10s 短 TTL 冷却）→ 回退 `~/.npm`；兼容前导 `~` 展开并过滤 `null` / `undefined` 输出；新增 `resetNpmCacheDirCache()` 与 `npmCacheDirForProbe()`，升级入口、force 检查与回退入口同步作废缓存，改 `.npmrc` 后不必重启。
+- **停滞判据与分型诊断（`cliUpdateDiscovery.ts` / `cliUpdateExecutors.ts` / `engineCliUpdateParsers.ts` / `cliUpdateState.ts`）** —— `newestNpmDebugLog(sinceMs, cacheDir, diagOut?)` 识别 `*-debug-\d+\.log` 并区分 `logs-dir-missing`（`_logs` 不存在）/ `logs-dir-unreadable`（目录不可读）/ `no-debug-log`（目录存在但无本次运行 debug 日志）；`spawnNpmInstall` 用 `npmCacheDir(plan.prefix)` 观测日志增长（监控 15s 仍无日志即 `log.warn` 留痕，停滞时再按类型留痕）并把 `NpmLogDiag` 回传；`formatNpmTimeoutMessage` / `npmLogDiagForLog` 让超时与回滚日志/文案按真实诊断分岔，不再笼统归因 `registry mirror`。
+- **回滚全覆盖（`cliUpdateExecutors.ts` / `cliUpdateRollback.ts`）** —— 自动回退 `rollbackNpmInstall` 与手动一键回退 `runEngineCliRollback` 复用同一 `spawnNpmInstall` 探测与 `formatNpmTimeoutMessage` / `npmLogDiagForLog`，自动回退停滞时也不再返回 `npm exited with code null`。
+- **OMP 直连 0 字节连接超时（`cliUpdateExecutors.ts` / `engineCliUpdate.ts` / `engineCliUpdateParsers.ts`）** —— `runDirectDownload` 在 0 字节且命中连接超时（`ERR_CONNECTION_TIMED_OUT` / `ERR_TIMED_OUT` / `ETIMEDOUT` / `UND_ERR_CONNECT_TIMEOUT` / `ConnectTimeoutError`）且未取消时 `log.warn` 记录原始错误、500ms 后重试 1 次；最终失败日志 `resumable direct download failed` 补记 `error: rawErrorDetail(err)`（展开 `cause` / `AggregateError` 子错误与错误码）与第 4 参 `err`；主直连路径重试后仍 0 字节连接超时且未取消时自动回退厂商更新器（`directConnectFailure` 阻止再回跳直连防循环）；`explainDirectDownloadError` 将 `net::ERR_*`、连接超时、代理 / DNS / 连接重置、HTTP 状态码、校验失败等翻译为中英文可读提示（已有分片时保留续传提示），不再把 Chromium 原始错误码直接暴露到界面。
+
+**回归锚点与验证**：`engineCliUpdate.test.ts` 新增 npmCacheDir 优先级 / 自定义 `.npmrc cache` 日志增长续命 / `logs-dir-missing` 与 `no-debug-log` 分型诊断 / 自动回退复用诊断 / OMP 0 字节连接超时重试与回退 / 原始错误日志与用户可读文案等用例；`cliUpdateRollback.test.ts` 补手动回退同口径用例。定向 Vitest 6 文件 **218 例全绿**（`engineCliUpdate` 149 / `cliUpdateRollback` 9 / `engineResumableDownload` 26 / `spawnProbe` 7 / `cliUpdateHistory` 8 / `engineCliUpdatePolicy` 19），`EngineCliVersionSection.test.tsx` 59 例通过；`lint` / `typecheck:tests` / `arch-budget-guard` / `check-deps` / `check-reuse` / `shell-spawn-guard` / `perf-hygiene-guard` / `contract-verify` / `hooks-guard` 通过（`typecheck:node` 本会话文件零报错，整链红项为并行会话在途文件）；按契约 417 **未跑全量**。**待用户实测**：`.npmrc` 设自定义 `cache` 后点 npm 形态引擎升级/回退，日志应写到 `<cache>/_logs` 且行内 `npm 活动` 持续增长不再 2 分钟误杀；OMP 直连遇连接超时应先自动重试一次、仍失败回退 `omp update`，两者均失败时界面为可读说明且主日志保留完整原始错误。
+
+**行为口诀**：**「npm 日志目录跟着 npm 自己的配置走；找不到日志就照实说找不到，别甩锅给镜像；直连 0 字节超时先重试再回退厂商更新器，界面只给人话、原始错误进日志」**。

@@ -124,3 +124,16 @@
 **验证** —— 定向 `npx vitest run src/shared/antigravityWarmup.test.ts src/main/engine/antigravity/antigravityWarmup.test.ts src/renderer/src/components/AntigravityWarmupSection.test.tsx mobile/src/components/settings/AntigravityWarmup.test.tsx mobile/src/components/settings/AntigravityWarmup.sync.test.tsx` 全绿（锚点：免费号只有 `Gemini` 桶时 `thirdParty` 记 `skipped-tier`、旧 `argon` 台账与旧桶配置被忽略、两桶在单进程内批量执行）；`npm run typecheck` 四段与全链静态门禁通过；按契约 417 **未跑全量**。**待用户实测**：设置 →「周限额预热」只剩 `Claude / GPT` 与 `Gemini` 两组桶，旧配置升级后不会冒出 Argon 行。
 
 **行为口诀**：**「上游只剩两个桶，预热就只配两组 —— 旧 argon 台账与旧 argon 配置一律丢弃，不做迁移」**。
+
+## 2026-12-16：预热失败按显式 `Resets in` 钉冷却，普通 429 与第三方文案不再误判额度
+
+**判据：功能设计遗漏（多入口口径对齐）** —— 预热执行器此前只回传布尔 `quotaExhausted`，丢弃了官方通知里已解析的 `Resets in`；`AntigravityWarmupService.recordChannelOutcome` 只能读 `/usage` 的 weekly `resetsAt` 或固定 12h 冷却，于是 5 小时窗口限额（`⚠ 5-hour usage limit reached. Resets in 4h.`）会被错睡到 weekly reset（实测 `weekly.resetsAt = now + 7d` 时 `plannedWakeAt` 算出 `now + 7d` 而非 `now + 4h`）。同时执行器末尾残留 `/resource_exhausted|resource has been exhausted|quota exceeded|usage limit|\b429\b/` 宽泛兜底，普通 429、通用 `Resource has been exhausted` 与第三方 `GitHub API: usage limit reached` 都被标成硬额度；且休眠周期回落 / 兄弟通道冷却存在二次错峰与结果滞留 `error` 的边界问题。
+
+**改法**
+
+- **执行器（`src/main/engine/antigravity/antigravityWarmupExecutor.ts`）** —— `AntigravityWarmupExecuteResult` 错误分支新增结构化 `quotaResetMs`；分类只解析一次并透传（`Internal error` + `data.details` 支持至多 4096 字符，保留终端 `failureDetail` / `stderrTail` 的 `authRequired` 与 `unrecognized quota notice suffix` 审计）；移除宽泛兜底，改与主回合同源：官方模板 / 受信任前缀 / 预付费余额 / 显式重置时长才算 `quotaExhausted`，通用 429 与第三方文案不再命中。
+- **服务与共享层（`src/main/engine/antigravity/antigravityWarmup.ts` / `src/shared/antigravityWarmup.ts`）** —— `recordChannelOutcome` 在 `quotaExhausted` 时优先 `finishAt + quotaResetMs`，再回落 `weekly.resetsAt` / 12h；显式冷却隔离兄弟通道不叠加错峰；休眠 ok 保持 12h 冷却不被 5m 守卫覆盖；过期 `weekly.resetsAt <= now` 归一化并避免到期回落被重复推迟；`processSlot` 在 `/usage` 转 `skipped-cooldown` 时同步刷新 `lastResult`；共享耗尽阈值统一为 `0.001` 浮点底噪。
+
+**验证** —— 见 [04-25-antigravity-failover.md](04-25-antigravity-failover.md) 同日小节（`antigravityWarmup.test.ts` 24 例、`src/shared/antigravityWarmup.test.ts` 8 例随 15 文件 463 例全绿；含 5h / weekly 显式 `plannedWakeAt`、普通 429 与第三方文案反例）。按契约 417 **未跑全量**。**待用户实测**：开启预热后让某通道触发 5 小时限额（`Resets in 4h`）而 `/usage` weekly 仍在 7 天后，台账 `plannedWakeAt` 应按 4h 重置 + 错峰唤醒，兄弟通道按原计划；普通 429 失败不应记额度冷却。
+
+**行为口诀**：**「预热失败先看通知里的 Resets in，没有才回落 weekly / 12h；普通 429 与第三方文案只算普通失败，别把整周睡没了」**。

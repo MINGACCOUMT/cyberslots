@@ -119,3 +119,21 @@ export function parseEngineSwitchDivider(msg: { text: string; detail?: string })
 规范沉淀至根目录 `AGENTS.md`：
 - **契约 310（切换引擎分割线单行精炼与交接明细 ⓘ 弹层渐进式披露契约）**：明确切换引擎分割线为单行纯净断点标记，严禁在分割线标题中堆砌冗长交接统计，严禁在正文流紧跟刷出重复的交接系统小作文；详细数据一律收归 `msg.detail`，双端通过 ⓘ 图标以渐进式披露呈现，历史长文本必须通过 `parseEngineSwitchDivider` 保持自动自愈兼容。
 - **契约 310 ⑥（2026-10-29 追加）**：切引擎当时拿不到真值、稍后才结算的交接（协议级原生注入），结算后必须把真账写回**那条分割线**的 `detail`（`completed` 时态），严禁正文流再刷「✓ 原生注入完成」小作文；主进程改写已落库消息必须走 `messageStore.patch` 并以**带 `put` op 的信封**下发（不能走 `forward` 再折叠一次，否则零 ops、视图停在旧值）。
+
+
+---
+
+## 6. 切引擎前历史错误中性折叠（2026-12-15 追加 · 契约 820）
+
+**背景（功能设计遗漏）**：切引擎（如 dsh → omp）会把父会话历史连同 `⇄` 分割线交接进 chained 子会话；实况流/主对话原本对分割线前后的 `error` 消息一视同仁渲染红色告警卡，于是 dsh 阶段的历史报错（如 `dsh CLI not found`，meta 行 Environment / `cli.not-found`）会原样出现在正在运行的 omp 卡片实况流里，看起来像当前引擎正在报错，也与分割线「已切换引擎」的语义矛盾。
+
+**落地**：
+
+- **共享判定（`src/shared/engineSwitch.ts`）** —— 新增 `collectPreSwitchErrorIds(messages)`：从尾部找到最近一条以 `⇄` 开头的系统分割线，收集其之前所有 `error` 消息的 `id`；无分割线或分割线前无 error 时返回共享空 Set 单例。
+- **共享文案（`src/shared/i18n/sharedUi.ts`）** —— 新增中英键 `preSwitchHistoricalError`（「切换前历史错误」/ `Pre-switch historical error`）。
+- **桌面端（`MessageList.tsx` / `MessageItem.tsx` / `stream/leaves/ErrorCard.tsx`）** —— `MessageList` 以 `useMemo` 计算 `preSwitchErrorIds` 并传给 `MessageItem`（`memo` 比较器纳入 `historicalPreSwitch`）；`ErrorCard` 抽取共享 `ErrorMetaAndRaw`，当 `historicalPreSwitch` 为真时渲染中性灰态可折叠条（`data-historical-error`），点击展开原消息与 meta/原文，不渲染红色告警样式及活跃重试 / 接管 / 重载按钮；分割线后或未切换会话的 `error` 维持原红色告警卡。
+- **移动端（`mobile/src/components/streamContext.ts` / `StreamItems.tsx` / `SessionPage.tsx` / `SideChatOverlay.tsx` / `MessageBubble.tsx`）** —— `StreamRenderContext` 增加 `preSwitchErrorIds`；新增 `usePreSwitchErrorIds` 以 `useRef` 在集合成员不变时复用旧 Set 引用，避免流式增量刷新击穿 `StreamItems` 的 `ctx` memo；`StreamItems` 向 `MessageBubble` 传 `historicalPreSwitch`；`ErrorBubble` 抽取共享 `MobileErrorMetaAndRaw`，对历史错误渲染中性可展开条（`data-historical-error`），保持 `errorCard.querySelector('div')` 的防溢出样式层级契约，且不显示重试 / 继续本轮入口；分割线后错误维持红色告警卡。
+
+**验证**：`src/shared/engineSwitch.test.ts` 新增 `collectPreSwitchErrorIds` 单测（无分割线 / 分割线前多 error / 分割线后 error 不归类 / 共享空集引用）；`src/renderer/src/components/ErrorCard.historical.test.tsx` 与 `mobile/src/components/MessageBubble.historicalError.test.tsx` 覆盖双端中性折叠、点击展开 meta/原文、分割线后维持红卡、无分割线不误判、流式更新 Set 引用稳定；`MessageBubble.errorDetail.test.tsx` / `StreamItems.memo.test.tsx` / `i18nParity` / `i18nEnglishPurity` 回归通过。定向 16 文件 400 例全绿；`npm run typecheck` 四段与静态守卫通过；按契约 417 **未跑全量**。**待用户实测**：切引擎后的运行卡片实况流（及主对话、移动端）中，分割线前历史错误默认折叠为中性「切换前历史错误」条，点开可见原文与 meta；分割线后再报错仍显示红色告警卡。
+
+**行为口诀**：**「分割线是历史与当前的分水岭：之前的错只留中性折叠证据，之后的错才配红色告警与重试」**。

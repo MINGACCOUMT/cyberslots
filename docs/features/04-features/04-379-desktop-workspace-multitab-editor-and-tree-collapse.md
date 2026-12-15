@@ -45,7 +45,7 @@
 
 ### 4. 标签栏与批量关闭（`EditorTabBar.tsx` / `UnsavedTabsDialog.tsx`）
 
-* `EditorTabBar`（`h-9`）：滚轮横滑 + 两端渐隐 + 同名目录弱化消歧；**定宽 16px 槽位**让「未保存圆点 `•`」与「关闭 `×`」原地互换（hover 不抖宽）；中键关闭（`mousedown` 同时 `preventDefault` 防系统自动滚动图标）；右键菜单「关闭 / 关闭其他 / 关闭右侧 / 关闭已保存 / 关闭全部 / 在文件树中定位 / 复制相对路径」；右侧「全部已开文件」下拉（`PopoverSurface` portal + `fitViewport` + `useEscClose`，`hidden` 变真时自动收起）；`role="tablist"` 补 `←/→/Home/End` 键盘导航与激活标签滚入视野。
+* `EditorTabBar`（`h-10`，与右侧 Rail 首个文件图标底边对齐；文件树顶栏同为 `h-10`）：滚轮横滑 + 两端渐隐 + 同名目录弱化消歧；**定宽 16px 槽位**让「未保存圆点 `•`」与「关闭 `×`」原地互换（hover 不抖宽）；中键关闭（`mousedown` 同时 `preventDefault` 防系统自动滚动图标）；右键菜单「关闭 / 关闭其他 / 关闭右侧 / 关闭已保存 / 关闭全部 / 在文件树中定位 / 复制相对路径」；右侧「全部已开文件」下拉（`PopoverSurface` portal + `fitViewport` + `useEscClose`，`hidden` 变真时自动收起）；`role="tablist"` 补 `←/→/Home/End` 键盘导航与激活标签滚入视野。
 * `UnsavedTabsDialog`：单 / 批量共用一个确认弹窗（`DialogFrame` + `LayerScopeProvider scope="window"` + `aria-modal` + 焦点圈定），批量时列出全部脏文件并按父目录消歧，限高滚动；离场动画期间用 `lastDirtyPathsRef` 缓存最后一次非空列表防文案跳变；打开期间捕获阶段吞掉 `Ctrl/Cmd+S`（防穿透 `ChatView` 误建 Sidechat 把弹窗连同面板一起卸掉）。
 
 ### 5. 直接可编辑与 Markdown / HTML 双态（`FilePreview.tsx` + 新 `filePreviewHelpers.ts` / `FilePreviewChrome.tsx`）
@@ -67,10 +67,30 @@
 
 * `RightDock` 顶栏最右新增 `data-action="dock-focus"` 按钮（`Expand` / `Shrink` + `aria-pressed`），**文件 / 变更 / 搜索 / 终端 / 网页全 Tab 共用同一入口**，复用既有 `toggleDockFocus`（收起左侧会话栏、按 `clampFocusPanelWidth` 突破 1140px 上限，放大态内仍可拖拽微调、双击重置，绝不污染会话持久化宽度，契约 744）。
 * `WebBrowserPanel` 工具区重复的放大按钮移除（图标导入一并清掉），Tooltip 文案通用化为「放大右侧面板 / 还原布局」。
+* **2026-12-15 收口：放大态按会话隔离** —— 全局单布尔 `dockFocus` 改为纯内存映射 `dockFocusBySession: Record<sessionId, boolean>`（`chatStoreTypes.ts` / `chatStore.ts` / `chatStoreHelpers.ts`），`toggleDockFocus(sessionId?)` 缺省作用于当前 `activeSessionId`；`resolveDockFocusSidebarPatch()` 在切会话 / 新建 / 切总控台 / 归档 / 删除会话 / 面板收起与重展时原子同步侧栏接管与恢复（两个放大态会话互切保留原 `dockFocusSidebar`，收起面板释放侧栏、重展重新接管）；仅 `fork-to-engine` 继承放大态，`forkSession` / `adoptBranchedSession` 与新建会话不继承；后台 `webOpenInPanel(..., true)` 只写目标会话键、不折叠前景侧栏；`RightDock` / `WebBrowserPanel` / `SessionUsageChip` / `useLayoutWake` 均按 `sessionId` 读取（契约 811 更新）。
+* **2026-12-15 收口：全 Tab 宽度过渡** —— 新增 `rightDockWidth.dockWidthTransitionClass()`（`transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]`，与左侧栏同频同曲线），覆盖 `WorkspacePanel` / `SearchPanel` / `TerminalPanel` / `SideChatPanel` / `PlanDocPanel` / `WebBrowserPanel` 及占位态；Dock 左缘与内部分隔条拖拽期关闭过渡保持 1:1 跟手；`WorkspacePanel` 结构切换（有无预览 / 切 Tab / 切会话）用双 rAF 落位防首帧撑宽，RightDock 机身锁宽消除分隔条挂载/卸载造成的 ±4px 跳宽。
 
 ### 8. i18n 与设置页
 
 `i18n/domains/files.ts` 补 21 个中英键（标签关闭族 / 全部已开文件 / 复制路径结果 / 未保存徽标 / 草稿预览横幅 / 批量未保存标题与按钮 / 保存成功与失败 / 冲突跳过提示 / 收起展开列表），`panels.ts` 放大文案通用化，`settings.ts` 新增 `shortcutToggleWorkspaceList` 并登记进设置页快捷键清单与分类搜索索引（搜「文件树 / 变更列表」可命中）。
+
+### 9. HTML 静态预览依赖分析与空白引导（2026-12-15 追加，`htmlPreview.ts` / `FilePreviewPanels.tsx` / `FilePreviewChrome.tsx`）
+
+* **背景与判据**：用户打开 Vue/Vite 项目的 `index.html` 后 Preview 整片空白（只有 `<div id="app"></div>` + `<script type="module" src="/src/main.js">`），误以为编辑器坏了。属**功能设计遗漏**：静态预览只规划了静态 HTML 渲染，未规划依赖脚本 / 外部资源的 SPA 入口与空白兜底。
+* **静态分析**：`analyzeHtmlStaticPreview()` 有界扫描识别可执行 `<script>`、`type=module` / 外链脚本与外部资源（排除 `application/json` / `importmap` 数据脚本与注释）及空挂载容器 / `<noscript>`，输出 `hasExecutableScript` / `hasExternalOrModuleScript` / `hasExternalResource` / `isEmptyStaticBody` / `likelyEmptyWithoutScripts`；量高 runtime 在 `type: 'height'` 消息附带 `empty` 布尔探针兜底捕获静态扫描未命中的空白渲染页。
+* **展示**：命中空 SPA 或运行期 `empty=true` 时不渲染白屏 iframe，改为主题适配引导卡片（说明静态预览已禁用脚本、`cs-preview://` 与 `file://` 均无法执行模块脚本、建议启动 dev server 后在内置浏览器打开），并提供「切换到编辑 / 查看源码」入口；含静态内容但依赖脚本 / 外链资源的页面仍严格渲染静态部分并在顶部出提示条；纯静态 HTML 不显示多余警告；`Preview ⇄ 编辑` 切换（及只读源码切换）旁补琥珀色警告图标与 Tooltip，窄栏收纳进 `···` 菜单顶部提示行。
+* **安全边界不变**：`SandboxedHtmlPreview` 仍固定 `policy: { scripts: 'block', external: 'block' }`，`cs-preview://` 响应头 CSP `default-src 'none'` 只放行量高 runtime nonce 脚本，**严禁**为渲染 SPA 放开脚本或外部资源（契约 817）。i18n 补 `fpSwitchToEdit` / `fpHtmlScriptHint` / `fpHtmlEmptyScriptsTitle` / `fpHtmlEmptyScriptsDesc` / `fpHtmlEmptyDocTitle` / `fpHtmlEmptyDocDesc` / `fpHtmlPartialScriptsBanner` 7 个中英键。
+
+### 10. 文件预览首帧缓存与延迟 loading（2026-12-15 追加，`rightPanelMemoryStore.ts` / `filePreviewHelpers.ts` / `FilePreview.tsx`）
+
+* **Tier B 文件正文 LRU**：`rightPanelMemoryStore.ts` 新增 `fileContentLru`（48 项 / 24MB / 单条 ≤ 1M 字符防大文件大图挤爆）及 `getCachedFilePreviewData` / `setCachedFilePreviewData` / `patchCachedFilePreviewGitBase` / `deleteCachedFilePreviewData`；接入会话销毁、大小写不敏感根迁移、`listSessionTierBPathsForMove` / `replaceMovedTierBKeys` 与 `sessionMemoryLifecycle.migrateRightPanelMemoryOnFsEvent` 的文件改名/删除联动；`fileSaveCoordinator` 在保存收敛时刷新缓存，防止切回后台已保存标签时闪旧内容。
+* **首帧同步水合 + 后台静默对账**：`filePreviewHelpers.ts` 新增 `resolveInitialFileHydration` / `buildDiskCacheEntry` / `isRevalidatedDiskNoop` / `isSameGitBase` / `isSameFilePreviewSnap` 等纯函数；`FilePreview` 挂载首帧即从脏草稿或 Tier B 缓存同步还原 `text` / `draft` / `imageUrl` / `binary` / `gitBase` / `mode` 并复用已加载的 CodeMirror `desc.support` 语法高亮；后台静默 `fsRead` / `gitBaseContent` 一致时零重渲染 no-op，若期间用户已抢先输入则走 `applyReloadedDiskContent` 保留草稿并正确判冲突；确认删除时同步清状态防止残留事件复活记忆桶；等价快照跳过重复写 `chatStore`。
+* **120ms 延迟 loading**：`FilePreview` 与 `SandboxedHtmlPreview` 冷启动未命中缓存时延迟 120ms 才展示转圈，本地快读直接出正文，消除切文件时一闪而过的 loading 闪烁。
+
+### 11. 文件树收展滑轨与目录展开动效（2026-12-15 追加，`WorkspacePanel.tsx` / `FileTree.tsx` / `RightDock.tsx`）
+
+* 列表内层 `[data-workspace-list-inner]` 锁定 `expandedListWidth`（`split` / `collapsed-list` 下固定 `splitLayout.listWidth`，`single` 下锁定 `Math.max(0, treeWidth)`）并保留 `border-r border-line` 与收起/展开按钮，收起/展开 `transition-[width]` 过程中文字行与头部不实时挤压换行或首帧跳位；`single` 模式下预览 / Diff 内层同步固定宽度。
+* 目录与多根折叠箭头改用 `ChevronRight`（`transition-transform duration-200 ease-spring`，展开态 `rotate-90`）；仅交互点击展开的新增子目录包裹 `pane-in` 动画并由 `onAnimationEnd` / 切会话清理 `animatingDirs`，不影响非交互揭示滚动几何。
 
 ## 四、验证与待实测
 
@@ -78,10 +98,13 @@
 * **类型检查**：`typecheck:node` / `typecheck:tests` / `typecheck:mobile` / `tsc --noEmit -p tsconfig.web.json` 四段 exit 0。
 * **静态守卫与 lint**：`arch-budget-guard` / `hooks-guard` / `airspace-guard` / `check-reuse` / `ui-guard` / `check-deps` / `split-i18n --selftest` 全绿；涉改 20 个源码文件 `oxlint` 0 warning / 0 error。
 * **只读交叉审核**：原生子代理 + Kimi XAgent 双路共 4 轮（每轮列出 P0/P1/P2 后修复再复审），最终 **VERDICT: PASS**，无残留缺陷。
-* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。
+* **2026-12-15 后续收口验证**：HTML 空白引导轮定向 Vitest 26 文件 305 例、首帧缓存轮 17 文件 192 例、放大态会话隔离轮 12 文件 126 例、宽度过渡轮 12 文件 78 例、文件树动效轮 7 文件 72 例、英文弹窗轮 6 文件 73 例全绿；各轮四端 `tsc`、`oxlint` 与 9 项渲染层静态守卫全通过；按契约 417 **未跑全量**。
+* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。⑧ 打开 Vue/Vite `index.html` 不再白屏，显示禁用脚本引导卡与警告图标且可一键切编辑；纯静态 HTML 正常渲染；连续切多标签首帧即出内容、无 loading 闪烁。⑨ 会话 A 放大 → 切会话 B / 新建对话 / 切总控台 / 归档删除 A 不串放大态且侧栏自动恢复；点放大/缩小右侧面板与左侧栏同步 300ms 过渡、拖拽仍跟手；文件树收起/展开与目录箭头动画顺滑。
 
 ## 五、行为口诀
 
 > **「文件面板是编辑器 —— 单击即常驻多开、已开只聚焦；树可主动收起但绝不卸载；放大按钮归顶栏，全 Tab 共用一个；代码打开就能改，文档先看渲染再改；关闭前必读盘，基线不符绝不写」**
+
+> **「HTML 静态预览脚本永远锁死、空 SPA 给引导不白屏；文件正文进 LRU、首帧水合后台对账；放大态是会话私产，宽度过渡只给点击收展，拖拽 1:1 跟手」**
 
 > [← 返回总览](../index.md)

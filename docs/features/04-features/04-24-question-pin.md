@@ -47,4 +47,6 @@
 
 **行为口诀**：**「侧分支也是对话 —— 胶囊与回底按钮必须同源挂上；分支翻页只认分叉点，父历史一条不许拉；两个面板同时定位，锁和跳转目标各归各的主人」**。
 
+- **统一视口托管与跨 Portal fail-fast（2026-12-15，契约 816）**：桌面 `QuestionPin` 不再由各宿主手挂，统一经 `<StreamViewport>` 按 `SURFACE_PROFILES` 装配（`main` / `sidechat` / `mission-zoom` 开启，`mission-card` 显式关闭并写明理由）；几何档位由 `ConversationColumnShell` 上下文自动派生（`chat` / `mission-zoom` / `mission-card`），跨 Portal 弹层经 `<ConversationSurfaceReset>` 归零后若未传显式 `columnLayout` 直接 fail-fast 抛错，不再静默回退 `'chat'`；`[data-msg-id]` 选择器统一走 `@shared/turnOutline` 的 `escapeCssAttrValue`（`CSS.escape` 缺失环境兜底转义）。回归锚点：`QuestionPin.test.tsx`、`StreamViewport.test.tsx`。
+
 > [← 返回总览](../index.md)
