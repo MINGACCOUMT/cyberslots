@@ -201,7 +201,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr3dzh",
+            "sessionId": "wire-mxom78y4",
             "updatedAt": "<ts>"
           }
         ],
@@ -271,7 +271,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr3dzh",
+            "sessionId": "wire-mxom78y4",
             "updatedAt": "<ts>"
           }
         ],
@@ -285,6 +285,27 @@
       "contextPressure": null,
       "cursor": 4,
       "events": [
+        {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
@@ -349,7 +370,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797221196910
+          1797333911896
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -412,13 +433,7 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmr3dzh:1",
-      "kind": "thinkingDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=13>"
-    },
-    {
-      "attemptId": "wire-mxmr3dzh:1",
+      "attemptId": "wire-mxom78y4:1",
       "kind": "thinkingDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=3>"
@@ -429,7 +444,7 @@
       "sessionId": "<sessionId>",
       "step": 1,
       "text": "",
-      "thinking": "<text:length=16>",
+      "thinking": "<text:length=3>",
       "time": "<ts>",
       "turn": 1
     },

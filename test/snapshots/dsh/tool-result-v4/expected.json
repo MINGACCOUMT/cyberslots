@@ -8,9 +8,9 @@
     "commands.update",
     "turn.started",
     "goal.update",
-    "text.delta",
     "usage.update",
     "tool.upsert",
+    "text.delta",
     "turn.ended"
   ],
   "events": [
@@ -101,24 +101,9 @@
       "type": "commands.update"
     },
     {
-      "text": "<text:length=18>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=31>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=7>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15880
+      "used": 15878
     },
     {
       "status": "in_progress",
@@ -140,7 +125,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15967
+      "used": 15965
     },
     {
       "status": "in_progress",
@@ -162,7 +147,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 16054
+      "used": 16052
     },
     {
       "status": "in_progress",
@@ -182,117 +167,7 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=14>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=16>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=10>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=12>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=15>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=37>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=17>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=11>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=15>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=10>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=18>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=11>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=17>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=9>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=16>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=14>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=16>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=23>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=13>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=15>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=8>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=14>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=29>",
+      "text": "<text:length=25>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -302,9 +177,54 @@
       "type": "text.delta"
     },
     {
+      "text": "<text:length=13>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=18>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=15>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=11>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=16>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=9>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=17>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=17>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=11>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
       "size": 1000000,
       "type": "usage.update",
-      "used": 16197
+      "used": 16125
     },
     {
       "backgroundPending": false,
@@ -315,11 +235,11 @@
         "apiCalls": 4,
         "cachedInputTokens": 56320,
         "contextMax": 1000000,
-        "contextUsed": 16197,
-        "inputTokens": 63767,
-        "outputTokens": 331,
-        "totalTokens": 64098,
-        "untimedOutputTokens": 331
+        "contextUsed": 16125,
+        "inputTokens": 63770,
+        "outputTokens": 250,
+        "totalTokens": 64020,
+        "untimedOutputTokens": 250
       }
     },
     {
@@ -339,12 +259,6 @@
   ],
   "messages": [
     {
-      "kind": "text",
-      "streaming": false,
-      "text": "<text:length=18><text:length=31><text:length=7>",
-      "turnId": 1
-    },
-    {
       "kind": "tool_call",
       "status": "completed",
       "text": "<text:length=19>",
@@ -371,7 +285,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=14><text:length=16><text:length=10><text:length=12><text:length=15><text:length=37><text:length=17><text:length=11><text:length=15><text:length=10><text:length=18><text:length=11><text:length=17><text:length=9><text:length=16><text:length=14><text:length=16><text:length=23><text:length=13><text:length=15><text:length=8><text:length=14><text:length=29><text:length=1>",
+      "text": "<text:length=25><text:length=1><text:length=13><text:length=18><text:length=15><text:length=11><text:length=16><text:length=9><text:length=17><text:length=17><text:length=11>",
       "turnId": 1
     },
     {
@@ -455,7 +369,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmrgnux",
+            "sessionId": "wire-mxomq4nm",
             "updatedAt": "<ts>"
           }
         ],
@@ -525,7 +439,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmrgnux",
+            "sessionId": "wire-mxomq4nm",
             "updatedAt": "<ts>"
           }
         ],
@@ -539,6 +453,27 @@
       "contextPressure": null,
       "cursor": 4,
       "events": [
+        {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
@@ -603,7 +538,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797221816926
+          1797334794601
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -666,62 +601,44 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmrgnux:1",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=18>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:1",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=31>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:1",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=7>"
-    },
-    {
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6587,
-        "output": 77,
+        "input": 6596,
+        "output": 66,
         "reasoning": 0
       }
     },
     {
       "kind": "assistantSettled",
-      "seq": 20,
+      "seq": 19,
       "sessionId": "<sessionId>",
       "step": 1,
-      "text": "<text:length=56>",
+      "text": "",
       "thinking": "",
       "time": "<ts>",
       "turn": 1,
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6587,
-        "output": 77,
+        "input": 6596,
+        "output": 66,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=86>",
-      "callId": "call_ac6cbc8e11e4468785f57084",
+      "argumentsText": "<text:length=84>",
+      "callId": "call_9a0761843e88466988859aea",
       "kind": "toolCall",
       "name": "bash",
-      "seq": 21,
+      "seq": 20,
       "sessionId": "<sessionId>",
       "time": "<ts>"
     },
     {
-      "callId": "call_ac6cbc8e11e4468785f57084",
+      "callId": "call_9a0761843e88466988859aea",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -738,7 +655,7 @@
       "usage": {
         "cacheRead": 15616,
         "cacheWrite": 0,
-        "input": 285,
+        "input": 283,
         "output": 66,
         "reasoning": 0
       }
@@ -755,14 +672,14 @@
       "usage": {
         "cacheRead": 15616,
         "cacheWrite": 0,
-        "input": 285,
+        "input": 283,
         "output": 66,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=87>",
-      "callId": "call_e6495140ef0f46ffbc571f6d",
+      "argumentsText": "<text:length=85>",
+      "callId": "call_5053d4c4e6f7424d9f18f4f9",
       "kind": "toolCall",
       "name": "bash",
       "seq": 28,
@@ -770,7 +687,7 @@
       "time": "<ts>"
     },
     {
-      "callId": "call_e6495140ef0f46ffbc571f6d",
+      "callId": "call_5053d4c4e6f7424d9f18f4f9",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -787,7 +704,7 @@
       "usage": {
         "cacheRead": 15616,
         "cacheWrite": 0,
-        "input": 372,
+        "input": 370,
         "output": 66,
         "reasoning": 0
       }
@@ -804,14 +721,14 @@
       "usage": {
         "cacheRead": 15616,
         "cacheWrite": 0,
-        "input": 372,
+        "input": 370,
         "output": 66,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=86>",
-      "callId": "call_91a922adb1ad494080bb7495",
+      "argumentsText": "<text:length=84>",
+      "callId": "call_adf9cd3a5c694f9d92da69dd",
       "kind": "toolCall",
       "name": "bash",
       "seq": 35,
@@ -819,7 +736,7 @@
       "time": "<ts>"
     },
     {
-      "callId": "call_91a922adb1ad494080bb7495",
+      "callId": "call_adf9cd3a5c694f9d92da69dd",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -831,148 +748,70 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=14>"
+      "text": "<text:length=25>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=16>"
+      "text": "<text:length=1>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=10>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=12>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=15>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=37>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=17>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=11>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=15>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=10>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=18>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=11>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=17>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=9>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=16>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=14>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=16>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=23>"
-    },
-    {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=13>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=18>"
+    },
+    {
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=15>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=8>"
+      "text": "<text:length=11>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=14>"
+      "text": "<text:length=16>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=29>"
+      "text": "<text:length=9>"
     },
     {
-      "attemptId": "wire-mxmrgnux:4",
+      "attemptId": "wire-mxomq4nm:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=1>"
+      "text": "<text:length=17>"
+    },
+    {
+      "attemptId": "wire-mxomq4nm:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=17>"
+    },
+    {
+      "attemptId": "wire-mxomq4nm:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=11>"
     },
     {
       "kind": "usage",
@@ -980,8 +819,8 @@
       "usage": {
         "cacheRead": 15872,
         "cacheWrite": 0,
-        "input": 203,
-        "output": 122,
+        "input": 201,
+        "output": 52,
         "reasoning": 0
       }
     },
@@ -990,15 +829,15 @@
       "seq": 41,
       "sessionId": "<sessionId>",
       "step": 4,
-      "text": "<text:length=361>",
+      "text": "<text:length=153>",
       "thinking": "",
       "time": "<ts>",
       "turn": 1,
       "usage": {
         "cacheRead": 15872,
         "cacheWrite": 0,
-        "input": 203,
-        "output": 122,
+        "input": 201,
+        "output": 52,
         "reasoning": 0
       }
     },
@@ -1026,12 +865,6 @@
   ],
   "remoteMessages": [
     {
-      "kind": "text",
-      "streaming": false,
-      "text": "<text:length=18><text:length=31><text:length=7>",
-      "turnId": 1
-    },
-    {
       "detail": "<text:length=19>",
       "kind": "tool_call",
       "status": "completed",
@@ -1058,7 +891,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=14><text:length=16><text:length=10><text:length=12><text:length=15><text:length=37><text:length=17><text:length=11><text:length=15><text:length=10><text:length=18><text:length=11><text:length=17><text:length=9><text:length=16><text:length=14><text:length=16><text:length=23><text:length=13><text:length=15><text:length=8><text:length=14><text:length=29><text:length=1>",
+      "text": "<text:length=25><text:length=1><text:length=13><text:length=18><text:length=15><text:length=11><text:length=16><text:length=9><text:length=17><text:length=17><text:length=11>",
       "turnId": 1
     },
     {

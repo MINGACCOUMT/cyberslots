@@ -2610,7 +2610,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified",
       "capabilityAudit": {
         "auditedAt": "2026-12-14T15:02:39.380Z",
@@ -2761,77 +2761,6 @@
       "certificationState": "certified"
     },
     {
-      "engine": "omp",
-      "version": "19.6.1",
-      "scenarios": [
-        "approval",
-        "background",
-        "basic-turn",
-        "cancel",
-        "compact",
-        "edit",
-        "question",
-        "question-choice-free-text",
-        "question-multi",
-        "resume",
-        "shell",
-        "shell-error",
-        "steer",
-        "subagent"
-      ],
-      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
-      "recordedAt": "2026-12-15T11:23:51.603Z",
-      "engineVersionSource": "probe",
-      "sanitizerPolicy": "wire-sanitize-v2",
-      "anomalies": [
-        "accepted-structural-change: Class-C 终审 omp 19.6.0→19.6.1 共 4 场景 wire 结构差异（上游 protocol:diff 结构变化 0，无新增帧、unclassifiedFrames 为空）：(1) shell（in:rpc:message_start 移除 content[].id/name/arguments/arguments.command/partialArgs/streamIndex；in:rpc:message_end / in:rpc:agent_end / in:rpc:turn_end 新增 content[].duration，in:rpc:message_update 新增 assistantMessageEvent.block.duration）：本次模型首个回合先输出 thinking 块再发 toolCall，首个 message_start 快照为 thinking 而非 toolCall，thinking 内容块携带既有 provider 计时元数据 duration/ttft；工具卡仍由 tool_execution_start/end 驱动，回放 drive=ok、bash 卡 completed 正常；(2) shell-error（同型 message_start 6 项移除）：模型先思考再执行 cat，非零退出经 tool_execution_end.result.isError=true 正确落 failed 终态卡，回放 drive=ok；(3) subagent（in:rpc:agent_end/in:rpc:message_end/in:rpc:message_start/in:rpc:tool_execution_end/in:rpc:tool_execution_update/in:rpc:turn_end 移除 progress[].modelRole，in:rpc:subagent_event 新增 thinking_level_changed 的 configured/resolved/thinkingLevel，in:rpc:subagent_progress 新增 resolvedModelIsFallback，in:rpc:message_start 移除 toolCall 字段）：本次模型选用 task 默认 agent 角色而非 bundled sonic，progress 不再带 modelRole 而改报 resolvedModelIsFallback 等既有可选字段，子代理卡/过程流/subagent.stats proven=3 完整，回放 drive=ok；(4) background（in:rpc:subagent_event 新增 content[].duration 与 wait 工具可选 arguments.timeout）：模型给 wait 补可选 timeout 且子代理思考块带计时元数据，background.task.upsert 与自发 Turn 2 收口正常，回放 drive=ok。以上均为模型可选输出/角色选择与既有计时字段的存在性变化，适配器未消费被移除的 modelRole 且未丢失任何卡片、审批、提问或终态。 (shell:10, shell-error:6, subagent:18, background:8)",
-        "accepted-review: Class-C 终审 14 场景 staging expected.json（CLEAN=0 / VALUE_ONLY=5 / SEMANTIC_CHANGED=9），全部 drive=ok、inconclusive=false、runtimeBlocking=false、无 error 与不变量违例：(1) 模型本回合是否先输出 thinking 导致消息索引顺移（edit messages 6→5、resume 2→3、shell 4→5、shell-error 5→6、subagent 6→8、background 7→8、question-choice-free-text 5→6），仅为消息长度/索引变化，工具卡、审批、提问与终态语义不变；(2) question messages[1].optionCount 4→3：ask_user 表单选项由模型自选，本次产出 3 项，追问回答与选项回传链路完整；(3) approval tool.upsert 5→6、subagent tool.upsert 26→27、background background.task.upsert 8→9：流式进度分片数量波动，审批/子代理/后台自发回合终态与 subagent.stats（proven=3/unproven=0/contradiction=0）一致；(4) VALUE_ONLY 5 场景均为思考/文本分片长度、token 计数与时长波动：basic-turn（thinking.delta 8→7）、cancel（endings usage.contextUsed 15508→15610）、compact（text.delta 2→1）、question-multi（text.delta 2→6）、steer（text.delta 948→291），卡片结构与终态 stopReason 零退化。无用户可见卡片语义退化、无静默吞帧、无未分类帧。"
-      ],
-      "revision": {
-        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
-        "dirty": true,
-        "filesSha256": "1512bb090a40d5ff394d10572c1e47f0d3385b4a546e70c8e097dde8861d4b94"
-      },
-      "rollbackCompatible": true,
-      "wireCompatible": false,
-      "evidenceStatus": "superseded",
-      "certificationState": "probation"
-    },
-    {
-      "engine": "omp",
-      "version": "19.6.1",
-      "scenarios": [
-        "approval",
-        "background",
-        "basic-turn",
-        "cancel",
-        "compact",
-        "edit",
-        "question",
-        "question-choice-free-text",
-        "question-multi",
-        "resume",
-        "shell",
-        "shell-error",
-        "steer",
-        "subagent"
-      ],
-      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
-      "recordedAt": "2026-12-15T11:23:51.603Z",
-      "engineVersionSource": "probe",
-      "sanitizerPolicy": "wire-sanitize-v2",
-      "anomalies": [],
-      "revision": {
-        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
-        "dirty": true,
-        "filesSha256": "152d955c481adffa2e0440adce6c14334070654c0a96d26e08d2c3e72f9e020f"
-      },
-      "rollbackCompatible": true,
-      "wireCompatible": false,
-      "evidenceStatus": "live",
-      "certificationState": "certified"
-    },
-    {
       "engine": "antigravity",
       "version": "1.5.31",
       "scenarios": [
@@ -2881,13 +2810,14 @@
       }
     },
     {
-      "engine": "antigravity",
-      "version": "1.5.31",
+      "engine": "claude",
+      "version": "2.1.347",
       "scenarios": [
         "approval",
         "background",
         "basic-turn",
         "cancel",
+        "compact",
         "edit",
         "plan",
         "question",
@@ -2895,36 +2825,39 @@
         "resume",
         "shell",
         "shell-error",
+        "steer",
         "subagent"
       ],
-      "evidenceSha256": "0143e739b8ba1a24c6e0ffca78398ffaecf383e8d8f18771c5c52d920ea7ec06",
-      "recordedAt": "2026-12-15T11:09:58.310Z",
+      "evidenceSha256": "490e40076bc1474a796f1f8b76c65d776d90bd094f81364c23e7c42d350667f4",
+      "recordedAt": "2026-12-15T11:18:29.400Z",
       "engineVersionSource": "probe",
       "sanitizerPolicy": "wire-sanitize-v2",
       "anomalies": [
-        "accepted-review: 已逐场景核对 1.5.31 相对 1.5.30 的 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：12/12 结构零新增/删除/类型变化，仅初始化通知（commands.update/models.update/thinking.update/modes.update/usage.update）到达顺序抖动、used/context 与 usage 数值波动、模型正文分块与 thinking.delta 有无差异；available_commands_update 由 24 条增至 27 条为 1.5.31 官方新增 ACP /usage 等纯加性命令目录（commandCatalog 自动透传）；question 回合 cachedReadTokens=0 时 IR 省略 cachedInputTokens 属值依赖；无用户可见回归。"
+        "accepted-structural-change: 逐条核对 2.1.347 真机 14 场景（basic-turn/edit/question/question-multi/cancel/approval/shell/shell-error/subagent/plan/resume/compact/background/steer）wire 结构差异：仅 14 场景共有的 in:proc:system 与 in:proc:result 新增 $.written_at（ISO 时间戳遥测），以及 background 的 in:proc:system.task_notification 新增 $.duration_ms / $.report_message_uuids 与 background_tasks_changed.tasks[].start_time、compact 的 in:proc:user 新增 $.local_command_run.{command,args}、subagent 的 in:proc:user 新增 $.tool_use_result.adviceNotes、background 的 in:proc:user 新增 $.tool_use_result.backgroundOutputPath、steer 的 in:proc:command_lifecycle 新增 $.written_at、resume 的 in:proc:control_response.response.response 新增 $.toolSearch.{enabled,mode,reason}；全部为纯加性可选字段，无删除、无类型变化、无新增帧类型/方法/工具，unclassifiedFrames 为空，适配器不消费这些字段且 14 场景回放 drive=ok，故无行为差异。 (basic-turn:2, edit:2, question:2, question-multi:2, cancel:2, approval:2, shell:2, shell-error:2, subagent:5, plan:2, resume:6, compact:5, background:5, steer:3)",
+        "accepted-review: 逐场景核对 2.1.347 staging 重算 expected.json 相对 2.1.331 的差异（14 场景全部 drive=ok，unclassifiedFrames 空）：approval 的 events[19].costUsd 0.052056→0.042608、used 19507→19035 与正文占位长度变化属本轮模型输出/用量差异，审批卡与权限决定链不变；background 的 events 28→26 为 thinking/text.delta 分片合并后的序列位移，background.status/usage 换序但后台任务起收不变量不变；basic-turn 的 costUsd 0.080302→0.078412、used 19101→18713、正文文本与流式分片数 22→24 属模型运行差异；cancel 的 costUsd 0.028969→0.023478 与正文变化，aborted_streaming 终态不变；compact 的 used 5647→4726、costUsd 0.164276→0.0909675 为用量数值波动，压缩卡边界/结果仍正常；edit 的 costUsd 0.051366→0.0396585、used 19544→19007 与正文变化，文件变更卡与工具终态不变；plan 的 costUsd 0.051341→0.042388、messages[0/1].text 长度变化，ExitPlanMode 计划文档映射不变；question 的 costUsd 0.048751→0.042995 与正文变化，提问卡选项/答案结构不变；question-multi 的 events 24→25、messages 6→7 多一条 thinking 消息为模型是否先思考的方差，提问卡与 turn.ended 收口不变；resume 的 costUsd 0.047296→0.039022 与 messages[0/1] 文本变化，续接 session id 与 get_context_usage 用量补拉语义不变；shell 的 costUsd 0.045126→0.0403515 与正文变化，shell 工具卡状态不变；shell-error 的 costUsd 0.047966→0.040845 与正文变化，失败态终态映射不变；steer 的 costUsd 0.080459→0.074068/0.105111→0.099427 与正文长度变化，steer 确认/收口顺序与 prompt_ids 关联不变；subagent 的 stats.totalDurationMs 3026→3942、totalTokens 13365→12837 属子代理运行时长/token 方差，子代理卡 taskPrompt/transcript/resultText/stats 映射不变。无 IR 映射退化，卡片/提问/审批/子代理外观无用户可见回归。"
       ],
       "revision": {
         "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
         "dirty": true,
-        "filesSha256": "6c6883199fb9de5bcd79b0f1a4d3a8c5983891dbcb6a4b4334a8fa7b54e3a190"
+        "filesSha256": "f9d67632f99c1d9d1419fa87dd522ca815ce2652e1419553039cea2ddd8edff4"
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified",
       "capabilityAudit": {
-        "auditedAt": "2026-12-15T12:20:07.089Z",
-        "reason": "S1b-Delta 复核 1.5.31 官方 Changelog（ACP 新增 /usage 命令、非默认模型族取服务端默认 reasoning effort、acp 认证重绑或关闭时取消挂起回合）与 ACP 握手：无新协议方法；侧信道新键 antigravity.subagent.brain:thinking 已由既有 antigravityTranscriptWatch 的 PLANNER_RESPONSE.thinking 解析消费，非新能力面；S1b-Reality 运行 engine-capability-evidence --check 与 --capability-audit：subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，与基线一致，无 contradiction/regression/sideChannelErrors）；goal、steer、steerCancel、compact、swarm、tower、nativeSlashCommand、nativeInject、steerAck、contextLostSignal 等 unsupported 面仍不支持（1.5.31 无对应 ACP 方法），commandCatalog 仍为 emulated（available_commands_update 自动透传新增 /usage 命令）",
-        "triggerLevel": "none",
+        "auditedAt": "2026-12-15T11:30:25.376Z",
+        "reason": "S1b-Delta 复核 claude 2.1.331→2.1.347 官方 Changelog（2.1.332–2.1.347）与 claude --help / system:init 握手：无新增协议方法、帧类型或工具；新增仅纯加性元数据字段 —— user.tool_use_result.adviceNotes（subagent Task 结果的 advisor 备注，本次为空数组）与 user.tool_use_result.backgroundOutputPath（后台 Bash 输出文件路径），以及 written_at、local_command_run、task_notification.duration_ms/report_message_uuids、tasks[].start_time、toolSearch 等遥测字段，均不命中 ENGINE_CAPABILITIES / SUBAGENT_* 任何能力面；S1b-Reality 复核 engine-capability-evidence --check（subagent.stats proven=3、unproven=0、contradiction=0、regressions=0、sideChannelErrors=0）与 --capability-audit：既有 unsupported 面 goalLiveEdit、swarm、tower、nativeSlashCommand、nativeSkillPrompt、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、thinkingTier、contextLostSignal 理由全部仍成立（上游无对应协议能力），emulated 面 fork / commandCatalog 仍为降级实现，SUBAGENT_CARD_FIELDS 的 bgTracking / name 仍无来源；adviceNotes 与 backgroundOutputPath 暂缓接入（不构成能力解锁，无需转 engine-onboard）；init.capabilities 新增 5 个门控位已登记进 CLAUDE_CAPABILITY_CATALOG（只登记不加行为）。",
+        "triggerLevel": "required",
         "counts": {
-          "totalMembers": 3,
-          "proven": 0,
-          "unproven": 3,
-          "deferred": 0,
-          "unobserved": 0,
-          "notApplicable": 0,
-          "contradiction": 0
+          "unsupportedFaces": 12,
+          "emulatedFaces": 2,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 7,
+          "unrecordableScenarios": 0,
+          "total": 23
         }
       }
     },
@@ -2985,6 +2918,97 @@
       }
     },
     {
+      "engine": "omp",
+      "version": "19.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
+      "recordedAt": "2026-12-15T11:23:51.603Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: Class-C 终审 omp 19.6.0→19.6.1 共 4 场景 wire 结构差异（上游 protocol:diff 结构变化 0，无新增帧、unclassifiedFrames 为空）：(1) shell（in:rpc:message_start 移除 content[].id/name/arguments/arguments.command/partialArgs/streamIndex；in:rpc:message_end / in:rpc:agent_end / in:rpc:turn_end 新增 content[].duration，in:rpc:message_update 新增 assistantMessageEvent.block.duration）：本次模型首个回合先输出 thinking 块再发 toolCall，首个 message_start 快照为 thinking 而非 toolCall，thinking 内容块携带既有 provider 计时元数据 duration/ttft；工具卡仍由 tool_execution_start/end 驱动，回放 drive=ok、bash 卡 completed 正常；(2) shell-error（同型 message_start 6 项移除）：模型先思考再执行 cat，非零退出经 tool_execution_end.result.isError=true 正确落 failed 终态卡，回放 drive=ok；(3) subagent（in:rpc:agent_end/in:rpc:message_end/in:rpc:message_start/in:rpc:tool_execution_end/in:rpc:tool_execution_update/in:rpc:turn_end 移除 progress[].modelRole，in:rpc:subagent_event 新增 thinking_level_changed 的 configured/resolved/thinkingLevel，in:rpc:subagent_progress 新增 resolvedModelIsFallback，in:rpc:message_start 移除 toolCall 字段）：本次模型选用 task 默认 agent 角色而非 bundled sonic，progress 不再带 modelRole 而改报 resolvedModelIsFallback 等既有可选字段，子代理卡/过程流/subagent.stats proven=3 完整，回放 drive=ok；(4) background（in:rpc:subagent_event 新增 content[].duration 与 wait 工具可选 arguments.timeout）：模型给 wait 补可选 timeout 且子代理思考块带计时元数据，background.task.upsert 与自发 Turn 2 收口正常，回放 drive=ok。以上均为模型可选输出/角色选择与既有计时字段的存在性变化，适配器未消费被移除的 modelRole 且未丢失任何卡片、审批、提问或终态。 (shell:10, shell-error:6, subagent:18, background:8)",
+        "accepted-review: Class-C 终审 14 场景 staging expected.json（CLEAN=0 / VALUE_ONLY=5 / SEMANTIC_CHANGED=9），全部 drive=ok、inconclusive=false、runtimeBlocking=false、无 error 与不变量违例：(1) 模型本回合是否先输出 thinking 导致消息索引顺移（edit messages 6→5、resume 2→3、shell 4→5、shell-error 5→6、subagent 6→8、background 7→8、question-choice-free-text 5→6），仅为消息长度/索引变化，工具卡、审批、提问与终态语义不变；(2) question messages[1].optionCount 4→3：ask_user 表单选项由模型自选，本次产出 3 项，追问回答与选项回传链路完整；(3) approval tool.upsert 5→6、subagent tool.upsert 26→27、background background.task.upsert 8→9：流式进度分片数量波动，审批/子代理/后台自发回合终态与 subagent.stats（proven=3/unproven=0/contradiction=0）一致；(4) VALUE_ONLY 5 场景均为思考/文本分片长度、token 计数与时长波动：basic-turn（thinking.delta 8→7）、cancel（endings usage.contextUsed 15508→15610）、compact（text.delta 2→1）、question-multi（text.delta 2→6）、steer（text.delta 948→291），卡片结构与终态 stopReason 零退化。无用户可见卡片语义退化、无静默吞帧、无未分类帧。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "1512bb090a40d5ff394d10572c1e47f0d3385b4a546e70c8e097dde8861d4b94"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation"
+    },
+    {
+      "engine": "dsh",
+      "version": "0.3.0-rc.2",
+      "scenarios": [
+        "approval",
+        "assistant-stream-text",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "snapshot-projections",
+        "steer",
+        "subagent",
+        "tool-result-v4"
+      ],
+      "evidenceSha256": "c5fdbc26f135b1fb8573a0bd323e68e194882d70d4bb18c2e19f54db6802b63e",
+      "recordedAt": "2026-12-15T11:53:09.469Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 已逐场景审阅 dsh 0.3.0-rc.1 -> 0.3.0-rc.2 全部 17 场景 in:ws:item wire 结构差异（仅 approval/basic-turn/cancel/compact 4 个场景存在差异，其余 13 场景 0 差异；无新增/消失帧类型、无类型退化、无必需字段删除、unclassifiedFrames=0、跳过坏行=0）：1) approval 新增 tool/result 可选行号元数据 meta.offset / meta.lines / meta.lines[].number / meta.lines[].text / meta.totalLines，dshPatchCard 只消费 meta.diffs、全仓对这些键无强依赖；2) basic-turn 与 cancel 新增 session/title 标题 LLM 分支的 source.provider / source.model / source.model.provider / source.model.model（source.kind=provider），dsh 方言已将 session/title 列为 ignored 遥测；3) cancel 另移除 text-chunks 的 stream[].dt[] 逐片耗时数组，dshNormalize 只消费 texts/time、dt 为纯时序噪声；4) compact 新增 usage.cacheReadTokens 两处路径，仅在缓存命中非零时携带、值依赖可选叶子。经同版本复录对照（basic-turn/approval/cancel/compact 各自配对两次录制，结构方差=0），上述字段在 rc.2 内随模型工具序列、标题 LLM 与缓存命中值出现或缺席翻转，属非协议变更，适配器无需改动，接受。 (approval:6, basic-turn:4, cancel:5, compact:2)",
+        "accepted-review: 已逐场景审阅全部 17 场景（approval, assistant-stream-text, background, basic-turn, cancel, compact, edit, plan, question, question-multi, resume, shell, shell-error, snapshot-projections, steer, subagent, tool-result-v4）Staging expectedDiff（全部 SEMANTIC_CHANGED，无新增/消失帧类型、无 unclassifiedFrames、drive=17/17 ok）：变更集中在模型输出与用量数值（events[].used / totalTokens / contextUsed、messages[].text 的脱敏分片长度、protocolNormalized 中 thinkingDelta/textDelta/usage/assistantSettled 分片与顺序）以及 sessionId / attemptId / timestamp / callId 等非不变量值；eventTypes 中 text.delta 与 thinking.delta 的首次出现顺序位移属模型分片先后波动；question eventTypes 长度 15->14 是本次模型未产出 thinking 分片、cancel protocolNormalized 20->19 与 shell-error 分片数差异同属流式分片差异；未发现适配器漏帧、错配或用户可见语义回归。结论：接受本次 expected.json 重算结果。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "79d501f016ad85411153d3f01cd68061690add9eb893bf1c485a3b45acbf8858"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-15T12:07:23.455Z",
+        "reason": "已对照 ../deepseek-harness dsh-v0.3.0-rc.1..dsh-v0.3.0-rc.2 完成 S1b-Delta 与 S1b-Reality 离线复查（报告 triggerLevel=none，patch 版本）：68 个上游提交以 computer-use 包搬迁与文档/注释为主，packages/api、packages/session、packages/subagent、packages/interaction、packages/plan、packages/mcp 的 src 无协议帧/方法变更；运行 engine:capability-audit 与 engine-capability-evidence --check：unsupported 14 项、SUBAGENT_CARD_FIELDS.agentType 1 项、ENGINE_PARITY waived 9 项、subagent.stats 仍为 unproven=2（totalTokens/totalToolUseCount）与 deferred=1（totalDurationMs，client-not-connected），contradiction=0 / regressions=0 / sideChannelErrors=0；census 新增/消失帧均为 0，sideChannelDiff 无新增/移除键。结论：无新解锁能力面，unsupported 与 deferred 理由仍成立，不转 engine-onboard。",
+        "triggerLevel": "none",
+        "counts": {
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 2,
+          "deferred": 1,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
+        }
+      }
+    },
+    {
       "engine": "opencode",
       "version": "2.5.1",
       "scenarios": [
@@ -3023,10 +3047,93 @@
       "certificationState": "certified"
     },
     {
-      "engine": "claude",
-      "version": "2.1.347",
+      "engine": "antigravity",
+      "version": "1.5.31",
       "scenarios": [
         "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "subagent"
+      ],
+      "evidenceSha256": "0143e739b8ba1a24c6e0ffca78398ffaecf383e8d8f18771c5c52d920ea7ec06",
+      "recordedAt": "2026-12-15T11:09:58.310Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-review: 已逐场景核对 1.5.31 相对 1.5.30 的 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：12/12 结构零新增/删除/类型变化，仅初始化通知（commands.update/models.update/thinking.update/modes.update/usage.update）到达顺序抖动、used/context 与 usage 数值波动、模型正文分块与 thinking.delta 有无差异；available_commands_update 由 24 条增至 27 条为 1.5.31 官方新增 ACP /usage 等纯加性命令目录（commandCatalog 自动透传）；question 回合 cachedReadTokens=0 时 IR 省略 cachedInputTokens 属值依赖；无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "6c6883199fb9de5bcd79b0f1a4d3a8c5983891dbcb6a4b4334a8fa7b54e3a190"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-15T12:20:07.089Z",
+        "reason": "S1b-Delta 复核 1.5.31 官方 Changelog（ACP 新增 /usage 命令、非默认模型族取服务端默认 reasoning effort、acp 认证重绑或关闭时取消挂起回合）与 ACP 握手：无新协议方法；侧信道新键 antigravity.subagent.brain:thinking 已由既有 antigravityTranscriptWatch 的 PLANNER_RESPONSE.thinking 解析消费，非新能力面；S1b-Reality 运行 engine-capability-evidence --check 与 --capability-audit：subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，与基线一致，无 contradiction/regression/sideChannelErrors）；goal、steer、steerCancel、compact、swarm、tower、nativeSlashCommand、nativeInject、steerAck、contextLostSignal 等 unsupported 面仍不支持（1.5.31 无对应 ACP 方法），commandCatalog 仍为 emulated（available_commands_update 自动透传新增 /usage 命令）",
+        "triggerLevel": "none",
+        "counts": {
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 3,
+          "deferred": 0,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
+        }
+      }
+    },
+    {
+      "engine": "omp",
+      "version": "19.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "79cc0527a972bab8b782d06d1ccebfffa15a886322830ef8c4a2a17e18ae6eb2",
+      "recordedAt": "2026-12-15T11:23:51.603Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [],
+      "revision": {
+        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "dirty": true,
+        "filesSha256": "152d955c481adffa2e0440adce6c14334070654c0a96d26e08d2c3e72f9e020f"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
+    },
+    {
+      "engine": "dsh",
+      "version": "0.3.0-rc.2",
+      "scenarios": [
+        "approval",
+        "assistant-stream-text",
         "background",
         "basic-turn",
         "cancel",
@@ -3038,39 +3145,37 @@
         "resume",
         "shell",
         "shell-error",
+        "snapshot-projections",
         "steer",
-        "subagent"
+        "subagent",
+        "tool-result-v4"
       ],
-      "evidenceSha256": "490e40076bc1474a796f1f8b76c65d776d90bd094f81364c23e7c42d350667f4",
-      "recordedAt": "2026-12-15T11:18:29.400Z",
+      "evidenceSha256": "288a0969f50c4367b2616a1cc434c8228554e373e75ab5e49e0fffc384d36340",
+      "recordedAt": "2026-12-15T11:53:09.469Z",
       "engineVersionSource": "probe",
       "sanitizerPolicy": "wire-sanitize-v2",
-      "anomalies": [
-        "accepted-structural-change: 逐条核对 2.1.347 真机 14 场景（basic-turn/edit/question/question-multi/cancel/approval/shell/shell-error/subagent/plan/resume/compact/background/steer）wire 结构差异：仅 14 场景共有的 in:proc:system 与 in:proc:result 新增 $.written_at（ISO 时间戳遥测），以及 background 的 in:proc:system.task_notification 新增 $.duration_ms / $.report_message_uuids 与 background_tasks_changed.tasks[].start_time、compact 的 in:proc:user 新增 $.local_command_run.{command,args}、subagent 的 in:proc:user 新增 $.tool_use_result.adviceNotes、background 的 in:proc:user 新增 $.tool_use_result.backgroundOutputPath、steer 的 in:proc:command_lifecycle 新增 $.written_at、resume 的 in:proc:control_response.response.response 新增 $.toolSearch.{enabled,mode,reason}；全部为纯加性可选字段，无删除、无类型变化、无新增帧类型/方法/工具，unclassifiedFrames 为空，适配器不消费这些字段且 14 场景回放 drive=ok，故无行为差异。 (basic-turn:2, edit:2, question:2, question-multi:2, cancel:2, approval:2, shell:2, shell-error:2, subagent:5, plan:2, resume:6, compact:5, background:5, steer:3)",
-        "accepted-review: 逐场景核对 2.1.347 staging 重算 expected.json 相对 2.1.331 的差异（14 场景全部 drive=ok，unclassifiedFrames 空）：approval 的 events[19].costUsd 0.052056→0.042608、used 19507→19035 与正文占位长度变化属本轮模型输出/用量差异，审批卡与权限决定链不变；background 的 events 28→26 为 thinking/text.delta 分片合并后的序列位移，background.status/usage 换序但后台任务起收不变量不变；basic-turn 的 costUsd 0.080302→0.078412、used 19101→18713、正文文本与流式分片数 22→24 属模型运行差异；cancel 的 costUsd 0.028969→0.023478 与正文变化，aborted_streaming 终态不变；compact 的 used 5647→4726、costUsd 0.164276→0.0909675 为用量数值波动，压缩卡边界/结果仍正常；edit 的 costUsd 0.051366→0.0396585、used 19544→19007 与正文变化，文件变更卡与工具终态不变；plan 的 costUsd 0.051341→0.042388、messages[0/1].text 长度变化，ExitPlanMode 计划文档映射不变；question 的 costUsd 0.048751→0.042995 与正文变化，提问卡选项/答案结构不变；question-multi 的 events 24→25、messages 6→7 多一条 thinking 消息为模型是否先思考的方差，提问卡与 turn.ended 收口不变；resume 的 costUsd 0.047296→0.039022 与 messages[0/1] 文本变化，续接 session id 与 get_context_usage 用量补拉语义不变；shell 的 costUsd 0.045126→0.0403515 与正文变化，shell 工具卡状态不变；shell-error 的 costUsd 0.047966→0.040845 与正文变化，失败态终态映射不变；steer 的 costUsd 0.080459→0.074068/0.105111→0.099427 与正文长度变化，steer 确认/收口顺序与 prompt_ids 关联不变；subagent 的 stats.totalDurationMs 3026→3942、totalTokens 13365→12837 属子代理运行时长/token 方差，子代理卡 taskPrompt/transcript/resultText/stats 映射不变。无 IR 映射退化，卡片/提问/审批/子代理外观无用户可见回归。"
-      ],
+      "anomalies": [],
       "revision": {
-        "gitHead": "3e859874109ea148a9cf9a5192100ca71612c823",
+        "gitHead": "d633db7d42238fbcff55064fb8f6599aa3b7aac9",
         "dirty": true,
-        "filesSha256": "f9d67632f99c1d9d1419fa87dd522ca815ce2652e1419553039cea2ddd8edff4"
+        "filesSha256": "8a0751ecfbcd9471d4e523c0e4871dfec436e0922b8ee18c237ffd5976b0f6f8"
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified",
       "capabilityAudit": {
-        "auditedAt": "2026-12-15T11:30:25.376Z",
-        "reason": "S1b-Delta 复核 claude 2.1.331→2.1.347 官方 Changelog（2.1.332–2.1.347）与 claude --help / system:init 握手：无新增协议方法、帧类型或工具；新增仅纯加性元数据字段 —— user.tool_use_result.adviceNotes（subagent Task 结果的 advisor 备注，本次为空数组）与 user.tool_use_result.backgroundOutputPath（后台 Bash 输出文件路径），以及 written_at、local_command_run、task_notification.duration_ms/report_message_uuids、tasks[].start_time、toolSearch 等遥测字段，均不命中 ENGINE_CAPABILITIES / SUBAGENT_* 任何能力面；S1b-Reality 复核 engine-capability-evidence --check（subagent.stats proven=3、unproven=0、contradiction=0、regressions=0、sideChannelErrors=0）与 --capability-audit：既有 unsupported 面 goalLiveEdit、swarm、tower、nativeSlashCommand、nativeSkillPrompt、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、thinkingTier、contextLostSignal 理由全部仍成立（上游无对应协议能力），emulated 面 fork / commandCatalog 仍为降级实现，SUBAGENT_CARD_FIELDS 的 bgTracking / name 仍无来源；adviceNotes 与 backgroundOutputPath 暂缓接入（不构成能力解锁，无需转 engine-onboard）；init.capabilities 新增 5 个门控位已登记进 CLAUDE_CAPABILITY_CATALOG（只登记不加行为）。",
-        "triggerLevel": "required",
+        "auditedAt": "2026-12-15T14:41:41.984Z",
+        "reason": "已对照 ../deepseek-harness dsh-v0.3.0-rc.1..dsh-v0.3.0-rc.2 完成 S1b-Delta 与 S1b-Reality 离线复查（报告 triggerLevel=none，patch 版本）：68 个上游提交以 computer-use 包搬迁与文档/注释为主，packages/api、packages/session、packages/subagent、packages/interaction、packages/plan、packages/mcp 的 src 无协议帧/方法变更；运行 engine:capability-audit 与 engine-capability-evidence --check：unsupported 14 项、SUBAGENT_CARD_FIELDS.agentType 1 项、ENGINE_PARITY waived 9 项、subagent.stats 仍为 unproven=2（totalTokens/totalToolUseCount）与 deferred=1（totalDurationMs，client-not-connected），contradiction=0 / regressions=0 / sideChannelErrors=0；census 新增/消失帧均为 0，sideChannelDiff 无新增/移除键。结论：无新解锁能力面，unsupported 与 deferred 理由仍成立，不转 engine-onboard。",
+        "triggerLevel": "none",
         "counts": {
-          "unsupportedFaces": 12,
-          "emulatedFaces": 2,
-          "unsupportedSubagentFields": 2,
-          "unsupportedSubagentStats": 0,
-          "deferredSubagentStats": 0,
-          "waivedParityFaces": 7,
-          "unrecordableScenarios": 0,
-          "total": 23
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 2,
+          "deferred": 1,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
         }
       }
     }

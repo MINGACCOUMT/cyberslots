@@ -34,8 +34,8 @@ describe('引擎版本认证清单', () => {
     expect(certifiedVersionList('kimi')).toEqual(['2.10.0']);
     expect(ENGINE_PROBATION_VERSIONS.kimi).toBeUndefined();
     expect(certificationStatusFor('kimi', '2.10.0')).toBe('certified');
-    // omp 19.6.0 已观察期转正（certified=['19.6.0']、probation 不再含 omp）。
-    expect(certifiedVersionList('omp')).toEqual(['19.6.0']);
+    // omp 19.6.1 已观察期转正（certified=['19.6.1']、probation 不再含 omp）。
+    expect(certifiedVersionList('omp')).toEqual(['19.6.1']);
     expect(certifiedVersionList('omp')).not.toBeUndefined();
     // 「未建立认证体系」的对照：**8 个引擎现在全部已建体系**（opencode / pi 已建体系），
     // 所以只能用未登记的 id 走同一张查表路径 —— 这不是造数据，而是守住「查表未命中原样返回
@@ -62,16 +62,16 @@ describe('certifiedState：当前安装版本的四态（设置页徽标唯一�
     expect(certifiedState('codex', '0.177.4')).toBe('certified');
     expect(certifiedState('codex', '0.175.0')).toBe('uncertified');
     expect(certifiedState('claude', '2.1.347')).toBe('certified');
-    // dsh 0.3.0-rc.1 已观察期转正（certified=['0.3.0-rc.1']、probation 不再含 dsh），与 pi 转正口径一致。
-    expect(certifiedVersionList('dsh')).toEqual(['0.3.0-rc.1']);
+    // dsh 0.3.0-rc.2 已观察期转正（certified=['0.3.0-rc.2']、probation 不再含 dsh），与 pi 转正口径一致。
+    expect(certifiedVersionList('dsh')).toEqual(['0.3.0-rc.2']);
     expect(ENGINE_PROBATION_VERSIONS.dsh).toBeUndefined();
-    expect(certificationStatusFor('dsh', '0.3.0-rc.1')).toBe('certified');
-    expect(certifiedState('dsh', '0.3.0-rc.1')).toBe('certified');
-    // omp 19.6.0 已观察期转正（certified=['19.6.0']、probation 不再含 omp），与 dsh/pi 转正口径一致。
-    expect(certifiedVersionList('omp')).toEqual(['19.6.0']);
+    expect(certificationStatusFor('dsh', '0.3.0-rc.2')).toBe('certified');
+    expect(certifiedState('dsh', '0.3.0-rc.2')).toBe('certified');
+    // omp 19.6.1 已观察期转正（certified=['19.6.1']、probation 不再含 omp），与 dsh/pi 转正口径一致。
+    expect(certifiedVersionList('omp')).toEqual(['19.6.1']);
     expect(ENGINE_PROBATION_VERSIONS.omp).toBeUndefined();
-    expect(certificationStatusFor('omp', '19.6.0')).toBe('certified');
-    expect(certifiedState('omp', '19.6.0')).toBe('certified');
+    expect(certificationStatusFor('omp', '19.6.1')).toBe('certified');
+    expect(certifiedState('omp', '19.6.1')).toBe('certified');
     // 上一代观察期版本 19.4.4 已按归档转 superseded：不在清单即未认证。
     expect(certifiedState('omp', '19.4.4')).toBe('uncertified');
     expect(certifiedState('kimi', '2.5.0')).toBe('uncertified');
@@ -94,13 +94,13 @@ describe('certifiedState：当前安装版本的四态（设置页徽标唯一�
   });
 
   it('版本串同源规范化：仅容忍前导 v 与首尾空白；主版本与预发布尾巴必须严格匹配', () => {
-    // `--version` 兜底已保留 `-rc.1` 等预发布尾巴（不再截断），`0.3.0` 与已认证的 `0.3.0-rc.1` 属不同构建。
+    // `--version` 兜底已保留 `-rc.2` 等预发布尾巴（不再截断），`0.3.0` 与已认证的 `0.3.0-rc.2` 属不同构建。
     expect(certifiedState('dsh', '0.3.0')).toBe('uncertified');
-    expect(certificationStatusFor('dsh', '0.3.0-rc.1')).toBe('certified');
-    expect(certifiedState('dsh', 'v0.3.0-rc.1')).toBe('certified');
+    expect(certificationStatusFor('dsh', '0.3.0-rc.2')).toBe('certified');
+    expect(certifiedState('dsh', 'v0.3.0-rc.2')).toBe('certified');
     // 不同预发布是不同构建，不能被主版本号吞掉（0.2.2-rc.5 是上一代已归档构建）。
     expect(certificationStatusFor('dsh', '0.2.2-rc.5')).toBe('uncertified');
-    expect(certificationStatusFor('dsh', '0.3.0-rc.2')).toBe('uncertified');
+    expect(certificationStatusFor('dsh', '0.3.0-rc.1')).toBe('uncertified');
     expect(certifiedState('dsh', '0.2.2-rc.5')).toBe('uncertified');
     expect(certifiedState('codex', 'v0.177.4')).toBe('certified');
     // 稳定版清单条目不被预发布串冒认。
@@ -263,16 +263,20 @@ describe('观察期开关与 semver 比较边界', () => {
       expect(probationVersions('claude')).toEqual([]);
       expect(isVersionInProbation('antigravity', '1.5.31')).toBe(false);
       expect(isVersionInProbation('opencode', '2.5.1')).toBe(false);
-      // 观察期锚点动态取当前仍在观察期的引擎，避免每代转正都手改硬编码版本号。
+      // 观察期锚点动态取当前仍在观察期的引擎，避免每代转正都手改硬编码版本号；
+      // 全部引擎都已转正时清单为空，此时只断言没有引擎被误留在观察期，未来出现新的观察期版本会自动恢复三态断言。
       const probationEngine = (Object.keys(ENGINE_PROBATION_VERSIONS) as Array<
         keyof typeof ENGINE_PROBATION_VERSIONS
       >).find((engine) => (ENGINE_PROBATION_VERSIONS[engine]?.length ?? 0) > 0);
-      expect(probationEngine).toBeDefined();
       if (probationEngine) {
         const probationVersion = ENGINE_PROBATION_VERSIONS[probationEngine]?.[0];
         expect(probationVersion).toBeDefined();
         expect(isVersionInProbation(probationEngine, probationVersion)).toBe(true);
         expect(isVersionInProbation(probationEngine, undefined)).toBe(true);
+      } else {
+        expect(Object.values(ENGINE_PROBATION_VERSIONS)).toEqual([]);
+        expect(hasEngineProbation('kimi')).toBe(false);
+        expect(hasEngineProbation('dsh')).toBe(false);
       }
       expect(isVersionInProbation('kimi', '2.10.0')).toBe(false);
       expect(isVersionInProbation('kimi', '2.9.0')).toBe(false);
@@ -294,11 +298,11 @@ describe('观察期开关与 semver 比较边界', () => {
     const unregistered = 'unregistered-engine' as EngineId;
     expect(testedRange(unregistered)).toBeUndefined();
     expect(latestTestedVersion(unregistered)).toBeUndefined();
-    expect(latestTestedVersion('dsh')).toBe('0.3.0-rc.1');
+    expect(latestTestedVersion('dsh')).toBe('0.3.0-rc.2');
     expect(latestTestedVersion('opencode')).toBe('2.5.1');
     // 预发布 + build 元数据 / 前导 v 均按同版本命中
-    expect(isVersionTested('dsh', '0.3.0-rc.1+build.7')).toBe(true);
-    expect(isVersionTested('dsh', 'v0.3.0-rc.1')).toBe(true);
+    expect(isVersionTested('dsh', '0.3.0-rc.2+build.7')).toBe(true);
+    expect(isVersionTested('dsh', 'v0.3.0-rc.2')).toBe(true);
     expect(isVersionTested('dsh', 'not-a-version')).toBe(false);
     expect(isVersionTested('claude', undefined)).toBe(false);
     expect(isVersionTested(unregistered, '1.0.0')).toBe(false);
@@ -310,14 +314,14 @@ describe('观察期开关与 semver 比较边界', () => {
     // 稳定版 > 预发布（§11.3）
     expect(isVersionAboveTestedBaseline('dsh', '0.3.0')).toBe(true);
     // 数字段按数值比较
-    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.2')).toBe(true);
+    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.3')).toBe(true);
     expect(isVersionAboveTestedBaseline('dsh', '0.2.2-rc.5')).toBe(false);
     // 命中实测集合本身不算「高于」
-    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.1')).toBe(false);
+    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.2')).toBe(false);
     // 非数字段按 ASCII 字典序（beta < rc）
     expect(isVersionAboveTestedBaseline('dsh', '0.3.0-beta')).toBe(false);
-    // 段数更多时较长者更大（rc.1.1 > rc.1）
-    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.1.1')).toBe(true);
+    // 段数更多时较长者更大（rc.2.1 > rc.2）
+    expect(isVersionAboveTestedBaseline('dsh', '0.3.0-rc.2.1')).toBe(true);
     // 数字段 vs 非数字段：数字段更小（5 < rc）
     expect(isVersionAboveTestedBaseline('dsh', '0.3.0-5')).toBe(false);
     expect(isVersionAboveTestedBaseline('claude', undefined)).toBe(false);

@@ -108,7 +108,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15764
+      "used": 15765
     },
     {
       "backgroundPending": false,
@@ -117,11 +117,12 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 1,
+        "cachedInputTokens": 9216,
         "contextMax": 1000000,
-        "contextUsed": 15764,
-        "inputTokens": 15757,
+        "contextUsed": 15765,
+        "inputTokens": 15758,
         "outputTokens": 7,
-        "totalTokens": 15764,
+        "totalTokens": 15765,
         "untimedOutputTokens": 7
       }
     },
@@ -139,11 +140,11 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 12431
+      "used": 12310
     },
     {
       "status": "completed",
-      "title": "已压缩上下文：15.8k (1.6%) → 12.4k (1.2%) · 释放 3.3k (0.3%)",
+      "title": "已压缩上下文：15.8k (1.6%) → 12.3k (1.2%) · 释放 3.5k (0.3%)",
       "toolKind": "compact",
       "turnId": 1,
       "type": "tool.upsert"
@@ -255,7 +256,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr3rjx",
+            "sessionId": "wire-mxon2hg3",
             "updatedAt": "<ts>"
           }
         ],
@@ -325,7 +326,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr3rjx",
+            "sessionId": "wire-mxon2hg3",
             "updatedAt": "<ts>"
           }
         ],
@@ -339,6 +340,27 @@
       "contextPressure": null,
       "cursor": 4,
       "events": [
+        {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
@@ -403,7 +425,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797221215121
+          1797335370436
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -466,7 +488,7 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmr3rjx:1",
+      "attemptId": "wire-mxon2hg3:1",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=14>"
@@ -475,9 +497,9 @@
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 0,
+        "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 15757,
+        "input": 6542,
         "output": 7,
         "reasoning": 0
       }
@@ -492,9 +514,9 @@
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 0,
+        "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 15757,
+        "input": 6542,
         "output": 7,
         "reasoning": 0
       }
@@ -523,7 +545,7 @@
     {
       "compactionId": "<text:length=36>",
       "kind": "compactionStart",
-      "seq": 23,
+      "seq": 24,
       "sessionId": "<sessionId>",
       "sourceCommandId": "<text:length=14>",
       "time": "<ts>"
@@ -534,7 +556,7 @@
       "seq": 26,
       "sessionId": "<sessionId>",
       "sourceKind": "compact-checkpoint",
-      "text": "<text:length=321>\n<text:length=1665>\n<text:length=20>",
+      "text": "<text:length=321>\n<text:length=1177>\n<text:length=20>",
       "time": "<ts>"
     },
     {

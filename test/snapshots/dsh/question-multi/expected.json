@@ -8,12 +8,12 @@
     "commands.update",
     "turn.started",
     "goal.update",
-    "text.delta",
+    "thinking.delta",
     "usage.update",
     "tool.upsert",
     "permission.request",
     "permission.resolved",
-    "thinking.delta",
+    "text.delta",
     "turn.ended"
   ],
   "events": [
@@ -104,24 +104,209 @@
       "type": "commands.update"
     },
     {
-      "text": "<text:length=13>",
+      "text": "<text:length=3>",
       "turnId": 1,
-      "type": "text.delta"
+      "type": "thinking.delta"
     },
     {
-      "text": "<text:length=15>",
+      "text": "<text:length=5>",
       "turnId": 1,
-      "type": "text.delta"
+      "type": "thinking.delta"
     },
     {
-      "text": "<text:length=13>",
+      "text": "<text:length=6>",
       "turnId": 1,
-      "type": "text.delta"
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=8>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=9>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=7>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=10>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=8>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=8>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=7>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
     },
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15969
+      "used": 16002
     },
     {
       "status": "in_progress",
@@ -182,27 +367,27 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=25>",
-      "turnId": 1,
-      "type": "thinking.delta"
-    },
-    {
-      "text": "<text:length=14>",
-      "turnId": 1,
-      "type": "thinking.delta"
-    },
-    {
-      "text": "<text:length=8>",
-      "turnId": 1,
-      "type": "thinking.delta"
-    },
-    {
       "text": "<text:length=1>",
       "turnId": 1,
-      "type": "thinking.delta"
+      "type": "text.delta"
     },
     {
-      "text": "<text:length=11>",
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=2>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -214,7 +399,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 16029
+      "used": 16045
     },
     {
       "backgroundPending": false,
@@ -225,11 +410,11 @@
         "apiCalls": 2,
         "cachedInputTokens": 24832,
         "contextMax": 1000000,
-        "contextUsed": 16029,
-        "inputTokens": 31845,
-        "outputTokens": 153,
-        "totalTokens": 31998,
-        "untimedOutputTokens": 153
+        "contextUsed": 16045,
+        "inputTokens": 31880,
+        "outputTokens": 167,
+        "totalTokens": 32047,
+        "untimedOutputTokens": 167
       }
     },
     {
@@ -249,9 +434,9 @@
   ],
   "messages": [
     {
-      "kind": "text",
+      "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=13><text:length=15><text:length=13>",
+      "text": "<text:length=3><text:length=5><text:length=6><text:length=3><text:length=3><text:length=4><text:length=8><text:length=4><text:length=9><text:length=7><text:length=10><text:length=3><text:length=4><text:length=5><text:length=6><text:length=4><text:length=5><text:length=1><text:length=8><text:length=1><text:length=5><text:length=5><text:length=4><text:length=8><text:length=1><text:length=6><text:length=2><text:length=3><text:length=2><text:length=3><text:length=2><text:length=3><text:length=1><text:length=4><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1>",
       "turnId": 1
     },
     {
@@ -285,15 +470,9 @@
       "turnId": 1
     },
     {
-      "kind": "thinking",
-      "streaming": false,
-      "text": "<text:length=25><text:length=14><text:length=8><text:length=1>",
-      "turnId": 1
-    },
-    {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=11><text:length=3>",
+      "text": "<text:length=1><text:length=3><text:length=2><text:length=3><text:length=2><text:length=3>",
       "turnId": 1
     },
     {
@@ -377,7 +556,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr7f9g",
+            "sessionId": "wire-mxom7195",
             "updatedAt": "<ts>"
           }
         ],
@@ -447,7 +626,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmr7f9g",
+            "sessionId": "wire-mxom7195",
             "updatedAt": "<ts>"
           }
         ],
@@ -461,6 +640,27 @@
       "contextPressure": null,
       "cursor": 4,
       "events": [
+        {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
@@ -525,7 +725,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797221387341
+          1797333901086
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -588,57 +788,279 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:1",
-      "kind": "textDelta",
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=13>"
+      "text": "<text:length=3>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:1",
-      "kind": "textDelta",
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=15>"
+      "text": "<text:length=5>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:1",
-      "kind": "textDelta",
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=13>"
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=8>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=9>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=7>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=10>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=8>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=8>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=7>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxom7195:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
     },
     {
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 9216,
+        "cacheRead": 9088,
         "cacheWrite": 0,
-        "input": 6623,
-        "output": 130,
+        "input": 6754,
+        "output": 160,
         "reasoning": 0
       }
     },
     {
       "kind": "assistantSettled",
-      "seq": 19,
+      "seq": 20,
       "sessionId": "<sessionId>",
       "step": 1,
-      "text": "<text:length=41>",
-      "thinking": "",
+      "text": "",
+      "thinking": "<text:length=172>",
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 9216,
+        "cacheRead": 9088,
         "cacheWrite": 0,
-        "input": 6623,
-        "output": 130,
+        "input": 6754,
+        "output": 160,
         "reasoning": 0
       }
     },
     {
       "argumentsText": "<text:length=271>",
-      "callId": "call_791f27d66efb4a2f83718435",
+      "callId": "call_00_EkbIdgf963bFzWW2PTpp4332",
       "kind": "toolCall",
       "name": "<text:length=17>",
-      "seq": 20,
+      "seq": 21,
       "sessionId": "<sessionId>",
       "time": "<ts>"
     },
@@ -673,49 +1095,49 @@
           "question": "<text:length=25>"
         }
       ],
-      "sessionId": "wire-mxmr7f9g"
+      "sessionId": "wire-mxom7195"
     },
     {
-      "callId": "call_791f27d66efb4a2f83718435",
+      "callId": "call_00_EkbIdgf963bFzWW2PTpp4332",
       "isError": false,
       "kind": "toolResult",
-      "seq": 21,
+      "seq": 22,
       "sessionId": "<sessionId>",
       "text": "<text:length=82>",
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:2",
-      "kind": "thinkingDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=25>"
-    },
-    {
-      "attemptId": "wire-mxmr7f9g:2",
-      "kind": "thinkingDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=14>"
-    },
-    {
-      "attemptId": "wire-mxmr7f9g:2",
-      "kind": "thinkingDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=8>"
-    },
-    {
-      "attemptId": "wire-mxmr7f9g:2",
-      "kind": "thinkingDelta",
+      "attemptId": "wire-mxom7195:2",
+      "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=1>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:2",
+      "attemptId": "wire-mxom7195:2",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=11>"
+      "text": "<text:length=3>"
     },
     {
-      "attemptId": "wire-mxmr7f9g:2",
+      "attemptId": "wire-mxom7195:2",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxom7195:2",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxom7195:2",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxom7195:2",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=3>"
@@ -724,10 +1146,10 @@
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 15744,
         "cacheWrite": 0,
-        "input": 390,
-        "output": 23,
+        "input": 294,
+        "output": 7,
         "reasoning": 0
       }
     },
@@ -737,14 +1159,14 @@
       "sessionId": "<sessionId>",
       "step": 2,
       "text": "<text:length=14>",
-      "thinking": "<text:length=48>",
+      "thinking": "",
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 15744,
         "cacheWrite": 0,
-        "input": 390,
-        "output": 23,
+        "input": 294,
+        "output": 7,
         "reasoning": 0
       }
     },
@@ -772,9 +1194,9 @@
   ],
   "remoteMessages": [
     {
-      "kind": "text",
+      "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=13><text:length=15><text:length=13>",
+      "text": "<text:length=3><text:length=5><text:length=6><text:length=3><text:length=3><text:length=4><text:length=8><text:length=4><text:length=9><text:length=7><text:length=10><text:length=3><text:length=4><text:length=5><text:length=6><text:length=4><text:length=5><text:length=1><text:length=8><text:length=1><text:length=5><text:length=5><text:length=4><text:length=8><text:length=1><text:length=6><text:length=2><text:length=3><text:length=2><text:length=3><text:length=2><text:length=3><text:length=1><text:length=4><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1>",
       "turnId": 1
     },
     {
@@ -806,15 +1228,9 @@
       "turnId": 1
     },
     {
-      "kind": "thinking",
-      "streaming": false,
-      "text": "<text:length=25><text:length=14><text:length=8><text:length=1>",
-      "turnId": 1
-    },
-    {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=11><text:length=3>",
+      "text": "<text:length=1><text:length=3><text:length=2><text:length=3><text:length=2><text:length=3>",
       "turnId": 1
     },
     {

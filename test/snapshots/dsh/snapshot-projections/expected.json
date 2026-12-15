@@ -112,7 +112,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15768
+      "used": 15773
     },
     {
       "backgroundPending": false,
@@ -123,10 +123,10 @@
         "apiCalls": 1,
         "cachedInputTokens": 9216,
         "contextMax": 1000000,
-        "contextUsed": 15768,
-        "inputTokens": 15758,
+        "contextUsed": 15773,
+        "inputTokens": 15763,
         "outputTokens": 10,
-        "totalTokens": 15768,
+        "totalTokens": 15773,
         "untimedOutputTokens": 10
       }
     },
@@ -233,7 +233,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmravxg",
+            "sessionId": "wire-mxon4g58",
             "updatedAt": "<ts>"
           }
         ],
@@ -303,7 +303,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxmravxg",
+            "sessionId": "wire-mxon4g58",
             "updatedAt": "<ts>"
           }
         ],
@@ -317,6 +317,27 @@
       "contextPressure": null,
       "cursor": 4,
       "events": [
+        {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
@@ -381,7 +402,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797221551595
+          1797335479448
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -444,13 +465,13 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxmravxg:1",
+      "attemptId": "wire-mxon4g58:1",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=11>"
     },
     {
-      "attemptId": "wire-mxmravxg:1",
+      "attemptId": "wire-mxon4g58:1",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=5>"
@@ -461,7 +482,7 @@
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6542,
+        "input": 6547,
         "output": 10,
         "reasoning": 0
       }
@@ -478,7 +499,7 @@
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6542,
+        "input": 6547,
         "output": 10,
         "reasoning": 0
       }
