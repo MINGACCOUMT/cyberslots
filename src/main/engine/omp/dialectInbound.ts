@@ -15,6 +15,10 @@ import {
 } from '../ir';
 import { OMP_FRAME_CATALOG, OMP_UI_REQUEST_CATALOG } from './dialect';
 import {
+  extractOmpCompactionMarker,
+  type OmpCompactionMarker,
+} from './dialect/wireParse';
+import {
   asyncJobOf,
   commandInfoFrom,
   goalInfoFrom,
@@ -38,7 +42,14 @@ export type OmpDecodedInboundFrame =
   | { readonly kind: 'session_settled' }
   | { readonly kind: 'ready' | 'rpc_chunk' }
   | {
-      readonly kind: 'message_start' | 'message_update';
+      readonly kind: 'message_start';
+      readonly messageId?: string;
+      readonly eventType?: string;
+      readonly delta?: string;
+      readonly compactionMarker?: OmpCompactionMarker;
+    }
+  | {
+      readonly kind: 'message_update';
       readonly messageId?: string;
       readonly eventType?: string;
       readonly delta?: string;
@@ -101,11 +112,14 @@ export type OmpDecodedInboundFrame =
       readonly error?: { readonly message?: string; readonly retryable?: boolean; readonly code?: string; readonly httpStatus?: number };
       readonly sessionSettled: boolean;
     }
-  | { readonly kind: 'auto_compaction_start'; readonly reason?: string }
+  | { readonly kind: 'auto_compaction_start'; readonly reason?: string; readonly action?: string }
   | {
       readonly kind: 'auto_compaction_end';
+      readonly action?: string;
       readonly tokensBefore?: number;
+      readonly hasResult: boolean;
       readonly aborted: boolean;
+      readonly skipped: boolean;
       readonly errorMessage?: string;
     }
   | { readonly kind: 'extension_ui_request'; readonly id?: string; readonly method?: string; readonly frame: OmpFrame }
@@ -163,11 +177,22 @@ export function decodeOmpInboundFrame(
     case 'rpc_chunk':
       event = { kind: type };
       break;
-    case 'message_start':
+    case 'message_start': {
+      const am = isRecord(frame.assistantMessageEvent) ? frame.assistantMessageEvent : undefined;
+      const compactionMarker = extractOmpCompactionMarker(frame);
+      event = {
+        kind: 'message_start',
+        messageId: str(frame.messageId),
+        eventType: am ? str(am.type) : undefined,
+        delta: am ? str(am.delta) : undefined,
+        ...(compactionMarker !== undefined ? { compactionMarker } : {}),
+      };
+      break;
+    }
     case 'message_update': {
       const am = isRecord(frame.assistantMessageEvent) ? frame.assistantMessageEvent : undefined;
       event = {
-        kind: type,
+        kind: 'message_update',
         messageId: str(frame.messageId),
         eventType: am ? str(am.type) : undefined,
         delta: am ? str(am.delta) : undefined,
@@ -300,14 +325,21 @@ export function decodeOmpInboundFrame(
       break;
     }
     case 'auto_compaction_start':
-      event = { kind: 'auto_compaction_start', reason: str(frame.reason) };
+      event = {
+        kind: 'auto_compaction_start',
+        reason: str(frame.reason),
+        action: str(frame.action),
+      };
       break;
     case 'auto_compaction_end': {
       const res = isRecord(frame.result) ? frame.result : undefined;
       event = {
         kind: 'auto_compaction_end',
+        action: str(frame.action),
         tokensBefore: res ? num(res.tokensBefore) : undefined,
+        hasResult: res !== undefined,
         aborted: frame.aborted === true,
+        skipped: frame.skipped === true,
         errorMessage: str(frame.errorMessage),
       };
       break;

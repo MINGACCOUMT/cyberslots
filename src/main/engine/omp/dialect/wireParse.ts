@@ -324,6 +324,33 @@ export function parseGenericQuestion(frame: Record<string, unknown>): GenericQue
   }
 }
 
+export interface OmpCompactionMarker {
+  readonly tokensBefore?: number;
+  readonly tokensAfter?: number;
+  readonly tokensFreed?: number;
+}
+
+/** 提取 `omp` `shake`/`spotlight` 通过 `message_start` 广播的 `idle-compaction-marker` 水位指标。 */
+export function extractOmpCompactionMarker(frame: OmpFrame): OmpCompactionMarker | undefined {
+  const msg = isRecord(frame.message) ? frame.message : undefined;
+  if (!msg || str(msg.role) !== 'custom' || str(msg.customType) !== 'idle-compaction-marker') {
+    return undefined;
+  }
+  const details = isRecord(msg.details) ? msg.details : undefined;
+  if (!details) return undefined;
+  const tokensBefore = num(details.tokensBefore);
+  const tokensAfter = num(details.tokensAfter);
+  const tokensFreed = num(details.tokensFreed);
+  if (tokensBefore === undefined && tokensAfter === undefined && tokensFreed === undefined) {
+    return undefined;
+  }
+  return {
+    ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+    ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+    ...(tokensFreed !== undefined ? { tokensFreed } : {}),
+  };
+}
+
 export function extractOmpCompactionTokensBefore(frame: OmpFrame): number | undefined {
   const result = isRecord(frame.result) ? frame.result : undefined;
   return result ? num(result.tokensBefore) : undefined;

@@ -232,6 +232,7 @@ export class OmpAdapter
       }),
       refreshUsage: (timeoutMs) => this.refreshContextUsage(undefined, timeoutMs),
       getLastUsageUsed: () => this.runtimeSync.lastUsage?.used,
+      isDisposed: () => this.disposed,
       compactionProfile: this.pipeline.profile.compaction,
     });
     this.subagentBatch = new OmpSubagentBatch({

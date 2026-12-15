@@ -86,4 +86,92 @@ describe('decodeOmpInboundFrame · 进度/终态帧裁剪', () => {
     expect(((event.result as TestEnvelope).details.trace as Record<string, unknown>).omitted).toBe(true);
     expect(event.rawFrame).toBe(raw); // 原始帧引用保留，取证链路不变
   });
+
+  it('message_start：提取 idle-compaction-marker 前后水位，普通/非 custom/空 details 不附带', () => {
+    const markerFrame = decodeOmpInboundFrame({
+      type: 'message_start',
+      messageId: 'msg-1',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+      },
+    });
+    expect(markerFrame.event).toMatchObject({
+      kind: 'message_start',
+      compactionMarker: { tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+    });
+
+    for (const msg of [
+      { role: 'assistant', content: [] },
+      { role: 'assistant', customType: 'idle-compaction-marker', details: { tokensBefore: 100 } },
+      { role: 'custom', customType: 'idle-compaction-marker', details: { method: 'shake', tokensBefore: 'nan' } },
+    ]) {
+      const f = decodeOmpInboundFrame({ type: 'message_start', messageId: 'msg-other', message: msg });
+      if (f.event.kind !== 'message_start') throw new Error('unexpected kind');
+      expect(f.event.compactionMarker).toBeUndefined();
+    }
+  });
+
+  it('auto_compaction_start/end：区分无 result 与空/0 result，并保留 action/skipped/aborted', () => {
+    const startFrame = decodeOmpInboundFrame({
+      type: 'auto_compaction_start',
+      reason: 'idle',
+      action: 'spotlight',
+    });
+    expect(startFrame.event).toMatchObject({
+      kind: 'auto_compaction_start',
+      reason: 'idle',
+      action: 'spotlight',
+    });
+
+    const noResult = decodeOmpInboundFrame({
+      type: 'auto_compaction_end',
+      action: 'shake',
+      aborted: false,
+      willRetry: false,
+      skipped: true,
+    });
+    expect(noResult.event).toMatchObject({
+      kind: 'auto_compaction_end',
+      action: 'shake',
+      hasResult: false,
+      skipped: true,
+      aborted: false,
+      tokensBefore: undefined,
+    });
+
+    const zeroResult = decodeOmpInboundFrame({
+      type: 'auto_compaction_end',
+      action: 'context-full',
+      aborted: false,
+      willRetry: true,
+      result: { tokensBefore: 0 },
+    });
+    expect(zeroResult.event).toMatchObject({
+      kind: 'auto_compaction_end',
+      action: 'context-full',
+      hasResult: true,
+      skipped: false,
+      tokensBefore: 0,
+    });
+
+    const emptyResultAndAborted = decodeOmpInboundFrame({
+      type: 'auto_compaction_end',
+      action: 'soft',
+      aborted: true,
+      willRetry: false,
+      errorMessage: 'aborted by user',
+      result: {},
+    });
+    expect(emptyResultAndAborted.event).toMatchObject({
+      kind: 'auto_compaction_end',
+      action: 'soft',
+      hasResult: true,
+      aborted: true,
+      skipped: false,
+      tokensBefore: undefined,
+      errorMessage: 'aborted by user',
+    });
+  });
 });

@@ -1362,6 +1362,398 @@ describe('OmpAdapter 压缩卡标准指标形态', () => {
     // 0 是「未知」而非「压了 0」→ 退化为纯标记（卡面不铺自相矛盾的前后对比）。
     expect(card?.title).toBe('已自动压缩上下文');
   });
+
+  it('★ shake/spotlight 自动压缩（无 result）：从 message_start idle-compaction-marker 读出 before 并展示标准前后对比', async () => {
+    const { emitFrame, events, transport } = await makeAdapter();
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: 75_000, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-marker-1',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+      },
+    });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const card = compactCards(events).at(-1);
+    expect(card?.status).toBe('completed');
+    expect(card?.title).toBe('已自动压缩上下文：120k (12.0%) → 75.0k (7.5%) · 释放 45.0k (4.5%)');
+    expect(parseCompaction(card?.title)).toMatchObject({
+      status: 'completed',
+      isAuto: true,
+      beforeTokens: '120k',
+      afterTokens: '75.0k',
+      savedTokens: '45.0k',
+    });
+  });
+
+  it('★ 无 result 且缺 marker 时用压缩前 lastUsage 兜底 before；有 result.tokensBefore:0 时绝不用旧缓存顶替且独立成卡不覆写旧卡', async () => {
+    const { emitFrame, events, transport } = await makeAdapter();
+    let statsTokens = 180_000;
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: statsTokens, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+    // 先完成一轮 message_end 使 lastUsage 落稳为 180_000。
+    emitFrame(assistantMessageEnd({ input: 1000, output: 200 }));
+    await flush();
+
+    statsTokens = 60_000;
+    emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'shake' });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const firstCompleted = compactCards(events).at(-1)!;
+    expect(firstCompleted.status).toBe('completed');
+    expect(firstCompleted.title).toBe('已自动压缩上下文：180k (18.0%) → 60.0k (6.0%) · 释放 120k (12.0%)');
+
+    // 即使此时 lastUsage 已是 60_000，失败回合显式传 result.tokensBefore: 0 时仍不许拿 60k 顶替，且不得覆写第一张卡。
+    statsTokens = 7_531;
+    emitFrame({ type: 'auto_compaction_start', reason: 'overflow', action: 'context-full' });
+    emitFrame({ type: 'auto_compaction_end', aborted: false, willRetry: true, result: { tokensBefore: 0 } });
+    await flush();
+    const cards = compactCards(events);
+    const secondCompleted = cards.at(-1)!;
+    expect(secondCompleted.toolCallId).not.toBe(firstCompleted.toolCallId);
+    expect(secondCompleted.status).toBe('completed');
+    expect(secondCompleted.title).toBe('已自动压缩上下文');
+    expect(cards.filter((c) => c.toolCallId === firstCompleted.toolCallId).at(-1)?.title).toBe(
+      '已自动压缩上下文：180k (18.0%) → 60.0k (6.0%) · 释放 120k (12.0%)',
+    );
+  });
+
+  it('★ spotlight skipped 回退 shake：各自独立成卡、回退卡真正经历 in_progress → usage.update → completed 不被终态锁钳死', async () => {
+    const { emitFrame, events, transport } = await makeAdapter();
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: 40_000, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'spotlight' });
+    emitFrame({
+      type: 'auto_compaction_end',
+      action: 'spotlight',
+      aborted: false,
+      willRetry: false,
+      skipped: true,
+      errorMessage: 'Auto-spotlight unavailable; trying the next preferred compaction method.',
+    });
+    const skippedCard = compactCards(events).at(-1)!;
+    expect(skippedCard.status).toBe('canceled');
+    expect(skippedCard.title).toBe('Auto-spotlight unavailable; trying the next preferred compaction method.');
+
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    const shakeStartIdx = events.findLastIndex(
+      (e) => e.type === 'tool.upsert' && e.toolKind === 'compact' && e.toolCallId !== skippedCard.toolCallId,
+    );
+    expect(shakeStartIdx).toBeGreaterThan(-1);
+    const shakeStart = events[shakeStartIdx] as ToolUpsert;
+    // 关键不变式：回退后的 shake 开卡必须是真实 in_progress（绝不能被 SettledTools 钳成 canceled）。
+    expect(shakeStart.status).toBe('in_progress');
+
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-marker-2',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 100_000, tokensFreed: 60_000, tokensAfter: 40_000 },
+      },
+    });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+
+    const shakeCards = compactCards(events).filter((c) => c.toolCallId === shakeStart.toolCallId);
+    expect(shakeCards.map((c) => c.status)).toEqual(['in_progress', 'completed']);
+    expect(shakeCards.at(-1)?.title).toBe('已自动压缩上下文：100k (10.0%) → 40.0k (4.0%) · 释放 60.0k (6.0%)');
+    // SessionEventRouter 依赖 usage.update 严格落在 in_progress 与 completed 之间才不把占用环清零。
+    const usageIdx = events.findLastIndex((e) => e.type === 'usage.update' && e.used === 40_000);
+    const shakeEndIdx = events.findLastIndex(
+      (e) => e.type === 'tool.upsert' && e.toolCallId === shakeStart.toolCallId && e.status === 'completed',
+    );
+    expect(usageIdx).toBeGreaterThan(shakeStartIdx);
+    expect(shakeEndIdx).toBeGreaterThan(usageIdx);
+  });
+
+  it('★ 跨 Turn 隔离：Turn 1 完成后 Turn 2 的 skipped / 第二次压缩与回合间孤立 marker 互不窜改', async () => {
+    const { adapter, emitFrame, events, transport } = await makeAdapter();
+    let statsTokens = 75_000;
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: statsTokens, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+
+    // Turn 1 自动压缩完成
+    const p1 = adapter.prompt('turn 1');
+    await flush();
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-t1-marker',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+      },
+    });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    emitFrame(promptResultOk(String(transport.requests.find((r) => r.type === 'prompt')?.id ?? '')));
+    await p1;
+
+    const turn1Card = compactCards(events).at(-1)!;
+    expect(turn1Card.status).toBe('completed');
+    expect(turn1Card.title).toBe('已自动压缩上下文：120k (12.0%) → 75.0k (7.5%) · 释放 45.0k (4.5%)');
+
+    // 回合间孤立 marker（Turn 1 已结清、Turn 2 未开始）不得被缓存
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-between-turns',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'shake', tokensBefore: 999_000, tokensFreed: 10_000 },
+      },
+    });
+
+    // Turn 2：先 skipped（带独立卡片且不得把 Turn 1 翻成 canceled），再孤立无 start 的 auto_compaction_end
+    const p2 = adapter.prompt('turn 2');
+    await flush();
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'spotlight' });
+    emitFrame({ type: 'auto_compaction_end', action: 'spotlight', aborted: false, willRetry: false, skipped: true });
+    const turn2Skipped = compactCards(events).at(-1)!;
+    expect(turn2Skipped.toolCallId).not.toBe(turn1Card.toolCallId);
+    expect(turn2Skipped.status).toBe('canceled');
+    expect(turn2Skipped.title).toBe('未发生压缩');
+
+    // 孤立无 start 的 auto_compaction_end（无 marker，使用 lastUsage 75k → 30k），仍须先发 in_progress 再发 usage.update 再发 completed
+    statsTokens = 30_000;
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const standaloneCards = compactCards(events).filter(
+      (c) => c.toolCallId !== turn1Card.toolCallId && c.toolCallId !== turn2Skipped.toolCallId,
+    );
+    expect(standaloneCards.map((c) => c.status)).toEqual(['in_progress', 'completed']);
+    expect(standaloneCards.at(-1)?.title).toBe('已自动压缩上下文：75.0k (7.5%) → 30.0k (3.0%) · 释放 45.0k (4.5%)');
+
+    // Turn 1 历史卡自始至终保持 completed 与原标题，从未被 Turn 2 覆写
+    expect(compactCards(events).filter((c) => c.toolCallId === turn1Card.toolCallId).at(-1)?.status).toBe('completed');
+    expect(compactCards(events).filter((c) => c.toolCallId === turn1Card.toolCallId).at(-1)?.title).toBe(turn1Card.title);
+
+    const p2Id = [...transport.requests].reverse().find((r) => r.type === 'prompt')?.id;
+    emitFrame(promptResultOk(String(p2Id ?? '')));
+    await p2;
+  });
+
+  it('★ partial shake 回收后回退 soft：shake 卡按真实前/后值收口；纯回退报错收 canceled；真报错收 failed', async () => {
+    const { emitFrame, events, transport } = await makeAdapter();
+    let statsTokens = 108_000;
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: statsTokens, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+
+    // 1) partial shake：有 marker 且 errorMessage 为 trying the next → 收 completed 真实指标
+    emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'shake' });
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-partial',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'shake', tokensBefore: 120_000, tokensFreed: 12_000 },
+      },
+    });
+    emitFrame({
+      type: 'auto_compaction_end',
+      action: 'shake',
+      aborted: false,
+      willRetry: false,
+      skipped: false,
+      errorMessage: 'Auto-shake reclaimed ~12000 tokens but context is still above the threshold; trying the next preferred compaction method.',
+    });
+    await flush();
+    const shakeCard = compactCards(events).at(-1)!;
+    expect(shakeCard.status).toBe('completed');
+    expect(shakeCard.title).toBe('已自动压缩上下文：120k (12.0%) → 108k (10.8%) · 释放 12.0k (1.2%)');
+
+    // 2) 纯回退过渡失败（无 marker + trying the next）→ 收 canceled 保留原因文案
+    emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'handoff' });
+    emitFrame({
+      type: 'auto_compaction_end',
+      action: 'handoff',
+      aborted: false,
+      willRetry: false,
+      skipped: false,
+      errorMessage: 'Auto-handoff returned no document; trying the next preferred compaction method.',
+    });
+    const handoffCard = compactCards(events).at(-1)!;
+    expect(handoffCard.toolCallId).not.toBe(shakeCard.toolCallId);
+    expect(handoffCard.status).toBe('canceled');
+    expect(handoffCard.title).toBe('Auto-handoff returned no document; trying the next preferred compaction method.');
+
+    // 3) 最终真失败（无 trying the next）→ 收 failed 红卡
+    emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'soft' });
+    emitFrame({
+      type: 'auto_compaction_end',
+      action: 'soft',
+      aborted: false,
+      willRetry: false,
+      skipped: false,
+      errorMessage: 'Auto-compaction failed: rate limit',
+    });
+    const failedCard = compactCards(events).at(-1)!;
+    expect(failedCard.status).toBe('failed');
+    expect(failedCard.title).toBe('Auto-compaction failed: rate limit');
+  });
+
+  it('★ aborted:true 优先于 skipped:true，且 readAfter 挂起期 dispose 不发 post-dispose 帧', async () => {
+    const h = await makeAdapter();
+    // 1) aborted 优先于 skipped
+    h.emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    h.emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: true, willRetry: false, skipped: true });
+    expect(compactCards(h.events).at(-1)?.status).toBe('canceled');
+    expect(compactCards(h.events).at(-1)?.title).toBe('自动压缩已中止');
+
+    // 2) readAfter 挂起期间 adapter.dispose()：同步结清卡片并屏蔽后续延迟到达的 stats 回写
+    let resolveStats!: (value: Json) => void;
+    h.transport.request = (cmd) => {
+      h.transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return new Promise<Json>((resolve) => {
+          resolveStats = resolve;
+        });
+      }
+      return Promise.resolve({ success: true, data: {} });
+    };
+    h.emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    h.emitFrame({
+      type: 'message_start',
+      messageId: 'msg-dispose-race',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+      },
+    });
+    h.emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    const pendingCard = compactCards(h.events).at(-1)!;
+    expect(pendingCard.status).toBe('in_progress');
+
+    await h.adapter.dispose();
+    const afterDisposeCount = compactCards(h.events).length;
+    expect(compactCards(h.events).at(-1)).toMatchObject({
+      toolCallId: pendingCard.toolCallId,
+      status: 'canceled',
+      title: '自动压缩已中止',
+    });
+
+    // stats 迟到返回后不再往已销毁内核提交任何 completed 帧
+    resolveStats({ success: true, data: { contextUsage: { tokens: 75_000, contextWindow: 1_000_000 } } });
+    await flush();
+    expect(compactCards(h.events).length).toBe(afterDisposeCount);
+  });
+
+  it('★ 无报错 skipped:true 不得冒认为绿色成功卡，收为 canceled「未发生压缩」', async () => {
+    const { emitFrame, events } = await makeAdapter();
+    emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: true });
+    await flush();
+    const card = compactCards(events).at(-1);
+    expect(card?.status).toBe('canceled');
+    expect(card?.title).toBe('未发生压缩');
+  });
+
+  it('★ get_session_stats 失败时：idle-compaction-marker 带 tokensAfter 用它补齐，缺 tokensAfter 只报前值', async () => {
+    const h1 = await makeAdapter();
+    h1.adapter.setContextWindow(1_000_000);
+    h1.transport.request = async (cmd) => {
+      h1.transport.requests.push(cmd);
+      return { success: false, error: 'stats unavailable' };
+    };
+    h1.emitFrame({ type: 'auto_compaction_start', reason: 'idle', action: 'shake' });
+    h1.emitFrame({
+      type: 'message_start',
+      messageId: 'msg-marker-after',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'cold-resume', tokensBefore: 120_000, tokensFreed: 45_000, tokensAfter: 75_000 },
+      },
+    });
+    h1.emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const idleCard = compactCards(h1.events).at(-1);
+    expect(idleCard?.status).toBe('completed');
+    expect(idleCard?.title).toBe('已自动压缩上下文：120k (12.0%) → 75.0k (7.5%) · 释放 45.0k (4.5%)');
+
+    const h2 = await makeAdapter();
+    h2.transport.request = async (cmd) => {
+      h2.transport.requests.push(cmd);
+      return { success: false, error: 'stats unavailable' };
+    };
+    h2.emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'shake' });
+    h2.emitFrame({
+      type: 'message_start',
+      messageId: 'msg-marker-no-after',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'shake', tokensBefore: 120_000, tokensFreed: 45_000 },
+      },
+    });
+    h2.emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const nonIdleCard = compactCards(h2.events).at(-1);
+    expect(nonIdleCard?.status).toBe('completed');
+    expect(nonIdleCard?.title).toBe('已自动压缩上下文（压缩前 120k tokens）');
+  });
+
+  it('★ 孤立 message_start (idle-compaction-marker) 不得污染后续无指标自动压缩', async () => {
+    const { emitFrame, events, transport } = await makeAdapter();
+    transport.request = async (cmd) => {
+      transport.requests.push(cmd);
+      if (cmd.type === 'get_session_stats') {
+        return { success: true, data: { contextUsage: { tokens: 30_000, contextWindow: 1_000_000 } } };
+      }
+      return { success: true, data: {} };
+    };
+    // 无在途自动压缩时的 marker（如请求体超时自救 shake）不得缓存到下一轮自动压缩。
+    emitFrame({
+      type: 'message_start',
+      messageId: 'msg-stray',
+      message: {
+        role: 'custom',
+        customType: 'idle-compaction-marker',
+        details: { method: 'shake', trigger: 'shake', tokensBefore: 999_000, tokensFreed: 50_000 },
+      },
+    });
+    emitFrame({ type: 'auto_compaction_start', reason: 'threshold', action: 'shake' });
+    emitFrame({ type: 'auto_compaction_end', action: 'shake', aborted: false, willRetry: false, skipped: false });
+    await flush();
+    const card = compactCards(events).at(-1);
+    expect(card?.status).toBe('completed');
+    expect(card?.title).toBe('已自动压缩上下文');
+  });
 });
 
 // ------------------------------------------------- 手动压缩三分类（响应归一）
