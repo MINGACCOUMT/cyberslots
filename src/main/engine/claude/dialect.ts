@@ -165,5 +165,10 @@ export const CLAUDE_CAPABILITY_CATALOG = defineDialectCatalog({
     // 2.1.330+ 新增（2.1.331 真机 init 实测）：MCP 调用软错误结果、工具撤回。均为可选成员
     // 门控位，只认协议面不加行为（契约 282：上游新增能力必须可见但不阻断）。
     'mcp_call_soft_error_result_v1', 'withdrawn_tools_v1',
+    // 2.1.347 新增（2.1.347 真机 init 实测）：附件保留/回退替换/草稿活动不入模/空闲生命周期/
+    // 评论图片。同为可选成员门控位，只登记不加行为；2.1.347 不再上报的 silent_resend_files_v1
+    // 保留在目录内（旧版本仍在用，删掉会让历史会话重放产出未知位漂移）。
+    'file_attachments_keep_existing_v1', 'rewind_replaces_restart_v1',
+    'draft_activity_no_model_request_v1', 'lifecycle_idle_v1', 'comment_images_v1',
   ],
 });

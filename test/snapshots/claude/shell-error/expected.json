@@ -56,11 +56,11 @@
       "type": "session.meta"
     },
     {
-      "count": 56,
+      "count": 48,
       "type": "commands.update"
     },
     {
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=4><text:length=9><text:length=7><text:length=5><text:length=4><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=13><text:length=4><text:length=8><text:length=3><text:length=4><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=5><text:length=4><text:length=6><text:length=9><text:length=1><text:length=5><text:length=5><text:length=5><text:length=8><text:length=1><text:length=5><text:length=7><text:length=1><text:length=2><text:length=5><text:length=9><text:length=13><text:length=8><text:length=12><text:length=6><text:length=4><text:length=4><text:length=7><text:length=11><text:length=11><text:length=1><text:length=5><text:length=11><text:length=9><text:length=1><text:length=3><text:length=5><text:length=1><text:length=6><text:length=6><text:length=1><text:length=5><text:length=13><text:length=9><text:length=6><text:length=6><text:length=1><text:length=3><text:length=5><text:length=14><text:length=1><text:length=3><text:length=5><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1><text:length=5><text:length=8><text:length=6><text:length=7><text:length=5><text:length=5><text:length=1><text:length=5><text:length=7><text:length=7><text:length=8><text:length=1><text:length=5><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=6><text:length=4><text:length=8><text:length=6><text:length=5><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=14><text:length=5><text:length=6><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=4><text:length=7><text:length=9><text:length=1><text:length=5><text:length=5><text:length=4><text:length=10><text:length=9><text:length=11><text:length=1><text:length=7><text:length=4><text:length=1><text:length=2><text:length=7><text:length=3><text:length=6><text:length=7><text:length=10><text:length=1><text:length=5><text:length=9><text:length=3><text:length=7><text:length=6><text:length=12><text:length=5><text:length=4><text:length=5><text:length=1><text:length=2><text:length=4><text:length=5><text:length=8><text:length=6><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=12><text:length=1><text:length=7><text:length=7><text:length=5><text:length=1><text:length=1><text:length=7><text:length=1><text:length=5><text:length=7><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1,
       "type": "thinking.delta"
     },
@@ -99,20 +99,20 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=1><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=1><text:length=4><text:length=6><text:length=6><text:length=8><text:length=9><text:length=1><text:length=2><text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=3><text:length=6><text:length=1><text:length=5><text:length=8><text:length=1><text:length=8><text:length=8><text:length=1>",
+      "text": "<text:length=3><text:length=7><text:length=8><text:length=6><text:length=5><text:length=1><text:length=1><text:length=6><text:length=8><text:length=1><text:length=2><text:length=7><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=4><text:length=3><text:length=6><text:length=10><text:length=2><text:length=6><text:length=8><text:length=5><text:length=1><text:length=7><text:length=5><text:length=3><text:length=7><text:length=6><text:length=1><text:length=4><text:length=5><text:length=6><text:length=1><text:length=8><text:length=1>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=3><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=4><text:length=1><text:length=4><text:length=4><text:length=1><text:length=1><text:length=4><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=4>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
-      "costUsd": 0.047965999999999995,
+      "costUsd": 0.040845,
       "size": 1000000,
       "type": "usage.update",
-      "used": 19374
+      "used": 18986
     },
     {
       "backgroundPending": false,
@@ -124,16 +124,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 33792,
+            "cachedInputTokens": 34390,
             "calls": 2,
-            "inputTokens": 38521,
-            "outputTokens": 297
+            "inputTokens": 37760,
+            "outputTokens": 272
           }
         ],
-        "cachedInputTokens": 33792,
-        "inputTokens": 38521,
-        "outputTokens": 297,
-        "totalTokens": 38818
+        "cachedInputTokens": 34390,
+        "inputTokens": 37760,
+        "outputTokens": 272,
+        "totalTokens": 38032
       }
     },
     {
@@ -145,7 +145,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=4><text:length=9><text:length=7><text:length=5><text:length=4><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=13><text:length=4><text:length=8><text:length=3><text:length=4><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=5><text:length=4><text:length=6><text:length=9><text:length=1><text:length=5><text:length=5><text:length=5><text:length=8><text:length=1><text:length=5><text:length=7><text:length=1><text:length=2><text:length=5><text:length=9><text:length=13><text:length=8><text:length=12><text:length=6><text:length=4><text:length=4><text:length=7><text:length=11><text:length=11><text:length=1><text:length=5><text:length=11><text:length=9><text:length=1><text:length=3><text:length=5><text:length=1><text:length=6><text:length=6><text:length=1><text:length=5><text:length=13><text:length=9><text:length=6><text:length=6><text:length=1><text:length=3><text:length=5><text:length=14><text:length=1><text:length=3><text:length=5><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1><text:length=5><text:length=8><text:length=6><text:length=7><text:length=5><text:length=5><text:length=1><text:length=5><text:length=7><text:length=7><text:length=8><text:length=1><text:length=5><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=6><text:length=4><text:length=8><text:length=6><text:length=5><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=14><text:length=5><text:length=6><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=4><text:length=7><text:length=9><text:length=1><text:length=5><text:length=5><text:length=4><text:length=10><text:length=9><text:length=11><text:length=1><text:length=7><text:length=4><text:length=1><text:length=2><text:length=7><text:length=3><text:length=6><text:length=7><text:length=10><text:length=1><text:length=5><text:length=9><text:length=3><text:length=7><text:length=6><text:length=12><text:length=5><text:length=4><text:length=5><text:length=1><text:length=2><text:length=4><text:length=5><text:length=8><text:length=6><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=12><text:length=1><text:length=7><text:length=7><text:length=5><text:length=1><text:length=1><text:length=7><text:length=1><text:length=5><text:length=7><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -169,13 +169,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=1><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=1><text:length=4><text:length=6><text:length=6><text:length=8><text:length=9><text:length=1><text:length=2><text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=3><text:length=6><text:length=1><text:length=5><text:length=8><text:length=1><text:length=8><text:length=8><text:length=1>",
+      "text": "<text:length=3><text:length=7><text:length=8><text:length=6><text:length=5><text:length=1><text:length=1><text:length=6><text:length=8><text:length=1><text:length=2><text:length=7><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=4><text:length=3><text:length=6><text:length=10><text:length=2><text:length=6><text:length=8><text:length=5><text:length=1><text:length=7><text:length=5><text:length=3><text:length=7><text:length=6><text:length=1><text:length=4><text:length=5><text:length=6><text:length=1><text:length=8><text:length=1>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=3><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=4><text:length=1><text:length=4><text:length=4><text:length=1><text:length=1><text:length=4><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=4>",
       "turnId": 1
     },
     {
@@ -189,16 +189,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 33792,
+            "cachedInputTokens": 34390,
             "calls": 2,
-            "inputTokens": 38521,
-            "outputTokens": 297
+            "inputTokens": 37760,
+            "outputTokens": 272
           }
         ],
-        "cachedInputTokens": 33792,
-        "inputTokens": 38521,
-        "outputTokens": 297,
-        "totalTokens": 38818
+        "cachedInputTokens": 34390,
+        "inputTokens": 37760,
+        "outputTokens": 272,
+        "totalTokens": 38032
       }
     }
   ],
@@ -206,7 +206,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=4><text:length=9><text:length=7><text:length=5><text:length=4><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=13><text:length=4><text:length=8><text:length=3><text:length=4><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=5><text:length=4><text:length=6><text:length=9><text:length=1><text:length=5><text:length=5><text:length=5><text:length=8><text:length=1><text:length=5><text:length=7><text:length=1><text:length=2><text:length=5><text:length=9><text:length=13><text:length=8><text:length=12><text:length=6><text:length=4><text:length=4><text:length=7><text:length=11><text:length=11><text:length=1><text:length=5><text:length=11><text:length=9><text:length=1><text:length=3><text:length=5><text:length=1><text:length=6><text:length=6><text:length=1><text:length=5><text:length=13><text:length=9><text:length=6><text:length=6><text:length=1><text:length=3><text:length=5><text:length=14><text:length=1><text:length=3><text:length=5><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1><text:length=5><text:length=8><text:length=6><text:length=7><text:length=5><text:length=5><text:length=1><text:length=5><text:length=7><text:length=7><text:length=8><text:length=1><text:length=5><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=6><text:length=4><text:length=8><text:length=6><text:length=5><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=14><text:length=5><text:length=6><text:length=6><text:length=5><text:length=8><text:length=7><text:length=8><text:length=5><text:length=4><text:length=7><text:length=9><text:length=1><text:length=5><text:length=5><text:length=4><text:length=10><text:length=9><text:length=11><text:length=1><text:length=7><text:length=4><text:length=1><text:length=2><text:length=7><text:length=3><text:length=6><text:length=7><text:length=10><text:length=1><text:length=5><text:length=9><text:length=3><text:length=7><text:length=6><text:length=12><text:length=5><text:length=4><text:length=5><text:length=1><text:length=2><text:length=4><text:length=5><text:length=8><text:length=6><text:length=4><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=12><text:length=1><text:length=7><text:length=7><text:length=5><text:length=1><text:length=1><text:length=7><text:length=1><text:length=5><text:length=7><text:length=5><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -225,13 +225,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=1><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=1><text:length=4><text:length=6><text:length=6><text:length=8><text:length=9><text:length=1><text:length=2><text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=3><text:length=6><text:length=1><text:length=5><text:length=8><text:length=1><text:length=8><text:length=8><text:length=1>",
+      "text": "<text:length=3><text:length=7><text:length=8><text:length=6><text:length=5><text:length=1><text:length=1><text:length=6><text:length=8><text:length=1><text:length=2><text:length=7><text:length=7><text:length=3><text:length=9><text:length=1><text:length=5><text:length=5><text:length=1><text:length=1><text:length=1><text:length=6><text:length=1><text:length=4><text:length=3><text:length=6><text:length=10><text:length=2><text:length=6><text:length=8><text:length=5><text:length=1><text:length=7><text:length=5><text:length=3><text:length=7><text:length=6><text:length=1><text:length=4><text:length=5><text:length=6><text:length=1><text:length=8><text:length=1>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=3><text:length=2><text:length=3><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=7><text:length=3><text:length=9><text:length=4><text:length=4><text:length=4><text:length=4><text:length=4><text:length=3><text:length=1><text:length=3><text:length=4><text:length=5><text:length=3><text:length=2><text:length=1><text:length=2><text:length=1><text:length=3><text:length=5><text:length=8><text:length=4><text:length=1><text:length=4><text:length=4><text:length=1><text:length=1><text:length=4><text:length=1><text:length=2><text:length=3><text:length=8><text:length=5><text:length=6><text:length=6><text:length=7><text:length=4><text:length=1><text:length=1><text:length=2><text:length=2><text:length=2><text:length=1><text:length=2><text:length=1><text:length=1><text:length=4>",
       "turnId": 1
     },
     {
@@ -262,7 +262,7 @@
             "behavior": "allow",
             "updatedInput": {
               "command": "<text:length=44>",
-              "description": "<text:length=35>"
+              "description": "<text:length=42>"
             }
           },
           "subtype": "success"
@@ -272,14 +272,14 @@
     ],
     "recorded": {
       "channels": {
-        "proc:in": 407,
+        "proc:in": 351,
         "proc:out": 2
       },
       "in": {
         "assistant": 4,
         "control_request": 1,
         "result:success": 1,
-        "stream_event:content_block_delta": 223,
+        "stream_event:content_block_delta": 198,
         "stream_event:content_block_start": 4,
         "stream_event:content_block_stop": 4,
         "stream_event:message_delta": 2,
@@ -287,22 +287,22 @@
         "stream_event:message_stop": 2,
         "system:init": 1,
         "system:status": 2,
-        "system:thinking_tokens": 160,
+        "system:thinking_tokens": 129,
         "user": 1
       },
       "out": {
         "control_response": 1,
         "user": 1
       },
-      "total": 409
+      "total": 353
     },
     "replayed": {
-      "frames": 407,
+      "frames": 351,
       "in": {
         "assistant": 4,
         "control_request": 1,
         "result:success": 1,
-        "stream_event:content_block_delta": 223,
+        "stream_event:content_block_delta": 198,
         "stream_event:content_block_start": 4,
         "stream_event:content_block_stop": 4,
         "stream_event:message_delta": 2,
@@ -310,7 +310,7 @@
         "stream_event:message_stop": 2,
         "system:init": 1,
         "system:status": 2,
-        "system:thinking_tokens": 160,
+        "system:thinking_tokens": 129,
         "user": 1
       }
     }

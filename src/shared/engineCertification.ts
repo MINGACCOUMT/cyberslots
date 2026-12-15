@@ -39,7 +39,7 @@ export const ENGINE_CERTIFIED_VERSIONS: Partial<Record<EngineId, readonly string
   dsh: ['0.3.0-rc.1'],
   kimi: ['2.10.0'],
   omp: ['19.6.1'],
-  claude: ['2.1.331'],
+  claude: ['2.1.347'],
   codex: ['0.177.4'],
   antigravity: ['1.5.31'],
   // pi：T2 引擎 —— 1.6.0 在「1.5.2 → 1.6.0」跃迁里录得 11 个真机场景（probe 证据）并晋级
