@@ -371,7 +371,11 @@ export function GoalDeleteDialog({
     void (async () => {
       const s = useChatStore.getState();
       const m = s.sessions.find((x) => x.id === sessionId);
-      const stillBusy = m?.status === 'running' || m?.status === 'awaiting' || !!s.sending[sessionId];
+      const stillBusy =
+        m?.status === 'running' ||
+        m?.status === 'awaiting' ||
+        !!s.sending[sessionId] ||
+        !!s.dispatchAcked?.[sessionId];
       if (alsoStop && stillBusy) await s.cancelSession(sessionId);
       await s.controlGoal('clear', sessionId);
       setPending(false);

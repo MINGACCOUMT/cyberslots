@@ -180,6 +180,7 @@ export interface PromptHost {
   getMessages: (sessionId: string) => UnifiedMessage[];
   persistMetas: () => void;
   forward: (sessionId: string, event: EngineEvent) => void;
+  flushBatchNow?: () => void;
   emitLocal?: (sessionId: string, event: EngineEvent) => void;
   onSyntheticEngineEvent?: (sessionId: string, event: EngineEvent) => void;
   touch: (meta: SessionMeta) => void;
@@ -674,6 +675,8 @@ export class SessionPromptCoordinator {
       notifyDispatchAck = () => {
         if (settled) return;
         settled = true;
+        // dispatch ack 解析前立即冲刷 16ms 合批队列，避免 dispatching:true 与用户消息回声晚于 IPC 回执到达渲染层。
+        this.host.flushBatchNow?.();
         resolve({ delivered: true });
       };
       void run().then(

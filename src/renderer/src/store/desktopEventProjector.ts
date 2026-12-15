@@ -34,7 +34,12 @@ import { mergeSessionListTitles, mergeSessionTitle } from '@shared/remote';
 
 import { rlog } from '../log/logger';
 import { projectorPerfTracker } from '../log/perfMonitor';
-import { bumpSwarmRefreshSeq, clearSessionSwarmDismiss } from './chatStoreHelpers';
+import {
+  bumpSwarmRefreshSeq,
+  clearDispatchAckRecord,
+  clearPromptDispatchEpoch,
+  clearSessionSwarmDismiss,
+} from './chatStoreHelpers';
 import {
   appendLiveTailNote,
   applyLiveTailOps,
@@ -542,21 +547,26 @@ function handleTurnEnded(
   const retryInFlight = host.turnErrorRetryInFlight(event.stopReason, get().turnRetry[sessionId]);
   const unread = retryInFlight ? false : deferCompletion && event.stopReason !== 'error' ? false : !active;
   const completedAt = deferCompletion ? undefined : Date.now();
-  set((s) => ({
-    sessions: host.bumpSessionUpdatedAt(
-      s.sessions.map((m) =>
-        m.id === sessionId
-          ? {
-              ...m,
-              unread,
-              interrupted: active ? undefined : m.interrupted,
-              ...(completedAt !== undefined ? { completedAt } : {}),
-            }
-          : m,
+  clearPromptDispatchEpoch(sessionId);
+  set((s) => {
+    const nextDispatchAcked = clearDispatchAckRecord(s.dispatchAcked, sessionId);
+    return {
+      sessions: host.bumpSessionUpdatedAt(
+        s.sessions.map((m) =>
+          m.id === sessionId
+            ? {
+                ...m,
+                unread,
+                interrupted: active ? undefined : m.interrupted,
+                ...(completedAt !== undefined ? { completedAt } : {}),
+              }
+            : m,
+        ),
+        sessionId,
       ),
-      sessionId,
-    ),
-  }));
+      ...(nextDispatchAcked !== s.dispatchAcked ? { dispatchAcked: nextDispatchAcked } : {}),
+    };
+  });
   host.mutateUi(set, sessionId, (ui) => {
     const nextPending = findPendingRequest(ui.messages);
     const nextSummary = ui.hydrated ? extractSessionCardSummary(ui.messages) : undefined;
@@ -999,14 +1009,27 @@ function processDesktopEnvelope(
   switch (event.type) {
     case 'session.status': {
       const wasTurnBusy = host.sessionTurnBusy(get, sessionId);
+      // 仅真正进入回合或终态（running/awaiting/error/closed）才解除衔接闩；
+      // starting / idle（含冷启动完成或 OMP 权限重启就绪）不提前废除本轮代次或闩锁，
+      // 正常/异常未进入 running 的收尾由 turn.ended 或 session.dispatching(false) 负责解除。
+      const settlesDispatchAck =
+        event.status === 'running' ||
+        event.status === 'awaiting' ||
+        event.status === 'error' ||
+        event.status === 'closed';
+      if (settlesDispatchAck) clearPromptDispatchEpoch(sessionId);
       set((s) => {
         const prevStatus = s.sessions.find((m) => m.id === sessionId)?.status;
         const base = s.sessions.map((m) => (m.id === sessionId ? { ...m, status: event.status } : m));
+        const nextDispatchAcked = settlesDispatchAck
+          ? clearDispatchAckRecord(s.dispatchAcked, sessionId)
+          : s.dispatchAcked;
         return {
           sessions:
             event.status === 'running' && prevStatus !== 'running'
               ? host.bumpSessionUpdatedAt(base, sessionId)
               : base,
+          ...(nextDispatchAcked !== s.dispatchAcked ? { dispatchAcked: nextDispatchAcked } : {}),
         };
       });
       if (!wasTurnBusy && host.isBusyStatus(event.status)) {
@@ -1085,6 +1108,11 @@ function processDesktopEnvelope(
       appendLiveTailNote(sessionId, event.message);
       return;
     case 'session.dispatchAborted':
+      clearPromptDispatchEpoch(sessionId);
+      set((s) => {
+        const nextDispatchAcked = clearDispatchAckRecord(s.dispatchAcked, sessionId);
+        return nextDispatchAcked === s.dispatchAcked ? {} : { dispatchAcked: nextDispatchAcked };
+      });
       applySessionDispatchAborted(set, get, {
         sessionId,
         ...(event.messageId ? { messageId: event.messageId } : {}),
@@ -1093,12 +1121,23 @@ function processDesktopEnvelope(
       return;
     case 'session.dispatching':
       if (event.active) host.stampTurnStart(set, get, sessionId);
+      else clearPromptDispatchEpoch(sessionId);
       set((s) => {
-        if (event.active === !!s.dispatching[sessionId]) return {};
-        const next = { ...s.dispatching };
-        if (event.active) next[sessionId] = true;
-        else delete next[sessionId];
-        return { dispatching: next };
+        const nextDispatchAcked = event.active
+          ? s.dispatchAcked
+          : clearDispatchAckRecord(s.dispatchAcked, sessionId);
+        const dispatchingChanged = event.active !== !!s.dispatching[sessionId];
+        const ackChanged = nextDispatchAcked !== s.dispatchAcked;
+        if (!dispatchingChanged && !ackChanged) return {};
+        const patch: { dispatching?: Record<string, boolean>; dispatchAcked?: Record<string, boolean> } = {};
+        if (dispatchingChanged) {
+          const next = { ...s.dispatching };
+          if (event.active) next[sessionId] = true;
+          else delete next[sessionId];
+          patch.dispatching = next;
+        }
+        if (ackChanged) patch.dispatchAcked = nextDispatchAcked;
+        return patch;
       });
       return;
     case 'models.update':

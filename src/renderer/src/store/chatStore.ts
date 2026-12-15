@@ -86,6 +86,9 @@ import {
   sessionMetasEqual,
   SHADOW_DISMISS_KEY,
   stampTurnStart,
+  applyPromptSendingEnd,
+  applyPromptSendingStart,
+  beginPromptDispatchEpoch,
   SWARM_DISMISS_KEY,
   TOWER_DISMISS_KEY,
   turnErrorRetryInFlight,
@@ -248,6 +251,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   selections: {},
   sending: {},
   dispatching: {},
+  dispatchAcked: {},
   turnRetry: {},
   cancelling: {},
   undoing: {},
@@ -1143,9 +1147,10 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     set((s) => appendPendingMessage(s, sessionId, userMsg));
     // 本轮计时起点：必须在 sending 置位前盖章（守卫按忙碌态跳过）。
     stampTurnStart(set, get, sessionId);
+    const dispatchEpoch = beginPromptDispatchEpoch(sessionId);
     // 在途标记：引擎启动中也允许发送（主进程 prompt 会等启动完再投递），
     // 期间后续消息据此走排队，避免并发 prompt 打架。
-    set((s) => ({ sending: { ...s.sending, [sessionId]: true } }));
+    set((s) => applyPromptSendingStart(s, sessionId));
     clearXAgentAskReturn(sessionId);
     // First user message becomes the session title.
     const session = get().sessions.find((s) => s.id === sessionId);
@@ -1202,6 +1207,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
       antigravityModels: antigravityModelsForSession(get(), effortMeta?.antigravityAccountSlot),
       ompThinking: get().ui[sessionId]?.thinking,
     });
+    let dispatchSucceeded = false;
     try {
       const delivery = await window.cyberslots.sessionPrompt({
         sessionId,
@@ -1286,8 +1292,9 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         removePendingMessage(set, sessionId, userMsg.id);
         throw new Error('prompt not delivered');
       }
+      dispatchSucceeded = true;
     } finally {
-      set((s) => ({ sending: { ...s.sending, [sessionId]: false } }));
+      set((s) => applyPromptSendingEnd(s, sessionId, ack, dispatchSucceeded, dispatchEpoch));
     }
   },
 

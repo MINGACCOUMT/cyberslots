@@ -782,6 +782,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     getMessages: deps.getMessages,
     persistMetas: deps.persistMetas,
     forward: deps.forward,
+    flushBatchNow: deps.flushBatchNow,
     emitLocal: deps.emitLocal,
     onSyntheticEngineEvent: (sessionId, event) => {
       const rawTid = (event as { turnId?: number }).turnId;

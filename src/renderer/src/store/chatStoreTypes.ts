@@ -281,6 +281,11 @@ export interface ChatState {
    *  cron/赛马/回退重放等非渲染层来源的 prompt 没有 sending 标记，收到消息到
    *  下发引擎之间隔着引擎启动/视觉转写；此标记让这些来源同样显示「执行中」。 */
   dispatching: Record<string, boolean>;
+  /** dispatch ack 回执后、引擎尚在起回合之间的交接闩（按会话，纯瞬态）：
+   *  `sendPromptTo(..., 'dispatch')` 受理成功且全部重叠直调均已结算、清掉 `sending` 时同拍置位；
+   *  直到引擎产出回合推进/终态型 `session.status`（`running`/`awaiting`/`error`/`closed`，不含 `starting`/`idle`）、
+   *  `turn.ended`、`session.dispatching(false)` 或 `session.dispatchAborted` 时解除，消除 ack 到 running 窗口内的按钮闪回。 */
+  dispatchAcked?: Record<string, boolean>;
   /** 回合级自动重试状态（turn.retry.* 事件驱动，瞬态不落盘）。 */
   turnRetry: Record<string, TurnRetryViewState | undefined>;
   /** 中止请求在途标记 — 点击停止后到引擎确认中断期间，按钮显示进行中态。 */

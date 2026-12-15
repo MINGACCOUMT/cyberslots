@@ -331,7 +331,11 @@ export function installGlobalShortcuts(): () => void {
       if (s.activeSessionId ? anyOverlayOpen() : anyNonZoomOverlayOpen()) return;
       if (s.cancelling[id] || isPlanWorktreeIsolateBusy(id)) return;
       const meta = s.sessions.find((m) => m.id === id);
-      const busy = meta?.status === 'running' || meta?.status === 'awaiting' || !!s.sending[id];
+      const busy =
+        meta?.status === 'running' ||
+        meta?.status === 'awaiting' ||
+        !!s.sending[id] ||
+        !!s.dispatchAcked?.[id];
       if (!busy) return;
       e.preventDefault();
       if (id === s.activeSessionId) void s.cancel();

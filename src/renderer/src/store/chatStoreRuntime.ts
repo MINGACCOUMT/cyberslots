@@ -20,7 +20,9 @@ import { persistDismissMap } from './dismissMap';
 import { resetOutboxBridgeForTest } from './outboxBridge';
 import {
   bumpSessionUpdatedAt,
+  clearAllPromptDispatchEpochsForTest,
   clearSwarmRefreshSeq,
+  forgetPromptDispatchTrack,
   isBusyStatus,
   mutateUi,
   mutateUiBatch,
@@ -42,6 +44,7 @@ export const cancelWatchdogs = new Map<string, ReturnType<typeof setTimeout>>();
 export function resetQueueDispatchForTest(): void {
   resetOutboxBridgeForTest();
   resetDesktopEnvelopeCursorsForTest();
+  clearAllPromptDispatchEpochsForTest();
   modelSwitchTracks.clear();
   modelSwitchSeqBySession.clear();
   effortWriteChains.clear();
@@ -339,7 +342,15 @@ function isOpenSidechat(s: ReturnType<ChatGetFn>, sessionId: string): boolean {
 function canEvictHistory(get: ChatGetFn, sessionId: string): boolean {
   const s = get();
   if (s.activeSessionId === sessionId || isHistoryPinned(sessionId) || inFlightHydrate.has(sessionId)) return false;
-  if (s.sending[sessionId] || s.dispatching[sessionId] || s.cancelling[sessionId] || s.undoing[sessionId]) return false;
+  if (
+    s.sending[sessionId] ||
+    s.dispatching[sessionId] ||
+    s.dispatchAcked?.[sessionId] ||
+    s.cancelling[sessionId] ||
+    s.undoing[sessionId]
+  ) {
+    return false;
+  }
   const retry = s.turnRetry?.[sessionId];
   if (retry && retry.phase !== 'exhausted') return false;
   const ui = s.ui[sessionId];
@@ -671,6 +682,7 @@ export function applyEnvelopeBatch(set: ChatSetFn, get: ChatGetFn, envelopes: re
 /** 清理已删除会话在模块级 Map/Set/Timer 中持有的瞬态状态，防止句柄泄漏。 */
 export function cleanupSessionRuntime(sessionId: string): void {
   forgetDesktopSessionEnvelopeState(sessionId);
+  forgetPromptDispatchTrack(sessionId);
   historyTouchedAt.delete(sessionId);
   pinnedHistoryCounts.delete(sessionId);
   const cancelTimer = cancelWatchdogs.get(sessionId);

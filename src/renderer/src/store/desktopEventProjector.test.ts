@@ -12,7 +12,9 @@ import type { EngineEventEnvelope, SessionMeta } from '@shared/types';
 
 import { rlog } from '../log/logger';
 import { applyEnvelope, applyEnvelopeBatch, useChatStore } from './chatStore';
-import { cleanupSessionRuntime } from './chatStoreRuntime';
+import { hasPromptDispatchTrackForTest, sessionTurnBusy } from './chatStoreHelpers';
+import { cleanupSessionRuntime, resetQueueDispatchForTest } from './chatStoreRuntime';
+import { buildStorePatchForRemovedSessions } from './sessionMemoryLifecycle';
 import {
   applyDesktopEnvelope,
   applyDesktopEnvelopeBatch,
@@ -1133,5 +1135,281 @@ describe('desktopEventProjector batch coalescing & sequence continuity', () => {
     });
     expect(useChatStore.getState().ui[SID]?.usage).toBeUndefined();
     expect(useChatStore.getState().dismissedContextOverflow[SID]).toBeUndefined();
+  });
+
+  it('dispatchAcked 在 ack=dispatch 回执清掉 sending 时同拍无缝衔接，并在状态推进或失败兜底时解除', async () => {
+    resetQueueDispatchForTest();
+    let resolvePrompt!: (val: { delivered?: boolean }) => void;
+    let rejectPrompt!: (err: Error) => void;
+    const sessionPromptMock = vi.fn(
+      () =>
+        new Promise<{ delivered?: boolean }>((res, rej) => {
+          resolvePrompt = res;
+          rejectPrompt = rej;
+        }),
+    );
+    (window as unknown as { cyberslots?: Record<string, unknown> }).cyberslots = {
+      sessionMarkRead: vi.fn(async () => {}),
+      sessionMessagesGet: vi.fn(async () => []),
+      sessionPrompt: sessionPromptMock,
+    };
+    useChatStore.setState({
+      sessions: [baseSession({ status: 'idle' })],
+      ui: {},
+      pendingMessages: {},
+      sending: {},
+      dispatching: {},
+      dispatchAcked: {},
+      undoing: {},
+      queues: {},
+      efforts: {},
+      settings: { language: 'zh' } as never,
+    });
+
+    const timeline: Array<{ sending: boolean; dispatchAcked: boolean; status: string | undefined }> = [];
+    const unsub = useChatStore.subscribe((st) => {
+      timeline.push({
+        sending: !!st.sending[SID],
+        dispatchAcked: !!st.dispatchAcked?.[SID],
+        status: st.sessions.find((m) => m.id === SID)?.status,
+      });
+    });
+
+    try {
+      // 1) 发送后 -> sending=true -> ack='dispatch' 回执 -> 同一拍 sending=false & dispatchAcked=true
+      const sendP = useChatStore.getState().sendPromptTo(
+        SID,
+        'hello',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'user',
+        'dispatch',
+      );
+      expect(useChatStore.getState().sending[SID]).toBe(true);
+      expect(useChatStore.getState().dispatchAcked?.[SID]).toBeFalsy();
+
+      resolvePrompt({ delivered: true });
+      await sendP;
+
+      const afterAck = useChatStore.getState();
+      expect(afterAck.sending[SID]).toBe(false);
+      expect(afterAck.dispatchAcked?.[SID]).toBe(true);
+      expect(sessionTurnBusy(useChatStore.getState, SID)).toBe(true);
+
+      // starting 与 pre-turn idle（如冷启动/权限重启完成）均不得提前清掉 dispatchAcked
+      applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+        sessionId: SID,
+        ts: 10,
+        event: { type: 'session.status', status: 'starting' },
+      });
+      expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+      applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+        sessionId: SID,
+        ts: 11,
+        event: { type: 'session.status', status: 'idle' },
+      });
+      expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+
+      // running 到达：同拍清掉 dispatchAcked，且整个过程无任何一帧掉回闲态
+      applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+        sessionId: SID,
+        ts: 12,
+        event: { type: 'session.status', status: 'running' },
+      });
+      expect(useChatStore.getState().sessions.find((m) => m.id === SID)?.status).toBe('running');
+      expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+      const firstSendingIdx = timeline.findIndex((snap) => snap.sending);
+      expect(firstSendingIdx).toBeGreaterThanOrEqual(0);
+      expect(
+        timeline.slice(firstSendingIdx).some((snap) => !snap.sending && !snap.dispatchAcked && snap.status !== 'running'),
+      ).toBe(false);
+    } finally {
+      unsub();
+    }
+
+    // 1b) 冷启动场景：ensureRuntime 期间发出 starting + idle 且先于 ack 到达，回执后仍应点亮 dispatchAcked
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], sending: {}, dispatching: {}, dispatchAcked: {} });
+    const sendColdStart = useChatStore.getState().sendPromptTo(
+      SID,
+      'cold start',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'user',
+      'dispatch',
+    );
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 13,
+      event: { type: 'session.status', status: 'starting' },
+    });
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 14,
+      event: { type: 'session.status', status: 'idle' },
+    });
+    resolvePrompt({ delivered: true });
+    await sendColdStart;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 15,
+      event: { type: 'session.status', status: 'running' },
+    });
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    // 1c) 重叠直调 sendPromptTo：B 先 ack、A 后结算不得误删 sending 或 B 的 dispatchAcked
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], sending: {}, dispatching: {}, dispatchAcked: {} });
+    const overlapResolvers: Array<(v: { delivered?: boolean }) => void> = [];
+    sessionPromptMock.mockImplementation(
+      () =>
+        new Promise<{ delivered?: boolean }>((res) => {
+          overlapResolvers.push(res);
+        }),
+    );
+    const pA = useChatStore.getState().sendPromptTo(SID, 'A', undefined, undefined, undefined, undefined, 'user', 'dispatch');
+    const pB = useChatStore.getState().sendPromptTo(SID, 'B', undefined, undefined, undefined, undefined, 'user', 'dispatch');
+    overlapResolvers[1]!({ delivered: true });
+    await pB;
+    expect(useChatStore.getState().sending[SID]).toBe(true);
+    overlapResolvers[0]!({ delivered: true });
+    await pA;
+    expect(useChatStore.getState().sending[SID]).toBe(false);
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+
+    // 恢复单次 resolver 供后续场景使用
+    sessionPromptMock.mockImplementation(
+      () =>
+        new Promise<{ delivered?: boolean }>((res, rej) => {
+          resolvePrompt = res;
+          rejectPrompt = rej;
+        }),
+    );
+
+    // 1d) 已有 dispatchAcked 时再直调 B（undefined 或失败的 dispatch）：
+    // 若 A 仍未进入 running，B 失败不得擦掉 A 的闩锁；若期间 running 已到达，B 失败也不得保留/复燃闩锁
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], sending: {}, dispatching: {}, dispatchAcked: {} });
+    const pAFirst = useChatStore.getState().sendPromptTo(SID, 'A-first', undefined, undefined, undefined, undefined, 'user', 'dispatch');
+    resolvePrompt({ delivered: true });
+    await pAFirst;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+    const pBNextFail = useChatStore.getState().sendPromptTo(SID, 'B-next-fail');
+    rejectPrompt(new Error('b ipc rejected'));
+    await expect(pBNextFail).rejects.toThrow('b ipc rejected');
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+
+    const pBDuringRunningFail = useChatStore.getState().sendPromptTo(SID, 'B-while-running-fail');
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 16,
+      event: { type: 'session.status', status: 'running' },
+    });
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+    rejectPrompt(new Error('b running rejected'));
+    await expect(pBDuringRunningFail).rejects.toThrow('b running rejected');
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    // 1e) sessionPrompt 在途期间删除会话：立即清掉模块级 track，迟到 finally 不回写 sending/dispatchAcked
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], sending: {}, dispatching: {}, dispatchAcked: {} });
+    const pDeletedInflight = useChatStore.getState().sendPromptTo(SID, 'deleted-inflight', undefined, undefined, undefined, undefined, 'user', 'dispatch');
+    expect(hasPromptDispatchTrackForTest(SID)).toBe(true);
+    const removedWhileInflightPatch = buildStorePatchForRemovedSessions(useChatStore.getState(), [SID], []);
+    useChatStore.setState({ sessions: [], ...removedWhileInflightPatch });
+    cleanupSessionRuntime(SID);
+    expect(hasPromptDispatchTrackForTest(SID)).toBe(false);
+    expect(SID in useChatStore.getState().sending).toBe(false);
+    resolvePrompt({ delivered: true });
+    await pDeletedInflight;
+    expect(SID in useChatStore.getState().sending).toBe(false);
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    // 2) adapter 在 turn.started 前报错 / 空返回仅发 session.dispatching(false) 时，也必须解除 dispatchAcked
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], dispatching: { [SID]: true }, dispatchAcked: {} });
+    const sendEarlyReturn = useChatStore.getState().sendPromptTo(
+      SID,
+      'early',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'user',
+      'dispatch',
+    );
+    resolvePrompt({ delivered: true });
+    await sendEarlyReturn;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 12,
+      event: { type: 'session.dispatching', active: false },
+    });
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+    expect(useChatStore.getState().dispatching[SID]).toBeUndefined();
+
+    // 3) turn.ended / session.dispatchAborted / removed session 也均清理 dispatchAcked
+    useChatStore.setState({ dispatchAcked: { [SID]: true } });
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 13,
+      event: { type: 'session.dispatchAborted', origin: 'user', persisted: false, phase: 'runtime' },
+    });
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    useChatStore.setState({ dispatchAcked: { [SID]: true } });
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 14,
+      event: { type: 'turn.ended', turnId: 1, stopReason: 'end_turn' },
+    });
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    useChatStore.setState({ dispatchAcked: { [SID]: true } });
+    const removedPatch = buildStorePatchForRemovedSessions(useChatStore.getState(), [SID], []);
+    expect(removedPatch.dispatchAcked?.[SID]).toBeUndefined();
+
+    // 4) 竞态保护：若 sessionPrompt 未 resolve 前已有 running 状态先落入 store，finally 不得回写残留闩
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], dispatchAcked: {} });
+    const sendRace = useChatStore.getState().sendPromptTo(
+      SID,
+      'race',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'user',
+      'dispatch',
+    );
+    applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+      sessionId: SID,
+      ts: 15,
+      event: { type: 'session.status', status: 'running' },
+    });
+    resolvePrompt({ delivered: true });
+    await sendRace;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    // 5) 失败与 ack=undefined 不点亮 dispatchAcked
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], dispatchAcked: {} });
+    const sendFail = useChatStore.getState().sendPromptTo(
+      SID,
+      'fail',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'user',
+      'dispatch',
+    );
+    rejectPrompt(new Error('ipc rejected'));
+    await expect(sendFail).rejects.toThrow('ipc rejected');
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    const sendSync = useChatStore.getState().sendPromptTo(SID, 'sync');
+    resolvePrompt({ delivered: true });
+    await sendSync;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
   });
 });

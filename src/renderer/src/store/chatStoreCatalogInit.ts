@@ -17,6 +17,8 @@ import {
 import {
   applyRaceResultPatched,
   applySessionMessagesTruncated,
+  clearDispatchAckRecord,
+  clearPromptDispatchEpoch,
   mutateUi,
   resolveDockFocusSidebarPatch,
   seedEffortsFromMetas,
@@ -457,8 +459,13 @@ export function createChatCatalogInitActions(
             removedIds.length > 0 ? buildStorePatchForRemovedSessions(s, removedIds, next) : {};
           const ui = { ...(cleanupPatch.ui ?? s.ui) };
           let uiChanged = cleanupPatch.ui !== undefined;
+          let nextDispatchAcked = cleanupPatch.dispatchAcked ?? s.dispatchAcked;
           // 权威会话列表广播时校准 ui.models.current，避免无在途 setModel 时选择器仍停留在旧乐观值。
           for (const m of next) {
+            if (m.status !== 'idle' && m.status !== 'starting') {
+              clearPromptDispatchEpoch(m.id);
+              nextDispatchAcked = clearDispatchAckRecord(nextDispatchAcked, m.id);
+            }
             const curUi = ui[m.id];
             if (!curUi || !m.modelId || hasInFlightModelSwitch(m.id)) continue;
             if (curUi.models.current !== m.modelId) {
@@ -470,6 +477,7 @@ export function createChatCatalogInitActions(
             ...cleanupPatch,
             sessions: next,
             efforts: seedEffortsFromMetas(s.efforts, next),
+            ...(nextDispatchAcked !== s.dispatchAcked ? { dispatchAcked: nextDispatchAcked } : {}),
             ...(uiChanged ? { ui } : {}),
           };
         });

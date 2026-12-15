@@ -156,6 +156,7 @@ export function buildStorePatchForRemovedSessions(
     selections: omitKeys(state.selections, removedSet),
     sending: omitKeys(state.sending, removedSet),
     dispatching: omitKeys(state.dispatching, removedSet),
+    ...(state.dispatchAcked ? { dispatchAcked: omitKeys(state.dispatchAcked, removedSet) } : {}),
     cancelling: omitKeys(state.cancelling, removedSet),
     foldProfileOverride: omitKeysOptional(state.foldProfileOverride, removedSet),
     snoozedDecisions: omitKeys(state.snoozedDecisions, removedSet),

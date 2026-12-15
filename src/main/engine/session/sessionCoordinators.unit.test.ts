@@ -2364,4 +2364,132 @@ describe('契约 448 · session/*.ts 协调器纯 Mock Host 独立单测（零 e
       rmSync(skillCwd, { recursive: true, force: true });
     }
   });
+
+  it('21. SessionPromptCoordinator ack=dispatch 在 resolve 回执前冲刷合批队列，使 dispatching:true 先于回执可达', async () => {
+    const batchedEvents: Array<{ sessionId: string; type: string; active?: boolean; status?: string }> = [];
+    const flushedEvents: Array<{ sessionId: string; type: string; active?: boolean; status?: string }> = [];
+    let releasePrompt!: () => void;
+    const promptPending = new Promise<void>((resolve) => {
+      releasePrompt = resolve;
+    });
+    const session = makeSession({
+      meta: { id: 's-ack-flush', engine: 'omp', status: 'idle', engineSessionId: 'eng-omp-1' },
+      adapter: {
+        start: async () => ({ engineSessionId: 'eng-omp-1' }),
+        prompt: async () => promptPending,
+        cancel: async () => undefined,
+        setModel: async () => undefined,
+        setMode: async () => undefined,
+        setPlanMode: async () => undefined,
+        answerPermission: () => undefined,
+        dispose: async () => undefined,
+      },
+    });
+    const steerEcho = new SteerEchoTracker({
+      hasSession: () => true,
+      engineOf: () => 'omp',
+      forward: () => undefined,
+      recordAudit: () => undefined,
+    });
+    const turnClock = new TurnClock({ isActiveTurn: () => false, now: () => 1000, newId: () => 'c-ack' });
+    const host: PromptHost = {
+      sessions: new Map([['s-ack-flush', session]]),
+      settings: { get: () => ({ documentAttachments: { kimiKap: 'auto', opencodePdf: 'auto', overrides: [] } }) },
+      messageStore: { remove: () => true },
+      changes: { dropMark: async () => undefined, markPrompt: async () => undefined },
+      agyRecovery: {
+        pending: async () => undefined,
+        notePrompt: () => undefined,
+        cancel: async () => undefined,
+        noteSteer: () => undefined,
+        noteGoal: () => undefined,
+      },
+      turnClock,
+      steerEcho,
+      turnOrdering: {
+        hasPendingSteer: () => false,
+        dispatchOwnerFor: () => undefined,
+        clearDispatchOwner: () => undefined,
+        setDispatchOwner: () => undefined,
+        waitCancelQuiescence: async () => undefined,
+        armCancelQuiescence: () => undefined,
+        flushAcceptedBoundaryAfterTurnClose: () => undefined,
+        queueBoundarySteer: () => undefined,
+      },
+      dispatchingCount: new Map(),
+      worktreeOpsBusy: new Set(),
+      pendingDispatchAborts: new Map(),
+      pendingDispatchMeta: new Map(),
+      retiredPromptMarks: new Map(),
+      undoingSessions: new Set(),
+      userStopPending: new Set(),
+      turnOpen: new Set(),
+      seedInflight: new Map(),
+      seedPreserve: new Set(),
+      seedErroredTurns: new Set(),
+      handoverReceipts: new Map(),
+      usageSeedCache: new Map(),
+      lastUsageSnapshot: new Map(),
+      runtimeSnaps: new Map(),
+      retryPromptMarkers: new Map(),
+      steerCancelInFlight: new Map(),
+      goalDispatchInFlight: new Set(),
+      goalStatus: new Map(),
+      markPromptTimeoutMs: 100,
+      documentFailureCache: { rememberFromError: () => undefined },
+      sharesWorktree: () => false,
+      mapRootToWorktree: (_wt, root) => root,
+      hasNativeAccountRecovery: () => false,
+      activeTurnIdForCancel: () => 0,
+      notifyBuiltinMcpTurnEnded: () => undefined,
+      require: () => session,
+      ensureRuntime: async () => {
+        host.forward('s-ack-flush', { type: 'session.status', status: 'starting' });
+        host.forward('s-ack-flush', { type: 'session.status', status: 'idle' });
+      },
+      cancelTurnRetry: () => undefined,
+      turnRetryOf: () => undefined,
+      appendUserMessageFromPrompt: () => undefined,
+      effectiveWorkspaceRoots: () => [],
+      replaySeedBudgetForSync: () => 0,
+      getMessages: () => [],
+      persistMetas: () => undefined,
+      forward: (sid, ev) => {
+        batchedEvents.push({
+          sessionId: sid,
+          type: ev.type,
+          ...(ev.type === 'session.dispatching' ? { active: ev.active } : {}),
+          ...(ev.type === 'session.status' ? { status: ev.status } : {}),
+        });
+      },
+      flushBatchNow: vi.fn(() => {
+        flushedEvents.push(...batchedEvents.splice(0));
+      }),
+      touch: () => undefined,
+      refreshTowerSnapshot: async () => emptyTowerSnapshot(),
+    };
+    const coord = new SessionPromptCoordinator(host);
+    let sawFlushedDispatchingAtResolve = false;
+    const ackPromise = coord
+      .prompt('s-ack-flush', 'hello', undefined, undefined, 'u-ack-flush', 'user', undefined, 'dispatch')
+      .then((res) => {
+        sawFlushedDispatchingAtResolve = flushedEvents.some(
+          (e) => e.sessionId === 's-ack-flush' && e.type === 'session.dispatching' && e.active === true,
+        );
+        return res;
+      });
+
+    const result = await ackPromise;
+    expect(result).toEqual({ delivered: true });
+    expect(host.flushBatchNow).toHaveBeenCalledTimes(1);
+    expect(sawFlushedDispatchingAtResolve).toBe(true);
+    expect(flushedEvents.some((e) => e.type === 'session.status' && e.status === 'idle')).toBe(true);
+
+    releasePrompt();
+    await vi.waitFor(() =>
+      expect(
+        batchedEvents.some((e) => e.sessionId === 's-ack-flush' && e.type === 'session.dispatching' && e.active === false),
+      ).toBe(true),
+    );
+  });
 });

@@ -321,10 +321,105 @@ export function isBusyStatus(status: SessionMeta['status'] | undefined): boolean
   return status === 'running' || status === 'awaiting';
 }
 
-/** 会话当前是否忙碌（含 sending/dispatching 在途）——本轮计时的跳变判定口径。 */
+interface PromptDispatchTrack {
+  nextId: number;
+  inFlight: Set<number>;
+  clearedAtId: number;
+  armed: boolean;
+}
+
+const promptDispatchTracks = new Map<string, PromptDispatchTrack>();
+
+export function beginPromptDispatchEpoch(sessionId: string): number {
+  let track = promptDispatchTracks.get(sessionId);
+  if (!track) {
+    track = { nextId: 0, inFlight: new Set(), clearedAtId: 0, armed: false };
+    promptDispatchTracks.set(sessionId, track);
+  }
+  const id = ++track.nextId;
+  track.inFlight.add(id);
+  return id;
+}
+
+export function clearPromptDispatchEpoch(sessionId: string): void {
+  const track = promptDispatchTracks.get(sessionId);
+  if (!track) return;
+  track.clearedAtId = track.nextId;
+  track.armed = false;
+  if (track.inFlight.size === 0) promptDispatchTracks.delete(sessionId);
+}
+
+/** 会话销毁/卸载时彻底摘除在途轨道，防止未结算 IPC 造成内存残留与迟到回写。 */
+export function forgetPromptDispatchTrack(sessionId: string): void {
+  promptDispatchTracks.delete(sessionId);
+}
+
+export function clearAllPromptDispatchEpochsForTest(): void {
+  promptDispatchTracks.clear();
+}
+
+export function hasPromptDispatchTrackForTest(sessionId: string): boolean {
+  return promptDispatchTracks.has(sessionId);
+}
+
+export function isPromptDispatchEpochActive(sessionId: string, token: number): boolean {
+  const track = promptDispatchTracks.get(sessionId);
+  return Boolean(track && token > track.clearedAtId);
+}
+
+export function clearDispatchAckRecord(
+  record: Record<string, boolean> | undefined,
+  sessionId: string,
+): Record<string, boolean> | undefined {
+  if (!record?.[sessionId]) return record;
+  const next = { ...record };
+  delete next[sessionId];
+  return next;
+}
+
+export function applyPromptSendingStart(
+  s: Pick<ChatState, 'sending'>,
+  sessionId: string,
+): Partial<ChatState> {
+  // 不清除前序已点亮的 dispatchAcked：若当前直调随后失败而前序仍在等 running，交接闩仍需保留。
+  return { sending: { ...s.sending, [sessionId]: true } };
+}
+
+export function applyPromptSendingEnd(
+  s: Pick<ChatState, 'sessions' | 'sending' | 'dispatchAcked'>,
+  sessionId: string,
+  ack: 'dispatch' | undefined,
+  dispatchSucceeded: boolean,
+  dispatchEpoch: number,
+): Partial<ChatState> {
+  const sessionAlive = s.sessions.some((m) => m.id === sessionId);
+  const track = promptDispatchTracks.get(sessionId);
+  if (track) {
+    track.inFlight.delete(dispatchEpoch);
+    if (ack === 'dispatch' && dispatchSucceeded && dispatchEpoch > track.clearedAtId) {
+      track.armed = true;
+    }
+    if (track.inFlight.size > 0) return {};
+    const shouldArm = track.armed || Boolean(s.dispatchAcked?.[sessionId]);
+    promptDispatchTracks.delete(sessionId);
+    if (!sessionAlive && !(sessionId in s.sending) && !s.dispatchAcked?.[sessionId]) return {};
+    const sending = { ...s.sending, [sessionId]: false };
+    if (shouldArm) return { sending, dispatchAcked: { ...s.dispatchAcked, [sessionId]: true } };
+    const nextAcked = clearDispatchAckRecord(s.dispatchAcked, sessionId);
+    return nextAcked === s.dispatchAcked ? { sending } : { sending, dispatchAcked: nextAcked };
+  }
+  // 会话已被销毁清理且无残留 track：绝不在迟到 finally 中复活已删除会话的 sending/dispatchAcked 键。
+  if (!sessionAlive && !(sessionId in s.sending) && !s.dispatchAcked?.[sessionId]) return {};
+  const sending = { ...s.sending, [sessionId]: false };
+  if (s.dispatchAcked?.[sessionId]) return { sending };
+  const nextAcked = clearDispatchAckRecord(s.dispatchAcked, sessionId);
+  return nextAcked === s.dispatchAcked ? { sending } : { sending, dispatchAcked: nextAcked };
+}
+
+/** 会话当前是否忙碌（含 sending/dispatching/dispatchAcked 在途）——本轮计时的跳变判定口径。 */
 export function sessionTurnBusy(get: ChatGetFn, sessionId: string): boolean {
   if (isBusyStatus(get().sessions.find((m) => m.id === sessionId)?.status)) return true;
-  return !!get().sending[sessionId] || !!get().dispatching[sessionId];
+  return !!get().sending[sessionId] || !!get().dispatching[sessionId] || !!get().dispatchAcked?.[sessionId];
 }
 
 /** 空闲→对话忙碌跳变时盖章本轮起点；已忙碌（running/awaiting、steer 注入 /
