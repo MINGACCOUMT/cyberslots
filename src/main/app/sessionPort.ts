@@ -50,6 +50,7 @@ export interface SessionQueryPort {
   hasSession(sessionId: string): boolean;
   isArchived(sessionId: string): boolean;
   isSessionBusy(sessionId: string): boolean;
+  isWorkspaceBusy?(sessionId: string): boolean;
   isDispatching?(sessionId: string): boolean;
   isUserStopped?(sessionId: string): boolean;
   getMessages(sessionId: string): UnifiedMessage[];

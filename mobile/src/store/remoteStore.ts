@@ -22,6 +22,7 @@ import type {
 import type { RaceCloneSource } from '@shared/raceM3Ui';
 import {
   callRaceFinalizeAction,
+  callRaceOverrideAuditAction,
   callRaceReopenAction,
   callRaceSetPreJudgeModeAction,
   callRaceUpdateRoleAction,
@@ -349,6 +350,8 @@ export interface RemoteStore extends PersistedState {
   raceFireClone: RaceCloneSource | null;
   /** §4.3B 最近一次同工作区并发写盘拒绝（finalize/reopen 返回 false 后由调用方弹出轻量确认）。 */
   raceLastCwdConflict: RaceCwdConflictState | null;
+  /** 最近一次人工放行失败原因（含 workspace busy / 常规失败，供 AuditCard 区分提示文案）。 */
+  raceOverrideLastReject: { raceId: string; kind: 'blocked' | 'error'; seq: number } | null;
   /** 工具卡**大正文**缓存（key = sessionId:messageId；session.messageBody 按需拉取）。
    *  投影对终态超阈值的 detail/command/子代理过程流只带 `*Deferred` 标记，展开时取回。
    *  只缓存**终态**消息的正文（终态不可变）⇒ 永不失效、无需 LRU；内存上界 = 用户实际
@@ -743,6 +746,7 @@ function createArchiveBatchDeps(
 const volatileTouchedAt = new Map<string, number>();
 let lastRouteSessionId: string | null = null;
 let volatilePruneInFlight = false;
+let mobileOverrideRejectSeq = 0;
 
 function routeSessionId(): string | null {
   const hash = (globalThis as { location?: { hash?: string } }).location?.hash ?? '';
@@ -863,6 +867,7 @@ export const useRemoteStore = create<RemoteStore>()(
       raceHostUnlockedKeys: {},
       raceFireClone: null,
       raceLastCwdConflict: null,
+      raceOverrideLastReject: null,
       messageBodies: {},
       settings: null,
       engines: [],
@@ -1477,19 +1482,27 @@ export const useRemoteStore = create<RemoteStore>()(
       },
 
       overrideRaceAudit: async (raceId) => {
-        try {
-          const race = await client.call<RemoteRaceGroup>('race.overrideAudit', { raceId }, 15_000);
-          set((s) => applyRacePullSingle({ races: s.races ?? [], raceViewModels: s.raceViewModels ?? {}, raceCursors: s.raceCursors ?? {} }, race));
+        if (get().raceOverrideLastReject) set({ raceOverrideLastReject: null });
+        const res = await callRaceOverrideAuditAction(client, raceId);
+        if (res.ok) {
+          set((s) => ({
+            ...applyRacePullSingle(
+              { races: s.races ?? [], raceViewModels: s.raceViewModels ?? {}, raceCursors: s.raceCursors ?? {} },
+              res.race,
+            ),
+            raceOverrideLastReject: null,
+          }));
           return true;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const rpcCode = (err as { code?: number })?.code;
-          const tag = `${rpcCode ?? ''}\u0000${msg}`;
-          if (/^(?:4009\u0000|\u0000[\s\S]*(?:race_override_blocked_by_repair|race_invalid_state))/.test(tag)) {
-            await get().loadRace(raceId);
-          }
-          return false;
         }
+        set({
+          raceOverrideLastReject: {
+            raceId,
+            kind: res.kind,
+            seq: ++mobileOverrideRejectSeq,
+          },
+        });
+        if (res.shouldReload) await get().loadRace(raceId);
+        return false;
       },
 
       eliminateRacer: async (raceId, role) => {

@@ -904,4 +904,296 @@ describe('raceViewModel · 顶部电路进度条等待态与动作派生', () =>
     ).toEqual({ clickable: true, kind: 'review', nextView: { stage: 'done' } });
   });
 
+  it('resolveRaceSurfaceActions：repairing 期间执行者运行/后台挂起/准备中时输出 overrideBlockedReason，停稳或复审中不阻断', () => {
+    const baseOpts = { platform: 'desktop' } as const;
+    const baseRole = { engine: 'codex' as const, modelId: 'gpt-5' };
+    const roles = { racerA: baseRole, racerB: baseRole, judge: baseRole, builder: baseRole, auditor: baseRole };
+    const repairingRunning = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'running',
+            status: 'running',
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: true,
+            canRetry: false,
+            canTune: true,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    const sRunning = resolveRaceSurfaceActions(repairingRunning, baseOpts);
+    expect(sRunning.stageBody.canOverrideAudit).toBe(true);
+    expect(sRunning.stageBody.overrideBlockedReason).toBe('builder_running');
+
+    const repairingPreparing = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'waiting',
+            status: 'idle',
+            preparing: true,
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: false,
+            canRetry: false,
+            canTune: true,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(resolveRaceSurfaceActions(repairingPreparing, baseOpts).stageBody.overrideBlockedReason).toBe('builder_preparing');
+
+    const repairingStopped = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        interrupted: true,
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'stopped',
+            status: 'idle',
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: false,
+            canRetry: false,
+            canTune: true,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(resolveRaceSurfaceActions(repairingStopped, baseOpts).stageBody.overrideBlockedReason).toBeUndefined();
+
+    const auditing = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'auditing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'running',
+            status: 'running',
+            finished: false,
+            active: false,
+            hasSession: true,
+            presetLocked: true,
+            canStop: false,
+            canRetry: false,
+            canTune: false,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(resolveRaceSurfaceActions(auditing, baseOpts).stageBody.overrideBlockedReason).toBeUndefined();
+
+    // P0-1: preparing + starting/running overlap must prioritize builder_preparing
+    const preparingOverlap = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'running',
+            status: 'starting',
+            preparing: true,
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: true,
+            canRetry: false,
+            canTune: false,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(resolveRaceSurfaceActions(preparingOverlap, baseOpts).stageBody.overrideBlockedReason).toBe(
+      'builder_preparing',
+    );
+
+    // P0-2: backgroundPending with memberStatus=running still blocks as builder_running
+    const bgRunning = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'running',
+            status: 'idle',
+            backgroundPending: true,
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: true,
+            canRetry: false,
+            canTune: false,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(resolveRaceSurfaceActions(bgRunning, baseOpts).stageBody.overrideBlockedReason).toBe('builder_running');
+
+    // P1-2: error/closed + stale backgroundPending (memberStatus=stopped, canStop=false) must NOT block override
+    for (const status of ['error', 'closed'] as const) {
+      const staleBgStopped = makeViewModel(
+        {
+          id: 'r-guard',
+          stage: 'repairing',
+          audit: { passed: false, issues: ['err'] },
+          repairRound: 1,
+          maxRepairRounds: 3,
+          roles,
+          sessions: { builder: 's-b', auditor: 's-a' },
+        },
+        {
+          roleViews: {
+            builder: {
+              role: 'builder',
+              memberStatus: 'stopped',
+              status,
+              backgroundPending: true,
+              finished: false,
+              active: true,
+              hasSession: true,
+              presetLocked: true,
+              canStop: false,
+              canRetry: true,
+              canTune: true,
+              canEliminate: false,
+            },
+          },
+        },
+      );
+      expect(resolveRaceSurfaceActions(staleBgStopped, baseOpts).stageBody.overrideBlockedReason).toBeUndefined();
+    }
+
+    // P1-1: status=undefined 在 !interrupted 与 interrupted 下分别收敛为 running+canStop+blocked vs stopped+unlocked
+    const undefinedLive = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'running',
+            status: undefined,
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: true,
+            canRetry: false,
+            canTune: false,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(undefinedLive.roleViews.builder?.canStop).toBe(true);
+    expect(resolveRaceSurfaceActions(undefinedLive, baseOpts).stageBody.overrideBlockedReason).toBe('builder_running');
+
+    const undefinedInterrupted = makeViewModel(
+      {
+        id: 'r-guard',
+        stage: 'repairing',
+        interrupted: true,
+        audit: { passed: false, issues: ['err'] },
+        repairRound: 1,
+        maxRepairRounds: 3,
+        roles,
+        sessions: { builder: 's-b', auditor: 's-a' },
+      },
+      {
+        roleViews: {
+          builder: {
+            role: 'builder',
+            memberStatus: 'stopped',
+            status: undefined,
+            finished: false,
+            active: true,
+            hasSession: true,
+            presetLocked: true,
+            canStop: false,
+            canRetry: true,
+            canTune: true,
+            canEliminate: false,
+          },
+        },
+      },
+    );
+    expect(undefinedInterrupted.roleViews.builder?.canStop).toBe(false);
+    expect(resolveRaceSurfaceActions(undefinedInterrupted, baseOpts).stageBody.overrideBlockedReason).toBeUndefined();
+  });
 });

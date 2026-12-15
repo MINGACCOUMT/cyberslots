@@ -25,6 +25,7 @@ vi.mock('../log/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { RACE_OVERRIDE_BLOCKED_BY_REPAIR } from '@shared/raceMachine';
 import type { RaceGroup, RaceRoleConfig, RaceRoleConfigs } from '@shared/race';
 import { AUTOMATED_PROMPT_BLOCKED } from '@shared/types';
 import { RaceOrchestrator, type RaceSessionHost, type RaceSpawnSpec } from './RaceOrchestrator';
@@ -526,6 +527,410 @@ describe('赛马手动停止单角色（2026-10-27 用户报障）', () => {
     expect(emitted.some((m) => m.includes('重启'))).toBe(false);
   }, 60000);
 
+  it('T13 repairing 放行与停止边界（P0-1 准备态防偷跑、P0-2 后台活跃、P1-2 error/compacting 不误阻断）', async () => {
+    const busySet = new Set<string>();
+    const workspaceBusySet = new Set<string>();
+    const bgWorkSet = new Set<string>();
+    const statusMap = new Map<string, 'idle' | 'starting' | 'running' | 'error' | 'closed'>();
+    const cancels: string[] = [];
+    const prompts: string[] = [];
+    let releaseDigest!: (d: string) => void;
+    let digestCalls = 0;
+
+    const host: RaceSessionHost = {
+      spawn: async () => {
+        statusMap.set('role-b-prep', 'starting');
+        busySet.add('role-b-prep');
+        return 'role-b-prep';
+      },
+      prompt: async (sid) => {
+        prompts.push(sid);
+      },
+      cancelTurn: (sid) => {
+        cancels.push(sid);
+        busySet.delete(sid);
+        bgWorkSet.delete(sid);
+        statusMap.set(sid, 'idle');
+      },
+      isSessionBusy: (sid) => busySet.has(sid),
+      sessionStatusOf: (sid) => statusMap.get(sid) ?? 'idle',
+      isWorkspaceMutationBusy: (sid) => workspaceBusySet.has(sid),
+      hasActiveBackgroundWork: (sid) => bgWorkSet.has(sid),
+      transcript: () => '',
+      changesDigest: async () => {
+        digestCalls += 1;
+        return new Promise<string>((r) => {
+          releaseDigest = r;
+        });
+      },
+      onTurnEnded: () => () => undefined,
+      emit: () => undefined,
+      persist: () => undefined,
+    };
+
+    // P0-1: preparing + starting/busy 重叠时 stopRole('builder') 必须真正阻断准备链续发写盘，之后才能 overrideAudit
+    const gPrepOverlap = makeGroup({
+      id: 'race-repair-prep-overlap',
+      stage: 'repairing',
+      interrupted: true,
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { auditor: 'role-auditor-old' },
+      builderSessions: ['role-b-prev'],
+      repairRound: 1,
+    });
+    const orchPrep = new RaceOrchestrator(host, [gPrepOverlap]);
+    orchPrep.resume(gPrepOverlap.id);
+    await flush(30);
+
+    expect(digestCalls).toBe(1);
+    expect(gPrepOverlap.preparingRoles).toContain('builder');
+    expect(statusMap.get('role-b-prep')).toBe('starting');
+    expect(() => orchPrep.overrideAudit(gPrepOverlap.id)).toThrow(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+
+    // 确认停止修复后必须中断准备链，digest 放行后不得再调 prompt
+    expect(orchPrep.stopRole(gPrepOverlap.id, 'builder')).toBe(true);
+    expect(cancels).toContain('role-b-prep');
+    expect(gPrepOverlap.interrupted).toBe(true);
+
+    releaseDigest('M a.ts (+1/-1)');
+    await flush(30);
+    expect(prompts).toEqual([]);
+    expect(gPrepOverlap.stage).toBe('repairing');
+
+    orchPrep.overrideAudit(gPrepOverlap.id);
+    expect(gPrepOverlap.stage).toBe('done');
+    expect(gPrepOverlap.auditOverridden).toBe(true);
+
+    // P0-2: session 状态 idle 且 isSessionBusy=false，仅 hasActiveBackgroundWork=true → 必须拦截并允许 stopRole 清除
+    bgWorkSet.add('role-b-bg');
+    statusMap.set('role-b-bg', 'idle');
+    cancels.length = 0;
+    const gBg = makeGroup({
+      id: 'race-repair-bg-active',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { builder: 'role-b-bg', auditor: 'role-auditor-old' },
+    });
+    const orchBg = new RaceOrchestrator(host, [gBg]);
+    expect(() => orchBg.overrideAudit(gBg.id)).toThrow(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+    expect(orchBg.stopRole(gBg.id, 'builder')).toBe(true);
+    expect(cancels).toEqual(['role-b-bg']);
+    orchBg.overrideAudit(gBg.id);
+    expect(gBg.stage).toBe('done');
+    expect(gBg.auditOverridden).toBe(true);
+
+    // P1-2: error/closed + 后台残余 与 idle + isSessionBusy(compacting 等) 不应把用户困在无停止入口的阻断中
+    for (const status of ['error', 'closed'] as const) {
+      statusMap.set(`role-b-${status}`, status);
+      bgWorkSet.add(`role-b-${status}`);
+      const gErr = makeGroup({
+        id: `race-repair-${status}-bg`,
+        stage: 'repairing',
+        audit: { passed: false, issues: ['问题一'], body: '问题' },
+        sessions: { builder: `role-b-${status}`, auditor: 'role-auditor-old' },
+      });
+      const orchErr = new RaceOrchestrator(host, [gErr]);
+      orchErr.overrideAudit(gErr.id);
+      expect(gErr.stage).toBe('done');
+      expect(gErr.auditOverridden).toBe(true);
+      bgWorkSet.delete(`role-b-${status}`);
+    }
+
+    statusMap.set('role-b-compact', 'idle');
+    busySet.add('role-b-compact');
+    const gCompact = makeGroup({
+      id: 'race-repair-compact-busy',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { builder: 'role-b-compact', auditor: 'role-auditor-old' },
+    });
+    const orchCompact = new RaceOrchestrator(host, [gCompact]);
+    orchCompact.overrideAudit(gCompact.id);
+    expect(gCompact.stage).toBe('done');
+    expect(gCompact.auditOverridden).toBe(true);
+
+    // P1-2: idle + undo/worktree（isWorkspaceMutationBusy=true）与 compacting 不同，必须拦截放行以免与改盘并发；清除后放行
+    statusMap.set('role-b-ws', 'idle');
+    busySet.add('role-b-ws');
+    workspaceBusySet.add('role-b-ws');
+    const gWs = makeGroup({
+      id: 'race-repair-workspace-busy',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { builder: 'role-b-ws', auditor: 'role-auditor-old' },
+    });
+    const orchWs = new RaceOrchestrator(host, [gWs]);
+    expect(() => orchWs.overrideAudit(gWs.id)).toThrow(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+    expect(gWs.stage).toBe('repairing');
+    workspaceBusySet.delete('role-b-ws');
+    orchWs.overrideAudit(gWs.id);
+    expect(gWs.stage).toBe('done');
+    expect(gWs.auditOverridden).toBe(true);
+  });
+
+  it('T14 P1-3: completingKeys 窗口内对 building/auditing 调 stopRole 后，阶段链不得继续进入 runAuditing 或 finish(delivered)', async () => {
+    const listeners = new Map<string, (stopReason: string) => void>();
+    const prompts: string[] = [];
+    const cancels: string[] = [];
+    const transcripts = new Map<string, string>();
+    let busy = false;
+    const host: RaceSessionHost = {
+      spawn: async (spec) => `spawned-${spec.role}`,
+      prompt: async (sid) => {
+        prompts.push(sid);
+      },
+      cancelTurn: (sid) => {
+        cancels.push(sid);
+      },
+      isSessionBusy: () => busy,
+      transcript: (sid) => transcripts.get(sid) ?? '',
+      changesDigest: async () => 'M a.ts (+1/-1)',
+      onTurnEnded: (sid, cb) => {
+        listeners.set(sid, cb as never);
+        return () => listeners.delete(sid);
+      },
+      emit: () => undefined,
+      persist: () => undefined,
+    };
+
+    // 1) building 阶段：onTurnEnded('end_turn') 同步完成 → completingKeys 窗口内 stopRole('builder') → 不得推进到 auditing
+    const gBuild = makeGroup({
+      id: 'race-completing-build',
+      stage: 'building',
+      sessions: { builder: 'b-comp', auditor: 'a-comp' },
+      interrupted: true,
+    });
+    const orchBuild = new RaceOrchestrator(host, [gBuild]);
+    orchBuild.resume(gBuild.id);
+    await flush(20);
+    expect(prompts).toEqual(['b-comp']);
+
+    transcripts.set('b-comp', 'done');
+    listeners.get('b-comp')?.('end_turn');
+    expect(orchBuild.stopRole(gBuild.id, 'builder')).toBe(true);
+    expect(cancels).toEqual([]);
+    expect(gBuild.interrupted).toBe(true);
+
+    await flush(30);
+    expect(gBuild.stage).toBe('building');
+    expect(prompts).toEqual(['b-comp']);
+
+    // 2) auditing 阶段：VERDICT: PASS 回合在 completingKeys 窗口被 stopRole('auditor') → 不得落 audit 且不得 finish('delivered')
+    prompts.length = 0;
+    const gAudit = makeGroup({
+      id: 'race-completing-audit',
+      stage: 'auditing',
+      sessions: { builder: 'b-comp', auditor: 'a-comp' },
+      interrupted: true,
+    });
+    const orchAudit = new RaceOrchestrator(host, [gAudit]);
+    orchAudit.resume(gAudit.id);
+    await flush(20);
+    expect(prompts).toEqual(['a-comp']);
+
+    transcripts.set('a-comp', PASS_AUDIT);
+    listeners.get('a-comp')?.('end_turn');
+    expect(orchAudit.stopRole(gAudit.id, 'auditor')).toBe(true);
+    expect(cancels).toEqual([]);
+    expect(gAudit.interrupted).toBe(true);
+
+    await flush(30);
+    expect(gAudit.stage).toBe('auditing');
+    expect(gAudit.audit).toBeUndefined();
+    expect(gAudit.delivered).toBeFalsy();
+
+    // 3) judging 阶段 Judge（preJudgeMode=auto 会链式 autoFinalize → building）：completingKeys 内 stopRole('judge') 后不得落 finalPlan 或进 building
+    prompts.length = 0;
+    const gJudge = makeGroup({
+      id: 'race-completing-judge',
+      stage: 'judging',
+      preJudgeMode: 'auto',
+      finalPlan: undefined,
+      artifacts: { planA: FINAL_PLAN, planB: FINAL_PLAN },
+      sessions: { racerA: 'ra', racerB: 'rb', judge: 'j-comp' },
+    });
+    const orchJudge = new RaceOrchestrator(host, [gJudge]);
+    orchJudge.adoptStrategy(gJudge.id, 'adoptA');
+    await flush(20);
+    expect(prompts).toEqual(['j-comp']);
+
+    transcripts.set('j-comp', FINAL_PLAN);
+    listeners.get('j-comp')?.('end_turn');
+    expect(orchJudge.stopRole(gJudge.id, 'judge')).toBe(true);
+    expect(cancels).toEqual([]);
+    expect(gJudge.interrupted).toBe(true);
+
+    await flush(30);
+    expect(gJudge.stage).toBe('judging');
+    expect(gJudge.finalPlan).toBeUndefined();
+    expect(prompts).toEqual(['j-comp']);
+
+    // 4) judging 阶段 PreJudge（auto 模式推荐后会立刻 adopt→fuse）：completingKeys 内 stopRole('preJudge') 后不得采纳或推荐
+    prompts.length = 0;
+    const gPre = makeGroup({
+      id: 'race-completing-prejudge',
+      stage: 'judging',
+      preJudgeMode: 'auto',
+      finalPlan: undefined,
+      artifacts: { planA: FINAL_PLAN, planB: FINAL_PLAN },
+      sessions: { racerA: 'ra', racerB: 'rb', judge: 'j-comp', preJudge: 'pj-comp' },
+      interrupted: true,
+    });
+    const orchPre = new RaceOrchestrator(host, [gPre]);
+    orchPre.resume(gPre.id);
+    await flush(20);
+    expect(prompts).toEqual(['pj-comp']);
+
+    transcripts.set('pj-comp', 'RECOMMEND: A\nREASON: clear');
+    listeners.get('pj-comp')?.('end_turn');
+    expect(orchPre.stopRole(gPre.id, 'preJudge')).toBe(true);
+    expect(cancels).toEqual([]);
+    expect(gPre.preJudgeSettled).toBe(true);
+
+    await flush(30);
+    expect(gPre.stage).toBe('judging');
+    expect(gPre.preJudgeRecommendation).toBeUndefined();
+    expect(gPre.adopt).toBeUndefined();
+
+    // 5) judging 阶段 reviseJudge（runRaceRevise）：completingKeys 内 stopRole('judge') 后不得用新方案覆盖上一版 finalPlan
+    prompts.length = 0;
+    const gRevise = makeGroup({
+      id: 'race-completing-revise',
+      stage: 'judging',
+      preJudgeMode: 'off',
+      adopt: { strategy: 'adoptA' },
+      finalPlan: FINAL_PLAN,
+      finalPlanVersion: 1,
+      annotations: [],
+      artifacts: { planA: FINAL_PLAN, planB: FINAL_PLAN },
+      sessions: { racerA: 'ra', racerB: 'rb', judge: 'j-comp' },
+    });
+    const orchRevise = new RaceOrchestrator(host, [gRevise]);
+    orchRevise.reviseJudge(gRevise.id, '补充异常分支');
+    await flush(20);
+    expect(prompts).toEqual(['j-comp']);
+
+    transcripts.set('j-comp', `${FINAL_PLAN}\n3. 补充异常分支。`);
+    listeners.get('j-comp')?.('end_turn');
+    expect(orchRevise.stopRole(gRevise.id, 'judge')).toBe(true);
+    expect(cancels).toEqual([]);
+    expect(gRevise.interrupted).toBe(true);
+
+    await flush(30);
+    expect(gRevise.stage).toBe('judging');
+    expect(gRevise.finalPlan).toBe(FINAL_PLAN);
+    expect(gRevise.finalPlanVersion).toBe(1);
+  });
+
+  it('T15 P1-1: interrupted+repairing 下 running 仍拒 resume 并要求先停；idle+活跃后台 先异步 cancel 并等清零后再续发 prompt', async () => {
+    const order: string[] = [];
+    const statusMap = new Map<string, 'idle' | 'running'>();
+    const bgWork = new Set<string>(['b-idle-bg']);
+    const host: RaceSessionHost = {
+      spawn: async (spec) => `spawn-${spec.role}`,
+      prompt: async (sid) => {
+        order.push(`prompt:${sid}`);
+      },
+      cancelTurn: async (sid) => {
+        await Promise.resolve();
+        order.push(`cancel:${sid}`);
+        bgWork.delete(sid);
+      },
+      isSessionBusy: (sid) => statusMap.get(sid) === 'running',
+      sessionStatusOf: (sid) => statusMap.get(sid) ?? 'idle',
+      hasActiveBackgroundWork: (sid) => bgWork.has(sid),
+      transcript: () => '',
+      changesDigest: async () => 'M a.ts (+1/-1)',
+      onTurnEnded: () => () => undefined,
+      emit: () => undefined,
+      persist: () => undefined,
+    };
+
+    // 1) interrupted=true + status=running（UI 有停止按钮）：resume 仍必须拦截并要求先停
+    statusMap.set('b-run-int', 'running');
+    const gRun = makeGroup({
+      id: 'race-resume-run-int',
+      stage: 'repairing',
+      interrupted: true,
+      audit: { passed: false, issues: ['err'], body: 'b' },
+      sessions: { builder: 'b-run-int', auditor: 'a-1' },
+    });
+    const orchRun = new RaceOrchestrator(host, [gRun]);
+    orchRun.resume(gRun.id);
+    await flush(20);
+    expect(order).toEqual([]);
+    expect(gRun.interrupted).toBe(true);
+    expect(gRun.error).toContain('请先停止');
+
+    // 2) interrupted=true + status=idle + 活跃后台（UI 收敛为 stopped 无停止钮）：resume 须先异步 cancel 清零再发 prompt
+    statusMap.set('b-idle-bg', 'idle');
+    const gIdleBg = makeGroup({
+      id: 'race-resume-idle-bg',
+      stage: 'repairing',
+      interrupted: true,
+      audit: { passed: false, issues: ['err'], body: 'b' },
+      sessions: { builder: 'b-idle-bg', auditor: 'a-1' },
+    });
+    const orchIdleBg = new RaceOrchestrator(host, [gIdleBg]);
+    orchIdleBg.resume(gIdleBg.id);
+    await flush(30);
+    expect(order).toEqual(['cancel:b-idle-bg', 'prompt:b-idle-bg']);
+    expect(bgWork.has('b-idle-bg')).toBe(false);
+
+    // 3) cancelTurnWait reject 时：overrideAudit / stopRole 不得产生 unhandledRejection，且 resume 中止并不发 prompt
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+    try {
+      const rejectHost: RaceSessionHost = {
+        ...host,
+        cancelTurn: () => {
+          order.push('sync-cancel');
+        },
+        cancelTurnWait: async (sid) => {
+          await Promise.resolve();
+          order.push(`cancel-reject:${sid}`);
+          throw new Error(`cancel failed:${sid}`);
+        },
+      };
+
+      order.length = 0;
+      bgWork.add('b-rej-over');
+      const gRejOver = makeGroup({
+        id: 'race-rej-override',
+        stage: 'repairing',
+        interrupted: true,
+        audit: { passed: false, issues: ['err'], body: 'b' },
+        sessions: { builder: 'b-rej-over', auditor: 'a-1' },
+      });
+      const orchRejOver = new RaceOrchestrator(rejectHost, [gRejOver]);
+      orchRejOver.overrideAudit(gRejOver.id);
+      expect(gRejOver.stage).toBe('done');
+      expect(gRejOver.auditOverridden).toBe(true);
+
+      statusMap.set('b-rej-resume', 'idle');
+      bgWork.add('b-rej-resume');
+      const gRejResume = makeGroup({
+        id: 'race-rej-resume',
+        stage: 'repairing',
+        interrupted: true,
+        audit: { passed: false, issues: ['err'], body: 'b' },
+        sessions: { builder: 'b-rej-resume', auditor: 'a-1' },
+      });
+      const orchRejResume = new RaceOrchestrator(rejectHost, [gRejResume]);
+      orchRejResume.resume(gRejResume.id);
+      await flush(30);
+      expect(order).toEqual(['cancel-reject:b-rej-over', 'cancel-reject:b-rej-resume']);
+      expect(gRejResume.interrupted).toBe(true);
+      expect(gRejResume.error).toContain('cancel failed:b-rej-resume');
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
   it('T12 与 pendingTurns 解耦但 host.isSessionBusy=true 的在飞回合：stopRole / cancel / overrideAudit 仍可叫停', async () => {
     const busySet = new Set<string>(['role-builder-1']);
     const cancels: string[] = [];
@@ -573,21 +978,54 @@ describe('赛马手动停止单角色（2026-10-27 用户报障）', () => {
     expect(g2.stage).toBe('done');
     expect(g2.outcome).toBe('aborted');
 
-    // 3) overrideAudit 人工放行时同样兜底取消解耦忙会话
-    busySet.add('role-builder-1');
+    // 3) 审计阶段 overrideAudit 人工放行时同样兜底取消解耦忙会话；
+    //    但修复回环（repairing）执行者仍在忙或准备期时硬拒绝 overrideAudit，必须先 stopRole('builder')
+    busySet.add('role-auditor-old');
     cancels.length = 0;
     const g3 = makeGroup({
       id: 'race-decoupled-3',
-      stage: 'repairing',
+      stage: 'auditing',
       interrupted: true,
       audit: { passed: false, issues: ['问题一'], body: '问题' },
       sessions: { builder: 'role-builder-1', auditor: 'role-auditor-old' },
     });
     const orch3 = new RaceOrchestrator(host, [g3]);
     orch3.overrideAudit(g3.id);
-    expect(cancels).toEqual(['role-builder-1']);
+    expect(cancels).toEqual(['role-auditor-old']);
     expect(g3.stage).toBe('done');
     expect(g3.auditOverridden).toBe(true);
+
+    busySet.add('role-builder-1');
+    cancels.length = 0;
+    const g3Repair = makeGroup({
+      id: 'race-repair-override-blocked',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { builder: 'role-builder-1', auditor: 'role-auditor-old' },
+    });
+    const orch3Repair = new RaceOrchestrator(host, [g3Repair]);
+    expect(() => orch3Repair.overrideAudit(g3Repair.id)).toThrow(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+    expect(cancels).toEqual([]);
+    expect(g3Repair.stage).toBe('repairing');
+    expect(g3Repair.auditOverridden).toBeUndefined();
+
+    expect(orch3Repair.stopRole(g3Repair.id, 'builder')).toBe(true);
+    expect(cancels).toEqual(['role-builder-1']);
+    orch3Repair.overrideAudit(g3Repair.id);
+    expect(g3Repair.stage).toBe('done');
+    expect(g3Repair.auditOverridden).toBe(true);
+
+    const g3Prep = makeGroup({
+      id: 'race-repair-override-prep',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['问题一'], body: '问题' },
+      sessions: { builder: 'role-builder-idle', auditor: 'role-auditor-old' },
+    });
+    const orch3Prep = new RaceOrchestrator(host, [g3Prep]);
+    // constructor 会剥离持久化的瞬态字段；运行时 preparingRoles 置入后必须拦截 overrideAudit
+    g3Prep.preparingRoles = ['builder'];
+    expect(() => orch3Prep.overrideAudit(g3Prep.id)).toThrow(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+    expect(g3Prep.stage).toBe('repairing');
 
     // 4) resume() 遇到本进程仍在跑的阶段会话：保留 interrupted 与实时 stageAt，不双发也不清表针
     busySet.add('role-auditor-live');

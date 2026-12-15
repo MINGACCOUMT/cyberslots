@@ -41,6 +41,9 @@ export type RaceCommandType = RaceCommand['type'];
 /** 无效状态的统一错误码（RPC 层映射为 4009 `race_invalid_state`）。 */
 export const RACE_INVALID_STATE = 'race_invalid_state' as const;
 
+/** 修复回环中执行者正在写盘或准备启动时暂锁人工放行的统一原因码。 */
+export const RACE_OVERRIDE_BLOCKED_BY_REPAIR = 'race_override_blocked_by_repair' as const;
+
 export type RaceCommandVerdict = { ok: true } | { ok: false; code: typeof RACE_INVALID_STATE };
 
 /** 准入判定读取的 RaceGroup 最小结构子集（不把任何端的协议类型带进来）。 */

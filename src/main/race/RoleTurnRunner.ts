@@ -109,6 +109,7 @@ export interface RoleTurnRunnerHost {
     commandId?: string,
   ): Promise<void>;
   cancelTurn(sessionId: string): void;
+  cancelTurnWait?(sessionId: string): Promise<void>;
   transcript(sessionId: string): string;
   onTurnEnded(
     sessionId: string,
@@ -117,6 +118,7 @@ export interface RoleTurnRunnerHost {
   ): () => void;
   isSessionBusy?(sessionId: string): boolean;
   isForegroundBusy?(sessionId: string): boolean;
+  hasActiveBackgroundWork?(sessionId: string, raceId?: string): boolean;
   adapterEpochOf?(sessionId: string): number;
   commandIdForTurn?(sessionId: string, turnId: number, producerEpoch?: number): string | undefined;
   subscribeDomainEvents?(listener: (batch: readonly EngineEventEnvelope[]) => void): () => void;
@@ -665,8 +667,8 @@ export class RoleTurnRunner {
     raceId: string,
     role: RaceRole,
     mode: RoleAbortMode,
-    opts?: { cancelHost?: boolean; sessionId?: string; cancelIfIdle?: boolean },
-  ): { stopped: boolean; hadActiveAttempt: boolean } {
+    opts?: { cancelHost?: boolean; sessionId?: string; cancelIfIdle?: boolean; captureCancelPromise?: boolean },
+  ): { stopped: boolean; hadActiveAttempt: boolean; cancelPromise?: Promise<void> } {
     const key = roleSlotKey(raceId, role);
     const active = this.attempts.get(key);
     const retryWait = this.retryWaits.get(key);
@@ -680,6 +682,7 @@ export class RoleTurnRunner {
       this.host.resolveSessionId?.(raceId, role);
 
     const foregroundBusy = Boolean(sessionId && this.isForegroundBusy(sessionId));
+    const hasBgWork = Boolean(sessionId && this.host.hasActiveBackgroundWork?.(sessionId, raceId));
     const idleBgDrain =
       Boolean(sessionId) &&
       !foregroundBusy &&
@@ -694,7 +697,8 @@ export class RoleTurnRunner {
       const busy =
         Boolean(active) ||
         Boolean(retryWait) ||
-        (Boolean(sessionId) && (this.isAwaitingBgDrain(sessionId!) || Boolean(this.host.isSessionBusy?.(sessionId!))));
+        Boolean(completing) ||
+        (Boolean(sessionId) && (this.isAwaitingBgDrain(sessionId!) || hasBgWork || Boolean(this.host.isSessionBusy?.(sessionId!))));
       if (!sessionId || !busy) return { stopped: false, hadActiveAttempt: false };
 
       if (retryWait) {
@@ -721,10 +725,19 @@ export class RoleTurnRunner {
         active.cancelUserStop(true);
         return { stopped: true, hadActiveAttempt: true };
       }
+      if (completing && !active && !foregroundBusy && !hasBgWork) {
+        // 刚收尾处于微任务衔接窗口（适配器已空闲，无后台任务）：标记已停但不向空闲适配器发 cancelTurn。
+        return { stopped: true, hadActiveAttempt: false };
+      }
       if (active && !active.settled) {
         active.cancelRequested = true;
       }
-      this.host.cancelTurn(sessionId);
+      const ret: unknown = (this.host.cancelTurn as (sessionId: string) => unknown)(sessionId);
+      if (ret && typeof (ret as PromiseLike<void>).then === 'function') {
+        void Promise.resolve(ret as PromiseLike<void>).catch((err) => {
+          log.warn('race', 'async cancelTurn failed on user-stop (best-effort)', { raceId, role, sessionId }, err);
+        });
+      }
       return { stopped: true, hadActiveAttempt: Boolean(active) };
     }
 
@@ -736,18 +749,31 @@ export class RoleTurnRunner {
     const shouldCallCancel =
       Boolean(sessionId) &&
       cancelHost &&
-      !idleBgDrain &&
+      (!idleBgDrain || hasBgWork) &&
       !idleSettling &&
       !waitingPreDispatch &&
-      (opts?.cancelIfIdle !== false || Boolean(active) || Boolean(this.host.isSessionBusy?.(sessionId!)));
+      (opts?.cancelIfIdle !== false || Boolean(active) || hasBgWork || Boolean(this.host.isSessionBusy?.(sessionId!)));
 
     if (active && !active.settled) {
       active.offTurnEnded();
     }
 
+    let cancelPromise: Promise<void> | undefined;
     try {
       if (shouldCallCancel && sessionId) {
-        this.host.cancelTurn(sessionId);
+        const ret: unknown = this.host.cancelTurnWait
+          ? this.host.cancelTurnWait(sessionId)
+          : (this.host.cancelTurn as (sessionId: string) => unknown)(sessionId);
+        if (ret && typeof (ret as PromiseLike<void>).then === 'function') {
+          const p = Promise.resolve(ret as PromiseLike<void>).then(() => undefined);
+          if (opts?.captureCancelPromise) {
+            cancelPromise = p;
+          } else {
+            void p.catch((err) => {
+              log.warn('race', 'async cancelTurnWait failed on abort (best-effort)', { raceId, role, sessionId, mode }, err);
+            });
+          }
+        }
       } else if (sessionId && idleBgDrain) {
         this.unmarkBgDrain(sessionId);
       }
@@ -770,7 +796,11 @@ export class RoleTurnRunner {
       this.host.onRetireSession?.(raceId, role, sessionId);
     }
 
-    return { stopped: Boolean(active || retryWait || shouldCallCancel), hadActiveAttempt: Boolean(active || retryWait) };
+    return {
+      stopped: Boolean(active || retryWait || shouldCallCancel),
+      hadActiveAttempt: Boolean(active || retryWait),
+      ...(cancelPromise ? { cancelPromise } : {}),
+    };
   }
 
   /** 只唤醒处于重试退避中的等待句柄（不惊动正常在飞回合；供 updateRacer 改思考档时复用）。 */
@@ -804,7 +834,7 @@ export class RoleTurnRunner {
     for (const role of allRoles) {
       if (seenRoles.has(role)) continue;
       const sid = this.host.resolveSessionId?.(raceId, role);
-      if (sid && (this.isSessionBusy(sid) || mode === 'retire-session')) {
+      if (sid && (this.isSessionBusy(sid, raceId) || mode === 'retire-session')) {
         this.abortRoleTurn(raceId, role, mode, { ...opts, sessionId: sid });
       }
     }
@@ -937,14 +967,18 @@ export class RoleTurnRunner {
     return Boolean(completing && completing.sessionId === sessionId);
   }
 
-  isSessionBusy(sessionId: string | undefined): boolean {
+  isSessionBusy(sessionId: string | undefined, raceId?: string): boolean {
     if (!sessionId) return false;
     const key = this.sessionToKey.get(sessionId);
     if (key && this.attempts.has(key)) return true;
     for (const rw of this.retryWaits.values()) {
       if (rw.sessionId === sessionId) return true;
     }
-    return this.bgDrains.has(sessionId) || Boolean(this.host.isSessionBusy?.(sessionId));
+    return (
+      this.bgDrains.has(sessionId) ||
+      Boolean(this.host.hasActiveBackgroundWork?.(sessionId, raceId)) ||
+      Boolean(this.host.isSessionBusy?.(sessionId))
+    );
   }
 
   private isForegroundBusy(sessionId: string): boolean {

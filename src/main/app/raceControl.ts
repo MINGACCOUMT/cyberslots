@@ -20,7 +20,7 @@ import type {
   RaceUpdateRoleOptions,
 } from '@shared/race';
 import { RACE_ADOPT_STRATEGIES, RACE_PRE_JUDGE_MODES, sanitizeRaceRoleAgentPreset } from '@shared/raceSettings';
-import { raceCommandAllowed, type RaceCommand } from '@shared/raceMachine';
+import { RACE_OVERRIDE_BLOCKED_BY_REPAIR, raceCommandAllowed, type RaceCommand } from '@shared/raceMachine';
 import type { RemoteRaceArtifactKind } from '@shared/remote';
 import { normalizeEngineId, type EngineId, type SteerCancelResult } from '@shared/types';
 import { log } from '../log/logger';
@@ -310,7 +310,15 @@ export class RaceControlAppService {
       const group = this.requireGroup(raceId);
       this.assertCommandAllowed(group, { type: 'overrideAudit' });
     }
-    race.overrideAudit(raceId);
+    try {
+      race.overrideAudit(raceId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (opts?.checkAllowed || msg === RACE_OVERRIDE_BLOCKED_BY_REPAIR) {
+        throw new AppCodedError('race-invalid-state', msg);
+      }
+      throw err;
+    }
   }
 
   eliminateRacer(raceId: string, role: RaceRole, opts?: { checkAllowed?: boolean }): void {

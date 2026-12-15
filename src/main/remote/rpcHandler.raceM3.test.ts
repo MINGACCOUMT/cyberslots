@@ -418,4 +418,510 @@ describe('rpcHandler race M3 endpoints', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(raceManager.get('race-rev-lock')?.revertingBuilder).toBeUndefined();
   });
+
+  it('修复回环执行者活跃期间 race.overrideAudit 拒绝 (4009)，停止执行者后可正常人工放行', async () => {
+    state.dir = mkdtempSync(join(tmpdir(), 'rpc-override-repair-guard-'));
+    dirs.push(state.dir);
+    writeFileSync(
+      join(state.dir, 'races.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        races: [
+          {
+            id: 'race-repair-busy',
+            prompt: 'Fix build',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-bld1', auditor: 's-aud' },
+            builderSessions: ['s-bld1'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      }),
+    );
+
+    const busySessions = new Set<string>(['s-bld1']);
+    const sessions = {
+      list: () => [{ id: 'host-1', cwd: '/repo/p', engine: 'codex', title: 'host', createdAt: 1, updatedAt: 1 }],
+      metaOf: (sid: string) =>
+        sid === 's-bld1'
+          ? { id: sid, status: busySessions.has(sid) ? 'running' : 'idle', engine: 'codex', title: 'b', cwd: '/repo/p', createdAt: 1, updatedAt: 1 }
+          : undefined,
+      getMessages: () => [],
+      automatedPromptBlockingStatus: () => undefined,
+      isSessionBusy: (sid: string) => busySessions.has(sid),
+      createRaceRole: vi.fn(async () => ({ id: 'role-new' })),
+      prompt: vi.fn(async () => ({ delivered: true })),
+      onTurnEnded: vi.fn(() => () => undefined),
+      cancel: vi.fn(async (sid: string) => {
+        busySessions.delete(sid);
+      }),
+      persistMetas: () => undefined,
+      linkRaceRoleFamilies: () => undefined,
+      linkChanges: () => undefined,
+      setRaceLookup: () => undefined,
+    };
+    const settings = { get: () => ({ language: 'zh', race: { roles: ROLES } }) };
+    const raceManager = new RaceManager(sessions as never, settings as never);
+    const handler = new RpcHandler({ sessions, settings, race: raceManager } as unknown as ConstructorParameters<typeof RpcHandler>[0]);
+
+    await expect(
+      handler.handle('race.overrideAudit', { raceId: 'race-repair-busy' }, RPC_CTX),
+    ).rejects.toMatchObject({ code: 4009, message: 'race_override_blocked_by_repair' });
+    expect(raceManager.get('race-repair-busy')?.stage).toBe('repairing');
+
+    await handler.handle('race.stopRole', { raceId: 'race-repair-busy', role: 'builder' }, RPC_CTX);
+    expect(busySessions.has('s-bld1')).toBe(false);
+
+    const overridden = await handler.handle('race.overrideAudit', { raceId: 'race-repair-busy' }, RPC_CTX);
+    expect((overridden as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+    expect((overridden as { stage: string; auditOverridden?: boolean }).auditOverridden).toBe(true);
+  });
+
+  it('P0-2: 仅 remoteBackgroundCounts 或 backgroundTasksSnapshot 活跃时 race.overrideAudit 拒绝 (4009)，stopRole 可清理放行', async () => {
+    state.dir = mkdtempSync(join(tmpdir(), 'rpc-override-bg-guard-'));
+    dirs.push(state.dir);
+    writeFileSync(
+      join(state.dir, 'races.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        races: [
+          {
+            id: 'race-bg-counts',
+            prompt: 'Fix counts',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-bg-counts', auditor: 's-aud' },
+            builderSessions: ['s-bg-counts'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-bg-tasks',
+            prompt: 'Fix tasks',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-bg-tasks', auditor: 's-aud' },
+            builderSessions: ['s-bg-tasks'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      }),
+    );
+
+    const activeBgCounts = new Set<string>(['s-bg-counts']);
+    const activeBgTasks = new Set<string>(['s-bg-tasks']);
+    const sessions = {
+      list: () => [{ id: 'host-1', cwd: '/repo/p', engine: 'codex', title: 'host', createdAt: 1, updatedAt: 1 }],
+      metaOf: (sid: string) =>
+        sid === 's-bg-counts' || sid === 's-bg-tasks'
+          ? { id: sid, status: 'idle', engine: 'codex', title: 'b', cwd: '/repo/p', createdAt: 1, updatedAt: 1 }
+          : undefined,
+      getMessages: () => [],
+      automatedPromptBlockingStatus: () => undefined,
+      isSessionBusy: () => false,
+      remoteBackgroundCounts: (sid: string) =>
+        activeBgCounts.has(sid) ? { alive: 1, pending: 1 } : undefined,
+      backgroundTasksSnapshot: (sid: string) =>
+        activeBgTasks.has(sid)
+          ? {
+              sessionId: sid,
+              revision: 1,
+              structuralRevision: 1,
+              generation: 1,
+              activeCount: 1,
+              updatedAt: Date.now(),
+              tasks: [
+                {
+                  id: 'sh-1',
+                  engine: 'codex',
+                  title: 'bash',
+                  status: 'running',
+                  kind: 'shell',
+                  cancellable: true,
+                  tracking: 'live',
+                  source: 'engine',
+                  updatedAt: Date.now(),
+                },
+              ],
+            }
+          : null,
+      createRaceRole: vi.fn(async () => ({ id: 'role-new' })),
+      prompt: vi.fn(async () => ({ delivered: true })),
+      onTurnEnded: vi.fn(() => () => undefined),
+      cancel: vi.fn(async (sid: string) => {
+        activeBgCounts.delete(sid);
+        activeBgTasks.delete(sid);
+      }),
+      persistMetas: () => undefined,
+      linkRaceRoleFamilies: () => undefined,
+      linkChanges: () => undefined,
+      setRaceLookup: () => undefined,
+    };
+    const settings = { get: () => ({ language: 'zh', race: { roles: ROLES } }) };
+    const raceManager = new RaceManager(sessions as never, settings as never);
+    // RaceRepository 对落盘修复中赛马默认标 interrupted=true（重启语义）；清零模拟同进程在跑且回合退回 idle 但后台仍活跃
+    raceManager.get('race-bg-counts')!.interrupted = false;
+    raceManager.get('race-bg-tasks')!.interrupted = false;
+    const handler = new RpcHandler({ sessions, settings, race: raceManager } as unknown as ConstructorParameters<typeof RpcHandler>[0]);
+
+    for (const raceId of ['race-bg-counts', 'race-bg-tasks'] as const) {
+      await expect(handler.handle('race.overrideAudit', { raceId }, RPC_CTX)).rejects.toMatchObject({
+        code: 4009,
+        message: 'race_override_blocked_by_repair',
+      });
+      await handler.handle('race.stopRole', { raceId, role: 'builder' }, RPC_CTX);
+      const overridden = await handler.handle('race.overrideAudit', { raceId }, RPC_CTX);
+      expect((overridden as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+      expect((overridden as { stage: string; auditOverridden?: boolean }).auditOverridden).toBe(true);
+    }
+    expect(sessions.cancel).toHaveBeenCalledWith('s-bg-counts');
+    expect(sessions.cancel).toHaveBeenCalledWith('s-bg-tasks');
+  });
+
+  it('P0 / P1-1 / P1-2: interrupted+后台残余放行清理与禁并发续跑、status=undefined 停止闭环、isWorkspaceBusy vs compacting', async () => {
+    state.dir = mkdtempSync(join(tmpdir(), 'rpc-override-p0-p1-'));
+    dirs.push(state.dir);
+    writeFileSync(
+      join(state.dir, 'races.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        races: [
+          {
+            id: 'race-int-bg',
+            prompt: 'Interrupted with live bg',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-int-bg', auditor: 's-aud' },
+            builderSessions: ['s-int-bg'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-missing-meta',
+            prompt: 'Missing session status',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-missing', auditor: 's-aud' },
+            builderSessions: ['s-missing'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-int-bg-resume',
+            prompt: 'Interrupted with cancellable bg for resume',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-int-bg-resume', auditor: 's-aud' },
+            builderSessions: ['s-int-bg-resume'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-ws-vs-compact',
+            prompt: 'Workspace busy vs compacting',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-ws', auditor: 's-aud' },
+            builderSessions: ['s-ws'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      }),
+    );
+
+    const bgCounts = new Set<string>(['s-int-bg', 's-int-bg-resume']);
+    const stubbornBg = new Set<string>(['s-int-bg']);
+    const workspaceBusy = new Set<string>(['s-ws']);
+    const compacting = new Set<string>(['s-ws']);
+    const customStatus = new Map<string, 'idle' | 'error' | 'closed'>();
+    const order: string[] = [];
+    const promptSpy = vi.fn(async (sid: string) => {
+      order.push(`prompt:${sid}`);
+      return { delivered: true };
+    });
+    const cancelSpy = vi.fn(async (sid: string) => {
+      await Promise.resolve();
+      order.push(`cancel:${sid}`);
+      if (!stubbornBg.has(sid)) {
+        bgCounts.delete(sid);
+      }
+    });
+    const sessions = {
+      list: () => [{ id: 'host-1', cwd: '/repo/p', engine: 'codex', title: 'host', createdAt: 1, updatedAt: 1 }],
+      metaOf: (sid: string) =>
+        sid === 's-missing'
+          ? undefined
+          : {
+              id: sid,
+              status: customStatus.get(sid) ?? 'idle',
+              engine: 'codex',
+              title: 'b',
+              cwd: '/repo/p',
+              createdAt: 1,
+              updatedAt: 1,
+            },
+      getMessages: () => [],
+      automatedPromptBlockingStatus: () => undefined,
+      hasSession: (sid: string) => sid !== 's-missing',
+      changesDigest: async () => 'M a.ts (+1/-1)',
+      announceUser: () => undefined,
+      subscribe: () => () => undefined,
+      commandIdForTurn: () => undefined,
+      isSessionBusy: (sid: string) => workspaceBusy.has(sid) || compacting.has(sid),
+      isWorkspaceBusy: (sid: string) => workspaceBusy.has(sid),
+      remoteBackgroundCounts: (sid: string) => (bgCounts.has(sid) ? { alive: 1, pending: 1 } : undefined),
+      createRaceRole: vi.fn(async () => ({ id: 'role-new' })),
+      prompt: promptSpy,
+      onTurnEnded: vi.fn(() => () => undefined),
+      cancel: cancelSpy,
+      persistMetas: () => undefined,
+      linkRaceRoleFamilies: () => undefined,
+      linkChanges: () => undefined,
+      setRaceLookup: () => undefined,
+    };
+    const settings = { get: () => ({ language: 'zh', race: { roles: ROLES } }) };
+    const raceManager = new RaceManager(sessions as never, settings as never);
+    raceManager.get('race-missing-meta')!.interrupted = false;
+    raceManager.get('race-ws-vs-compact')!.interrupted = false;
+    const handler = new RpcHandler({ sessions, settings, race: raceManager } as unknown as ConstructorParameters<typeof RpcHandler>[0]);
+
+    // P0 & P1-1:
+    //  - 当 cancel 尚未能清掉后台时，resume 复查仍拦截且不得并发发 prompt；overrideAudit 仍先调 cancel 再收官
+    await handler.handle('race.resume', { raceId: 'race-int-bg' }, RPC_CTX);
+    await new Promise<void>((r) => setTimeout(r, 20));
+    expect(cancelSpy).toHaveBeenCalledWith('s-int-bg');
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    const intOverridden = await handler.handle('race.overrideAudit', { raceId: 'race-int-bg' }, RPC_CTX);
+    expect((intOverridden as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+    expect((intOverridden as { stage: string; auditOverridden?: boolean }).auditOverridden).toBe(true);
+    await raceManager.flushHostDeliveries();
+
+    //  - 当 cancel 正常清掉后台（SessionManager 异步清理完成），interrupted+idle 的 resume 先等 cancel 再安全续发 prompt
+    order.length = 0;
+    await handler.handle('race.resume', { raceId: 'race-int-bg-resume' }, RPC_CTX);
+    await new Promise<void>((r) => setTimeout(r, 30));
+    expect(order).toEqual(['cancel:s-int-bg-resume', 'prompt:s-int-bg-resume']);
+
+    // P1-1(missing): !interrupted + status=undefined → overrideAudit 拒 4009；stopRole 兜底落停稳且不误调 cancel；随后 overrideAudit 成功
+    await expect(handler.handle('race.overrideAudit', { raceId: 'race-missing-meta' }, RPC_CTX)).rejects.toMatchObject({
+      code: 4009,
+      message: 'race_override_blocked_by_repair',
+    });
+    await handler.handle('race.stopRole', { raceId: 'race-missing-meta', role: 'builder' }, RPC_CTX);
+    expect(cancelSpy).not.toHaveBeenCalledWith('s-missing');
+    expect(raceManager.get('race-missing-meta')?.interrupted).toBe(true);
+    const missingOverridden = await handler.handle('race.overrideAudit', { raceId: 'race-missing-meta' }, RPC_CTX);
+    expect((missingOverridden as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+
+    // P1-2: isWorkspaceBusy(undo/worktree) 在 idle/error/closed 三态下均阻断 4009；清掉 workspaceBusy 后即使仍在 compacting 也可放行
+    for (const st of ['idle', 'error', 'closed'] as const) {
+      customStatus.set('s-ws', st);
+      await expect(handler.handle('race.overrideAudit', { raceId: 'race-ws-vs-compact' }, RPC_CTX)).rejects.toMatchObject({
+        code: 4009,
+        message: 'race_override_blocked_by_repair',
+      });
+    }
+    customStatus.set('s-ws', 'idle');
+    workspaceBusy.delete('s-ws');
+    const compactOverridden = await handler.handle('race.overrideAudit', { raceId: 'race-ws-vs-compact' }, RPC_CTX);
+    expect((compactOverridden as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+    await raceManager.flushHostDeliveries();
+  });
+
+  it('P1: adapter cancel reject 时 race.stopRole / race.overrideAudit 不产生 unhandledRejection，且 interrupted+idle+活跃后台的 race.resume 失败停稳而不并发 prompt', async () => {
+    state.dir = mkdtempSync(join(tmpdir(), 'rpc-override-cancel-reject-'));
+    dirs.push(state.dir);
+    writeFileSync(
+      join(state.dir, 'races.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        races: [
+          {
+            id: 'race-rej-stop',
+            prompt: 'Stop reject',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-rej-stop', auditor: 's-aud' },
+            builderSessions: ['s-rej-stop'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-rej-over',
+            prompt: 'Override reject',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-rej-over', auditor: 's-aud' },
+            builderSessions: ['s-rej-over'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            id: 'race-rej-resume',
+            prompt: 'Resume reject',
+            cwd: '/repo/p',
+            parentSessionId: 'host-1',
+            roles: ROLES,
+            stage: 'repairing',
+            sessions: { racerA: 'sa', racerB: 'sb', judge: 'sj', builder: 's-rej-resume', auditor: 's-aud' },
+            builderSessions: ['s-rej-resume'],
+            audit: { passed: false, issues: ['fix bug'] },
+            finalPlan: 'plan',
+            finalPlanVersion: 1,
+            annotations: [],
+            repairRound: 1,
+            maxRepairRounds: 3,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      }),
+    );
+
+    const promptSpy = vi.fn(async () => ({ delivered: true }));
+    const cancelSpy = vi.fn(async (sid: string) => {
+      await Promise.resolve();
+      throw new Error(`adapter cancel rejected:${sid}`);
+    });
+    const busy = new Set<string>(['s-rej-stop']);
+    const bgCounts = new Set<string>(['s-rej-over', 's-rej-resume']);
+    const sessions = {
+      list: () => [{ id: 'host-1', cwd: '/repo/p', engine: 'codex', title: 'host', createdAt: 1, updatedAt: 1 }],
+      metaOf: (sid: string) => ({
+        id: sid,
+        status: busy.has(sid) ? 'running' : 'idle',
+        engine: 'codex',
+        title: 'b',
+        cwd: '/repo/p',
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+      getMessages: () => [],
+      automatedPromptBlockingStatus: () => undefined,
+      hasSession: () => true,
+      changesDigest: async () => 'M a.ts (+1/-1)',
+      announceUser: () => undefined,
+      subscribe: () => () => undefined,
+      commandIdForTurn: () => undefined,
+      isSessionBusy: (sid: string) => busy.has(sid),
+      remoteBackgroundCounts: (sid: string) => (bgCounts.has(sid) ? { alive: 1, pending: 1 } : undefined),
+      createRaceRole: vi.fn(async () => ({ id: 'role-new' })),
+      prompt: promptSpy,
+      onTurnEnded: vi.fn(() => () => undefined),
+      cancel: cancelSpy,
+      persistMetas: () => undefined,
+      linkRaceRoleFamilies: () => undefined,
+      linkChanges: () => undefined,
+      setRaceLookup: () => undefined,
+    };
+    const settings = { get: () => ({ language: 'zh', race: { roles: ROLES } }) };
+    const raceManager = new RaceManager(sessions as never, settings as never);
+    raceManager.get('race-rej-stop')!.interrupted = false;
+    const handler = new RpcHandler({ sessions, settings, race: raceManager } as unknown as ConstructorParameters<typeof RpcHandler>[0]);
+
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+    try {
+      // 1) stopRole（user-stop -> RaceManager.cancelTurn）
+      await handler.handle('race.stopRole', { raceId: 'race-rej-stop', role: 'builder' }, RPC_CTX);
+      expect(cancelSpy).toHaveBeenCalledWith('s-rej-stop');
+
+      // 2) interrupted+idle+后台 下 overrideAudit（supersede -> RaceManager.cancelTurnWait）
+      const over = await handler.handle('race.overrideAudit', { raceId: 'race-rej-over' }, RPC_CTX);
+      expect((over as { stage: string; auditOverridden?: boolean }).stage).toBe('done');
+      expect((over as { stage: string; auditOverridden?: boolean }).auditOverridden).toBe(true);
+      await raceManager.flushHostDeliveries();
+
+      // 3) interrupted+idle+后台 下 resume（captureCancelPromise=true -> await cancelTurnWait）：失败并阻断发 builder prompt
+      promptSpy.mockClear();
+      await handler.handle('race.resume', { raceId: 'race-rej-resume' }, RPC_CTX);
+      await new Promise<void>((r) => setTimeout(r, 30));
+      expect(promptSpy).not.toHaveBeenCalled();
+      expect(raceManager.get('race-rej-resume')?.interrupted).toBe(true);
+      expect(raceManager.get('race-rej-resume')?.error).toContain('adapter cancel rejected:s-rej-resume');
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
 });

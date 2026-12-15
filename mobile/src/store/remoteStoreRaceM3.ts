@@ -7,6 +7,7 @@ import type {
   RaceSetPreJudgeModeOptions,
   RaceUpdateRoleOptions,
 } from '@shared/race';
+import { RACE_OVERRIDE_BLOCKED_BY_REPAIR } from '@shared/raceMachine';
 import { isRaceCwdConflictError } from '@shared/raceM3Ui';
 import type { RpcClient } from '../rpc/client';
 import type { RemoteRaceGroup, RemoteRaceRole, RemoteRaceRoleConfig } from '../rpc/protocol';
@@ -95,5 +96,22 @@ export async function callRaceUpdateRoleAction(
     return await client.call<RemoteRaceGroup>('race.updateRole', payload, 15_000);
   } catch {
     return null;
+  }
+}
+
+export async function callRaceOverrideAuditAction(
+  client: RpcClient,
+  raceId: string,
+): Promise<{ ok: true; race: RemoteRaceGroup } | { ok: false; kind: 'blocked' | 'error'; shouldReload: boolean }> {
+  try {
+    const race = await client.call<RemoteRaceGroup>('race.overrideAudit', { raceId }, 15_000);
+    return { ok: true, race };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const rpcCode = (err as { code?: number })?.code;
+    const isBlocked = msg.includes(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+    const tag = `${rpcCode ?? ''}\u0000${msg}`;
+    const shouldReload = /^(?:4009\u0000|\u0000[\s\S]*(?:race_override_blocked_by_repair|race_invalid_state))/.test(tag);
+    return { ok: false, kind: isBlocked ? 'blocked' : 'error', shouldReload };
   }
 }

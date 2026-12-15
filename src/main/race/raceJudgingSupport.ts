@@ -6,6 +6,7 @@
 
 import {
   resolveRoleMode,
+  type RaceAdoptDecision,
   type RaceAdoptStrategy,
   type RaceGroup,
   type RaceRole,
@@ -72,6 +73,20 @@ export function preJudgeConfigOf(g: RaceGroup): { configRole: 'preJudge' | 'judg
   return { configRole, cfg };
 }
 
+function judgingAborted(
+  ctx: Pick<RaceJudgingSupportHost, 'stale'>,
+  g: RaceGroup,
+  myGen: number,
+  expectedAdopt?: RaceAdoptDecision,
+): boolean {
+  return (
+    ctx.stale(g, myGen) ||
+    Boolean(g.interrupted) ||
+    g.stage !== 'judging' ||
+    (expectedAdopt !== undefined && g.adopt !== expectedAdopt)
+  );
+}
+
 /** 进入裁判环节：预热裁判会话，随后按 preJudgeMode 推进 designate 自动采纳或 AI 初审。 */
 export async function runRaceJudging(ctx: RaceJudgingSupportHost, g: RaceGroup): Promise<void> {
   ctx.commitTransition(g, { type: 'runtime.setChainActive', active: false }, { persist: false, emit: false });
@@ -100,9 +115,9 @@ export async function runRaceJudging(ctx: RaceJudgingSupportHost, g: RaceGroup):
       },
       err,
     );
-    if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt) return;
+    if (judgingAborted(ctx, g, myGen) || g.adopt) return;
   }
-  if (ctx.stale(g, myGen) || g.stage !== 'judging') return;
+  if (judgingAborted(ctx, g, myGen)) return;
 
   // designate 模式：赛前已预置采纳策略，跳过 AI 初审和人工选择，直接走裁判出方案。
   if (g.preJudgeMode === 'designate' && g.designateStrategy && !g.adopt) {
@@ -213,7 +228,7 @@ export async function runRacePreJudge(ctx: RaceJudgingSupportHost, g: RaceGroup)
   const myGen = ctx.generationOf(g.id);
   if (!ctx.commitTransition(g, { type: 'preJudge.reviewing' }).changed) return;
   const stillActivePreJudge = (): boolean =>
-    !ctx.stale(g, myGen) && g.stage === 'judging' && preJudgeModeHasRole(g.preJudgeMode) && !g.adopt;
+    !judgingAborted(ctx, g, myGen) && !g.preJudgeSettled && preJudgeModeHasRole(g.preJudgeMode) && !g.adopt;
   const sessionGoneReason = (): string =>
     L(
       'AI 初审会话已变更或失效，已回退人工选择',
@@ -364,7 +379,7 @@ export async function runRaceFuse(ctx: RaceJudgingSupportHost, g: RaceGroup): Pr
   }
   let plan: string;
   try {
-    if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt !== adopt) return;
+    if (judgingAborted(ctx, g, myGen, adopt)) return;
     if (g.sessions.judge !== judgeId) throw roleSessionLostError('judge');
     const cfg = g.roles.judge;
     const art = g.artifacts ?? {};
@@ -393,7 +408,7 @@ export async function runRaceFuse(ctx: RaceJudgingSupportHost, g: RaceGroup): Pr
     try {
       plan = await turnPromise;
     } catch (err) {
-      if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt !== adopt) return;
+      if (judgingAborted(ctx, g, myGen, adopt)) return;
       if (isSupersededError(err) && g.sessions.judge !== judgeId) {
         throw roleSessionLostError('judge');
       }
@@ -402,7 +417,7 @@ export async function runRaceFuse(ctx: RaceJudgingSupportHost, g: RaceGroup): Pr
   } finally {
     clearPreparing();
   }
-  if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt !== adopt) return;
+  if (judgingAborted(ctx, g, myGen, adopt)) return;
   if (g.sessions.judge !== judgeId) throw roleSessionLostError('judge');
   // 完整性门槛：裁判把方案写成「状态声明/占位符」（如只写"已完成"或
   // 指向外部审批）时，自动重出一次；仍不合格则停等人工，不进 building。
@@ -420,13 +435,13 @@ export async function runRaceFuse(ctx: RaceJudgingSupportHost, g: RaceGroup): Pr
         continuePrompt(),
       );
     } catch (err) {
-      if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt !== adopt) return;
+      if (judgingAborted(ctx, g, myGen, adopt)) return;
       if (isSupersededError(err) && g.sessions.judge !== judgeId) {
         throw roleSessionLostError('judge');
       }
       throw err;
     }
-    if (ctx.stale(g, myGen) || g.stage !== 'judging' || g.adopt !== adopt) return;
+    if (judgingAborted(ctx, g, myGen, adopt)) return;
     if (g.sessions.judge !== judgeId) throw roleSessionLostError('judge');
     const stillProblems = finalPlanProblems(retried);
     if (stillProblems.length) {
@@ -447,6 +462,7 @@ export async function runRaceFuse(ctx: RaceJudgingSupportHost, g: RaceGroup): Pr
     }
     plan = retried;
   }
+  if (judgingAborted(ctx, g, myGen, adopt)) return;
   const res = ctx.commitTransition(g, { type: 'finalPlan.set', plan }, { generation: myGen });
   if (!res.changed) return;
   // 全自动 / 指定选手模式：跳过批注定稿，直接进 builder（审计兜底）。
@@ -487,7 +503,7 @@ export async function runRaceRevise(ctx: RaceJudgingSupportHost, g: RaceGroup, a
   }
   let plan: string;
   try {
-    if (ctx.stale(g, myGen) || g.stage !== 'judging') return;
+    if (judgingAborted(ctx, g, myGen)) return;
     if (g.sessions.judge !== judgeId) throw roleSessionLostError('judge');
     const cfg = g.roles.judge;
     const turnPromise = ctx.runTurnWithRetry(
@@ -502,7 +518,7 @@ export async function runRaceRevise(ctx: RaceJudgingSupportHost, g: RaceGroup, a
     try {
       plan = await turnPromise;
     } catch (err) {
-      if (ctx.stale(g, myGen) || g.stage !== 'judging') return;
+      if (judgingAborted(ctx, g, myGen)) return;
       if (isSupersededError(err) && g.sessions.judge !== judgeId) {
         throw roleSessionLostError('judge');
       }
@@ -511,7 +527,7 @@ export async function runRaceRevise(ctx: RaceJudgingSupportHost, g: RaceGroup, a
   } finally {
     clearPreparing();
   }
-  if (ctx.stale(g, myGen) || g.stage !== 'judging') return;
+  if (judgingAborted(ctx, g, myGen)) return;
   if (g.sessions.judge !== judgeId) throw roleSessionLostError('judge');
   // 修订后仍须可审计；不合格时保留上一版，不让坏方案覆盖好方案。
   const problems = finalPlanProblems(plan);
@@ -531,5 +547,6 @@ export async function runRaceRevise(ctx: RaceJudgingSupportHost, g: RaceGroup, a
     );
     return;
   }
+  if (judgingAborted(ctx, g, myGen)) return;
   ctx.commitTransition(g, { type: 'finalPlan.set', plan }, { generation: myGen });
 }

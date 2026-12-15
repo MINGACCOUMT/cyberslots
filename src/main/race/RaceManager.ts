@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 import { IPC } from '@shared/ipc';
 import { ENGINE_LABELS, LEGACY_ENGINE_ID_OMP_RPC } from '@shared/types';
-import type { EngineEventEnvelope, EngineId, SteerCancelResult, UsageInfo } from '@shared/types';
+import type { EngineEventEnvelope, EngineId, SessionStatus, SteerCancelResult, UsageInfo } from '@shared/types';
 import { capabilityOf } from '@shared/engineCapabilities';
 import { engineManifest } from '@shared/engines';
 import type {
@@ -42,6 +42,7 @@ import type { RemoteRaceGroup } from '@shared/remote';
 import { raceCommandAllowed, type RaceCommand } from '@shared/raceMachine';
 import { buildRaceResultReport } from '@shared/raceResultReport';
 import { RaceNotDeliveredError } from './raceChainError';
+import { isRaceRoleBackgroundPending } from '@shared/raceMemberStatus';
 import { raceImageLimitForEngines } from '@shared/mobileImagePolicy';
 import { projectBackgroundActivity } from '@shared/backgroundTask';
 import type { SessionPort } from '../app/sessionPort';
@@ -501,10 +502,16 @@ export class RaceManager implements RaceSessionHost {
    *  `cancelled` 结算 —— 绝不透传空转的 `sessions.cancel`，避免让 Claude 等适配器
    *  把 `cancelRequested` 污染到下一回合或挂死 15 分钟等待窗。 */
   cancelTurn(sessionId: string): void {
+    void this.cancelTurnWait(sessionId).catch((err) => {
+      log.warn('race', 'cancelTurnWait failed during best-effort cancelTurn', { sessionId }, err);
+    });
+  }
+
+  async cancelTurnWait(sessionId: string): Promise<void> {
     if (this.consumeIdleBgDrainCancel(sessionId)) {
       return;
     }
-    void this.sessions.cancel(sessionId);
+    await this.sessions.cancel(sessionId);
   }
 
   /** 裁判选策略前回退：清空产物重跑双规划。 */
@@ -899,6 +906,31 @@ export class RaceManager implements RaceSessionHost {
 
   isForegroundBusy(sessionId: string): boolean {
     return Boolean(this.sessions.isSessionBusy?.(sessionId));
+  }
+
+  /** 读取会话最新状态，供编排器与视图投影保持同口径。 */
+  sessionStatusOf(sessionId: string): SessionStatus | undefined {
+    return this.sessions.metaOf(sessionId)?.status;
+  }
+
+  /** 会话是否存在会改写工作区文件的事务（undo / worktree 操作，区别于只读上下文的 compacting）。 */
+  isWorkspaceMutationBusy(sessionId: string): boolean {
+    return Boolean(this.sessions.isWorkspaceBusy?.(sessionId));
+  }
+
+  /** 会话是否存在未完结的后台任务或待接续 drain（与 RaceViewModel.backgroundPending 同真源）。 */
+  hasActiveBackgroundWork(sessionId: string, bgDrainSessions?: readonly string[]): boolean {
+    const status = this.sessions.metaOf(sessionId)?.status;
+    if (status === 'error' || status === 'closed') return false;
+    return (
+      this.isAwaitingBgDrain(sessionId) ||
+      isRaceRoleBackgroundPending(
+        sessionId,
+        bgDrainSessions,
+        this.sessions.remoteBackgroundCounts?.(sessionId),
+        this.sessions.backgroundTasksSnapshot?.(sessionId)?.tasks,
+      )
+    );
   }
 
   /** 会话删除时的赛马侧级联（由 ipc.ts 的 sessionDelete 处理器接线调用，

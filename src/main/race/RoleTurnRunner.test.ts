@@ -51,6 +51,7 @@ function makeRunnerHarness() {
   let terminal = false;
   let epoch = 2;
   let foregroundBusy = true;
+  let bgWorkBusy = false;
   let domainListener: ((batch: readonly EngineEventEnvelope[]) => void) | undefined;
   let turnEndedCb:
     | ((stopReason: string, usage?: { inputTokens?: number; outputTokens?: number }, quota?: boolean, costUsd?: number) => void)
@@ -72,8 +73,9 @@ function makeRunnerHarness() {
         turnEndedCb = undefined;
       };
     },
-    isSessionBusy: () => foregroundBusy,
+    isSessionBusy: () => foregroundBusy || bgWorkBusy,
     isForegroundBusy: () => foregroundBusy,
+    hasActiveBackgroundWork: () => bgWorkBusy,
     adapterEpochOf: () => epoch,
     commandIdForTurn: (_sid, turnId, producerEpoch) =>
       commandOwners.get(`${producerEpoch ?? ''}:${turnId}`),
@@ -120,6 +122,9 @@ function makeRunnerHarness() {
     },
     setForegroundBusy: (v: boolean) => {
       foregroundBusy = v;
+    },
+    setBgWorkBusy: (v: boolean) => {
+      bgWorkBusy = v;
     },
     setPromptImpl: (fn: () => Promise<void>) => {
       promptImpl = fn;
@@ -636,5 +641,153 @@ describe('RoleTurnRunner', () => {
     await expect(retryPromise).rejects.toMatchObject({ kind: 'user-abort' });
     expect(h.runner.isRoleTurnSettling(h.group.id, 'builder', 'sid-builder-1')).toBe(false);
     h.runner.dispose();
+  });
+
+  it('P2-1: completingKeys 窗口内前后台已空闲时 user-stop 返回 stopped=true 且不调 cancelTurn', async () => {
+    const h = makeRunnerHarness();
+    h.setForegroundBusy(false);
+
+    const runPromise = h.runner.executeRoleTurn({
+      group: h.group,
+      role: 'builder',
+      sessionId: 'sid-builder-1',
+      text: 'build',
+      cfg: h.group.roles.builder,
+      retryOnTransient: false,
+    });
+    h.emitDomain({ producerEpoch: 2, event: { type: 'turn.started', turnId: 10 } });
+    h.emitDomain({ producerEpoch: 2, event: { type: 'turn.ended', turnId: 10, stopReason: 'end_turn' } });
+    h.emitTurnEnded('end_turn');
+
+    // completingKeys 仍持有着 settling，但 active attempt 已落定且前后台均不忙
+    expect(h.runner.isRoleTurnSettling(h.group.id, 'builder', 'sid-builder-1')).toBe(true);
+    const res = h.runner.abortRoleTurn(h.group.id, 'builder', 'user-stop');
+    expect(res).toEqual({ stopped: true, hadActiveAttempt: false });
+    expect(h.host.cancelTurn).not.toHaveBeenCalled();
+
+    await expect(runPromise).resolves.toBe('output text');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.runner.isRoleTurnSettling(h.group.id, 'builder', 'sid-builder-1')).toBe(false);
+    h.runner.dispose();
+  });
+
+  it('P0-2: hasActiveBackgroundWork 为 true 时，无 activeAttempt 与 idle bg-drain 下 user-stop 均触发 cancelTurn', async () => {
+    const h = makeRunnerHarness();
+    h.setForegroundBusy(false);
+    h.setBgWorkBusy(true);
+
+    // 1) 无 activeAttempt，但 host 登记了活跃后台任务 → 必须触发 cancelTurn
+    const idleBgRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'user-stop');
+    expect(idleBgRes).toEqual({ stopped: true, hadActiveAttempt: false });
+    expect(h.host.cancelTurn).toHaveBeenCalledTimes(1);
+    expect(h.host.cancelTurn).toHaveBeenCalledWith('sid-builder-1');
+
+    // 2) bg-drain 期间若仍有活跃后台任务（foregroundBusy=false, hasActiveBackgroundWork=true）→ 同样触发 cancelTurn
+    const drainPromise = h.runner.executeRoleTurn({
+      group: h.group,
+      role: 'builder',
+      sessionId: 'sid-builder-1',
+      text: 'build',
+      cfg: h.group.roles.builder,
+      retryOnTransient: false,
+    });
+    h.emitDomain({ producerEpoch: 2, event: { type: 'turn.started', turnId: 11 } });
+    h.emitDomain({
+      producerEpoch: 2,
+      event: { type: 'turn.ended', turnId: 11, stopReason: 'end_turn', backgroundPending: true },
+    });
+    expect(h.runner.getRoleLiveState(h.group.id, 'builder')?.state).toBe('bg-drain');
+
+    const drainRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'user-stop');
+    expect(drainRes).toEqual({ stopped: true, hadActiveAttempt: true });
+    expect(h.host.cancelTurn).toHaveBeenCalledTimes(2);
+    h.emitTurnEnded('cancelled');
+    await expect(drainPromise).rejects.toMatchObject({ kind: 'user-abort' });
+    h.runner.dispose();
+  });
+
+  it('P0: isSessionBusy 与 supersede(cancelIfIdle=false) 纳入 hasActiveBackgroundWork；无活跃后台任务的空闲 bg-drain 仍不调 cancelTurn', async () => {
+    const h = makeRunnerHarness();
+    h.setForegroundBusy(false);
+
+    // 1) 无 activeAttempt，仅 hasActiveBackgroundWork=true → isSessionBusy 为 true 且 supersede 必须调 cancelTurn 清旧后台
+    h.setBgWorkBusy(true);
+    expect(h.runner.isSessionBusy('sid-builder-1', h.group.id)).toBe(true);
+    const superBg = h.runner.abortRoleTurn(h.group.id, 'builder', 'supersede', { cancelIfIdle: false });
+    expect(superBg).toEqual({ stopped: true, hadActiveAttempt: false });
+    expect(h.host.cancelTurn).toHaveBeenCalledTimes(1);
+    expect(h.host.cancelTurn).toHaveBeenCalledWith('sid-builder-1');
+
+    // 2) 对照：空闲 bg-drain 且无活跃后台任务 → supersede 仍遵守契约 569 不打无意义 cancelTurn
+    h.setBgWorkBusy(false);
+    const drainOnly = h.runner.executeRoleTurn({
+      group: h.group,
+      role: 'builder',
+      sessionId: 'sid-builder-1',
+      text: 'build',
+      cfg: h.group.roles.builder,
+      retryOnTransient: false,
+    });
+    h.emitDomain({ producerEpoch: 2, event: { type: 'turn.started', turnId: 12 } });
+    h.emitDomain({
+      producerEpoch: 2,
+      event: { type: 'turn.ended', turnId: 12, stopReason: 'end_turn', backgroundPending: true },
+    });
+    h.emitDomain({ producerEpoch: 2, event: { type: 'session.status', status: 'idle' } });
+    const superIdleDrain = h.runner.abortRoleTurn(h.group.id, 'builder', 'supersede', { cancelIfIdle: false });
+    expect(superIdleDrain).toEqual({ stopped: true, hadActiveAttempt: true });
+    expect(h.host.cancelTurn).toHaveBeenCalledTimes(1);
+    await expect(drainOnly).rejects.toThrow(/superseded/);
+    h.runner.dispose();
+  });
+
+  it('P1: cancelTurn/cancelTurnWait reject 时，普通 user-stop 与默认 supersede/retire-session 不产生 unhandledRejection，captureCancelPromise=true 暴露拒绝给 resume', async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+    try {
+      const h = makeRunnerHarness();
+      const cancelTurnWait = vi.fn(async () => {
+        await Promise.resolve();
+        throw new Error('adapter cancel failed');
+      });
+      h.host.cancelTurnWait = cancelTurnWait;
+      // 让 mock cancelTurn 直接把拒绝中的 Promise 交给被测 runner（自身不 .catch），确保删除 runner .catch 时能触发 unhandledRejection 捕退化
+      vi.mocked(h.host.cancelTurn).mockImplementation((() => cancelTurnWait()) as unknown as () => void);
+      h.setForegroundBusy(true);
+
+      // 1) user-stop（走 host.cancelTurn）与默认 supersede / retire-session（未设 captureCancelPromise，走 cancelTurnWait 或 cancelTurn 回落）
+      //    均必须由 runner 自行挂 .catch 并记 warn，不得逃逸成 unhandledRejection
+      const userRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'user-stop');
+      expect(userRes).toEqual({ stopped: true, hadActiveAttempt: false });
+      const superRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'supersede', { cancelIfIdle: false });
+      expect(superRes).toEqual({ stopped: true, hadActiveAttempt: false });
+      const retireRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'retire-session', { cancelIfIdle: false });
+      expect(retireRes).toEqual({ stopped: true, hadActiveAttempt: false });
+
+      // 无 cancelTurnWait 时默认 supersede 走 host.cancelTurn 回落，同样由 runner 捕获 reject
+      h.group.sessions.builder = 'sid-builder-1';
+      h.host.cancelTurnWait = undefined;
+      const superFallbackRes = h.runner.abortRoleTurn(h.group.id, 'builder', 'supersede', { cancelIfIdle: false });
+      expect(superFallbackRes).toEqual({ stopped: true, hadActiveAttempt: false });
+      h.host.cancelTurnWait = cancelTurnWait;
+
+      // 2) resume 传入 captureCancelPromise=true 时暴露 reject 的 Promise 供 await 处理
+      h.group.sessions.builder = 'sid-builder-1';
+      const captured = h.runner.abortRoleTurn(h.group.id, 'builder', 'supersede', {
+        cancelIfIdle: false,
+        captureCancelPromise: true,
+      });
+      expect(captured.cancelPromise).toBeDefined();
+      await expect(captured.cancelPromise).rejects.toThrow('adapter cancel failed');
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rejections).toEqual([]);
+      h.runner.dispose();
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
   });
 });

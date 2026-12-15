@@ -905,4 +905,53 @@ describe('G-RACE-3 · 跨端完备性不变量（No-Dead-End / Mode-Role 隔离 
       expect(surface.topbar.canStopRace).toBe(true);
     }
   });
+
+  it('修复回环执行者活跃/准备中时，双端同源产出 overrideBlockedReason；停稳与复审期解除阻断', () => {
+    const runningRepair = makeGroup({
+      id: 'race-override-guard',
+      stage: 'repairing',
+      audit: { passed: false, issues: ['fix me'], body: 'FAIL' },
+      repairRound: 1,
+      maxRepairRounds: 3,
+      sessions: { builder: 's-builder', auditor: 's-auditor' },
+    });
+    const pairRunning = buildPair(runningRepair, makeSessionPort({ builder: 'running', auditor: 'idle' }));
+    for (const platform of ['desktop', 'mobile'] as const) {
+      const s = resolveRaceSurfaceActions(platform === 'desktop' ? pairRunning.desktop : pairRunning.mobile, { platform });
+      expect(s.stageBody.canOverrideAudit).toBe(true);
+      expect(s.stageBody.overrideBlockedReason).toBe('builder_running');
+    }
+
+    const prepRepair = makeGroup({
+      ...runningRepair,
+      preparingRoles: ['builder'],
+    });
+    const pairPrep = buildPair(prepRepair, makeSessionPort({ builder: 'idle', auditor: 'idle' }));
+    for (const platform of ['desktop', 'mobile'] as const) {
+      const s = resolveRaceSurfaceActions(platform === 'desktop' ? pairPrep.desktop : pairPrep.mobile, { platform });
+      expect(s.stageBody.overrideBlockedReason).toBe('builder_preparing');
+    }
+
+    const stoppedRepair = makeGroup({
+      ...runningRepair,
+      interrupted: true,
+    });
+    const pairStopped = buildPair(stoppedRepair, makeSessionPort({ builder: 'idle', auditor: 'idle' }));
+    for (const platform of ['desktop', 'mobile'] as const) {
+      const s = resolveRaceSurfaceActions(platform === 'desktop' ? pairStopped.desktop : pairStopped.mobile, { platform });
+      expect(s.stageBody.canOverrideAudit).toBe(true);
+      expect(s.stageBody.overrideBlockedReason).toBeUndefined();
+    }
+
+    const auditing = makeGroup({
+      ...runningRepair,
+      stage: 'auditing',
+    });
+    const pairAuditing = buildPair(auditing, makeSessionPort({ builder: 'idle', auditor: 'running' }));
+    for (const platform of ['desktop', 'mobile'] as const) {
+      const s = resolveRaceSurfaceActions(platform === 'desktop' ? pairAuditing.desktop : pairAuditing.mobile, { platform });
+      expect(s.stageBody.canOverrideAudit).toBe(true);
+      expect(s.stageBody.overrideBlockedReason).toBeUndefined();
+    }
+  });
 });

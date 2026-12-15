@@ -317,6 +317,89 @@ describe('RaceAuditCard · 审计中让位给审计角色卡', () => {
     vi.useRealTimers();
   });
 
+  it('修复回环执行者活跃时默认隐藏提示；点灰置放行后就地展开提示与「停止修复」，停稳后自动解锁', async () => {
+    vi.useFakeTimers();
+    const overrideRaceAudit = vi.fn().mockResolvedValue(true);
+    const stopRaceRole = vi.fn().mockResolvedValue(true);
+    useRemoteStore.setState({ overrideRaceAudit, stopRaceRole });
+
+    const baseRunning = {
+      id: 'race-audit-guard',
+      stage: 'repairing' as const,
+      audit: { passed: false, issues: ['需修复 A'], body: 'full' },
+      roles: {
+        builder: { engine: 'codex' as const, modelId: 'gpt-5' },
+        auditor: { engine: 'codex' as const, modelId: 'gpt-5' },
+      },
+      sessions: { builder: 's-builder', auditor: 's-auditor' },
+    };
+
+    const vmRunning = makeRace(baseRunning, { sessionStatuses: { builder: 'running', auditor: 'idle' } });
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmRunning} onViewArtifact={vi.fn()} />);
+    });
+
+    // 平时零常驻提示、无「停止修复」按钮
+    expect(container.querySelector('[data-testid="race-override-repair-guard"]')).toBeNull();
+    expect(container.textContent).not.toContain('停止修复');
+
+    const findOverrideBtn = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('人工放行') || b.textContent?.includes('确认放行'),
+      )!;
+    expect(findOverrideBtn().getAttribute('aria-disabled')).toBe('true');
+
+    // 点灰置放行：不进入确认态、不发 overrideRaceAudit，就地展开提示与「停止修复」
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(overrideRaceAudit).not.toHaveBeenCalled();
+    expect(findOverrideBtn().textContent).not.toContain('确认放行');
+    const guardEl = container.querySelector('[data-testid="race-override-repair-guard"]');
+    expect(guardEl).not.toBeNull();
+    expect(guardEl?.textContent).toContain('执行者正在修复中');
+
+    const findStopRepairBtn = () =>
+      Array.from(guardEl?.querySelectorAll('button') ?? []).find(
+        (b) => b.textContent?.includes('停止修复') || b.textContent?.includes('确认停止'),
+      )!;
+    expect(findStopRepairBtn()).toBeDefined();
+
+    // 「停止修复」走 3s 二段确认
+    await act(async () => {
+      findStopRepairBtn().click();
+    });
+    expect(stopRaceRole).not.toHaveBeenCalled();
+    expect(findStopRepairBtn().textContent).toContain('确认停止？');
+    await act(async () => {
+      findStopRepairBtn().click();
+    });
+    expect(stopRaceRole).toHaveBeenCalledTimes(1);
+    expect(stopRaceRole).toHaveBeenCalledWith('race-audit-guard', 'builder');
+
+    // 执行者停稳后自动收起提示并解锁常规 3s 放行确认
+    const vmStopped = makeRace(
+      { ...baseRunning, interrupted: true },
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmStopped} onViewArtifact={vi.fn()} />);
+    });
+    expect(container.querySelector('[data-testid="race-override-repair-guard"]')).toBeNull();
+    expect(findOverrideBtn().getAttribute('aria-disabled')).toBeNull();
+
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(findOverrideBtn().textContent).toContain('确认放行？');
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(overrideRaceAudit).toHaveBeenCalledTimes(1);
+    expect(overrideRaceAudit).toHaveBeenCalledWith('race-audit-guard');
+    vi.useRealTimers();
+  });
+
   it('审计条目超限截断时显示 100+，未截断时显示精确数字', async () => {
     const exactIssues = Array.from({ length: 100 }, (_, i) => `问题 ${i + 1}`);
     await act(async () => {
@@ -349,5 +432,152 @@ describe('RaceAuditCard · 审计中让位给审计角色卡', () => {
       );
     });
     expect(container.textContent).toContain('审计未通过（100+ 项）');
+  });
+
+  it('P1-1 & 停止失败 & done+undelivered：TOCTOU 被驳回后自动展开提示；停止失败弹 toast 并保留护栏；done 终态放行不受阻', async () => {
+    const showToast = vi.fn();
+    const stopRaceRole = vi.fn().mockResolvedValue(false);
+    const baseGroup = {
+      id: 'race-audit-edge',
+      stage: 'repairing' as const,
+      audit: { passed: false, issues: ['需修复 A'], body: 'full' },
+      roles: {
+        builder: { engine: 'codex' as const, modelId: 'gpt-5' },
+        auditor: { engine: 'codex' as const, modelId: 'gpt-5' },
+      },
+      sessions: { builder: 's-builder', auditor: 's-auditor' },
+    };
+    const vmUnlocked = makeRace(
+      { ...baseGroup, interrupted: true },
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+    const vmBlocked = makeRace(baseGroup, { sessionStatuses: { builder: 'running', auditor: 'idle' } });
+
+    const overrideRaceAudit = vi.fn().mockImplementation(async () => {
+      // 模拟 loadRace 已同步写回最新运行态投影
+      useRemoteStore.setState({ raceViewModels: { [vmBlocked.id]: vmBlocked } });
+      return false;
+    });
+    useRemoteStore.setState({
+      overrideRaceAudit,
+      stopRaceRole,
+      showToast,
+      raceViewModels: { [vmUnlocked.id]: vmUnlocked },
+    });
+
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmUnlocked} onViewArtifact={vi.fn()} />);
+    });
+
+    const findOverrideBtn = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('人工放行') || b.textContent?.includes('确认放行'),
+      )!;
+
+    // 1) 未阻断时发起二段确认 → 后端 4009 TOCTOU 拒绝后自动展开护栏提示
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(findOverrideBtn().textContent).toContain('确认放行？');
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(overrideRaceAudit).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    showToast.mockClear();
+
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmBlocked} onViewArtifact={vi.fn()} />);
+    });
+    const guardEl = container.querySelector('[data-testid="race-override-repair-guard"]');
+    expect(guardEl).not.toBeNull();
+
+    // 2) 点停止修复失败（返回 false）→ 提示 raceDecisionError toast，护栏仍在
+    const findStopBtn = () =>
+      Array.from(guardEl?.querySelectorAll('button') ?? []).find(
+        (b) => b.textContent?.includes('停止修复') || b.textContent?.includes('确认停止'),
+      )!;
+    await act(async () => {
+      findStopBtn().click();
+    });
+    await act(async () => {
+      findStopBtn().click();
+    });
+    expect(stopRaceRole).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="race-override-repair-guard"]')).not.toBeNull();
+
+    // 3) done + undelivered（可 reopen 态）：无阻断护栏且放行按钮可正常点击触发
+    const overrideDone = vi.fn().mockResolvedValue(true);
+    useRemoteStore.setState({ overrideRaceAudit: overrideDone });
+    const vmDone = makeRace(
+      { ...baseGroup, stage: 'done', outcome: 'undelivered', delivered: false },
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmDone} onViewArtifact={vi.fn()} />);
+    });
+    expect(container.querySelector('[data-testid="race-override-repair-guard"]')).toBeNull();
+    expect(findOverrideBtn().getAttribute('aria-disabled')).toBeNull();
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    expect(overrideDone).toHaveBeenCalledWith('race-audit-edge');
+  });
+
+  it('P1-2: workspace 写盘/undo 被后端 4009 拒绝且无 overrideBlockedReason 时，提示工作区忙碌专用 toast', async () => {
+    const showToast = vi.fn();
+    const vmWorkspace = makeRace(
+      {
+        id: 'race-audit-ws',
+        stage: 'repairing',
+        interrupted: true,
+        audit: { passed: false, issues: ['需修复 A'], body: 'full' },
+        roles: {
+          builder: { engine: 'codex', modelId: 'gpt-5' },
+          auditor: { engine: 'codex', modelId: 'gpt-5' },
+        },
+        sessions: { builder: 's-builder', auditor: 's-auditor' },
+      },
+      { sessionStatuses: { builder: 'idle', auditor: 'idle' } },
+    );
+
+    const overrideWs = vi.fn().mockImplementation(async (raceId: string) => {
+      useRemoteStore.setState({
+        raceViewModels: { [vmWorkspace.id]: vmWorkspace },
+        raceOverrideLastReject: { raceId, kind: 'blocked', seq: 901 },
+      });
+      return false;
+    });
+    useRemoteStore.setState({
+      overrideRaceAudit: overrideWs,
+      showToast,
+      raceViewModels: { [vmWorkspace.id]: vmWorkspace },
+      raceOverrideLastReject: null,
+    });
+
+    await act(async () => {
+      root.render(<RaceAuditCard race={vmWorkspace} onViewArtifact={vi.fn()} />);
+    });
+
+    const findOverrideBtn = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('人工放行') || b.textContent?.includes('确认放行'),
+      )!;
+
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+    await act(async () => {
+      findOverrideBtn().click();
+    });
+
+    expect(overrideWs).toHaveBeenCalledWith('race-audit-ws');
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith('工作区正在执行撤销或文件操作，暂不可人工放行，请稍候再试');
+    expect(container.querySelector('[data-testid="race-override-repair-guard"]')).toBeNull();
   });
 });

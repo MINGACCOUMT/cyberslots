@@ -10,15 +10,15 @@
 
 import { useState } from 'react';
 
-import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
 import { DEFAULT_REOPEN_ADD_ROUNDS, formatAuditIssueCount } from '@shared/race';
 import { resolveRaceSurfaceActions, type RaceViewModel } from '@shared/raceViewModel';
-import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
+import { useRaceAuditOverrideController } from '@shared-ui/hooks/useRaceAuditOverrideController';
 import { useT } from '../i18n';
 import { useRemoteStore } from '../store/remoteStore';
 import { BrandSpinner } from './BrandSpinner';
 import { MdInline } from './MdBody';
 import { MobileCwdConflictNotice, MobileReopenRoundStepper } from './RaceM3Controls';
+import { StopRoleButton } from './RaceStopRoleButton';
 import type { RemoteRaceArtifactKind } from '../rpc/protocol';
 
 export default function RaceAuditCard({
@@ -36,31 +36,58 @@ export default function RaceAuditCard({
 }): JSX.Element | null {
   const t = useT();
   const overrideRaceAudit = useRemoteStore((s) => s.overrideRaceAudit);
+  const stopRaceRole = useRemoteStore((s) => s.stopRaceRole);
   const reopenRace = useRemoteStore((s) => s.reopenRace);
   const showToast = useRemoteStore((s) => s.showToast);
   const [sending, setSending] = useState(false);
+  const [stoppingBuilder, setStoppingBuilder] = useState(false);
   const [reopenRounds, setReopenRounds] = useState(DEFAULT_REOPEN_ADD_ROUNDS);
   const [reopenConflict, setReopenConflict] = useState(false);
 
   const audit = race.audit;
   const stage = race.stage;
   const surface = resolveRaceSurfaceActions(race, { platform: 'mobile' });
+  const overrideBlockedReason = surface.stageBody.overrideBlockedReason;
+  const builderActions = surface.laneHeader.builder;
 
-  const submitOverride = async (): Promise<void> => {
-    if (sending) return;
+  const submitOverride = async (): Promise<'ok' | 'blocked' | 'error'> => {
+    if (sending) return 'error';
+    const targetRaceId = race.id;
+    const beforeSeq = useRemoteStore.getState().raceOverrideLastReject?.seq;
     setSending(true);
-    const ok = await overrideRaceAudit(race.id);
+    const ok = await overrideRaceAudit(targetRaceId);
     setSending(false);
-    if (!ok) showToast(t('raceDecisionError'));
+    if (!ok) {
+      const state = useRemoteStore.getState();
+      const latest = state.raceViewModels?.[targetRaceId];
+      const latestBlocked = latest
+        ? resolveRaceSurfaceActions(latest, { platform: 'mobile' }).stageBody.overrideBlockedReason
+        : overrideBlockedReason;
+      if (latestBlocked) {
+        showToast(t('raceOverrideBlockedRejectToast'));
+        return 'blocked';
+      }
+      const reject = state.raceOverrideLastReject;
+      const isWorkspaceBlocked =
+        reject?.raceId === targetRaceId && reject.seq !== beforeSeq && reject.kind === 'blocked';
+      showToast(t(isWorkspaceBlocked ? 'raceOverrideBlockedWorkspaceHint' : 'raceDecisionError'));
+      return 'error';
+    }
+    return 'ok';
   };
 
-  const { armed, trigger: triggerOverride } = useArmedConfirm({
-    timeoutMs: RACE_CONFIRM_ARMED_TIMEOUT_MS,
-    confirmMode: surface.stageBody.overrideConfirmMode,
-    resetKey: `${race.id}:${stage}:${race.interrupted ? 1 : 0}`,
-    disabled: review || !surface.stageBody.canOverrideAudit,
+  const overrideCtrl = useRaceAuditOverrideController({
+    raceId: race.id,
+    stage,
+    audit,
+    delivered: race.delivered,
+    review,
+    interrupted: race.interrupted,
+    canOverrideAudit: surface.stageBody.canOverrideAudit,
+    overrideBlockedReason,
+    overrideConfirmMode: surface.stageBody.overrideConfirmMode,
     busy: sending,
-    onConfirm: submitOverride,
+    onConfirm: () => submitOverride(),
   });
 
   // 契约 271 平台不对称：手机 `auditing` 阶段 auditCardMode === 'hidden'（让位给审计角色卡）；
@@ -179,28 +206,70 @@ export default function RaceAuditCard({
                     </span>
                   )}
                   {surface.stageBody.canOverrideAudit && (
-                    <button
-                      type="button"
-                      disabled={sending}
-                      onClick={() => triggerOverride()}
-                      className={
-                        surface.stageBody.canReopen
-                          ? 'flex h-7 items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition active:scale-[0.98] disabled:opacity-40'
-                          : 'flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold transition active:scale-[0.98] disabled:opacity-40'
-                      }
-                      style={
-                        armed
-                          ? { background: 'var(--err)', color: '#fff' }
-                          : surface.stageBody.canReopen
-                            ? { color: 'var(--ink-soft)' }
-                            : { border: '1px solid var(--line)', background: 'var(--bg-input)', color: 'var(--ink-soft)' }
-                      }
-                    >
-                      {sending && <BrandSpinner size={12} color={armed ? '#fff' : undefined} />}
-                      {armed ? t('raceAuditOverrideArmed') : t('raceAuditOverride')}
-                    </button>
+                    overrideCtrl.isBlocked ? (
+                      <button
+                        type="button"
+                        aria-disabled="true"
+                        onClick={() => overrideCtrl.triggerOverride()}
+                        className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold opacity-55 transition active:scale-[0.98]"
+                        style={{ border: '1px solid var(--line)', background: 'var(--bg-input)', color: 'var(--ink-soft)' }}
+                      >
+                        {t('raceAuditOverride')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => overrideCtrl.triggerOverride()}
+                        className={
+                          surface.stageBody.canReopen
+                            ? 'flex h-7 items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition active:scale-[0.98] disabled:opacity-40'
+                            : 'flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold transition active:scale-[0.98] disabled:opacity-40'
+                        }
+                        style={
+                          overrideCtrl.armed
+                            ? { background: 'var(--err)', color: '#fff' }
+                            : surface.stageBody.canReopen
+                              ? { color: 'var(--ink-soft)' }
+                              : { border: '1px solid var(--line)', background: 'var(--bg-input)', color: 'var(--ink-soft)' }
+                        }
+                      >
+                        {sending && <BrandSpinner size={12} color={overrideCtrl.armed ? '#fff' : undefined} />}
+                        {overrideCtrl.armed ? t('raceAuditOverrideArmed') : t('raceAuditOverride')}
+                      </button>
+                    )
                   )}
                 </div>
+                {overrideCtrl.guardOpen && (
+                  <div
+                    data-testid="race-override-repair-guard"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-2"
+                    style={{ background: 'color-mix(in srgb, var(--warn) 8%, transparent)' }}
+                  >
+                    <span className="min-w-0 flex-1 text-[11.5px] leading-snug" style={{ color: 'var(--warn)' }}>
+                      {t(
+                        overrideBlockedReason === 'builder_preparing'
+                          ? 'raceOverrideBlockedPreparingHint'
+                          : 'raceOverrideBlockedRunningHint',
+                      )}
+                    </span>
+                    {overrideBlockedReason === 'builder_running' && builderActions?.showStop && (
+                      <StopRoleButton
+                        idleLabel={t('raceOverrideStopRepair')}
+                        busy={stoppingBuilder}
+                        resetKey={race.sessions.builder ?? race.id}
+                        onConfirm={() => {
+                          if (stoppingBuilder) return;
+                          setStoppingBuilder(true);
+                          void stopRaceRole(race.id, 'builder').then((ok) => {
+                            setStoppingBuilder(false);
+                            if (!ok) showToast(t('raceDecisionError'));
+                          });
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
                 {reopenConflict && (
                   <MobileCwdConflictNotice
                     busy={sending}

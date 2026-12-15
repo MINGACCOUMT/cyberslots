@@ -17,6 +17,7 @@ import { formatAuditIssueCount, hasAuditBody, RACER_ROLES } from '@shared/race';
 import { RACE_CONFIRM_ARMED_TIMEOUT_MS } from '@shared/raceSpec';
 import { resolveRaceRoleDisplayStatus } from '@shared/raceRoleState';
 import { useArmedConfirm } from '@shared-ui/hooks/useArmedConfirm';
+import { useRaceAuditOverrideController } from '@shared-ui/hooks/useRaceAuditOverrideController';
 import {
   raceDisplayStatusKey,
   raceRoleKey,
@@ -781,6 +782,11 @@ export function AuditCard({
   const modelLabel = useEngineModelLabel();
   const overrideAudit = useRaceStore((s) => s.overrideAudit);
   const stopRole = useRaceStore((s) => s.stopRole);
+  const overrideRejectNotice = useRaceStore((s) =>
+    s.overrideRejectNotice?.raceId === race.id ? s.overrideRejectNotice : null,
+  );
+  const clearOverrideRejectNotice = useRaceStore((s) => s.clearOverrideRejectNotice);
+  const builderStopping = useRaceStore((s) => Boolean(s.stoppingRoles[`${race.id}:builder`]));
   const openTune = useRaceStore((s) => s.openTune);
   const [zoomed, setZoomed] = useState(false);
   // 现场实时泳道的放大弹层（LaneZoom）。与报告 ArtifactZoom 分开
@@ -792,13 +798,36 @@ export function AuditCard({
   const auditBody = race.bodies?.auditBody;
   const surface = resolveRaceSurfaceActions(race, { platform: 'desktop' });
   const overrideAllowed = surface.stageBody.canOverrideAudit;
+  const overrideBlockedReason = surface.stageBody.overrideBlockedReason;
+  const builderActions = surface.laneHeader.builder;
   const reopenAllowed = surface.stageBody.canReopen;
-  const overrideConfirm = useArmedConfirm({
-    timeoutMs: RACE_CONFIRM_ARMED_TIMEOUT_MS,
-    confirmMode: surface.stageBody.overrideConfirmMode,
-    resetKey: `${race.id}:${race.stage}:${race.repairRound}:${Boolean(audit?.passed)}`,
-    disabled: !overrideAllowed || review || !audit || audit.passed || race.delivered,
-    onConfirm: () => overrideAudit(),
+  useEffect(() => {
+    if (race.stage === 'done' || race.delivered) clearOverrideRejectNotice(race.id);
+  }, [clearOverrideRejectNotice, race.delivered, race.id, race.stage]);
+  const overrideCtrl = useRaceAuditOverrideController({
+    raceId: race.id,
+    stage: race.stage,
+    audit,
+    delivered: race.delivered,
+    review,
+    interrupted: race.interrupted,
+    canOverrideAudit: overrideAllowed,
+    overrideBlockedReason,
+    overrideConfirmMode: surface.stageBody.overrideConfirmMode,
+    resetKeyExtra: race.repairRound,
+    onConfirm: async () => {
+      const targetRaceId = race.id;
+      const ok = await overrideAudit();
+      if (!ok) {
+        const latest = useRaceStore.getState().races[targetRaceId];
+        if (latest && resolveRaceSurfaceActions(latest, { platform: 'desktop' }).stageBody.overrideBlockedReason) {
+          clearOverrideRejectNotice(targetRaceId);
+          return 'blocked';
+        }
+        return 'error';
+      }
+      return 'ok';
+    },
   });
 
   const auditorSessionId = race.sessions.auditor;
@@ -1084,31 +1113,86 @@ export function AuditCard({
       )}
       {!review && ((audit && !audit.passed && !race.delivered) || reopenAllowed) && (() => {
         const overrideBtn = audit && !audit.passed && !race.delivered ? (
-          <Tip content={overrideConfirm.armed ? t('raceOverrideAuditArmedTitle') : t('raceOverrideAuditTitle')}>
-            <button
-              disabled={!overrideAllowed}
-              onClick={() => overrideConfirm.trigger()}
-              className={`shrink-0 rounded-lg px-3 py-1 text-[12px] font-semibold transition disabled:opacity-40 ${
-                overrideConfirm.armed
-                  ? 'border border-err bg-err/10 text-err'
-                  : 'bg-accent text-white hover:opacity-90'
-              }`}
-            >
-              {overrideConfirm.armed ? t('raceOverrideAuditArmed') : t('raceOverrideAudit')}
-            </button>
-          </Tip>
+          overrideCtrl.isBlocked && overrideAllowed ? (
+            <Tip content={t('raceOverrideBlockedTip')}>
+              <button
+                type="button"
+                aria-disabled="true"
+                onClick={() => overrideCtrl.triggerOverride()}
+                className="shrink-0 rounded-lg border border-line bg-bg-input px-3 py-1 text-[12px] font-semibold text-ink-soft opacity-60 transition hover:opacity-85"
+              >
+                {t('raceOverrideAudit')}
+              </button>
+            </Tip>
+          ) : (
+            <Tip content={overrideCtrl.armed ? t('raceOverrideAuditArmedTitle') : t('raceOverrideAuditTitle')}>
+              <button
+                type="button"
+                disabled={!overrideAllowed}
+                onClick={() => overrideCtrl.triggerOverride()}
+                className={`shrink-0 rounded-lg px-3 py-1 text-[12px] font-semibold transition disabled:opacity-40 ${
+                  overrideCtrl.armed
+                    ? 'border border-err bg-err/10 text-err'
+                    : 'bg-accent text-white hover:opacity-90'
+                }`}
+              >
+                {overrideCtrl.armed ? t('raceOverrideAuditArmed') : t('raceOverrideAudit')}
+              </button>
+            </Tip>
+          )
         ) : null;
         return (
-          <div className="mt-3 flex shrink-0 flex-wrap items-center gap-2 border-t border-line pt-3">
-            {reopenAllowed ? (
-              <ReopenActionBar
-                raceId={race.id}
-                onSwapBuilder={(rounds) => openTune('builder', { reopenRounds: rounds })}
-                trailing={overrideBtn}
-              />
-            ) : (
-              overrideBtn
+          <div className="mt-3 flex shrink-0 flex-col gap-2 border-t border-line pt-3">
+            {overrideCtrl.guardOpen && (
+              <div
+                data-testid="race-override-repair-guard"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn/10 px-3 py-2 text-[11.5px] text-warn"
+              >
+                <span className="min-w-0 flex-1 leading-snug">
+                  {t(
+                    overrideBlockedReason === 'builder_preparing'
+                      ? 'raceOverrideBlockedPreparingHint'
+                      : 'raceOverrideBlockedRunningHint',
+                  )}
+                </span>
+                {overrideBlockedReason === 'builder_running' && builderActions?.showStop && (
+                  <RaceStopButton
+                    title={t('raceOverrideStopRepairTitle')}
+                    idleLabel={t('raceOverrideStopRepair')}
+                    busy={builderStopping}
+                    resetKey={race.sessions.builder ?? race.id}
+                    onConfirm={() => void stopRole('builder')}
+                  />
+                )}
+              </div>
             )}
+            {!overrideCtrl.guardOpen && overrideRejectNotice && (
+              <div
+                data-testid="race-override-reject-notice"
+                className={`rounded-xl px-3 py-2 text-[11.5px] leading-snug ${
+                  overrideRejectNotice.kind === 'blocked'
+                    ? 'bg-warn/10 text-warn'
+                    : 'bg-err/10 text-err'
+                }`}
+              >
+                {t(
+                  overrideRejectNotice.kind === 'blocked'
+                    ? 'raceOverrideBlockedWorkspaceHint'
+                    : 'raceOverrideFailedHint',
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {reopenAllowed ? (
+                <ReopenActionBar
+                  raceId={race.id}
+                  onSwapBuilder={(rounds) => openTune('builder', { reopenRounds: rounds })}
+                  trailing={overrideBtn}
+                />
+              ) : (
+                overrideBtn
+              )}
+            </div>
           </div>
         );
       })()}

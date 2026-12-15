@@ -30,6 +30,7 @@ import {
   classifyRaceSnapshotPush,
   type RaceSnapshotCursor,
 } from '@shared/raceSnapshotSync';
+import { RACE_OVERRIDE_BLOCKED_BY_REPAIR } from '@shared/raceMachine';
 import { preJudgeModeHasRole } from '@shared/raceSpec';
 import { raceErrorDismissSignature, type RaceViewModel } from '@shared/raceViewModel';
 import { translate } from '../i18n';
@@ -69,6 +70,8 @@ interface RaceState {
   stoppingRoles: Record<string, boolean>;
   /** 阶段切换飘字：进入新环节时短暂提示，自动消失（RaceView 渲染）。 */
   stageFlash: { raceId: string; stage: RaceStage; seq: number } | null;
+  /** 人工放行被拒绝的瞬态提示（含 workspace busy / 常规失败，由 AuditCard 展示）。 */
+  overrideRejectNotice: { raceId: string; kind: 'blocked' | 'error'; seq: number } | null;
   init(): Promise<void>;
   openSetup(cloneFrom?: RaceCloneSource): void;
   closeSetup(): void;
@@ -98,7 +101,8 @@ interface RaceState {
   setPreJudgeMode(raceId: string, opts: RaceSetPreJudgeModeOptions): Promise<void>;
   resumeRace(): Promise<void>;
   resumeRaceById(raceId: string): Promise<void>;
-  overrideAudit(): Promise<void>;
+  overrideAudit(): Promise<boolean>;
+  clearOverrideRejectNotice(raceId?: string): void;
   openTune(focusRole?: RaceRole, opts?: { reopenRounds?: number }): void;
   openTuneOverall(): void;
   closeTune(): void;
@@ -118,7 +122,9 @@ type SetFn = (fn: (s: RaceState) => Partial<RaceState>) => void;
 let unsubscribe: (() => void) | undefined;
 
 const STAGE_FLASH_MS = 2600;
+const OVERRIDE_REJECT_MS = 4500;
 let flashSeq = 0;
+let overrideRejectSeq = 0;
 
 function flashStage(set: SetFn, raceId: string, stage: RaceStage): void {
   const seq = ++flashSeq;
@@ -256,6 +262,7 @@ export const useRaceStore = create<RaceState>((set, get) => ({
   cancelling: {},
   stoppingRoles: {},
   stageFlash: null,
+  overrideRejectNotice: null,
 
   async init() {
     const list = await window.cyberslots.raceList();
@@ -432,8 +439,39 @@ export const useRaceStore = create<RaceState>((set, get) => ({
 
   async overrideAudit() {
     const raceId = get().activeRaceId;
-    if (!raceId) return;
-    await window.cyberslots.raceOverrideAudit(raceId);
+    if (!raceId) return false;
+    set((s) => (s.overrideRejectNotice?.raceId === raceId ? { overrideRejectNotice: null } : {}));
+    try {
+      await window.cyberslots.raceOverrideAudit(raceId);
+      set((s) => (s.overrideRejectNotice?.raceId === raceId ? { overrideRejectNotice: null } : {}));
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isBlocked = msg.includes(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+      if (isBlocked) {
+        rlog.info('race', 'raceOverrideAudit blocked by active repair', { raceId });
+      } else {
+        rlog.error('race', 'raceOverrideAudit ipc failed', { raceId }, err);
+      }
+      const seq = ++overrideRejectSeq;
+      set(() => ({ overrideRejectNotice: { raceId, kind: isBlocked ? 'blocked' : 'error', seq } }));
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          set((s) => (s.overrideRejectNotice?.seq === seq ? { overrideRejectNotice: null } : {}));
+        }, OVERRIDE_REJECT_MS);
+      }
+      const vm = await window.cyberslots.raceGet(raceId).catch(() => null);
+      if (vm) applyPulledViewModel(set, vm);
+      return false;
+    }
+  },
+
+  clearOverrideRejectNotice(raceId) {
+    set((s) => {
+      if (!s.overrideRejectNotice) return {};
+      if (raceId && s.overrideRejectNotice.raceId !== raceId) return {};
+      return { overrideRejectNotice: null };
+    });
   },
 
   openTune(focusRole, opts) {

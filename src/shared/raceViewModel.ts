@@ -317,6 +317,8 @@ export interface RaceLaneHeaderSurfaceActions {
   showSteer: boolean;
 }
 
+export type RaceOverrideBlockedReason = 'builder_running' | 'builder_preparing';
+
 export interface RaceStageBodySurfaceActions {
   primaryStage: RaceStage;
   /** 契约 271 平台不对称：手机 `auditing` 阶段由 AuditCard 让位，桌面嵌入审计泳道。 */
@@ -328,6 +330,8 @@ export interface RaceStageBodySurfaceActions {
   canRestartPlanning: boolean;
   canRerunJudge: boolean;
   canOverrideAudit: boolean;
+  /** 修复回环中执行者正在活跃修复或准备启动时暂锁人工放行，须先停止修复后再交付。 */
+  overrideBlockedReason?: RaceOverrideBlockedReason;
   canReopen: boolean;
   canSetPreJudgeMode: boolean;
   canAcceptPreJudge: boolean;
@@ -417,6 +421,15 @@ export function resolveRaceSurfaceActions<TEngine extends string>(
         });
 
   const pillVisible = vm.stage !== 'config' && (!done || vm.needsAttention);
+  const builderRv = vm.roleViews.builder;
+  const overrideBlockedReason: RaceOverrideBlockedReason | undefined =
+    cmds.has('overrideAudit') && vm.stage === 'repairing'
+      ? builderRv?.preparing
+        ? 'builder_preparing'
+        : builderRv?.memberStatus === 'running'
+          ? 'builder_running'
+          : undefined
+      : undefined;
 
   return {
     topbar: {
@@ -445,6 +458,7 @@ export function resolveRaceSurfaceActions<TEngine extends string>(
       canRestartPlanning: cmds.has('restartPlanning'),
       canRerunJudge: cmds.has('rerunJudge'),
       canOverrideAudit: cmds.has('overrideAudit'),
+      ...(overrideBlockedReason ? { overrideBlockedReason } : {}),
       canReopen: cmds.has('reopen'),
       canSetPreJudgeMode: cmds.has('setPreJudgeMode'),
       canAcceptPreJudge: cmds.has('acceptPreJudge'),

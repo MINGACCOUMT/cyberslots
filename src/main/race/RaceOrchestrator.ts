@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { AUTOMATED_PROMPT_BLOCKED } from '@shared/types';
-import type { EngineEventEnvelope, EngineId, PermissionMode, SteerCancelResult, UsageInfo } from '@shared/types';
+import type { EngineEventEnvelope, EngineId, PermissionMode, SessionStatus, SteerCancelResult, UsageInfo } from '@shared/types';
 import type {
   RaceAdoptStrategy,
   RaceArtifacts,
@@ -43,7 +43,7 @@ import type {
   RaceWorkStage,
   RacerRole,
 } from '@shared/race';
-import { DEFAULT_MAX_REPAIR_ROUNDS, RACE_ROLES, RACER_ROLES, raceHasPendingRevision, raceOutcome, readOnlyMode, resolveRoleMode } from '@shared/race';
+import { DEFAULT_MAX_REPAIR_ROUNDS, RACE_ROLES, RACER_ROLES, raceHasPendingRevision, readOnlyMode, resolveRoleMode } from '@shared/race';
 import {
   applyRaceTransition,
   createInitialRaceRuntimeState,
@@ -60,6 +60,7 @@ import {
   activeStageRolesOf,
   applyRaceCancelSteering,
   applyRaceDismissSteering,
+  applyRaceOverrideAudit,
   applyRaceRetryRacer,
   applyRaceSendSteering,
   applyRaceStopRole,
@@ -68,6 +69,7 @@ import {
   handleRaceChainFailure,
   isCurrentRacerRetryToken,
   normalizeRaceCreateRoles,
+  partitionResumeBusyRoles,
   roleSessionLostError,
   type RaceRoleSupportHost,
 } from './raceRoleSupport';
@@ -149,6 +151,8 @@ export interface RaceSessionHost {
   prompt(sessionId: string, text: string, effort?: string, attachments?: string[], echoMessageId?: string, commandId?: string): Promise<void>;
   /** 取消会话当前回合（剔除选手时就地叫停其运行中回合）。 */
   cancelTurn(sessionId: string): void;
+  /** 可选异步取消等待口（供 interrupted+idle 后台残余恢复前等待底层取消落地）。 */
+  cancelTurnWait?(sessionId: string): Promise<void>;
   /** Inject into a role's active turn. False means the adapter did not accept the steer. */
   steer?(sessionId: string, text: string, attachments?: string[], messageId?: string): Promise<boolean>;
   /** 撤回一条已受理但尚未被引擎消费的 steer。 */
@@ -165,6 +169,9 @@ export interface RaceSessionHost {
    *  识别已与 RoleTurnRunner 解耦的在飞回合，防止 stopRole/cancel 漏停。 */
   isSessionBusy?(sessionId: string): boolean;
   isForegroundBusy?(sessionId: string): boolean;
+  sessionStatusOf?(sessionId: string): SessionStatus | undefined;
+  isWorkspaceMutationBusy?(sessionId: string): boolean;
+  hasActiveBackgroundWork?(sessionId: string, bgDrainSessions?: readonly string[]): boolean;
   adapterEpochOf?(sessionId: string): number;
   commandIdForTurn?(sessionId: string, turnId: number, producerEpoch?: number): string | undefined;
   subscribeDomainEvents?(listener: (batch: readonly EngineEventEnvelope[]) => void): () => void;
@@ -284,10 +291,13 @@ export class RaceOrchestrator {
       {
         prompt: (sid, text, effort, atts, echoId, cmdId) => this.host.prompt(sid, text, effort, atts, echoId, cmdId),
         cancelTurn: (sid) => this.host.cancelTurn(sid),
+        ...(this.host.cancelTurnWait ? { cancelTurnWait: (sid) => this.host.cancelTurnWait!(sid) } : {}),
         transcript: (sid) => this.host.transcript(sid),
         onTurnEnded: (sid, cb, cmdId) => this.host.onTurnEnded(sid, cb, cmdId),
         isSessionBusy: (sid) => this.host.isSessionBusy?.(sid) ?? false,
         isForegroundBusy: (sid) => this.host.isForegroundBusy?.(sid) ?? this.host.isSessionBusy?.(sid) ?? false,
+        hasActiveBackgroundWork: (sid, raceId) =>
+          Boolean(this.host.hasActiveBackgroundWork?.(sid, raceId ? this.groups.get(raceId)?.bgDrainSessions : undefined)),
         adapterEpochOf: (sid) => this.host.adapterEpochOf?.(sid) ?? 0,
         commandIdForTurn: (sid, tid, ep) => this.host.commandIdForTurn?.(sid, tid, ep),
         subscribeDomainEvents: (listener) => this.host.subscribeDomainEvents?.(listener) ?? (() => undefined),
@@ -324,7 +334,7 @@ export class RaceOrchestrator {
       clearInterrupted: (g, emitStage, persist) => this.clearInterrupted(g, emitStage, persist),
       commitTransition: (g, t, opts) => this.commitTransition(g, t, opts),
       runtimeOf: (id) => this.runtimeOf(id),
-      isRoleSessionBusy: (sid) => this.isRoleSessionBusy(sid),
+      isRoleSessionBusy: (sid, raceId) => this.isRoleSessionBusy(sid, raceId),
       isRoleSpawning: (raceId, role) => this.isRoleSpawning(raceId, role),
       setRolePreparing: (g, r, active) => this.setRolePreparing(g, r, active),
       ensureRole: (g, role) => this.ensureRole(g, role),
@@ -353,6 +363,8 @@ export class RaceOrchestrator {
             (!steerId || it.id === steerId),
         );
       },
+      settleStageTimer: (g) => this.settleStageTimer(g),
+      beginTrackerStage: (g) => this.tracker.beginStage(g),
     };
     this.reopenHost = {
       groups: this.groups,
@@ -700,8 +712,8 @@ export class RaceOrchestrator {
   }
 
   /** 角色会话是否仍在飞（统一委托 RoleTurnRunner 持有判断）。 */
-  private isRoleSessionBusy(sessionId: string | undefined): boolean {
-    return this.roleRunner.isSessionBusy(sessionId);
+  private isRoleSessionBusy(sessionId: string | undefined, raceId?: string): boolean {
+    return this.roleRunner.isSessionBusy(sessionId, raceId);
   }
 
   /** 指定角色当前是否存在在途 spawn（用于仅调 effort 时避免误拉起并行 retryRacer 双发 prompt）。 */
@@ -747,20 +759,19 @@ export class RaceOrchestrator {
   }
 
   overrideAudit(raceId: string): void {
-    const g = this.groups.get(raceId);
-    if (!g || !raceCommandAllowed(g, { type: 'overrideAudit' }).ok) return;
-    const outcome = raceOutcome(g);
-    for (const role of ['builder', 'auditor'] as const) {
-      this.roleRunner.abortRoleTurn(raceId, role, 'supersede', { cancelIfIdle: false });
-    }
-    this.settleStageTimer(g);
-    this.tracker.beginStage(g);
-    log.info('race', 'audit overridden by user', { raceId, from: outcome ?? 'running' });
-    this.commitTransition(g, { type: 'audit.override' });
+    applyRaceOverrideAudit(this.roleHost, raceId);
   }
 
   private stale(g: RaceGroup, myGen: number): boolean {
     return g.stage === 'done' || this.generationOf(g.id) !== myGen;
+  }
+
+  private stageAborted(g: RaceGroup, myGen: number, expectedStage?: RaceStage): boolean {
+    return this.stale(g, myGen) || Boolean(g.interrupted) || (expectedStage !== undefined && g.stage !== expectedStage);
+  }
+
+  private repairAborted(g: RaceGroup, myGen: number): boolean {
+    return this.stageAborted(g, myGen, 'repairing');
   }
 
   /**
@@ -792,9 +803,11 @@ export class RaceOrchestrator {
       this.commitTransition(g, { type: 'resume.clearInterrupted', clearError: false });
       return;
     }
-    // 链已脱离但当前阶段活跃角色会话仍在引擎侧真实运行/等 drain（UI 上必定 canStop=true）：
-    // 绝不清实时计时窗再撞 AUTOMATED_PROMPT_BLOCKED，而是保留 interrupted 并提示先停止该角色。
-    if (!forceTakeover && activeRoles.some((role) => this.isRoleSessionBusy(g.sessions[role]))) {
+    // 链已脱离但当前阶段活跃角色会话仍在引擎侧真实运行（UI 上必定 canStop=true）：
+    // 绝不清实时计时窗再撞 AUTOMATED_PROMPT_BLOCKED，而是保留 interrupted 并提示先停止该角色；
+    // 若 UI 已因 interrupted + idle 将后台残余收敛为 stopped（无停止钮），则先在 resume 链异步取消并等待后台清理后再续跑。
+    const { blockRoles, deferBgCancelRoles } = partitionResumeBusyRoles(this.roleHost, g, activeRoles, forceTakeover);
+    if (blockRoles.length > 0) {
       const msg = L(
         '当前阶段仍有角色回合在运行或等待后台任务收尾，请先停止该角色回合后再继续',
         'A role turn in the current stage is still active or awaiting background tasks — stop it first before resuming',
@@ -815,6 +828,24 @@ export class RaceOrchestrator {
     this.host.persist(this.list());
     const startStage = g.stage;
     void this.safe(raceId, async () => {
+      if (deferBgCancelRoles.length > 0) {
+        for (const role of deferBgCancelRoles) {
+          const res = this.roleRunner.abortRoleTurn(g.id, role, 'supersede', {
+            cancelIfIdle: false,
+            captureCancelPromise: true,
+          });
+          if (res.cancelPromise) await res.cancelPromise;
+        }
+        if (this.stageAborted(g, resumeGen, startStage)) return;
+        if (deferBgCancelRoles.some((role) => this.isRoleSessionBusy(g.sessions[role], g.id))) {
+          const msg = L(
+            '当前阶段仍有角色回合在运行或等待后台任务收尾，请先停止该角色回合后再继续',
+            'A role turn in the current stage is still active or awaiting background tasks — stop it first before resuming',
+          );
+          this.commitTransition(g, { type: 'halt.markInterrupted', message: msg }, { generation: resumeGen });
+          return;
+        }
+      }
       switch (g.stage) {
         case 'planning':
           return this.runPlanning(g);
@@ -865,9 +896,9 @@ export class RaceOrchestrator {
           const entry = this.openRepairRound(g);
           if (entry) {
             const decision = await this.runRepairTurn(g, entry, resumeGen);
-            if (decision.skipped || this.stale(g, resumeGen)) return;
+            if (decision.skipped || this.repairAborted(g, resumeGen)) return;
             if (decision.rejectedAll) this.stopForHuman(g);
-            if (this.stale(g, resumeGen)) return;
+            if (this.repairAborted(g, resumeGen)) return;
             return this.runAuditing(g);
           }
           const lastRound = g.repairHistory?.[g.repairHistory.length - 1];
@@ -1316,7 +1347,7 @@ export class RaceOrchestrator {
         echoId = undefined;
       }
       activeQueued = undefined;
-      if (this.stale(g, myGen)) return lastOut;
+      if (this.stageAborted(g, myGen, stage)) return lastOut;
       const hadInterrupt = interruptedForTakeover || this.consumeInterruptTakeover(g.id, role, sessionId);
       const dequeued = this.dequeueAfterTurnSteers(g, role, sessionId);
       const queued = undeliveredQueued?.length ? [...undeliveredQueued, ...dequeued] : dequeued;
@@ -1363,13 +1394,15 @@ export class RaceOrchestrator {
     const clearPreparing = this.beginRolePreparing(g, 'builder', myGen);
     try {
       builderId = await this.ensureRole(g, 'builder');
-      if (this.stale(g, myGen) || g.stage !== 'building') return;
+      if (this.stageAborted(g, myGen, 'building')) return;
       if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');
       const resuming = g.buildingStartedFor === builderId;
       const handoff = resuming
         ? undefined
-        : await collectBuilderHandoffContext(this.host, g, builderId, 'building', myGen, (grp, gen) => this.stale(grp, gen));
-      if (this.stale(g, myGen) || g.stage !== 'building') return;
+        : await collectBuilderHandoffContext(this.host, g, builderId, 'building', myGen, (grp, gen) =>
+            this.stageAborted(grp, gen, 'building'),
+          );
+      if (this.stageAborted(g, myGen, 'building')) return;
       if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');
       const cfg = g.roles.builder;
       this.commitTransition(g, { type: 'building.markStarted', sessionId: builderId }, { generation: myGen });
@@ -1393,7 +1426,7 @@ export class RaceOrchestrator {
     } finally {
       clearPreparing();
     }
-    if (this.stale(g, myGen) || g.stage !== 'building') return;
+    if (this.stageAborted(g, myGen, 'building')) return;
     if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');
     this.commitTransition(g, { type: 'role.consumeHandoff' }, { generation: myGen });
     await this.runAuditing(g);
@@ -1415,18 +1448,18 @@ export class RaceOrchestrator {
     const clearPreparing = this.beginRolePreparing(g, 'auditor', myGen);
     try {
       digest = await builderChangesDigest(this.host, g);
-      if (this.stale(g, myGen)) return;
+      if (this.stageAborted(g, myGen, 'auditing')) return;
       if (!digest.trim()) {
         // 执行者用 shell 写文件没有 fileChange 事件，归属靠回合末影子快照扫描
         // （有耗时），先宽限一拍再取一次，避免把采集延迟误当成未实施。
         log.info('race', 'empty changes digest before audit; rechecking after a settle window', { raceId: g.id });
         await this.sleepMs(this.auditEmptyDiffRecheckMs);
-        if (this.stale(g, myGen)) return;
+        if (this.stageAborted(g, myGen, 'auditing')) return;
         digest = await builderChangesDigest(this.host, g);
-        if (this.stale(g, myGen)) return;
+        if (this.stageAborted(g, myGen, 'auditing')) return;
       }
       auditorId = await this.ensureRole(g, 'auditor');
-      if (this.stale(g, myGen) || g.stage !== 'auditing') return;
+      if (this.stageAborted(g, myGen, 'auditing')) return;
       if (g.sessions.auditor !== auditorId) throw roleSessionLostError('auditor');
       const cfg = g.roles.auditor;
       const auditorNotes = g.stageNotes?.auditor?.map((n) => n.text).filter(Boolean);
@@ -1448,7 +1481,7 @@ export class RaceOrchestrator {
     } finally {
       clearPreparing();
     }
-    if (this.stale(g, myGen) || g.stage !== 'auditing') return;
+    if (this.stageAborted(g, myGen, 'auditing')) return;
     if (g.sessions.auditor !== auditorId) throw roleSessionLostError('auditor');
     const parsedVerdict = parseAuditVerdict(out);
     const emptyDeliveryPass = parsedVerdict.passed && !digest.trim();
@@ -1501,6 +1534,7 @@ export class RaceOrchestrator {
       );
     }
     // 显式挑字段：hasVerdict 是解析期元信息，不进持久化的审计结论（同时回填未收笔修复轮次重审结果）。
+    if (this.stageAborted(g, myGen, 'auditing')) return;
     const audit = toPersistedAuditResult(verdict);
     const res = this.commitTransition(g, { type: 'audit.record', audit }, { generation: myGen });
     if (!res.changed) return;
@@ -1525,7 +1559,7 @@ export class RaceOrchestrator {
     const entry = g.repairHistory?.[g.repairHistory.length - 1];
     if (!entry) return;
     const decision = await this.runRepairTurn(g, entry, myGen);
-    if (decision.skipped || this.stale(g, myGen)) return;
+    if (decision.skipped || this.repairAborted(g, myGen)) return;
     if (decision.rejectedAll) this.stopForHuman(g);
     await this.runAuditing(g);
   }
@@ -1544,7 +1578,7 @@ export class RaceOrchestrator {
     const clearPreparing = this.beginRolePreparing(g, 'builder', myGen);
     try {
       builderId = await this.ensureRole(g, 'builder');
-      if (this.stale(g, myGen) || g.stage !== 'repairing') {
+      if (this.repairAborted(g, myGen)) {
         return { rejectedAll: false, skipped: true };
       }
       if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');
@@ -1556,14 +1590,14 @@ export class RaceOrchestrator {
       // 「从中断点继续」，而不是把整份问题清单再发一遍让执行者从头再修一遍。
       const resuming = entry.builderStartedFor === builderId && entry.decision !== 'reject_all';
       const { stale, needsPlanHandoff, promptText } = await prepareRepairTurnPrompt(
-        { host: this.host, stale: (grp, gen) => this.stale(grp, gen) },
+        { host: this.host, stale: (grp, gen) => this.repairAborted(grp, gen) },
         g,
         entry,
         builderId,
         resuming,
         myGen,
       );
-      if (stale || g.stage !== 'repairing') {
+      if (stale || this.repairAborted(g, myGen)) {
         return { rejectedAll: false, skipped: true };
       }
       if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');
@@ -1611,7 +1645,7 @@ export class RaceOrchestrator {
     } finally {
       clearPreparing();
     }
-    if (this.stale(g, myGen) || g.stage !== 'repairing') {
+    if (this.repairAborted(g, myGen)) {
       return { rejectedAll: false, skipped: true };
     }
     if (g.sessions.builder !== builderId) throw roleSessionLostError('builder');

@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Eye, Maximize2, RotateCcw, Scissors, SlidersHorizontal, Square } from 'lucide-react';
+import { ChevronRight, Eye, Maximize2, RotateCcw, Scissors, SlidersHorizontal } from 'lucide-react';
 
 import { engineRoleModelLabel } from '@shared/claudeModelLabels';
 import { fmtCost, fmtElapsed, fmtTokens } from '@shared/format';
@@ -39,6 +39,7 @@ import { MdShell } from './MdBody';
 import { PlanetOrbit } from './PlanetOrbit';
 import RaceAuditCard from './RaceAuditCard';
 import { RaceRoleElapsed } from './RaceRoleElapsed';
+import { StopRoleButton } from './RaceStopRoleButton';
 import { mobileRoleDisplayText, mobileTerminalRoleDisplayText } from './RaceStatusPill';
 
 export const ROLE_KEYS: Record<RaceRole, MobileMsgKey> = {
@@ -122,53 +123,8 @@ export function EliminateLaneButton({
   );
 }
 
-/** 单角色/单环节停止：二段原地确认（3s 武装态自动复位，防止误触一次直接停止执行者等角色）。 */
-export function StopRoleButton({
-  onConfirm,
-  disabled = false,
-  resetKey,
-  confirmMode = 'two-step-3s',
-  shape = 'rounded-lg',
-  iconSize = 11,
-}: {
-  onConfirm: () => void;
-  disabled?: boolean;
-  resetKey?: string;
-  confirmMode?: RaceConfirmMode;
-  shape?: 'rounded-lg' | 'rounded-full';
-  iconSize?: number;
-}): JSX.Element {
-  const t = useT();
-  const { armed, trigger } = useArmedConfirm({
-    timeoutMs: RACE_CONFIRM_ARMED_TIMEOUT_MS,
-    confirmMode,
-    resetKey,
-    disabled,
-    onConfirm,
-  });
-  const label = armed ? t('raceStopRoleArmed') : t('raceStopRole');
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-      onClick={(e) => {
-        e.stopPropagation();
-        trigger();
-      }}
-      className={`flex h-7 shrink-0 items-center justify-center ${shape} transition active:scale-90 disabled:opacity-40 ${
-        armed
-          ? `gap-1 ${shape === 'rounded-full' ? 'px-2.5' : 'px-2'} text-[11px] font-medium`
-          : 'w-7 text-ink-faint active:bg-err/10 active:text-err'
-      }`}
-      style={armed ? { background: 'var(--err)', color: '#fff' } : undefined}
-    >
-      <Square size={armed ? 10 : iconSize} fill="currentColor" />
-      {armed && <span>{t('raceStopRoleArmed')}</span>}
-    </button>
-  );
-}
+/** 单角色/单环节停止按钮由 RaceStopRoleButton 单一实现，此处重导出保持外部导入路径兼容。 */
+export { StopRoleButton };
 
 /** 角色卡动作钮（停止/重试/换角色）：触屏无 hover 必须常驻（契约 346），
  *  28px 热区；stopPropagation 防触发整卡的「打开执行过程」。 */

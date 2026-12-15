@@ -4,6 +4,7 @@ import {
   RACE_ROLES,
   RACER_ROLES,
   raceHasPendingRevision,
+  raceOutcome,
   type RaceGroup,
   type RaceRole,
   type RaceRoleConfig,
@@ -15,6 +16,7 @@ import {
   type RaceUpdateRoleOptions,
   type RacerRole,
 } from '@shared/race';
+import { RACE_OVERRIDE_BLOCKED_BY_REPAIR } from '@shared/raceMachine';
 import { raceCommandAllowed, type RaceRuntimeState, type RaceTransition, type RaceTransitionResult } from '@shared/raceReducer';
 import { raceRoleActive, raceRoleConfigOf, raceRoleFinished } from '@shared/raceRoleState';
 import { sanitizeRaceRoleAgentPreset } from '@shared/raceSettings';
@@ -76,7 +78,7 @@ export interface RaceRoleSupportHost {
     opts?: { persist?: boolean; emit?: boolean; generation?: number },
   ): RaceTransitionResult;
   runtimeOf(raceId: string): RaceRuntimeState;
-  isRoleSessionBusy(sessionId: string | undefined): boolean;
+  isRoleSessionBusy(sessionId: string | undefined, raceId?: string): boolean;
   isRoleSpawning(raceId: string, role: RaceRole): boolean;
   setRolePreparing(g: RaceGroup, role: RaceRole, active: boolean): void;
   ensureRole(g: RaceGroup, role: Exclude<RaceRole, 'preJudge'>): Promise<string>;
@@ -99,6 +101,8 @@ export interface RaceRoleSupportHost {
   requestInterruptTakeover(raceId: string, role: RaceSteerableRole, sessionId: string): void;
   clearInterruptTakeover(raceId: string, role: RaceSteerableRole): void;
   hasQueuedAfterTurn(raceId: string, role: RaceSteerableRole, sessionId: string, steerId?: string): boolean;
+  settleStageTimer(g: RaceGroup): void;
+  beginTrackerStage(g: RaceGroup): void;
 }
 
 /** 单角色引擎归一/校验 —— 建场 / 载入 / 更新三条入口的**单一真源**：
@@ -822,6 +826,39 @@ export function activeStageRolesOf(g: RaceGroup): RaceRole[] {
   return candidates.filter((role) => raceRoleActive(g, role, g.stage));
 }
 
+/** 判断角色会话是否在引擎/宿主前台真正在飞或正在改动工作区（与 UI `canStop`/工作区写锁同口径）。 */
+export function partitionResumeBusyRoles(
+  ctx: Pick<RaceRoleSupportHost, 'host' | 'roleRunner'>,
+  g: RaceGroup,
+  activeRoles: readonly RaceRole[],
+  forceTakeover: boolean,
+): { blockRoles: RaceRole[]; deferBgCancelRoles: RaceRole[] } {
+  if (forceTakeover) return { blockRoles: [], deferBgCancelRoles: [] };
+  const busyRoles = activeRoles.filter((role) => ctx.roleRunner.isSessionBusy(g.sessions[role], g.id));
+  if (!busyRoles.length) return { blockRoles: [], deferBgCancelRoles: [] };
+  const hasStatusFn = typeof ctx.host.sessionStatusOf === 'function';
+  const hasFgFn = typeof ctx.host.isForegroundBusy === 'function';
+  const blockRoles: RaceRole[] = [];
+  const deferBgCancelRoles: RaceRole[] = [];
+  for (const role of busyRoles) {
+    const sid = g.sessions[role];
+    const st = sid ? ctx.host.sessionStatusOf?.(sid) : undefined;
+    const fgBusy = !sid
+      ? false
+      : hasStatusFn
+        ? st === 'starting' || st === 'running' || st === 'awaiting' || Boolean(ctx.host.isWorkspaceMutationBusy?.(sid))
+        : hasFgFn
+          ? Boolean(ctx.host.isForegroundBusy?.(sid))
+          : Boolean(ctx.host.isSessionBusy?.(sid));
+    if (!g.interrupted || fgBusy) {
+      blockRoles.push(role);
+    } else {
+      deferBgCancelRoles.push(role);
+    }
+  }
+  return { blockRoles, deferBgCancelRoles };
+}
+
 /**
  * 单角色停止：只中止该角色当前回合，**不终止整场赛马**（与 `cancel` 严格区分）。
  * 仅对当前阶段活跃角色执行无 activeAttempt 的兜底落中断或初审回退，避免异步退场中的历史角色污染健康阶段。
@@ -833,7 +870,20 @@ export function applyRaceStopRole(ctx: RaceRoleSupportHost, raceId: string, role
     ctx.clearInterruptTakeover(raceId, role);
   }
   const res = ctx.roleRunner.abortRoleTurn(raceId, role, 'user-stop');
-  if (!res.stopped) return false;
+  if (!res.stopped) {
+    // 会话表尚未水合/已失联（status === undefined）时，前端仍把非打断态按运行中呈现并开放「停止修复」；
+    // 若 runner 与宿主均无在途回合，允许在非打断态兜底落停稳，避免点停止固定报 4009。
+    const sid = g.sessions[role];
+    const missingSessionStop =
+      !res.hadActiveAttempt &&
+      !g.interrupted &&
+      raceRoleActive(g, role, g.stage) &&
+      g.stage !== 'done' &&
+      Boolean(sid) &&
+      typeof ctx.host.sessionStatusOf === 'function' &&
+      ctx.host.sessionStatusOf(sid!) === undefined;
+    if (!missingSessionStop) return false;
+  }
   if (!res.hadActiveAttempt && raceRoleActive(g, role, g.stage) && g.stage !== 'done') {
     if (role === 'preJudge') {
       if (!g.preJudgeSettled && !g.adopt) {
@@ -852,4 +902,54 @@ export function applyRaceStopRole(ctx: RaceRoleSupportHost, raceId: string, role
   }
   log.info('race', 'role turn stop requested', { raceId, role });
   return true;
+}
+
+/** 修复回环中执行者仍在活跃写盘或准备期时返回阻断原因，与共享视图层 overrideBlockedReason 同口径。 */
+export function overrideBlockedByRepairReason(
+  ctx: Pick<RaceRoleSupportHost, 'host' | 'roleRunner'>,
+  g: RaceGroup,
+): 'builder_running' | 'builder_preparing' | undefined {
+  if (g.stage !== 'repairing') return undefined;
+  // 与共享视图层同序：preparing 优先于 starting/running，避免准备阶段重叠期露出无实际回合并发可停的「停止修复」钮。
+  if (!g.interrupted && g.preparingRoles?.includes('builder')) return 'builder_preparing';
+  const builderId = g.sessions.builder;
+  if (!builderId) return undefined;
+  const hasStatusFn = typeof ctx.host.sessionStatusOf === 'function';
+  const status = ctx.host.sessionStatusOf?.(builderId);
+  const statusErrored = status === 'error' || status === 'closed';
+  const statusBusy = status === 'starting' || status === 'running' || status === 'awaiting';
+  const statusMissing = !g.interrupted && hasStatusFn && status === undefined;
+  const settling = Boolean(
+    !g.interrupted && !statusErrored && ctx.roleRunner.isRoleTurnSettling(g.id, 'builder', builderId),
+  );
+  const bgPending = Boolean(
+    !g.interrupted &&
+      !statusErrored &&
+      (ctx.roleRunner.isAwaitingBgDrain(builderId) ||
+        Boolean(ctx.host.hasActiveBackgroundWork?.(builderId, g.bgDrainSessions))),
+  );
+  const hostLive = hasStatusFn ? statusBusy : Boolean(ctx.host.isSessionBusy?.(builderId));
+  const runnerLive = Boolean(!g.interrupted && !statusErrored && ctx.roleRunner.isSessionBusy(builderId, g.id));
+  const liveBusy = hostLive || statusMissing || (!hasStatusFn || status === undefined ? runnerLive : false);
+  const workspaceBusy = Boolean(ctx.host.isWorkspaceMutationBusy?.(builderId));
+  if (settling || bgPending || liveBusy) return 'builder_running';
+  if (workspaceBusy) return 'builder_preparing';
+  return undefined;
+}
+
+/** 审计未通过人工放行：修复回环中执行者活跃写盘/准备期时硬拦截，否则叫停在飞回合后交付。 */
+export function applyRaceOverrideAudit(ctx: RaceRoleSupportHost, raceId: string): void {
+  const g = ctx.groups.get(raceId);
+  if (!g || !raceCommandAllowed(g, { type: 'overrideAudit' }).ok) return;
+  if (overrideBlockedByRepairReason(ctx, g)) {
+    throw new Error(RACE_OVERRIDE_BLOCKED_BY_REPAIR);
+  }
+  const outcome = raceOutcome(g);
+  for (const role of ['builder', 'auditor'] as const) {
+    ctx.roleRunner.abortRoleTurn(raceId, role, 'supersede', { cancelIfIdle: false });
+  }
+  ctx.settleStageTimer(g);
+  ctx.beginTrackerStage(g);
+  log.info('race', 'audit overridden by user', { raceId, from: outcome ?? 'running' });
+  ctx.commitTransition(g, { type: 'audit.override' });
 }

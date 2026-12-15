@@ -284,6 +284,42 @@ describe('remoteStore 赛马裁判决策闭环', () => {
     expect(await useRemoteStore.getState().acceptPreJudge('r-new')).toBe(false);
   });
 
+  it('P1-1: overrideRaceAudit 遇到 4009 / race_override_blocked_by_repair 时刷新 loadRace 并返回 false；非状态错误不刷新', async () => {
+    const blockedGroup: RemoteRaceGroup = {
+      ...group,
+      stage: 'repairing',
+      sessions: { builder: 's-b' },
+      roleViews: {
+        builder: {
+          status: 'running',
+          finished: false,
+          active: true,
+        },
+      },
+    };
+    callMock.mockRejectedValueOnce(Object.assign(new Error('race_override_blocked_by_repair'), { code: 4009 }));
+    callMock.mockResolvedValueOnce(blockedGroup);
+
+    expect(await useRemoteStore.getState().overrideRaceAudit('r-new')).toBe(false);
+    expect(callMock).toHaveBeenNthCalledWith(1, 'race.overrideAudit', { raceId: 'r-new' }, 15_000);
+    expect(callMock).toHaveBeenNthCalledWith(2, 'race.get', { raceId: 'r-new' }, 15_000);
+    expect(useRemoteStore.getState().raceViewModels['r-new']?.roleViews.builder?.memberStatus).toBe('running');
+    expect(useRemoteStore.getState().raceOverrideLastReject).toMatchObject({ raceId: 'r-new', kind: 'blocked' });
+
+    callMock.mockReset();
+    callMock.mockRejectedValueOnce(new Error('race_invalid_state'));
+    callMock.mockResolvedValueOnce(blockedGroup);
+    expect(await useRemoteStore.getState().overrideRaceAudit('r-new')).toBe(false);
+    expect(callMock).toHaveBeenNthCalledWith(2, 'race.get', { raceId: 'r-new' }, 15_000);
+    expect(useRemoteStore.getState().raceOverrideLastReject).toMatchObject({ raceId: 'r-new', kind: 'error' });
+
+    callMock.mockReset();
+    callMock.mockRejectedValueOnce(new Error('network_timeout'));
+    expect(await useRemoteStore.getState().overrideRaceAudit('r-new')).toBe(false);
+    expect(callMock).toHaveBeenCalledTimes(1);
+    expect(useRemoteStore.getState().raceOverrideLastReject).toMatchObject({ raceId: 'r-new', kind: 'error' });
+  });
+
   it('loadRaceMessages 以 tail 窗口拉取；失败保留旧缓存并返回 false', async () => {
     callMock.mockResolvedValueOnce({ total: 300, items: [] });
     expect(await useRemoteStore.getState().loadRaceMessages('r-new', 'racerA')).toBe(true);
