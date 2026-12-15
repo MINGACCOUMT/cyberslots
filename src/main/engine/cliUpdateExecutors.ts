@@ -8,8 +8,14 @@ import type { EngineCliUpdatePhase, EngineCliUpdatePlan, EngineId } from '@share
 import { sanitizeEngineUpdateRegistry } from '@shared/engineDefaults';
 import { L } from '../i18n';
 import { log } from '../log/logger';
-import { newestNpmDebugLog, npmLaunch, npmRegistry, selfSpawnEnv } from './cliUpdateDiscovery';
+import { newestNpmDebugLog, npmCacheDir, npmLaunch, npmRegistry, selfSpawnEnv, type NpmDebugLogDiag } from './cliUpdateDiscovery';
 import { isConfinedBackupPath, isSafeNativeBinaryTarget } from './cliUpdateHistory';
+import {
+  cleanArboristPackageArtifacts,
+  cleanupNpmPackageBackup,
+  restoreNpmPackageBackup,
+  type NpmPackageBackupSnapshot,
+} from './cliUpdateNpmBackup';
 import { npmAllowScripts, npmInstallTarget } from './cliUpdatePlan';
 import {
   aborters,
@@ -26,10 +32,18 @@ import {
   type DirectPlan,
   type EngineCliExec,
   type NpmInstallRun,
+  type NpmLogDiag,
   type NpmUpdatePlan,
   type RollbackPatch,
 } from './cliUpdateState';
 import { statFileIdentity } from './cliVersionProbe';
+import {
+  explainDirectDownloadError,
+  formatNpmTimeoutMessage,
+  isConnectionTimeoutError,
+  npmLogDiagForLog,
+  rawErrorDetail,
+} from './engineCliUpdateParsers';
 import {
   adoptVendorTemp,
   backupPathFor,
@@ -366,15 +380,35 @@ export async function buildDirectPlan(
   return { asset, targetPath, partPath, backupPath, fromVersion: plan.from };
 }
 
+function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+const DIRECT_CONNECT_RETRY_DELAY_MS = 500;
+
 export async function runDirectDownload(engine: EngineId, dp: DirectPlan): Promise<DirectOutcome> {
   const ctrl = new AbortController();
   aborters.set(engine, () => ctrl.abort());
-  let startBytes = 0;
-  try {
-    startBytes = existsSync(dp.partPath) ? statSync(dp.partPath).size : 0;
-  } catch {
-    startBytes = 0;
-  }
+  const readPartBytes = (): number => {
+    try {
+      return existsSync(dp.partPath) ? statSync(dp.partPath).size : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const startBytes = readPartBytes();
   try {
     emitProgress(
       engine,
@@ -387,20 +421,39 @@ export async function runDirectDownload(engine: EngineId, dp: DirectPlan): Promi
       },
       true,
     );
-    const dl = await downloadWithResume({
-      asset: dp.asset,
-      partPath: dp.partPath,
-      signal: ctrl.signal,
-      onProgress: (p) =>
-        emitProgress(engine, {
-          phase: 'downloading',
-          via: 'direct',
-          receivedBytes: p.receivedBytes,
-          totalBytes: p.totalBytes,
-          bytesPerSec: p.bytesPerSec,
-          resumedFrom: p.resumedFrom,
-        }),
-    });
+    let dl: Awaited<ReturnType<typeof downloadWithResume>>;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        dl = await downloadWithResume({
+          asset: dp.asset,
+          partPath: dp.partPath,
+          signal: ctrl.signal,
+          onProgress: (p) =>
+            emitProgress(engine, {
+              phase: 'downloading',
+              via: 'direct',
+              receivedBytes: p.receivedBytes,
+              totalBytes: p.totalBytes,
+              bytesPerSec: p.bytesPerSec,
+              resumedFrom: p.resumedFrom,
+            }),
+        });
+        break;
+      } catch (dlErr) {
+        const nowBytes = readPartBytes();
+        if (attempt === 0 && nowBytes === 0 && !ctrl.signal.aborted && isConnectionTimeoutError(dlErr)) {
+          log.warn('engine.update', 'resumable direct download hit 0-byte connection timeout; retrying once', {
+            engine,
+            asset: dp.asset.name,
+            error: rawErrorDetail(dlErr),
+          });
+          await delayWithAbort(DIRECT_CONNECT_RETRY_DELAY_MS, ctrl.signal);
+          if (ctrl.signal.aborted) throw dlErr;
+          continue;
+        }
+        throw dlErr;
+      }
+    }
     emitProgress(
       engine,
       { phase: 'verifying', via: 'direct', receivedBytes: dl.receivedBytes, totalBytes: dl.totalBytes, resumedFrom: dl.resumedFrom },
@@ -423,43 +476,25 @@ export async function runDirectDownload(engine: EngineId, dp: DirectPlan): Promi
     });
     return { ok: true, ...(installed?.backupPath ? { backupPath: installed.backupPath } : {}) };
   } catch (err) {
-    let partialBytes = 0;
-    try {
-      partialBytes = existsSync(dp.partPath) ? statSync(dp.partPath).size : 0;
-    } catch {
-      partialBytes = 0;
-    }
+    const partialBytes = readPartBytes();
     const cancelled = ctrl.signal.aborted;
-    const raw = err instanceof Error ? err.message : String(err);
+    const raw = rawErrorDetail(err);
+    const connectTimedOut = !cancelled && partialBytes === 0 && isConnectionTimeoutError(err);
     const message = cancelled
       ? L('已取消升级（已下载部分已保留，可继续）', 'Upgrade cancelled (downloaded bytes are kept for resume)')
-      : /failed to back up/.test(raw)
-        ? L(
-            '无法备份旧版本文件（被占用 / 空间不足 / 无权限）。已下载的升级包已保留，处理后重试即可继续。',
-            'Could not back up the previous binary (in use / out of space / permission denied). The downloaded update is kept; retry after fixing it.',
-          )
-        : /EBUSY|EPERM|被占用/.test(raw)
-          ? L(
-              `目标文件被占用，无法替换（可能还有其它 ${engine} 进程在运行）。请关闭后重试。`,
-              `The target file is in use and cannot be replaced (another ${engine} process may be running). Close it and retry.`,
-            )
-          : /EACCES/.test(raw)
-            ? L(
-                '没有写入目标目录的权限，无法替换。请检查安装目录权限后重试（已下载部分会保留）。',
-                'No permission to write to the target directory. Check the install directory permissions and retry (downloaded bytes are kept).',
-              )
-            : /ENOSPC|no space left/i.test(raw)
-              ? L(
-                  '磁盘空间不足，无法写入升级包。清理空间后重试（已下载部分会保留）。',
-                  'Not enough disk space to write the update. Free some space and retry (downloaded bytes are kept).',
-                )
-              : raw;
-    log.warn('engine.update', 'resumable direct download failed', {
-      engine,
-      cancelled,
-      partialBytes,
-      totalBytes: dp.asset.size,
-    });
+      : explainDirectDownloadError(engine, raw, partialBytes);
+    log.warn(
+      'engine.update',
+      'resumable direct download failed',
+      {
+        engine,
+        cancelled,
+        partialBytes,
+        totalBytes: dp.asset.size,
+        error: raw,
+      },
+      err,
+    );
     const rolledBack = /installed binary failed verification/.test(raw);
     return {
       ok: false,
@@ -469,10 +504,33 @@ export async function runDirectDownload(engine: EngineId, dp: DirectPlan): Promi
       partialBytes,
       totalBytes: dp.asset.size,
       ...(rolledBack ? { rolledBack: true } : {}),
+      ...(connectTimedOut ? { connectTimedOut: true } : {}),
     };
   } finally {
     aborters.delete(engine);
   }
+}
+
+function logNpmDebugLogIssue(
+  plan: NpmUpdatePlan,
+  target: string,
+  diag: NpmDebugLogDiag,
+  phase: 'monitoring' | 'stalled',
+): void {
+  const msg =
+    diag.issue === 'logs-dir-missing'
+      ? `npm debug logs directory missing (${phase})`
+      : diag.issue === 'logs-dir-unreadable'
+        ? `npm debug logs directory unreadable (${phase})`
+        : `no npm debug log file found (${phase})`;
+  log.warn('engine.update', msg, {
+    engine: plan.engine,
+    package: plan.package,
+    target,
+    cacheDir: diag.cacheDir,
+    logsDir: diag.logsDir,
+    ...(diag.errorCode ? { errorCode: diag.errorCode } : {}),
+  });
 }
 
 export function spawnNpmInstall(
@@ -522,6 +580,10 @@ export function spawnNpmInstall(
   let lastBytes = 0;
   let lastAt = Date.now();
   let bytesPerSec = 0;
+  let resolvedCacheDir: string | undefined;
+  let lastDiag: NpmDebugLogDiag | undefined;
+  let lastLogPath: string | undefined;
+  let warnedMissingDiag = false;
   return spawnProbeWithProgress(
     {
       command: launch.command,
@@ -533,7 +595,16 @@ export function spawnNpmInstall(
       stallTimeoutMs: NPM_INSTALL_STALL_TIMEOUT_MS,
       onSpawn: (_child, kill) => aborters.set(plan.engine, kill),
       onTick: () => {
-        const logFile = newestNpmDebugLog(startedAt);
+        resolvedCacheDir ??= npmCacheDir(plan.prefix);
+        const diag: NpmDebugLogDiag = { cacheDir: resolvedCacheDir, logsDir: '' };
+        const logFile = newestNpmDebugLog(startedAt, resolvedCacheDir, diag);
+        if (diag.logsDir) lastDiag = diag;
+        if (logFile) {
+          lastLogPath = logFile.path;
+        } else if (!warnedMissingDiag && diag.issue && Date.now() - startedAt >= 15_000) {
+          warnedMissingDiag = true;
+          logNpmDebugLogIssue(plan, target, diag, 'monitoring');
+        }
         const bytes = logFile?.size ?? 0;
         if (bytes <= lastBytes) return false;
         const now = Date.now();
@@ -552,6 +623,18 @@ export function spawnNpmInstall(
       },
     },
   ).then((res) => {
+    const logDiag: NpmLogDiag | undefined = lastDiag
+      ? {
+          status: lastLogPath ? 'found' : (lastDiag.issue ?? 'no-debug-log'),
+          cacheDir: lastDiag.cacheDir,
+          logsDir: lastDiag.logsDir,
+          ...(lastLogPath ? { logPath: lastLogPath, lastBytes } : {}),
+          ...(lastDiag.errorCode ? { errorCode: lastDiag.errorCode } : {}),
+        }
+      : undefined;
+    if (res.timedOut && res.stalled && logDiag && logDiag.status !== 'found' && !warnedMissingDiag) {
+      logNpmDebugLogIssue(plan, target, lastDiag!, 'stalled');
+    }
     if (res.status !== 0 && !isOfficialRegistry) {
       const detail = res.stderr || res.stdout;
       log.warn('engine.update', 'npm install failed; custom registry may lack package', {
@@ -561,12 +644,55 @@ export function spawnNpmInstall(
         detail: detail?.slice(0, 500),
       });
     }
-    return { res, executed: res.error === undefined };
+    return { res, executed: res.error === undefined, ...(logDiag ? { logDiag } : {}) };
   });
 }
 
-async function rollbackNpmInstall(plan: NpmUpdatePlan, reason: string): Promise<RollbackPatch> {
-  const from = plan.from;
+async function rollbackNpmInstall(
+  plan: NpmUpdatePlan,
+  reason: string,
+  npmBackup?: NpmPackageBackupSnapshot,
+): Promise<RollbackPatch> {
+  const from = plan.from ?? npmBackup?.expectedVersion;
+  if (!from && !npmBackup) {
+    log.warn('engine.update', 'npm rollback skipped: source version unknown', {
+      engine: plan.engine,
+      package: plan.package,
+      reason,
+    });
+    return { rollbackError: 'missing-from-version' };
+  }
+  if (npmBackup) {
+    log.info('engine.update', 'engine CLI rollback started (local snapshot)', {
+      engine: plan.engine,
+      package: plan.package,
+      from,
+      prefix: plan.prefix,
+      reason,
+      shims: npmBackup.shims.length,
+    });
+    try {
+      await restoreNpmPackageBackup(npmBackup, from);
+      await cleanupNpmPackageBackup(npmBackup);
+      log.info('engine.update', 'engine CLI rollback succeeded', {
+        engine: plan.engine,
+        package: plan.package,
+        from,
+        reason,
+        mode: 'local-snapshot',
+      });
+      return { rolledBack: true };
+    } catch (snapErr) {
+      log.warn('engine.update', 'local npm snapshot restore failed; falling back to npm install', {
+        engine: plan.engine,
+        package: plan.package,
+        from,
+        prefix: plan.prefix,
+        reason,
+        error: snapErr instanceof Error ? snapErr.message : String(snapErr),
+      });
+    }
+  }
   if (!from) {
     log.warn('engine.update', 'npm rollback skipped: source version unknown', {
       engine: plan.engine,
@@ -582,6 +708,12 @@ async function rollbackNpmInstall(plan: NpmUpdatePlan, reason: string): Promise<
     prefix: plan.prefix,
     reason,
   });
+  await cleanArboristPackageArtifacts({
+    prefix: plan.prefix,
+    packageName: plan.package,
+    extraCommand: plan.command,
+    includeBrokenPackageRoot: true,
+  }).catch(() => undefined);
   let run: NpmInstallRun;
   try {
     run = await spawnNpmInstall(plan, from);
@@ -596,18 +728,33 @@ async function rollbackNpmInstall(plan: NpmUpdatePlan, reason: string): Promise<
     return { rollbackError: detail };
   }
   if (run.res.status === 0) {
+    await cleanupNpmPackageBackup(npmBackup);
+    await cleanArboristPackageArtifacts({
+      prefix: plan.prefix,
+      packageName: plan.package,
+      extraCommand: plan.command,
+      includeBrokenPackageRoot: false,
+    }).catch(() => undefined);
     log.info('engine.update', 'engine CLI rollback succeeded', {
       engine: plan.engine,
       package: plan.package,
       from,
       reason,
+      mode: 'npm-reinstall',
     });
     return { rolledBack: true };
   }
-  const detail =
-    tail(run.res.stderr || run.res.stdout, FAILURE_TAIL_LINES) ||
-    run.res.error ||
-    `npm exited with code ${run.res.status}`;
+  const detail = run.res.timedOut
+    ? formatNpmTimeoutMessage({
+        action: 'rollback',
+        stalled: run.res.stalled === true,
+        stalledMinutes: Math.max(1, Math.round(NPM_INSTALL_STALL_TIMEOUT_MS / 60_000)),
+        timeoutMinutes: Math.max(1, Math.round(NPM_INSTALL_TIMEOUT_MS / 60_000)),
+        logDiag: run.logDiag,
+      })
+    : tail(run.res.stderr || run.res.stdout, FAILURE_TAIL_LINES) ||
+      run.res.error ||
+      `npm exited with code ${run.res.status}`;
   log.warn('engine.update', 'engine CLI rollback failed', {
     engine: plan.engine,
     package: plan.package,
@@ -615,6 +762,8 @@ async function rollbackNpmInstall(plan: NpmUpdatePlan, reason: string): Promise<
     reason,
     status: run.res.status,
     timedOut: run.res.timedOut,
+    ...(run.res.stalled ? { stalled: true } : {}),
+    ...npmLogDiagForLog(run.logDiag),
     detail: detail.slice(0, 500),
   });
   return { rollbackError: detail };
@@ -703,8 +852,10 @@ export async function rollbackDestructiveFailure(args: {
   reason: string;
   backupPath?: string;
   preTargetIdentity?: string;
+  npmBackup?: NpmPackageBackupSnapshot;
 }): Promise<RollbackPatch> {
   if (cancelledEngines.has(args.engine)) {
+    if (!args.npmExecuted) await cleanupNpmPackageBackup(args.npmBackup);
     log.info('engine.update', 'engine CLI rollback skipped: upgrade cancelled', {
       engine: args.engine,
       method: args.method,
@@ -714,13 +865,14 @@ export async function rollbackDestructiveFailure(args: {
   }
   if (args.method === 'npm') {
     if (!args.npmExecuted) {
+      await cleanupNpmPackageBackup(args.npmBackup);
       log.info('engine.update', 'npm rollback skipped: install process never ran', {
         engine: args.engine,
         reason: args.reason,
       });
       return {};
     }
-    return rollbackNpmInstall(args.plan as NpmUpdatePlan, args.reason);
+    return rollbackNpmInstall(args.plan as NpmUpdatePlan, args.reason, args.npmBackup);
   }
   if (!args.execCommand) {
     log.warn('engine.update', 'self-updater rollback skipped: updater command unknown', {

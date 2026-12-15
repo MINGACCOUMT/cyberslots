@@ -18,11 +18,22 @@ import { blockersOf } from './cliUpdateBusyGate';
 import {
   invalidateSelfCheckCache,
   npmRegistry,
+  resetNpmCacheDirCache,
   resetNpmGlobalPrefixCache,
   resetNpmRegistryCache,
 } from './cliUpdateDiscovery';
 import { restoreNativeBinaryBackup, spawnNpmInstall, tail } from './cliUpdateExecutors';
 import { recordCliRollbackSuccess } from './cliUpdateHistory';
+import {
+  cleanArboristPackageArtifacts,
+  cleanupNpmPackageBackup,
+  createNpmPackageBackup,
+  hasBrokenNpmInstallState,
+  NpmPrefixWaitCancelledError,
+  restoreNpmPackageBackup,
+  withNpmPrefixLock,
+  type NpmPackageBackupSnapshot,
+} from './cliUpdateNpmBackup';
 import { computeEngineCliPlan, npmAllowScripts } from './cliUpdatePlan';
 import {
   aborters,
@@ -50,7 +61,7 @@ import {
   type NpmUpdatePlan,
 } from './cliUpdateState';
 import { invalidateAllCliVersionProbes } from './cliVersionProbe';
-import { explainNpmFailure } from './engineCliUpdateParsers';
+import { explainNpmFailure, formatNpmTimeoutMessage, npmLogDiagForLog } from './engineCliUpdateParsers';
 import { clearPiCatalog } from './pi/piCatalog';
 import { enginePlugin } from './plugins';
 import { compareSemver, parseSemver } from './semver';
@@ -120,6 +131,7 @@ async function runEngineCliRollbackCore(
 
   let shouldInvalidate = false;
   let destructiveStarted = false;
+  let preRollbackBackup: NpmPackageBackupSnapshot | undefined;
   let succeeded = false;
   const markInFlight = (from: string | undefined, to: string, phase: 'npm' | 'direct-download'): void => {
     const dir = deps.markerDir;
@@ -134,6 +146,7 @@ async function runEngineCliRollbackCore(
   try {
     resetNpmGlobalPrefixCache();
     resetNpmRegistryCache();
+    resetNpmCacheDirCache();
     const current = await deps.readCurrent(engine);
     const computed = await computeEngineCliPlan({
       engine,
@@ -214,191 +227,320 @@ async function runEngineCliRollbackCore(
       return enqueue(engine, blockingAfterPlan, { rollbackTo: target.version }, blockersOf(deps.gate, engine));
     }
 
-    log.info('engine.update', 'engine CLI rollback started (user-initiated)', {
-      engine,
-      method: target.method,
-      source: target.source,
-      from: current,
-      to: target.version,
-    });
-
-    emitProgress(engine, { phase: 'stopping', action: 'rollback' }, true);
-    shouldInvalidate = true;
-    await stopEngineFamily(engine, deps.gate);
-    if (cancelledEngines.has(engine)) {
+    if (target.method === 'npm' && (!info.package || !info.anchorRoot)) {
       return {
         ok: false,
         engine,
         action: 'rollback',
         from: current,
         to: target.version,
-        code: 'cancelled',
-        message: L('已取消回退', 'Rollback cancelled'),
+        code: 'not-upgradable',
+        message: L('无法定位 npm 全局安装根，取消回退', 'Could not locate the npm global prefix; rollback aborted'),
       };
     }
 
-    emitProgress(engine, { phase: 'installing', action: 'rollback', via: 'npm' }, true);
+    const npmPlan: NpmUpdatePlan | undefined =
+      target.method === 'npm' && info.package && info.anchorRoot
+        ? {
+            engine,
+            method: 'npm',
+            package: info.package,
+            from: current,
+            to: target.version,
+            prefix: info.anchorRoot,
+            packageRoot: info.anchorRoot,
+            ...(sanitizeEngineUpdateRegistry(settings.engineUpdateRegistry)
+              ? { registry: sanitizeEngineUpdateRegistry(settings.engineUpdateRegistry) }
+              : {}),
+            command: target.command,
+          }
+        : undefined;
 
-    if (target.method === 'npm') {
-      if (!info.package || !info.anchorRoot) {
+    const recoverInterruptedNpm = async (reason: string, forceRestore = false): Promise<void> => {
+      if (!npmPlan) return;
+      if (preRollbackBackup && !cancelledEngines.has(engine) && (forceRestore || (await hasBrokenNpmInstallState(preRollbackBackup)))) {
+        try {
+          await restoreNpmPackageBackup(preRollbackBackup, current);
+          await cleanupNpmPackageBackup(preRollbackBackup);
+          log.warn('engine.update', 'restored pre-rollback npm snapshot after interrupted rollback', {
+            engine,
+            package: npmPlan.package,
+            restoredVersion: current,
+            reason,
+          });
+          return;
+        } catch (restoreErr) {
+          log.warn('engine.update', 'failed to restore pre-rollback npm snapshot', {
+            engine,
+            package: npmPlan.package,
+            reason,
+            error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+          });
+        }
+      }
+      await cleanArboristPackageArtifacts({
+        prefix: npmPlan.prefix,
+        packageName: npmPlan.package,
+        extraCommand: npmPlan.command,
+        includeBrokenPackageRoot: true,
+      }).catch(() => undefined);
+    };
+
+    const runRollbackCriticalSection = async (): Promise<EngineCliUpdateOutcome | EngineCliUpdateQueued> => {
+      aborters.set(engine, () => undefined);
+      if (cancelledEngines.has(engine)) {
         return {
           ok: false,
           engine,
           action: 'rollback',
           from: current,
           to: target.version,
-          code: 'not-upgradable',
-          message: L('无法定位 npm 全局安装根，取消回退', 'Could not locate the npm global prefix; rollback aborted'),
+          code: 'cancelled',
+          message: L('已取消回退', 'Rollback cancelled'),
         };
       }
-      destructiveStarted = true;
-      markInFlight(current, target.version, 'npm');
-      const overrideRegistry = sanitizeEngineUpdateRegistry(settings.engineUpdateRegistry);
-      const npmPlan: NpmUpdatePlan = {
+      if (deps.gate.externalRunning?.(engine) === true) {
+        log.warn('engine.update', 'rollback blocked: external host instance', {
+          engine,
+          from: current,
+          to: target.version,
+        });
+        return {
+          ok: false,
+          engine,
+          action: 'rollback',
+          from: current,
+          to: target.version,
+          code: 'busy',
+          reason: 'external-instance',
+          message: L(
+            '该引擎有一个在本次运行之外启动的实例正在运行。回退会替换它正在用的程序文件，请先关闭该实例再回退。',
+            'An instance of this engine started outside this run is still running. Rolling back would replace the files it is using — close it first.',
+          ),
+        };
+      }
+      const blockingInLock = busyForEngine(engine, deps.gate);
+      if (blockingInLock > 0) {
+        return enqueue(engine, blockingInLock, { rollbackTo: target.version }, blockersOf(deps.gate, engine));
+      }
+
+      log.info('engine.update', 'engine CLI rollback started (user-initiated)', {
         engine,
-        method: 'npm',
-        package: info.package,
+        method: target.method,
+        source: target.source,
         from: current,
         to: target.version,
-        prefix: info.anchorRoot,
-        packageRoot: info.anchorRoot,
-        ...(overrideRegistry ? { registry: overrideRegistry } : {}),
-        command: target.command,
-      };
-      const run = await spawnNpmInstall(npmPlan, target.version).finally(() => aborters.delete(engine));
-      if (run.res.timedOut) {
-        const mins = Math.max(1, Math.round(NPM_INSTALL_TIMEOUT_MS / 60_000));
-        const stallMins = Math.max(1, Math.round(NPM_INSTALL_STALL_TIMEOUT_MS / 60_000));
+      });
+
+      emitProgress(engine, { phase: 'stopping', action: 'rollback' }, true);
+      shouldInvalidate = true;
+      await stopEngineFamily(engine, deps.gate);
+      if (cancelledEngines.has(engine)) {
         return {
           ok: false,
           engine,
           action: 'rollback',
           from: current,
           to: target.version,
-          code: 'npm-failed',
-          message: run.res.stalled
-            ? L(
-                `npm 回退安装 ${stallMins} 分钟无任何进展（无输出、npm 日志无新增），已中止。可更换更新源后重试。`,
-                `npm rollback install made no progress for ${stallMins} minutes (no output, no npm log growth); aborted. Try another update registry.`,
-              )
-            : L(`npm 回退安装超时（${mins} 分钟）`, `npm rollback install timed out (${mins} minutes)`),
+          code: 'cancelled',
+          message: L('已取消回退', 'Rollback cancelled'),
         };
       }
-      if (run.res.status !== 0) {
-        const combined = `${run.res.stderr}\n${run.res.stdout}`;
-        const detail = tail(run.res.stderr || run.res.stdout, FAILURE_TAIL_LINES);
-        const registryHint = explainNpmFailure({
-          stderr: combined,
-          registry: npmPlan.registry || npmRegistry(),
-          packageName: npmPlan.package,
-          target: target.version,
+
+      emitProgress(engine, { phase: 'installing', action: 'rollback', via: 'npm' }, true);
+
+      if (target.method === 'npm' && npmPlan) {
+        destructiveStarted = true;
+        markInFlight(current, target.version, 'npm');
+        preRollbackBackup = await createNpmPackageBackup(npmPlan);
+        await cleanArboristPackageArtifacts({
           prefix: npmPlan.prefix,
-          allowScripts: npmAllowScripts(npmPlan.package, enginePlugin(engine)?.cliSpec),
-        });
-        const rawMessage = detail || run.res.error || L(`npm 退出码 ${run.res.status}`, `npm exited with code ${run.res.status}`);
-        log.warn('engine.update', 'engine CLI npm rollback failed', {
-          engine,
-          from: current,
-          to: target.version,
-          status: run.res.status,
-        });
-        return {
-          ok: false,
-          engine,
-          action: 'rollback',
-          from: current,
-          to: target.version,
-          code: 'npm-failed',
-          message: registryHint ? `${registryHint}\n\n${rawMessage}` : rawMessage,
-        };
+          packageName: npmPlan.package,
+          extraCommand: npmPlan.command,
+          includeBrokenPackageRoot: true,
+        }).catch(() => undefined);
+        const run = await spawnNpmInstall(npmPlan, target.version).finally(() => aborters.delete(engine));
+        if (run.res.timedOut) {
+          await recoverInterruptedNpm('rollback-timeout');
+          const mins = Math.max(1, Math.round(NPM_INSTALL_TIMEOUT_MS / 60_000));
+          const stallMins = Math.max(1, Math.round(NPM_INSTALL_STALL_TIMEOUT_MS / 60_000));
+          log.warn('engine.update', 'engine CLI rollback timed out', {
+            engine,
+            from: current,
+            to: target.version,
+            stalled: run.res.stalled === true,
+            ...npmLogDiagForLog(run.logDiag),
+          });
+          return {
+            ok: false,
+            engine,
+            action: 'rollback',
+            from: current,
+            to: target.version,
+            code: 'npm-failed',
+            message: formatNpmTimeoutMessage({
+              action: 'rollback',
+              stalled: run.res.stalled === true,
+              stalledMinutes: stallMins,
+              timeoutMinutes: mins,
+              logDiag: run.logDiag,
+            }),
+          };
+        }
+        if (run.res.status !== 0) {
+          await recoverInterruptedNpm('rollback-failed');
+          const combined = `${run.res.stderr}\n${run.res.stdout}`;
+          const detail = tail(run.res.stderr || run.res.stdout, FAILURE_TAIL_LINES);
+          const registryHint = explainNpmFailure({
+            stderr: combined,
+            registry: npmPlan.registry || npmRegistry(),
+            packageName: npmPlan.package,
+            target: target.version,
+            prefix: npmPlan.prefix,
+            allowScripts: npmAllowScripts(npmPlan.package, enginePlugin(engine)?.cliSpec),
+          });
+          const rawMessage = detail || run.res.error || L(`npm 退出码 ${run.res.status}`, `npm exited with code ${run.res.status}`);
+          log.warn('engine.update', 'engine CLI npm rollback failed', {
+            engine,
+            from: current,
+            to: target.version,
+            status: run.res.status,
+          });
+          return {
+            ok: false,
+            engine,
+            action: 'rollback',
+            from: current,
+            to: target.version,
+            code: 'npm-failed',
+            message: registryHint ? `${registryHint}\n\n${rawMessage}` : rawMessage,
+          };
+        }
+      } else {
+        const targetPath = info.anchorEntry;
+        if (!targetPath || !target.backupPath) {
+          return {
+            ok: false,
+            engine,
+            action: 'rollback',
+            from: current,
+            to: target.version,
+            code: 'updater-failed',
+            message: L('本地备份路径不可用，无法自动恢复', 'Local backup path unavailable; cannot restore automatically'),
+          };
+        }
+        destructiveStarted = true;
+        markInFlight(current, target.version, 'direct-download');
+        try {
+          await restoreNativeBinaryBackup(targetPath, target.backupPath, target.version);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn('engine.update', 'engine CLI native backup restore failed', { engine, from: current, to: target.version }, err);
+          return {
+            ok: false,
+            engine,
+            action: 'rollback',
+            from: current,
+            to: target.version,
+            code: 'updater-failed',
+            message: L(`从本地备份恢复失败：${msg}`, `Failed to restore from local backup: ${msg}`),
+          };
+        }
       }
-    } else {
-      const targetPath = info.anchorEntry;
-      if (!targetPath || !target.backupPath) {
-        return {
-          ok: false,
-          engine,
-          action: 'rollback',
-          from: current,
-          to: target.version,
-          code: 'updater-failed',
-          message: L('本地备份路径不可用，无法自动恢复', 'Local backup path unavailable; cannot restore automatically'),
-        };
-      }
-      destructiveStarted = true;
-      markInFlight(current, target.version, 'direct-download');
-      try {
-        await restoreNativeBinaryBackup(targetPath, target.backupPath, target.version);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.warn('engine.update', 'engine CLI native backup restore failed', { engine, from: current, to: target.version }, err);
-        return {
-          ok: false,
-          engine,
-          action: 'rollback',
-          from: current,
-          to: target.version,
-          code: 'updater-failed',
-          message: L(`从本地备份恢复失败：${msg}`, `Failed to restore from local backup: ${msg}`),
-        };
-      }
-    }
 
-    emitProgress(engine, { phase: 'verifying', action: 'rollback' }, true);
-    invalidateAllCliVersionProbes();
-    invalidateEngineConfigVersionCache();
-    clearPiCatalog();
-    invalidateSelfCheckCache();
-
-    let after = await deps.readCurrent(engine);
-    if (!after) {
-      // Newly restored binaries can cold-start timeout once right after extraction; retry once before reporting unreadable.
+      emitProgress(engine, { phase: 'verifying', action: 'rollback' }, true);
       invalidateAllCliVersionProbes();
       invalidateEngineConfigVersionCache();
-      after = await deps.readCurrent(engine);
-    }
-    if (!after) {
-      return {
-        ok: false,
-        engine,
-        action: 'rollback',
-        from: current,
-        to: target.version,
-        code: 'version-unchanged',
-        reason: 'version-unreadable',
-        message: L(
-          '回退命令已执行，但回退后无法读取版本 —— CLI 可能无法启动。',
-          'The rollback command ran, but the version is unreadable afterwards — the CLI may fail to start.',
-        ),
-      };
-    }
-    if (!versionsMatch(after, target.version)) {
-      return {
-        ok: false,
-        engine,
-        action: 'rollback',
-        from: current,
-        to: target.version,
-        code: 'version-unchanged',
-        reason: 'version-unchanged',
-        message: L(
-          `回退命令已执行，但版本为 ${after}（期望 ${target.version}）—— 可能被另一处安装遮蔽或备份版本不符。`,
-          `The rollback command ran, but the detected version is ${after} (expected ${target.version}) — another install may be shadowing it or the backup version differs.`,
-        ),
-      };
-    }
+      clearPiCatalog();
+      invalidateSelfCheckCache();
 
-    recordObservedEngineVersion(engine, after);
-    recordCliRollbackSuccess(deps.markerDir, { engine, from: current, to: after });
-    emitProgress(engine, { phase: 'done', action: 'rollback' }, true);
-    log.info('engine.update', 'engine CLI rollback finished', {
-      engine,
-      method: target.method,
-      from: current,
-      to: after,
-    });
-    succeeded = true;
-    return { ok: true, engine, action: 'rollback', from: current, to: after };
+      let after = await deps.readCurrent(engine);
+      if (!after) {
+        // Newly restored binaries can cold-start timeout once right after extraction; retry once before reporting unreadable.
+        invalidateAllCliVersionProbes();
+        invalidateEngineConfigVersionCache();
+        after = await deps.readCurrent(engine);
+      }
+      if (!after) {
+        await recoverInterruptedNpm('rollback-unreadable', true);
+        return {
+          ok: false,
+          engine,
+          action: 'rollback',
+          from: current,
+          to: target.version,
+          code: 'version-unchanged',
+          reason: 'version-unreadable',
+          message: L(
+            '回退命令已执行，但回退后无法读取版本 —— CLI 可能无法启动。',
+            'The rollback command ran, but the version is unreadable afterwards — the CLI may fail to start.',
+          ),
+        };
+      }
+      if (!versionsMatch(after, target.version)) {
+        return {
+          ok: false,
+          engine,
+          action: 'rollback',
+          from: current,
+          to: target.version,
+          code: 'version-unchanged',
+          reason: 'version-unchanged',
+          message: L(
+            `回退命令已执行，但版本为 ${after}（期望 ${target.version}）—— 可能被另一处安装遮蔽或备份版本不符。`,
+            `The rollback command ran, but the detected version is ${after} (expected ${target.version}) — another install may be shadowing it or the backup version differs.`,
+          ),
+        };
+      }
+
+      await cleanupNpmPackageBackup(preRollbackBackup);
+      if (npmPlan) {
+        await cleanArboristPackageArtifacts({
+          prefix: npmPlan.prefix,
+          packageName: npmPlan.package,
+          extraCommand: npmPlan.command,
+          includeBrokenPackageRoot: false,
+        }).catch(() => undefined);
+      }
+      recordObservedEngineVersion(engine, after);
+      recordCliRollbackSuccess(deps.markerDir, { engine, from: current, to: after });
+      emitProgress(engine, { phase: 'done', action: 'rollback' }, true);
+      log.info('engine.update', 'engine CLI rollback finished', {
+        engine,
+        method: target.method,
+        from: current,
+        to: after,
+      });
+      succeeded = true;
+      return { ok: true, engine, action: 'rollback', from: current, to: after };
+    };
+
+    if (npmPlan) {
+      try {
+        return await withNpmPrefixLock(
+          npmPlan.prefix,
+          {
+            isCancelled: () => cancelledEngines.has(engine),
+            onWaitRegister: (cancelWait) => aborters.set(engine, cancelWait),
+          },
+          runRollbackCriticalSection,
+        );
+      } catch (lockErr) {
+        if (lockErr instanceof NpmPrefixWaitCancelledError || cancelledEngines.has(engine)) {
+          return {
+            ok: false,
+            engine,
+            action: 'rollback',
+            from: current,
+            to: target.version,
+            code: 'cancelled',
+            message: L('已取消回退', 'Rollback cancelled'),
+          };
+        }
+        throw lockErr;
+      }
+    }
+    return await runRollbackCriticalSection();
   } catch (err) {
     log.warn('engine.update', 'engine CLI rollback threw', { engine, to: targetVersion }, err);
     return {
@@ -411,6 +553,9 @@ async function runEngineCliRollbackCore(
       message: err instanceof Error ? err.message : String(err),
     };
   } finally {
+    if (succeeded || !destructiveStarted || cancelledEngines.has(engine)) {
+      await cleanupNpmPackageBackup(preRollbackBackup);
+    }
     running.delete(engine);
     rollingBack.delete(engine);
     aborters.delete(engine);

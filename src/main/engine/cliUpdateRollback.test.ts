@@ -1,7 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { resetNpmPrefixLocks } from './cliUpdateNpmBackup';
 
 const state = vi.hoisted(() => ({
   spawnFn: vi.fn(),
@@ -79,6 +81,7 @@ import {
   resetEngineCliUpdateStableInfo,
   runEngineCliRollback,
 } from './engineCliUpdate';
+import { log } from '../log/logger';
 import { queued } from './cliUpdateState';
 import { readEngineCliHistoryEntry, recordCliUpgradeSuccess } from './cliUpdateHistory';
 
@@ -98,6 +101,7 @@ beforeEach(() => {
   resetEngineCliUpdateRunning();
   resetEngineCliUpdateQueue();
   resetEngineCliUpdateStableInfo();
+  resetNpmPrefixLocks();
 });
 
 afterEach(() => {
@@ -269,5 +273,122 @@ describe('runEngineCliRollback 一键回退执行器', () => {
     });
     expect(res.ok).toBe(true);
     expect(engineCliUpdateQueued()).toEqual([]);
+  });
+
+  it('npm 回退复用自定义 cache 日志观测与分型诊断（logs-dir-missing / no-debug-log）', async () => {
+    const customCache = join(tempDir, 'rollback-custom-cache');
+    mkdirSync(customCache, { recursive: true });
+    const saved = process.env.npm_config_cache;
+    process.env.npm_config_cache = customCache;
+    try {
+      recordCliUpgradeSuccess(tempDir, { engine: 'claude', from: '9.9.1', to: '9.9.5' });
+      vi.mocked(log.warn).mockClear();
+      state.spawnFn.mockImplementationOnce(async (_spec: unknown, opts?: { onTick?: () => boolean }) => {
+        opts?.onTick?.();
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      });
+      const stopEngine = vi.fn(async () => undefined);
+      const readCurrent = vi.fn(async () => '9.9.5');
+
+      const missingRes = await runEngineCliRollback('claude', '9.9.1', settings, {
+        markerDir: tempDir,
+        gate: { busySessions: () => 0, stopEngine },
+        readCurrent,
+      });
+      expect(missingRes.ok).toBe(false);
+      expect(missingRes.code).toBe('npm-failed');
+      expect(missingRes.message).toContain(join(customCache, '_logs'));
+      expect(missingRes.message).not.toMatch(/Try another update registry|可更换更新源/);
+      expect(
+        vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'engine CLI rollback timed out')?.[2],
+      ).toMatchObject({ npmLogStatus: 'logs-dir-missing', npmCacheDir: customCache });
+
+      // 建好 _logs 但不写日志文件，并确认持续增长时能续命不误杀
+      const logsDir = join(customCache, '_logs');
+      mkdirSync(logsDir, { recursive: true });
+      vi.mocked(log.warn).mockClear();
+      state.spawnFn.mockImplementationOnce(async (_spec: unknown, opts?: { onTick?: () => boolean }) => {
+        opts?.onTick?.();
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      });
+      const noFileRes = await runEngineCliRollback('claude', '9.9.1', settings, {
+        markerDir: tempDir,
+        gate: { busySessions: () => 0, stopEngine },
+        readCurrent,
+      });
+      expect(noFileRes.ok).toBe(false);
+      expect(noFileRes.message).toContain(logsDir);
+      expect(
+        vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'engine CLI rollback timed out')?.[2],
+      ).toMatchObject({ npmLogStatus: 'no-debug-log', npmLogsDir: logsDir });
+
+      // 真实写入 debug 日志并增长 → onTick 返回 true 续命
+      const logFile = join(logsDir, '2026-12-15T02_00_00_000Z-debug-0.log');
+      let ticked = false;
+      state.spawnFn.mockImplementationOnce(async (_spec: unknown, opts?: { onTick?: () => boolean }) => {
+        writeFileSync(logFile, '0 verbose rollback start\n');
+        ticked = opts?.onTick?.() === true;
+        return { status: 0, stdout: '', stderr: '', timedOut: false };
+      });
+      const readAfter = vi.fn().mockResolvedValueOnce('9.9.5').mockResolvedValue('9.9.1');
+      const okRes = await runEngineCliRollback('claude', '9.9.1', settings, {
+        markerDir: tempDir,
+        gate: { busySessions: () => 0, stopEngine },
+        readCurrent: readAfter,
+      });
+      expect(okRes.ok).toBe(true);
+      expect(ticked).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.npm_config_cache;
+      else process.env.npm_config_cache = saved;
+    }
+  });
+
+  it('用户发起的 npm 回退中途超时并留下半拆目录与缺失 shim → 自动恢复回退前完整版本（不留残骸）', async () => {
+    const savedPrefix = state.npmPrefix;
+    const realPrefix = join(tempDir, 'real-prefix');
+    const pkgRoot = join(realPrefix, 'node_modules', '@anthropic-ai', 'claude-code');
+    mkdirSync(pkgRoot, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '9.9.5', bin: { claude: './cli.js' } }),
+    );
+    writeFileSync(join(pkgRoot, 'cli.js'), 'console.log("9.9.5");\n');
+    const shim =
+      process.platform === 'win32' ? join(realPrefix, 'claude.cmd') : join(realPrefix, 'bin', 'claude');
+    mkdirSync(join(shim, '..'), { recursive: true });
+    writeFileSync(shim, 'claude-9.9.5');
+
+    try {
+      state.npmPrefix = realPrefix;
+      state.resolveMap = {
+        claude: { command: join(pkgRoot, 'cli.js'), args: [], installType: 'npm' },
+      };
+      recordCliUpgradeSuccess(tempDir, { engine: 'claude', from: '9.9.1', to: '9.9.5' });
+
+      state.spawnFn.mockImplementationOnce(async () => {
+        rmSync(join(pkgRoot, 'package.json'));
+        rmSync(join(pkgRoot, 'cli.js'));
+        mkdirSync(join(realPrefix, 'node_modules', '@anthropic-ai', '.claude-code-abcd1234'), { recursive: true });
+        rmSync(shim, { force: true });
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      });
+
+      const res = await runEngineCliRollback('claude', '9.9.1', settings, {
+        markerDir: tempDir,
+        gate: { busySessions: () => 0, stopEngine: vi.fn(async () => undefined) },
+        readCurrent: vi.fn(async () => '9.9.5'),
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.code).toBe('npm-failed');
+      // 包目录与 shim 完整恢复回退前的 9.9.5，无半拆或临时目录残留
+      expect(JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version).toBe('9.9.5');
+      expect(readFileSync(join(pkgRoot, 'cli.js'), 'utf8')).toContain('9.9.5');
+      expect(readFileSync(shim, 'utf8')).toBe('claude-9.9.5');
+      expect(existsSync(join(realPrefix, 'node_modules', '@anthropic-ai', '.claude-code-abcd1234'))).toBe(false);
+    } finally {
+      state.npmPrefix = savedPrefix;
+    }
   });
 });

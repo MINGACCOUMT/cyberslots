@@ -76,6 +76,15 @@ export interface DirectPlan {
   fromVersion?: string;
 }
 
+export interface NpmLogDiag {
+  status: 'found' | 'logs-dir-missing' | 'logs-dir-unreadable' | 'no-debug-log';
+  cacheDir: string;
+  logsDir: string;
+  logPath?: string;
+  lastBytes?: number;
+  errorCode?: string;
+}
+
 export interface DirectOutcome {
   ok: boolean;
   code?: EngineCliUpdateErrorCode;
@@ -87,12 +96,15 @@ export interface DirectOutcome {
   backupPath?: string;
   /** 直连安装后校验失败并自动回滚了目标二进制。 */
   rolledBack?: boolean;
+  /** 内部诊断：0 字节阶段连接超时（用于编排层决定是否回退厂商更新器）。 */
+  connectTimedOut?: boolean;
 }
 
 export interface NpmInstallRun {
   /** 流式入口的应答：`stalled` 区分「停滞中止」与「总上限超时」（编排层文案据此分岔）。 */
   res: SpawnProbeResult & { stalled?: boolean };
   executed: boolean;
+  logDiag?: NpmLogDiag;
 }
 
 export interface RollbackPatch {

@@ -2,7 +2,7 @@
  * cliUpdateDiscovery —— CLI 升级的位置锚定（npm 全局根 / shim 反查）与版本探测缓存（registry / self check）。
  * 从 engineCliUpdate.ts 抽出。
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -140,27 +140,111 @@ export function locateAnchorViaShim(command: string, declaredPackage?: string): 
   return undefined;
 }
 
-// ------------------------------------------------------- npm 全局 prefix
+// ------------------------------------------------------- npm 全局 prefix / cache / registry
 
 const NPM_PREFIX_FAIL_TTL_MS = 10_000;
+const NPM_CACHE_FAIL_TTL_MS = 10_000;
 let npmGlobalPrefixCache: { value: string } | { failedAt: number } | undefined;
+let npmCacheDirCache: { key: string; value: string } | { key: string; failedAt: number } | undefined;
+
+function runNpmSync(args: readonly string[], prefix?: string): SpawnSyncReturns<string> | undefined {
+  try {
+    const launch = npmLaunch(args, prefix);
+    return spawnSync(launch.command, launch.args, {
+      ...(launch.shell ? { shell: true } : {}),
+      ...(launch.env ? { env: launch.env } : {}),
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function envNpmCacheDir(): string | undefined {
+  const direct = process.env.npm_config_cache?.trim();
+  if (direct) return direct;
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toLowerCase() === 'npm_config_cache' && v?.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function expandLeadingTilde(p: string): string {
+  if (p === '~') return homedir();
+  if (/^~[\\/]/.test(p)) return join(homedir(), p.slice(2));
+  return p;
+}
+
+export type NpmDebugLogIssue = 'logs-dir-missing' | 'logs-dir-unreadable' | 'no-debug-log';
+
+export interface NpmDebugLogDiag {
+  cacheDir: string;
+  logsDir: string;
+  issue?: NpmDebugLogIssue;
+  errorCode?: string;
+}
 
 /** npm 缓存目录（默认 `<home>/.npm`），其 `_logs/*-debug-0.log` 是 npm 侧的活动真源：
  *  非 TTY 安装不打印进度条，但每条网络/解包动作都会追加一行日志。
- *  与 npm 的配置优先级一致：env `npm_config_cache` 优先，其次 `~/.npm`。 */
-export function npmCacheDir(): string {
-  const configured = process.env.npm_config_cache?.trim();
-  if (configured) return configured;
+ *  与 npm 的配置优先级一致：env `npm_config_cache` → `npm config get cache`（缓存并可作废）→ 回退 `~/.npm`。 */
+export function npmCacheDir(prefix?: string): string {
+  const configured = envNpmCacheDir();
+  if (configured) return expandLeadingTilde(configured);
+
+  const key = prefix ?? '';
+  if (npmCacheDirCache && npmCacheDirCache.key === key) {
+    if ('value' in npmCacheDirCache) return npmCacheDirCache.value;
+    if (Date.now() - npmCacheDirCache.failedAt < NPM_CACHE_FAIL_TTL_MS) return join(homedir(), '.npm');
+    npmCacheDirCache = undefined;
+  }
+
+  const res = runNpmSync(['config', 'get', 'cache'], prefix);
+  const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+  const ok =
+    Boolean(res) &&
+    (res!.status === 0 || res!.status === undefined) &&
+    !res!.error &&
+    Boolean(line) &&
+    line !== 'undefined' &&
+    line !== 'null';
+  if (ok && line) {
+    const resolved = expandLeadingTilde(line);
+    npmCacheDirCache = { key, value: resolved };
+    return resolved;
+  }
+
+  npmCacheDirCache = { key, failedAt: Date.now() };
+  log.warn('engine.update', 'npm config get cache unavailable; falling back to default cache dir', {
+    status: res?.status,
+    error: res?.error?.message,
+    output: line,
+  });
   return join(homedir(), '.npm');
 }
 
+export function resetNpmCacheDirCache(): void {
+  npmCacheDirCache = undefined;
+}
+
 /** 安装命令写入的 debug 日志文件名（本次运行的最大时间戳）。 */
-export function newestNpmDebugLog(sinceMs: number, cacheDir = npmCacheDir()): { path: string; size: number } | undefined {
+export function newestNpmDebugLog(
+  sinceMs: number,
+  cacheDir = npmCacheDir(),
+  diagOut?: NpmDebugLogDiag,
+): { path: string; size: number } | undefined {
   const dir = join(cacheDir, '_logs');
+  if (diagOut) {
+    diagOut.cacheDir = cacheDir;
+    diagOut.logsDir = dir;
+    diagOut.issue = undefined;
+    diagOut.errorCode = undefined;
+  }
   let best: { path: string; size: number; mtime: number } | undefined;
   try {
     for (const name of readdirSync(dir)) {
-      if (!name.endsWith('-debug-0.log')) continue;
+      if (!/-debug-\d+\.log$/.test(name)) continue;
       const p = join(dir, name);
       try {
         const st = statSync(p);
@@ -172,8 +256,16 @@ export function newestNpmDebugLog(sinceMs: number, cacheDir = npmCacheDir()): { 
         /* 并发删除/写盘中 */
       }
     }
-  } catch {
+  } catch (err) {
+    if (diagOut) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      diagOut.issue = code === 'ENOENT' || code === 'ENOTDIR' ? 'logs-dir-missing' : 'logs-dir-unreadable';
+      if (code) diagOut.errorCode = code;
+    }
     return undefined;
+  }
+  if (!best && diagOut) {
+    diagOut.issue = 'no-debug-log';
   }
   return best ? { path: best.path, size: best.size } : undefined;
 }
@@ -184,21 +276,10 @@ export function npmGlobalPrefix(): string | undefined {
     if (Date.now() - npmGlobalPrefixCache.failedAt < NPM_PREFIX_FAIL_TTL_MS) return undefined;
     npmGlobalPrefixCache = undefined;
   }
-  try {
-    const launch = npmLaunch(['prefix', '-g']);
-    const res = spawnSync(launch.command, launch.args, {
-      ...(launch.shell ? { shell: true } : {}),
-      ...(launch.env ? { env: launch.env } : {}),
-      windowsHide: true,
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
-    const line = (res.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
-    const ok = (res.status === 0 || res.status === undefined) && !res.error && Boolean(line);
-    npmGlobalPrefixCache = ok ? { value: normalizePath(line!) } : { failedAt: Date.now() };
-  } catch {
-    npmGlobalPrefixCache = { failedAt: Date.now() };
-  }
+  const res = runNpmSync(['prefix', '-g']);
+  const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+  const ok = Boolean(res) && (res!.status === 0 || res!.status === undefined) && !res!.error && Boolean(line);
+  npmGlobalPrefixCache = ok ? { value: normalizePath(line!) } : { failedAt: Date.now() };
   return npmGlobalPrefixCache && 'value' in npmGlobalPrefixCache ? npmGlobalPrefixCache.value : undefined;
 }
 
@@ -257,20 +338,9 @@ let registryCache: string | undefined;
 export function npmRegistry(): string {
   if (registryCache !== undefined) return registryCache;
   let value = 'https://registry.npmjs.org';
-  try {
-    const launch = npmLaunch(['config', 'get', 'registry']);
-    const res = spawnSync(launch.command, launch.args, {
-      ...(launch.shell ? { shell: true } : {}),
-      ...(launch.env ? { env: launch.env } : {}),
-      windowsHide: true,
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
-    const line = (res.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
-    if (line && /^https?:\/\//.test(line)) value = line.replace(/\/+$/, '');
-  } catch {
-    /* 读不到就用官方源 */
-  }
+  const res = runNpmSync(['config', 'get', 'registry']);
+  const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+  if (line && /^https?:\/\//.test(line)) value = line.replace(/\/+$/, '');
   registryCache = value;
   return value;
 }
@@ -460,4 +530,9 @@ export function npmRegistryForProbe(): string {
 export function npmGlobalPrefixForProbe(): string | undefined {
   npmGlobalPrefixCache = undefined;
   return npmGlobalPrefix();
+}
+
+export function npmCacheDirForProbe(prefix?: string): string {
+  npmCacheDirCache = undefined;
+  return npmCacheDir(prefix);
 }

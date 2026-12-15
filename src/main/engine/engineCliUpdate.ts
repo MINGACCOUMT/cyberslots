@@ -30,18 +30,20 @@ import { clearPiCatalog } from './pi/piCatalog';
 import { compareVersions } from './npmGlobal';
 import { clearUpgradeMarker, writeUpgradeMarker } from './upgradeMarker';
 import { decideAfterInstall, needsCertification } from './engineCliUpdatePolicy';
-import { explainNpmFailure } from './engineCliUpdateParsers';
+import { explainNpmFailure, formatNpmTimeoutMessage, npmLogDiagForLog } from './engineCliUpdateParsers';
 import type { SpawnProbeResult } from './spawnProbe';
 import { backupPathFor, partPathFor, type ReleaseAsset } from './engineResumableDownload';
 import type { EngineCliPlanReading } from './engineCliReadings';
 import { ENGINE_PLUGINS, enginePlugin } from './plugins';
 import {
   invalidateSelfCheckCache,
+  npmCacheDirForProbe,
   npmGlobalPrefixForProbe,
   npmRegistry,
   npmRegistryForProbe,
   packageFromShimText,
   resetLatestCache,
+  resetNpmCacheDirCache,
   resetNpmGlobalPrefixCache,
   resetNpmRegistryCache,
 } from './cliUpdateDiscovery';
@@ -61,6 +63,14 @@ import {
   type NativePreBackup,
 } from './cliUpdateExecutors';
 import { recordCliAutoRollback, recordCliUpgradeSuccess } from './cliUpdateHistory';
+import {
+  cleanArboristPackageArtifacts,
+  cleanupNpmPackageBackup,
+  createNpmPackageBackup,
+  NpmPrefixWaitCancelledError,
+  withNpmPrefixLock,
+  type NpmPackageBackupSnapshot,
+} from './cliUpdateNpmBackup';
 import { computeEngineCliPlan, npmAllowScripts } from './cliUpdatePlan';
 import { runEngineCliRollback } from './cliUpdateRollback';
 import {
@@ -101,6 +111,7 @@ import {
   setEngineCliUpdateProgressListener,
   stableInfo,
   stopEngineFamily,
+  type DirectOutcome,
   type EngineCliExec,
   type EngineCliPlanInternal,
   type EngineCliUpdateBlocker,
@@ -111,6 +122,7 @@ import {
   type EngineCliUpdateOptions,
   type EngineCliUpdateOutcome,
   type EngineCliUpdateQueued,
+  type NpmInstallRun,
   type NpmUpdatePlan,
   type PlanInput,
   type RollbackPatch,
@@ -129,6 +141,7 @@ export {
   engineCliUpdateRollingBack,
   engineCliUpdateRunning,
   getObservedEngineVersion,
+  npmCacheDirForProbe,
   npmGlobalPrefixForProbe,
   npmRegistryForProbe,
   onEngineCliUpdateOutcome,
@@ -140,6 +153,7 @@ export {
   resetEngineCliUpdateRunning,
   resetEngineCliUpdateStableInfo,
   resetLatestCache,
+  resetNpmCacheDirCache,
   resetNpmGlobalPrefixCache,
   resetNpmRegistryCache,
   runEngineCliRollback,
@@ -254,6 +268,7 @@ async function runEngineCliUpdateCore(
   let updaterCommand: string | undefined;
   let selfBackup: NativePreBackup | undefined;
   let selfBackupPath: string | undefined;
+  let npmBackup: NpmPackageBackupSnapshot | undefined;
   let plan: EngineCliUpdatePlan | undefined;
   const markInFlight = (phase: 'npm' | 'self-updater' | 'direct-download'): void => {
     const dir = deps.markerDir;
@@ -279,6 +294,7 @@ async function runEngineCliUpdateCore(
   try {
     resetNpmGlobalPrefixCache();
     resetNpmRegistryCache();
+    resetNpmCacheDirCache();
     const computed = await computeEngineCliPlan({
       engine,
       settings,
@@ -376,443 +392,552 @@ async function runEngineCliUpdateCore(
       return enqueue(engine, blockingAfterPlan, options, blockersOf(deps.gate, engine));
     }
 
-    if (method === 'self' && !exec) {
-      log.warn('engine.update', 'self-updater exec spec missing', { engine });
-      return {
-        ok: false,
+    const runUpgradeCriticalSection = async (): Promise<EngineCliUpdateOutcome | EngineCliUpdateQueued> => {
+      aborters.set(engine, () => undefined);
+      if (cancelledEngines.has(engine)) {
+        return {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'cancelled',
+          message: L('已取消升级', 'Upgrade cancelled'),
+        };
+      }
+      if (deps.gate.externalRunning?.(engine) === true) {
+        log.warn('engine.update', 'upgrade blocked: external host instance', {
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+        });
+        return {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'busy',
+          reason: 'external-instance',
+          message: L(
+            '该引擎有一个在本次运行之外启动的实例正在运行（可能是你手动启动的，也可能是上次异常退出的残留）。升级会替换它正在用的程序文件，请先关闭该实例再升级。',
+            'An instance of this engine started outside this run is still running (it may be one you started yourself, or a leftover from an abnormal exit). Upgrading would replace the files it is using — close it first.',
+          ),
+        };
+      }
+      const blockingInLock = busyForEngine(engine, deps.gate);
+      if (blockingInLock > 0) {
+        return enqueue(engine, blockingInLock, options, blockersOf(deps.gate, engine));
+      }
+
+      if (method === 'self' && !exec) {
+        log.warn('engine.update', 'self-updater exec spec missing', { engine });
+        return {
+          ok: false,
+          engine,
+          code: 'updater-failed',
+          message: L('更新器执行规格缺失，请重试', 'The updater execution spec is missing; please retry'),
+        };
+      }
+
+      log.info('engine.update', 'engine CLI upgrade started', {
         engine,
-        code: 'updater-failed',
-        message: L('更新器执行规格缺失，请重试', 'The updater execution spec is missing; please retry'),
-      };
-    }
+        method,
+        from: plan!.from,
+        to: plan!.to,
+        package: plan!.package,
+        prefix: plan!.prefix,
+        ...(plan!.registry ? { registry: plan!.registry } : {}),
+        updater: method === 'self' ? exec?.command : undefined,
+      });
 
-    log.info('engine.update', 'engine CLI upgrade started', {
-      engine,
-      method,
-      from: plan.from,
-      to: plan.to,
-      package: plan.package,
-      prefix: plan.prefix,
-      ...(plan.registry ? { registry: plan.registry } : {}),
-      updater: method === 'self' ? exec?.command : undefined,
-    });
+      const directMeta: { asset?: ReleaseAsset } = {};
+      const direct =
+        method === 'self' ? await buildDirectPlan(engine, plan!, exec!, { out: directMeta }) : undefined;
+      if (cancelledEngines.has(engine)) {
+        return {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'cancelled',
+          message: L('已取消升级', 'Upgrade cancelled'),
+        };
+      }
+      const blockingAfterProbe = busyForEngine(engine, deps.gate);
+      if (blockingAfterProbe > 0) return enqueue(engine, blockingAfterProbe, options, blockersOf(deps.gate, engine));
 
-    const directMeta: { asset?: ReleaseAsset } = {};
-    const direct =
-      method === 'self' ? await buildDirectPlan(engine, plan, exec!, { out: directMeta }) : undefined;
-    if (cancelledEngines.has(engine)) {
-      return {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: 'cancelled',
-        message: L('已取消升级', 'Upgrade cancelled'),
-      };
-    }
-    const blockingAfterProbe = busyForEngine(engine, deps.gate);
-    if (blockingAfterProbe > 0) return enqueue(engine, blockingAfterProbe, options, blockersOf(deps.gate, engine));
+      emitProgress(engine, { phase: 'stopping' }, true);
+      shouldInvalidate = true;
+      await stopEngineFamily(engine, deps.gate);
+      if (cancelledEngines.has(engine)) {
+        return {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'cancelled',
+          message: L('已取消升级', 'Upgrade cancelled'),
+        };
+      }
 
-    emitProgress(engine, { phase: 'stopping' }, true);
-    shouldInvalidate = true;
-    await stopEngineFamily(engine, deps.gate);
-    if (cancelledEngines.has(engine)) {
-      return {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: 'cancelled',
-        message: L('已取消升级', 'Upgrade cancelled'),
-      };
-    }
-
-    let res: SpawnProbeResult & { stalled?: boolean };
-    if (method === 'self') {
-      if (direct) {
-        destructiveStarted = true;
-        markInFlight('direct-download');
-        updaterCommand = exec!.command;
-        const outcome = await runDirectDownload(engine, direct);
-        if (!outcome.ok) {
-          if (outcome.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan.to });
-          return { engine, from: plan.from, to: plan.to, ...outcome };
+      let res!: SpawnProbeResult & { stalled?: boolean };
+      let npmRun: NpmInstallRun | undefined;
+      let directConnectFailure: DirectOutcome | undefined;
+      if (method === 'self') {
+        let directDone = false;
+        if (direct) {
+          destructiveStarted = true;
+          markInFlight('direct-download');
+          updaterCommand = exec!.command;
+          const outcome = await runDirectDownload(engine, direct);
+          if (outcome.ok) {
+            selfBackupPath = outcome.backupPath ?? direct.backupPath;
+            res = { status: 0, stdout: '', stderr: '', timedOut: false };
+            directDone = true;
+          } else if (
+            outcome.code !== 'cancelled' &&
+            (outcome.partialBytes ?? 0) === 0 &&
+            outcome.connectTimedOut &&
+            !cancelledEngines.has(engine)
+          ) {
+            directConnectFailure = outcome;
+            log.info('engine.update', 'resumable direct download timed out at 0 bytes; falling back to vendor updater', {
+              engine,
+            });
+          } else {
+            if (outcome.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan!.to });
+            const { connectTimedOut: _connectTimedOut, ...publicOutcome } = outcome;
+            return { engine, from: plan!.from, to: plan!.to, ...publicOutcome };
+          }
         }
-        selfBackupPath = outcome.backupPath ?? direct.backupPath;
-        res = { status: 0, stdout: '', stderr: '', timedOut: false };
-      } else {
-        const vendorStartedAt = Date.now();
-        destructiveStarted = true;
-        markInFlight('self-updater');
-        updaterCommand = exec!.command;
-        selfBackup = backupNativeBinaryIfPlain(exec!, plan.from);
-        selfBackupPath = selfBackup?.backupPath;
-        cleanStaleArtifacts(exec!.command);
-        const vendor = await spawnSelfUpdate(engine, exec!, {
-          totalBytes: directMeta.asset?.size,
-          onChild: (kill) => aborters.set(engine, kill),
-        }).finally(() => aborters.delete(engine));
-        res = vendor.res;
-        if (res.timedOut || res.status !== 0) {
-          if (cancelledEngines.has(engine)) {
-            cleanupUnusedBackup(selfBackup?.backupPath);
-            selfBackup = undefined;
-            selfBackupPath = undefined;
-            const asset = directMeta.asset;
-            if (asset) {
-              const targetPath = exec!.command;
-              await adoptVendorTempFor(
-                {
-                  asset,
-                  targetPath,
-                  partPath: partPathFor(targetPath, asset.version),
-                  backupPath: backupPathFor(targetPath, plan.from),
-                  fromVersion: plan.from,
-                },
-                vendorStartedAt,
-              );
-              let partialBytes = 0;
-              try {
-                const part = partPathFor(targetPath, asset.version);
-                partialBytes = existsSync(part) ? statSync(part).size : 0;
-              } catch {
-                partialBytes = 0;
+        if (!directDone) {
+          const vendorStartedAt = Date.now();
+          destructiveStarted = true;
+          markInFlight('self-updater');
+          updaterCommand = exec!.command;
+          selfBackup = backupNativeBinaryIfPlain(exec!, plan!.from);
+          selfBackupPath = selfBackup?.backupPath;
+          cleanStaleArtifacts(exec!.command);
+          const vendor = await spawnSelfUpdate(engine, exec!, {
+            totalBytes: directMeta.asset?.size,
+            onChild: (kill) => aborters.set(engine, kill),
+          }).finally(() => aborters.delete(engine));
+          res = vendor.res;
+          if (res.timedOut || res.status !== 0) {
+            if (cancelledEngines.has(engine)) {
+              cleanupUnusedBackup(selfBackup?.backupPath);
+              selfBackup = undefined;
+              selfBackupPath = undefined;
+              const asset = directMeta.asset;
+              if (asset) {
+                const targetPath = exec!.command;
+                await adoptVendorTempFor(
+                  {
+                    asset,
+                    targetPath,
+                    partPath: partPathFor(targetPath, asset.version),
+                    backupPath: backupPathFor(targetPath, plan!.from),
+                    fromVersion: plan!.from,
+                  },
+                  vendorStartedAt,
+                );
+                let partialBytes = 0;
+                try {
+                  const part = partPathFor(targetPath, asset.version);
+                  partialBytes = existsSync(part) ? statSync(part).size : 0;
+                } catch {
+                  partialBytes = 0;
+                }
+                return {
+                  ok: false,
+                  engine,
+                  from: plan!.from,
+                  to: plan!.to,
+                  code: 'cancelled',
+                  message: L('已取消升级（已下载部分已保留，可继续）', 'Upgrade cancelled (downloaded bytes are kept for resume)'),
+                  resumable: partialBytes > 0,
+                  partialBytes,
+                  totalBytes: asset.size,
+                };
               }
               return {
                 ok: false,
                 engine,
-                from: plan.from,
-                to: plan.to,
+                from: plan!.from,
+                to: plan!.to,
                 code: 'cancelled',
-                message: L('已取消升级（已下载部分已保留，可继续）', 'Upgrade cancelled (downloaded bytes are kept for resume)'),
-                resumable: partialBytes > 0,
-                partialBytes,
-                totalBytes: asset.size,
+                message: L('已取消升级', 'Upgrade cancelled'),
               };
             }
-            return {
-              ok: false,
-              engine,
-              from: plan.from,
-              to: plan.to,
-              code: 'cancelled',
-              message: L('已取消升级', 'Upgrade cancelled'),
-            };
-          }
-          const updaterOut = `${res.stderr}\n${res.stdout}`;
-          const updaterSpec = enginePlugin(engine)?.cliSpec?.selfUpdater;
-          const managed =
-            updaterSpec?.manualPattern?.test(updaterOut) === true ||
-            updaterSpec?.upToDatePattern?.test(updaterOut) === true;
-          const fallback = managed ? undefined : await buildDirectPlan(engine, plan, exec!, { force: true });
-          if (fallback) {
-            // 直连下载会自行创建受控备份：清掉厂商阶段未用上的预备份，避免同版本生成两份 .bak。
-            cleanupUnusedBackup(selfBackup?.backupPath);
-            selfBackup = undefined;
-            selfBackupPath = undefined;
-            await adoptVendorTempFor(fallback, vendorStartedAt);
-            const outcome = await runDirectDownload(engine, fallback);
-            if (outcome.ok) {
-              selfBackupPath = outcome.backupPath ?? fallback.backupPath;
-              res = { status: 0, stdout: '', stderr: '', timedOut: false };
+            const updaterOut = `${res.stderr}\n${res.stdout}`;
+            const updaterSpec = enginePlugin(engine)?.cliSpec?.selfUpdater;
+            const managed =
+              updaterSpec?.manualPattern?.test(updaterOut) === true ||
+              updaterSpec?.upToDatePattern?.test(updaterOut) === true;
+            const fallback =
+              managed || directConnectFailure
+                ? undefined
+                : await buildDirectPlan(engine, plan!, exec!, { force: true });
+            if (fallback) {
+              cleanupUnusedBackup(selfBackup?.backupPath);
+              selfBackup = undefined;
+              selfBackupPath = undefined;
+              await adoptVendorTempFor(fallback, vendorStartedAt);
+              const outcome = await runDirectDownload(engine, fallback);
+              if (outcome.ok) {
+                selfBackupPath = outcome.backupPath ?? fallback.backupPath;
+                res = { status: 0, stdout: '', stderr: '', timedOut: false };
+              } else {
+                if (outcome.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan!.to });
+                const { connectTimedOut: _connectTimedOut, ...publicOutcome } = outcome;
+                return { engine, from: plan!.from, to: plan!.to, ...publicOutcome };
+              }
             } else {
-              if (outcome.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan.to });
-              return { engine, from: plan.from, to: plan.to, ...outcome };
+              log.info('engine.update', 'vendor updater failed; keeping temp for later resume', {
+                engine,
+                bytes: vendor.partialBytes,
+              });
             }
-          } else {
-            log.info('engine.update', 'vendor updater failed; keeping temp for later resume', {
-              engine,
-              bytes: vendor.partialBytes,
-            });
           }
         }
+      } else {
+        emitProgress(engine, { phase: 'installing', via: 'npm' }, true);
+        destructiveStarted = true;
+        markInFlight('npm');
+        npmBackup = await createNpmPackageBackup(plan as NpmUpdatePlan);
+        if (plan!.prefix && plan!.package) {
+          await cleanArboristPackageArtifacts({
+            prefix: plan!.prefix,
+            packageName: plan!.package,
+            extraCommand: plan!.command,
+            includeBrokenPackageRoot: false,
+          }).catch(() => undefined);
+        }
+        npmRun = await spawnNpmInstall(plan as NpmUpdatePlan).finally(() => aborters.delete(engine));
+        npmExecuted = npmRun.executed;
+        res = npmRun.res;
       }
-    } else {
-      emitProgress(engine, { phase: 'installing', via: 'npm' }, true);
-      destructiveStarted = true;
-      markInFlight('npm');
-      const npmRun = await spawnNpmInstall(plan as NpmUpdatePlan).finally(() => aborters.delete(engine));
-      npmExecuted = npmRun.executed;
-      res = npmRun.res;
-    }
 
-    const timeoutMinutes = Math.max(
-      1,
-      Math.round(((method === 'self' ? exec?.timeoutMs : NPM_INSTALL_TIMEOUT_MS) ?? 0) / 60_000),
-    );
-    if (res.timedOut) {
-      const stalledMinutes = Math.max(
+      const timeoutMinutes = Math.max(
         1,
-        Math.round(
-          ((method === 'self' ? exec?.stallTimeoutMs : NPM_INSTALL_STALL_TIMEOUT_MS) ?? SELF_UPDATE_STALL_TIMEOUT_MS) /
-            60_000,
-        ),
+        Math.round(((method === 'self' ? exec?.timeoutMs : NPM_INSTALL_TIMEOUT_MS) ?? 0) / 60_000),
       );
-      log.warn('engine.update', 'engine CLI upgrade timed out', {
-        engine,
-        method,
-        package: plan.package,
-        stalled: res.stalled === true,
-      });
-      const failure: EngineCliUpdateOutcome = {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: method === 'self' ? 'updater-timeout' : 'npm-failed',
-        message:
-          method === 'self'
-            ? res.stalled
-              ? L(
-                  `更新器 ${stalledMinutes} 分钟无任何进展（无输出、无文件增长），已中止`,
-                  `Updater made no progress for ${stalledMinutes} minutes; aborted`,
-                )
-              : L(`更新器超时（${timeoutMinutes} 分钟）`, `Updater timed out (${timeoutMinutes} minutes)`)
-            : res.stalled
-              ? L(
-                  `npm 安装 ${stalledMinutes} 分钟无任何进展（无输出、npm 日志无新增），已中止。通常是镜像无响应或连接挂死，可更换更新源后重试。`,
-                  `npm install made no progress for ${stalledMinutes} minutes (no output, no npm log growth); aborted. The registry mirror is likely unresponsive — try another update registry.`,
-                )
-              : L(`npm 安装超时（${timeoutMinutes} 分钟）`, `npm install timed out (${timeoutMinutes} minutes)`),
-      };
-      const patch = await rollbackDestructiveFailure({
-        engine,
-        method,
-        plan,
-        execCommand: method === 'self' ? exec?.command : undefined,
-        npmExecuted,
-        reason: 'upgrade-timeout',
-        backupPath: selfBackup?.backupPath,
-        preTargetIdentity: selfBackup?.targetIdentity,
-      });
-      return await finishWithRollback(failure, patch);
-    }
-    if (res.status !== 0) {
-      const combined = `${res.stderr}\n${res.stdout}`;
-      const detail = tail(method === 'self' ? combined : res.stderr || res.stdout, FAILURE_TAIL_LINES);
-      const vendorCap = /Timed out downloading release binary after (\d+) minutes/i.exec(combined);
-      const registryHint =
-        method === 'npm'
-          ? explainNpmFailure({
-              stderr: combined,
-              registry: plan.registry || npmRegistry(),
-              packageName: plan.package,
-              target: plan.to,
-              prefix: plan.prefix,
-              allowScripts: plan.package
-                ? npmAllowScripts(plan.package, enginePlugin(engine)?.cliSpec)
-                : undefined,
-            })
-          : undefined;
-      log.warn('engine.update', 'engine CLI upgrade failed', {
-        engine,
-        method,
-        package: plan.package,
-        status: res.status,
-        error: res.error,
-        vendorCap: vendorCap?.[1],
-        registryHint: registryHint !== undefined,
-      });
-      const rawMessage =
-        (vendorCap
-          ? L(
-              `更新器自身的 ${vendorCap[1]} 分钟下载上限触发（不是本程序超时）。${detail}`,
-              `The updater's own ${vendorCap[1]}-minute download cap fired (not this app). ${detail}`,
-            )
-          : detail) ||
-        res.error ||
-        (method === 'self'
-          ? L(`更新器退出码 ${res.status}`, `Updater exited with code ${res.status}`)
-          : L(`npm 退出码 ${res.status}`, `npm exited with code ${res.status}`));
-      const failure: EngineCliUpdateOutcome = {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: method === 'self' ? 'updater-failed' : 'npm-failed',
-        message: registryHint ? `${registryHint}\n\n${rawMessage}` : rawMessage,
-      };
-      const updaterRan = method !== 'self' || res.error === undefined;
-      const patch = updaterRan
-        ? await rollbackDestructiveFailure({
-            engine,
-            method,
-            plan,
-            execCommand: method === 'self' ? exec?.command : undefined,
-            npmExecuted,
-            reason: 'upgrade-failed',
-            backupPath: selfBackup?.backupPath,
-            preTargetIdentity: selfBackup?.targetIdentity,
-          })
-        : {};
-      return await finishWithRollback(failure, patch);
-    }
-
-    invalidateAllCliVersionProbes();
-    invalidateEngineConfigVersionCache();
-    clearPiCatalog();
-    invalidateSelfCheckCache();
-    const after = await deps.readCurrent(engine);
-    if (plan.from && !after) {
-      const detail = enginePlugin(engine)?.cliSpec?.versionError?.();
-      log.warn('engine.update', 'engine CLI unreadable after upgrade', {
-        engine,
-        method,
-        before: plan.from,
-        target: plan.to,
-        detail,
-      });
-      const failure: EngineCliUpdateOutcome = {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: 'version-unchanged',
-        reason: 'version-unreadable',
-        message: L(
-          `升级命令已成功执行，但升级后无法读取版本 —— CLI 可能无法启动。${detail ? `\n${detail}` : ''}`,
-          `The upgrade command succeeded but the version is unreadable afterwards — the CLI may fail to start.${detail ? `\n${detail}` : ''}`,
-        ),
-      };
-      const rollbackPatch = await rollbackDestructiveFailure({
-        engine,
-        method,
-        plan,
-        execCommand: method === 'self' ? exec?.command : undefined,
-        npmExecuted,
-        reason: 'version-unreadable',
-        backupPath: selfBackup?.backupPath,
-        preTargetIdentity: selfBackup?.targetIdentity,
-      });
-      if (rollbackPatch.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan.to });
-      return await finishWithRollback(failure, rollbackPatch);
-    }
-    const updater = enginePlugin(engine)?.cliSpec?.selfUpdater;
-    const updaterOutput = `${res.stdout}\n${res.stderr}`;
-    if (method === 'self' && !plan.to) {
-      if (updater?.manualPattern?.test(updaterOutput)) {
-        cleanupUnusedBackup(selfBackup?.backupPath);
-        log.warn('engine.update', 'self-updater requires manual update', { engine, from: plan.from });
-        return {
+      if (res.timedOut) {
+        const stalledMinutes = Math.max(
+          1,
+          Math.round(
+            ((method === 'self' ? exec?.stallTimeoutMs : NPM_INSTALL_STALL_TIMEOUT_MS) ?? SELF_UPDATE_STALL_TIMEOUT_MS) /
+              60_000,
+          ),
+        );
+        log.warn('engine.update', 'engine CLI upgrade timed out', {
+          engine,
+          method,
+          package: plan!.package,
+          stalled: res.stalled === true,
+          ...(method === 'npm' ? npmLogDiagForLog(npmRun?.logDiag) : {}),
+        });
+        const failure: EngineCliUpdateOutcome = {
           ok: false,
           engine,
-          code: 'updater-manual',
+          from: plan!.from,
+          to: plan!.to,
+          code: method === 'self' ? 'updater-timeout' : 'npm-failed',
           message:
-            tail(updaterOutput, FAILURE_TAIL_LINES) ||
-            L('更新器未自动安装，请按更新器输出手动升级', 'The updater did not install automatically; upgrade manually as instructed'),
+            method === 'self'
+              ? res.stalled
+                ? L(
+                    `更新器 ${stalledMinutes} 分钟无任何进展（无输出、无文件增长），已中止`,
+                    `Updater made no progress for ${stalledMinutes} minutes; aborted`,
+                  )
+                : L(`更新器超时（${timeoutMinutes} 分钟）`, `Updater timed out (${timeoutMinutes} minutes)`)
+              : formatNpmTimeoutMessage({
+                  action: 'upgrade',
+                  stalled: res.stalled === true,
+                  stalledMinutes,
+                  timeoutMinutes,
+                  logDiag: npmRun?.logDiag,
+                }),
         };
-      }
-      if (after && plan.from && after === plan.from && !updater?.upToDatePattern?.test(updaterOutput)) {
-        log.warn('engine.update', 'self-updater reported success but version unchanged', {
+        const patch = await rollbackDestructiveFailure({
           engine,
-          from: plan.from,
-          after,
+          method,
+          plan: plan!,
+          execCommand: method === 'self' ? exec?.command : undefined,
+          npmExecuted,
+          reason: 'upgrade-timeout',
+          backupPath: selfBackup?.backupPath,
+          preTargetIdentity: selfBackup?.targetIdentity,
+          npmBackup,
         });
+        return await finishWithRollback(failure, patch);
+      }
+      if (res.status !== 0) {
+        const combined = `${res.stderr}\n${res.stdout}`;
+        const detail = tail(method === 'self' ? combined : res.stderr || res.stdout, FAILURE_TAIL_LINES);
+        const vendorCap = /Timed out downloading release binary after (\d+) minutes/i.exec(combined);
+        const registryHint =
+          method === 'npm'
+            ? explainNpmFailure({
+                stderr: combined,
+                registry: plan!.registry || npmRegistry(),
+                packageName: plan!.package,
+                target: plan!.to,
+                prefix: plan!.prefix,
+                allowScripts: plan!.package
+                  ? npmAllowScripts(plan!.package, enginePlugin(engine)?.cliSpec)
+                  : undefined,
+              })
+            : undefined;
+        log.warn('engine.update', 'engine CLI upgrade failed', {
+          engine,
+          method,
+          package: plan!.package,
+          status: res.status,
+          error: res.error,
+          vendorCap: vendorCap?.[1],
+          registryHint: registryHint !== undefined,
+        });
+        const rawMessage =
+          (vendorCap
+            ? L(
+                `更新器自身的 ${vendorCap[1]} 分钟下载上限触发（不是本程序超时）。${detail}`,
+                `The updater's own ${vendorCap[1]}-minute download cap fired (not this app). ${detail}`,
+              )
+            : detail) ||
+          res.error ||
+          directConnectFailure?.message ||
+          (method === 'self'
+            ? L(`更新器退出码 ${res.status}`, `Updater exited with code ${res.status}`)
+            : L(`npm 退出码 ${res.status}`, `npm exited with code ${res.status}`));
+        const failure: EngineCliUpdateOutcome = {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: method === 'self' ? 'updater-failed' : 'npm-failed',
+          message: registryHint ? `${registryHint}\n\n${rawMessage}` : rawMessage,
+        };
+        const updaterRan = method !== 'self' || res.error === undefined;
+        const patch = updaterRan
+          ? await rollbackDestructiveFailure({
+              engine,
+              method,
+              plan: plan!,
+              execCommand: method === 'self' ? exec?.command : undefined,
+              npmExecuted,
+              reason: 'upgrade-failed',
+              backupPath: selfBackup?.backupPath,
+              preTargetIdentity: selfBackup?.targetIdentity,
+              npmBackup,
+            })
+          : {};
+        return await finishWithRollback(failure, patch);
+      }
+
+      invalidateAllCliVersionProbes();
+      invalidateEngineConfigVersionCache();
+      clearPiCatalog();
+      invalidateSelfCheckCache();
+      const after = await deps.readCurrent(engine);
+      if (plan!.from && !after) {
+        const detail = enginePlugin(engine)?.cliSpec?.versionError?.();
+        log.warn('engine.update', 'engine CLI unreadable after upgrade', {
+          engine,
+          method,
+          before: plan!.from,
+          target: plan!.to,
+          detail,
+        });
+        const failure: EngineCliUpdateOutcome = {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'version-unchanged',
+          reason: 'version-unreadable',
+          message: L(
+            `升级命令已成功执行，但升级后无法读取版本 —— CLI 可能无法启动。${detail ? `\n${detail}` : ''}`,
+            `The upgrade command succeeded but the version is unreadable afterwards — the CLI may fail to start.${detail ? `\n${detail}` : ''}`,
+          ),
+        };
+        const rollbackPatch = await rollbackDestructiveFailure({
+          engine,
+          method,
+          plan: plan!,
+          execCommand: method === 'self' ? exec?.command : undefined,
+          npmExecuted,
+          reason: 'version-unreadable',
+          backupPath: selfBackup?.backupPath,
+          preTargetIdentity: selfBackup?.targetIdentity,
+          npmBackup,
+        });
+        if (rollbackPatch.rolledBack) recordCliAutoRollback(deps.markerDir, { engine, badVersion: plan!.to });
+        return await finishWithRollback(failure, rollbackPatch);
+      }
+      const updater = enginePlugin(engine)?.cliSpec?.selfUpdater;
+      const updaterOutput = `${res.stdout}\n${res.stderr}`;
+      if (method === 'self' && !plan!.to) {
+        if (updater?.manualPattern?.test(updaterOutput)) {
+          cleanupUnusedBackup(selfBackup?.backupPath);
+          log.warn('engine.update', 'self-updater requires manual update', { engine, from: plan!.from });
+          return {
+            ok: false,
+            engine,
+            code: 'updater-manual',
+            message:
+              tail(updaterOutput, FAILURE_TAIL_LINES) ||
+              L('更新器未自动安装，请按更新器输出手动升级', 'The updater did not install automatically; upgrade manually as instructed'),
+          };
+        }
+        if (after && plan!.from && after === plan!.from && !updater?.upToDatePattern?.test(updaterOutput)) {
+          log.warn('engine.update', 'self-updater reported success but version unchanged', {
+            engine,
+            from: plan!.from,
+            after,
+          });
+        }
+      }
+      if (plan!.to && after && compareVersions(after, plan!.to) < 0) {
+        log.warn('engine.update', 'engine CLI version unchanged after upgrade', {
+          engine,
+          method,
+          before: plan!.from,
+          after,
+          target: plan!.to,
+        });
+        const failure: EngineCliUpdateOutcome = {
+          ok: false,
+          engine,
+          code: 'version-unchanged',
+          reason: 'version-unchanged',
+          message: L(
+            `升级命令已成功执行，但版本仍为 ${after}（目标 ${plan!.to}）—— 可能被另一处安装遮蔽。`,
+            `The upgrade command succeeded but the version is still ${after} (target ${plan!.to}) — another install may be shadowing it.`,
+          ),
+        };
+        const patch = await rollbackDestructiveFailure({
+          engine,
+          method,
+          plan: plan!,
+          execCommand: method === 'self' ? exec?.command : undefined,
+          npmExecuted,
+          reason: 'version-unchanged',
+          backupPath: selfBackup?.backupPath,
+          preTargetIdentity: selfBackup?.targetIdentity,
+          npmBackup,
+        });
+        return await finishWithRollback(failure, patch);
+      }
+
+      const afterDecision = decideAfterInstall({
+        before: plan!.from,
+        after,
+        target: plan!.to,
+        certifiedList:
+          options.enforceCertification === true ? certifiedVersionList(engine) : undefined,
+        allowUncertified: options.allowUncertified,
+        method,
+      });
+      if (afterDecision.code === 'uncertified-after-install') {
+        log.warn('engine.update', 'engine CLI uncertified after upgrade', {
+          engine,
+          method,
+          before: plan!.from,
+          after,
+          target: plan!.to,
+          allowUncertified: options.allowUncertified === true,
+        });
+        const failure: EngineCliUpdateOutcome = {
+          ok: false,
+          engine,
+          from: plan!.from,
+          to: plan!.to,
+          code: 'uncertified',
+          reason: 'uncertified-after-install',
+          message: L(
+            `升级后版本 ${after} 未通过兼容性认证（目标 ${plan!.to ?? ''}），已自动回滚。` +
+              '请先运行 npm run engine:doctor 认证该版本；用户显式「仍要升级」时才能跳过此闸。',
+            `Installed version ${after} is not compatibility-certified (target ${plan!.to ?? ''}); rolled back. ` +
+              'Certify it with npm run engine:doctor first; only an explicit "upgrade anyway" may skip this gate.',
+          ),
+        };
+        const patch = await rollbackDestructiveFailure({
+          engine,
+          method,
+          plan: plan!,
+          execCommand: method === 'self' ? exec?.command : undefined,
+          npmExecuted,
+          reason: 'uncertified-after-install',
+          backupPath: selfBackup?.backupPath,
+          preTargetIdentity: selfBackup?.targetIdentity,
+          npmBackup,
+        });
+        return await finishWithRollback(failure, patch);
+      }
+
+      const to = after ?? plan!.to;
+      const upToDate =
+        method === 'self' && !plan!.to && updater?.upToDatePattern?.test(updaterOutput) === true;
+      const actuallyChanged = Boolean(plan!.from && to && plan!.from !== to);
+      if (!actuallyChanged) {
+        cleanupUnusedBackup(selfBackup?.backupPath);
+        selfBackupPath = undefined;
+      } else if (method === 'self' && selfBackup && exec?.command) {
+        pruneNativeBackups(exec.command, 2);
+      }
+      await cleanupNpmPackageBackup(npmBackup);
+      if (method === 'npm' && plan!.prefix && plan!.package) {
+        await cleanArboristPackageArtifacts({
+          prefix: plan!.prefix,
+          packageName: plan!.package,
+          extraCommand: plan!.command,
+          includeBrokenPackageRoot: false,
+        }).catch(() => undefined);
+      }
+      recordObservedEngineVersion(engine, to);
+      recordCliUpgradeSuccess(deps.markerDir, {
+        engine,
+        from: plan!.from,
+        to,
+        backupPath: selfBackupPath,
+      });
+      emitProgress(engine, { phase: 'done' }, true);
+      log.info('engine.update', 'engine CLI upgrade finished', {
+        engine,
+        method,
+        from: plan!.from,
+        to,
+        upToDate,
+      });
+      succeeded = true;
+      return { ok: true, engine, from: plan!.from, to };
+    };
+
+    if (method === 'npm' && plan.prefix) {
+      try {
+        return await withNpmPrefixLock(
+          plan.prefix,
+          {
+            isCancelled: () => cancelledEngines.has(engine),
+            onWaitRegister: (cancelWait) => aborters.set(engine, cancelWait),
+          },
+          runUpgradeCriticalSection,
+        );
+      } catch (lockErr) {
+        if (lockErr instanceof NpmPrefixWaitCancelledError || cancelledEngines.has(engine)) {
+          return {
+            ok: false,
+            engine,
+            from: plan.from,
+            to: plan.to,
+            code: 'cancelled',
+            message: L('已取消升级', 'Upgrade cancelled'),
+          };
+        }
+        throw lockErr;
       }
     }
-    if (plan.to && after && compareVersions(after, plan.to) < 0) {
-      log.warn('engine.update', 'engine CLI version unchanged after upgrade', {
-        engine,
-        method,
-        before: plan.from,
-        after,
-        target: plan.to,
-      });
-      const failure: EngineCliUpdateOutcome = {
-        ok: false,
-        engine,
-        code: 'version-unchanged',
-        reason: 'version-unchanged',
-        message: L(
-          `升级命令已成功执行，但版本仍为 ${after}（目标 ${plan.to}）—— 可能被另一处安装遮蔽。`,
-          `The upgrade command succeeded but the version is still ${after} (target ${plan.to}) — another install may be shadowing it.`,
-        ),
-      };
-      const patch = await rollbackDestructiveFailure({
-        engine,
-        method,
-        plan,
-        execCommand: method === 'self' ? exec?.command : undefined,
-        npmExecuted,
-        reason: 'version-unchanged',
-        backupPath: selfBackup?.backupPath,
-        preTargetIdentity: selfBackup?.targetIdentity,
-      });
-      return await finishWithRollback(failure, patch);
-    }
-
-    const afterDecision = decideAfterInstall({
-      before: plan.from,
-      after,
-      target: plan.to,
-      certifiedList:
-        options.enforceCertification === true ? certifiedVersionList(engine) : undefined,
-      allowUncertified: options.allowUncertified,
-      method,
-    });
-    if (afterDecision.code === 'uncertified-after-install') {
-      log.warn('engine.update', 'engine CLI uncertified after upgrade', {
-        engine,
-        method,
-        before: plan.from,
-        after,
-        target: plan.to,
-        allowUncertified: options.allowUncertified === true,
-      });
-      const failure: EngineCliUpdateOutcome = {
-        ok: false,
-        engine,
-        from: plan.from,
-        to: plan.to,
-        code: 'uncertified',
-        reason: 'uncertified-after-install',
-        message: L(
-          `升级后版本 ${after} 未通过兼容性认证（目标 ${plan.to ?? ''}），已自动回滚。` +
-            '请先运行 npm run engine:doctor 认证该版本；用户显式「仍要升级」时才能跳过此闸。',
-          `Installed version ${after} is not compatibility-certified (target ${plan.to ?? ''}); rolled back. ` +
-            'Certify it with npm run engine:doctor first; only an explicit "upgrade anyway" may skip this gate.',
-        ),
-      };
-      const patch = await rollbackDestructiveFailure({
-        engine,
-        method,
-        plan,
-        execCommand: method === 'self' ? exec?.command : undefined,
-        npmExecuted,
-        reason: 'uncertified-after-install',
-        backupPath: selfBackup?.backupPath,
-        preTargetIdentity: selfBackup?.targetIdentity,
-      });
-      return await finishWithRollback(failure, patch);
-    }
-
-    const to = after ?? plan.to;
-    const upToDate =
-      method === 'self' && !plan.to && updater?.upToDatePattern?.test(updaterOutput) === true;
-    const actuallyChanged = Boolean(plan.from && to && plan.from !== to);
-    if (!actuallyChanged) {
-      cleanupUnusedBackup(selfBackup?.backupPath);
-      selfBackupPath = undefined;
-    } else if (method === 'self' && selfBackup && exec?.command) {
-      pruneNativeBackups(exec.command, 2);
-    }
-    recordObservedEngineVersion(engine, to);
-    recordCliUpgradeSuccess(deps.markerDir, {
-      engine,
-      from: plan.from,
-      to,
-      backupPath: selfBackupPath,
-    });
-    emitProgress(engine, { phase: 'done' }, true);
-    log.info('engine.update', 'engine CLI upgrade finished', {
-      engine,
-      method,
-      from: plan.from,
-      to,
-      upToDate,
-    });
-    succeeded = true;
-    return { ok: true, engine, from: plan.from, to };
+    return await runUpgradeCriticalSection();
   } catch (err) {
     log.warn('engine.update', 'engine CLI upgrade threw', { engine, method }, err);
     const patch: RollbackPatch =
@@ -826,6 +951,7 @@ async function runEngineCliUpdateCore(
             reason: 'upgrade-threw',
             backupPath: selfBackup?.backupPath,
             preTargetIdentity: selfBackup?.targetIdentity,
+            npmBackup,
           })
         : {};
     const failure: EngineCliUpdateOutcome = {
@@ -837,6 +963,9 @@ async function runEngineCliUpdateCore(
     };
     return await finishWithRollback(failure, patch);
   } finally {
+    if (succeeded || !destructiveStarted || cancelledEngines.has(engine)) {
+      await cleanupNpmPackageBackup(npmBackup);
+    }
     if (succeeded) queued.delete(engine);
     running.delete(engine);
     aborters.delete(engine);
@@ -868,6 +997,7 @@ export async function computeAllEngineCliPlans(
   if (force) {
     resetNpmGlobalPrefixCache();
     resetNpmRegistryCache();
+    resetNpmCacheDirCache();
   }
   const plans = await Promise.all(
     engines.map(async (engine) => {

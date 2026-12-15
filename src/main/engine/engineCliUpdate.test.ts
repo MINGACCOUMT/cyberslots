@@ -19,8 +19,8 @@
 import { makeTestAppSettings } from '../../../test/helpers/engineCompatibility/adapterTestSeams';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 
 import {
   cancelEngineCliUpdate,
@@ -32,20 +32,30 @@ import {
   engineCliUpdateRunning,
   engineCliUpdateTerminals,
   flushQueuedEngineCliUpdate,
+  npmCacheDirForProbe,
+  packageFromShimText,
+  phaseFromUpdaterLine,
   resetEngineCliUpdateQueue,
   resetEngineCliUpdateRunning,
   resetEngineCliUpdateStableInfo,
   resetLatestCache,
+  resetNpmCacheDirCache,
   resetNpmGlobalPrefixCache,
   resetNpmRegistryCache,
   runEngineCliUpdate,
   setEngineCliUpdateOutcomeListener,
   setEngineCliUpdateProgressListener,
-  packageFromShimText,
-  phaseFromUpdaterLine,
   type EngineCliUpdateDeps,
 } from './engineCliUpdate';
-import { explainNpmFailure, parseOmpUpdateCheck } from './engineCliUpdateParsers';
+import {
+  explainDirectDownloadError,
+  explainNpmFailure,
+  isConnectionTimeoutError,
+  parseOmpUpdateCheck,
+  rawErrorDetail,
+} from './engineCliUpdateParsers';
+import { newestNpmDebugLog, npmCacheDir, type NpmDebugLogDiag } from './cliUpdateDiscovery';
+import { resetNpmPrefixLocks } from './cliUpdateNpmBackup';
 import type { SpawnProbeProgressOptions } from './spawnProbe';
 import { NPM_INSTALL_STALL_TIMEOUT_MS, NPM_INSTALL_TIMEOUT_MS } from './cliUpdateState';
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
@@ -69,13 +79,18 @@ vi.mock('./npmGlobal', async (importOriginal) => {
   };
 });
 
-// npm debug 日志观测：受控（真机行为由真实安装验证；这里不扫 ~/.npm/_logs）。
-const npmLogStub = vi.hoisted(() => ({ size: 0 }));
+// npm debug 日志观测：受控（真机行为由真实安装验证；默认不扫 ~/.npm/_logs，专门的回归用例开启 useActual）。
+const npmLogStub = vi.hoisted(() => ({ size: 0, useActual: false }));
 vi.mock('./cliUpdateDiscovery', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./cliUpdateDiscovery')>();
   return {
     ...actual,
-    newestNpmDebugLog: () => (npmLogStub.size > 0 ? { path: '/tmp/npm-debug-0.log', size: npmLogStub.size } : undefined),
+    newestNpmDebugLog: (sinceMs: number, cacheDir?: string, diagOut?: Parameters<typeof actual.newestNpmDebugLog>[2]) =>
+      npmLogStub.useActual
+        ? actual.newestNpmDebugLog(sinceMs, cacheDir, diagOut)
+        : npmLogStub.size > 0
+          ? { path: '/tmp/npm-debug-0.log', size: npmLogStub.size }
+          : undefined,
   };
 });
 
@@ -127,6 +142,7 @@ const resumableStub = vi.hoisted(() => ({
   listUpdateArtifacts: vi.fn(() => [] as string[]),
   adoptVendorTemp: vi.fn(() => undefined as string | undefined),
   removeUpdateArtifacts: vi.fn(),
+  pruneTimestampedBackups: vi.fn(),
 }));
 vi.mock('./engineResumableDownload', () => resumableStub);
 // 留痕断言：logger 是程序行为的旁路通道，单测里换成可断言的桩（真实落盘由集成测试覆盖）。
@@ -214,6 +230,7 @@ beforeEach(() => {
   resetLatestCache();
   resetNpmGlobalPrefixCache();
   resetNpmRegistryCache();
+  resetNpmCacheDirCache();
   spawnSyncStub.fn.mockReset();
   latestProbeStub.fn.mockReset();
   spawnProbeStub.fn.mockReset();
@@ -222,7 +239,9 @@ beforeEach(() => {
   resetEngineCliUpdateQueue();
   resetEngineCliUpdateStableInfo();
   resetEngineCliUpdateRunning();
+  resetNpmPrefixLocks();
   npmLogStub.size = 0;
+  npmLogStub.useActual = false;
   setEngineCliUpdateOutcomeListener(undefined);
   setEngineCliUpdateProgressListener(undefined);
   resumableStub.resolveReleaseAsset.mockReset();
@@ -235,6 +254,7 @@ beforeEach(() => {
   resumableStub.listUpdateArtifacts.mockReset().mockReturnValue([]);
   resumableStub.adoptVendorTemp.mockReset().mockReturnValue(undefined);
   resumableStub.removeUpdateArtifacts.mockReset();
+  resumableStub.pruneTimestampedBackups.mockReset();
   // 默认：元数据不可用 → 任何原生形态都回退更新器（不误触发直连）。
   resumableStub.resolveReleaseAsset.mockRejectedValue(new Error('metadata unavailable'));
   // 默认：npm 安装成功。
@@ -3066,5 +3086,607 @@ describe('排队留痕（C2）：忙闸明细与复查限频', () => {
     // 回滚收尾已预热并通过重试拿到恢复后的版本（而不是把首次 undefined 写进 5min 失败缓存）
     expect(probe.hasFailure()).toBe(false);
     expect(probe.peek()).toBe('1.0.0');
+  });
+});
+
+describe('npmCacheDir 优先级 / 自定义 cache 日志观测 / 分型诊断', () => {
+  const depsOf = (over: Partial<EngineCliUpdateDeps> = {}): EngineCliUpdateDeps => ({
+    gate: { busySessions: () => 0, stopEngine: vi.fn(async () => undefined) },
+    readCurrent: vi.fn(async () => '1.0.0'),
+    ...over,
+  });
+
+  const savedCacheEnv = process.env.npm_config_cache;
+  const savedUpperCacheEnv = process.env.NPM_CONFIG_CACHE;
+  let tmp = '';
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'cs-npm-cache-'));
+    delete process.env.npm_config_cache;
+    delete process.env.NPM_CONFIG_CACHE;
+    resetNpmCacheDirCache();
+    vi.mocked(log.warn).mockClear();
+  });
+
+  afterEach(() => {
+    if (savedCacheEnv === undefined) delete process.env.npm_config_cache;
+    else process.env.npm_config_cache = savedCacheEnv;
+    if (savedUpperCacheEnv === undefined) delete process.env.NPM_CONFIG_CACHE;
+    else process.env.NPM_CONFIG_CACHE = savedUpperCacheEnv;
+    resetNpmCacheDirCache();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('优先级：npm_config_cache 环境变量 → npm config get cache（缓存且可作废）→ 回退 ~/.npm', () => {
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('cache')) return { stdout: '/custom/from-npmrc\n', status: 0 };
+      return { stdout: '', status: 0 };
+    });
+
+    // 1. 无 env 时读 `npm config get cache`，并缓存结果（第二次不再 spawnSync）。
+    expect(npmCacheDir()).toBe('/custom/from-npmrc');
+    expect(npmCacheDir()).toBe('/custom/from-npmrc');
+    const cacheCalls = spawnSyncStub.fn.mock.calls.filter(([, a]) => Array.isArray(a) && a.includes('cache'));
+    expect(cacheCalls).toHaveLength(1);
+
+    // 2. 作废后重新探测，能拿到更新后的配置。
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('cache')) return { stdout: '/custom/updated-npmrc\n', status: 0 };
+      return { stdout: '', status: 0 };
+    });
+    expect(npmCacheDirForProbe()).toBe('/custom/updated-npmrc');
+
+    // 3. npm_config_cache 环境变量优先于 npm config get cache。
+    process.env.npm_config_cache = '/env/override-cache';
+    expect(npmCacheDir()).toBe('/env/override-cache');
+    delete process.env.npm_config_cache;
+
+    // 4. `npm config get cache` 失败或返回 null/undefined 时回退 `~/.npm`（且失败短 TTL 后可恢复）。
+    vi.useFakeTimers();
+    try {
+      resetNpmCacheDirCache();
+      spawnSyncStub.fn.mockReturnValue({ stdout: 'null\n', status: 0 });
+      expect(npmCacheDir()).toBe(join(homedir(), '.npm'));
+
+      spawnSyncStub.fn.mockReturnValue({ stdout: '/custom/recovered\n', status: 0 });
+      // 10s 内走失败缓存，不重打。
+      expect(npmCacheDir()).toBe(join(homedir(), '.npm'));
+      vi.advanceTimersByTime(10_001);
+      expect(npmCacheDir()).toBe('/custom/recovered');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('自定义 .npmrc cache 目录：onTick 真实读到 <cache>/_logs/*-debug-0.log 增长并续命（不再被 2 分钟误杀）', async () => {
+    const customCache = join(tmp, 'custom-npm-cache');
+    const logsDir = join(customCache, '_logs');
+    mkdirSync(logsDir, { recursive: true });
+    npmLogStub.useActual = true;
+
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('prefix')) return { stdout: `${PREFIX}\n`, status: 0 };
+      if (args.includes('registry')) return { stdout: 'https://registry.example\n', status: 0 };
+      if (args.includes('cache')) return { stdout: `${customCache}\n`, status: 0 };
+      return { stdout: '', status: 0 };
+    });
+    primeLatest('2.0.0');
+    resolveStub.kimi = { command: `${NODE_MODULES}/@moonshot-ai/kimi-code/dist/main.mjs`, args: [] };
+
+    const logFile = join(logsDir, '2026-12-15T02_00_00_000Z-debug-0.log');
+    const events: EngineCliUpdateProgress[] = [];
+    setEngineCliUpdateProgressListener((p) => events.push(p));
+
+    let tick1 = false;
+    let tick2 = false;
+    spawnProbeStub.fn.mockImplementationOnce(async (spec: { args: string[] }, second: unknown) => {
+      const opts = installOptionsOf([[spec, second]]);
+      writeFileSync(logFile, '0 verbose cli start\n');
+      vi.useFakeTimers();
+      try {
+        vi.advanceTimersByTime(250);
+        tick1 = opts.onTick?.() === true;
+        writeFileSync(logFile, '0 verbose cli start\n1 http fetch GET 200 tarball\n'.repeat(10));
+        vi.advanceTimersByTime(250);
+        tick2 = opts.onTick?.() === true;
+      } finally {
+        vi.useRealTimers();
+      }
+      return { status: 0, stdout: 'added 1 package', stderr: '', timedOut: false };
+    });
+
+    const readCurrent = vi.fn().mockResolvedValueOnce('1.0.0').mockResolvedValue('2.0.0');
+    const res = await runEngineCliUpdate('kimi', settings, depsOf({ readCurrent }));
+    expect(res).toMatchObject({ ok: true, from: '1.0.0', to: '2.0.0' });
+    expect(tick1).toBe(true);
+    expect(tick2).toBe(true);
+    const npmEvents = events.filter((e) => e.phase === 'installing' && e.via === 'npm' && e.receivedBytes != null);
+    expect(npmEvents.length).toBeGreaterThanOrEqual(2);
+    expect(npmEvents.at(-1)!.receivedBytes).toBeGreaterThan(npmEvents[0]!.receivedBytes!);
+  });
+
+  it('找不到 _logs 目录时分别记录 logs-dir-missing 诊断，不笼统归因 registry mirror', async () => {
+    const customCache = join(tmp, 'missing-logs-cache');
+    mkdirSync(customCache, { recursive: true }); // 刻意不建 _logs
+    npmLogStub.useActual = true;
+
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('prefix')) return { stdout: `${PREFIX}\n`, status: 0 };
+      if (args.includes('registry')) return { stdout: 'https://registry.example\n', status: 0 };
+      if (args.includes('cache')) return { stdout: `${customCache}\n`, status: 0 };
+      return { stdout: '', status: 0 };
+    });
+    primeLatest('2.0.0');
+    resolveStub.kimi = { command: `${NODE_MODULES}/@moonshot-ai/kimi-code/dist/main.mjs`, args: [] };
+
+    spawnProbeStub.fn
+      .mockImplementationOnce(async (spec: { args: string[] }, second: unknown) => {
+        const opts = installOptionsOf([[spec, second]]);
+        opts.onTick?.();
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      })
+      .mockResolvedValueOnce({ status: 0, stdout: 'added 1 package', stderr: '', timedOut: false });
+
+    const res = await runEngineCliUpdate('kimi', settings, depsOf());
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('npm-failed');
+    expect(res.message).toContain(join(customCache, '_logs'));
+    expect(res.message).not.toMatch(/registry mirror is likely unresponsive|通常是镜像无响应/);
+
+    const diagWarns = vi.mocked(log.warn).mock.calls.filter((c) => String(c[1]).includes('debug logs directory missing'));
+    expect(diagWarns).toHaveLength(1);
+    expect(diagWarns[0]?.[2]).toMatchObject({
+      cacheDir: customCache,
+      logsDir: join(customCache, '_logs'),
+    });
+    const timeoutWarn = vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'engine CLI upgrade timed out');
+    expect(timeoutWarn?.[2]).toMatchObject({
+      npmLogStatus: 'logs-dir-missing',
+      npmCacheDir: customCache,
+      npmLogsDir: join(customCache, '_logs'),
+    });
+  });
+
+  it('_logs 存在但无 debug 日志文件时分别记录 no-debug-log 诊断，不笼统归因 registry mirror', async () => {
+    const customCache = join(tmp, 'empty-logs-cache');
+    const logsDir = join(customCache, '_logs');
+    mkdirSync(logsDir, { recursive: true });
+    npmLogStub.useActual = true;
+
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('prefix')) return { stdout: `${PREFIX}\n`, status: 0 };
+      if (args.includes('registry')) return { stdout: 'https://registry.example\n', status: 0 };
+      if (args.includes('cache')) return { stdout: `${customCache}\n`, status: 0 };
+      return { stdout: '', status: 0 };
+    });
+    primeLatest('2.0.0');
+    resolveStub.kimi = { command: `${NODE_MODULES}/@moonshot-ai/kimi-code/dist/main.mjs`, args: [] };
+
+    spawnProbeStub.fn
+      .mockImplementationOnce(async (spec: { args: string[] }, second: unknown) => {
+        const opts = installOptionsOf([[spec, second]]);
+        opts.onTick?.();
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      })
+      .mockResolvedValueOnce({ status: 0, stdout: 'added 1 package', stderr: '', timedOut: false });
+
+    const res = await runEngineCliUpdate('kimi', settings, depsOf());
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('npm-failed');
+    expect(res.message).toContain(logsDir);
+    expect(res.message).not.toMatch(/registry mirror is likely unresponsive|通常是镜像无响应/);
+
+    const diagWarns = vi.mocked(log.warn).mock.calls.filter((c) => String(c[1]).includes('no npm debug log file found'));
+    expect(diagWarns).toHaveLength(1);
+    expect(diagWarns[0]?.[2]).toMatchObject({ cacheDir: customCache, logsDir });
+    const timeoutWarn = vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'engine CLI upgrade timed out');
+    expect(timeoutWarn?.[2]).toMatchObject({ npmLogStatus: 'no-debug-log', npmLogsDir: logsDir });
+  });
+
+  it('自动回退（rollbackNpmInstall）复用同一套 cache 探测与停滞诊断（不报 npm exited with code null）', async () => {
+    const customCache = join(tmp, 'rollback-cache');
+    mkdirSync(customCache, { recursive: true });
+    npmLogStub.useActual = true;
+
+    spawnSyncStub.fn.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('prefix')) return { stdout: `${PREFIX}\n`, status: 0 };
+      if (args.includes('registry')) return { stdout: 'https://registry.example\n', status: 0 };
+      if (args.includes('cache')) return { stdout: `${customCache}\n`, status: 0 };
+      return { stdout: '', status: 0 };
+    });
+    primeLatest('2.0.0');
+    resolveStub.kimi = { command: `${NODE_MODULES}/@moonshot-ai/kimi-code/dist/main.mjs`, args: [] };
+
+    // 正向失败 → 自动回退执行，回退也发生停滞超时
+    spawnProbeStub.fn
+      .mockResolvedValueOnce({ status: 1, stdout: '', stderr: 'E500', timedOut: false })
+      .mockImplementationOnce(async (spec: { args: string[] }, second: unknown) => {
+        const opts = installOptionsOf([[spec, second]]);
+        opts.onTick?.();
+        return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+      });
+
+    const res = await runEngineCliUpdate('kimi', settings, depsOf());
+    expect(res.ok).toBe(false);
+    expect(res.rolledBack).toBeUndefined();
+    expect(res.rollbackError).toBeTruthy();
+    expect(res.rollbackError).not.toContain('code null');
+    expect(res.rollbackError).toContain(join(customCache, '_logs'));
+  });
+
+  it('newestNpmDebugLog 可直接区分 logs-dir-missing 与 no-debug-log', () => {
+    npmLogStub.useActual = true;
+    const missing = join(tmp, 'no-such-dir');
+    const diag1: NpmDebugLogDiag = { cacheDir: '', logsDir: '' };
+    expect(newestNpmDebugLog(Date.now(), missing, diag1)).toBeUndefined();
+    expect(diag1.issue).toBe('logs-dir-missing');
+
+    const emptyCache = join(tmp, 'has-logs-dir');
+    mkdirSync(join(emptyCache, '_logs'), { recursive: true });
+    const diag2: NpmDebugLogDiag = { cacheDir: '', logsDir: '' };
+    expect(newestNpmDebugLog(Date.now(), emptyCache, diag2)).toBeUndefined();
+    expect(diag2.issue).toBe('no-debug-log');
+  });
+});
+
+describe('OMP 可续传直连下载：0 字节连接超时重试 / 回退 / 原始错误日志 / 用户可读提示', () => {
+  const depsOf = (over: Partial<EngineCliUpdateDeps> = {}): EngineCliUpdateDeps => ({
+    gate: { busySessions: () => 0, stopEngine: vi.fn(async () => undefined) },
+    readCurrent: vi.fn(async () => '18.2.8'),
+    ...over,
+  });
+  const SIZE = 331_378_944;
+  const makeNativeTarget = (path: string): void => {
+    writeFileSync(path, 'old');
+    truncateSync(path, 2 * 1024 * 1024);
+  };
+  const ASSET = {
+    url: 'https://github.com/can1357/oh-my-pi/releases/download/v18.12.6/omp-windows-x64.exe',
+    size: SIZE,
+    digest: 'a'.repeat(64),
+    version: '18.12.6',
+    name: 'omp-windows-x64.exe',
+  };
+  let tmp = '';
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'cs-omp-timeout-'));
+    vi.mocked(log.warn).mockClear();
+  });
+
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function armNativeOmp(target: string): void {
+    resolveStub['omp'] = { command: target, args: [], installType: 'native' };
+    spawnProbeStub.fn.mockImplementation(async (spec: { args: string[] }) => {
+      if (spec.args.includes('--check')) {
+        return {
+          status: 0,
+          stdout: 'Current version: 18.2.8\nNew version available: 18.12.6\n',
+          stderr: '',
+          timedOut: false,
+        };
+      }
+      return { status: 0, stdout: 'updated', stderr: '', timedOut: false };
+    });
+  }
+
+  it('0 字节连接超时（net::ERR_CONNECTION_TIMED_OUT）：自动重试一次并成功', async () => {
+    const target = join(tmp, 'omp.exe');
+    makeNativeTarget(target);
+    armNativeOmp(target);
+    resumableStub.resolveReleaseAsset.mockResolvedValue(ASSET);
+    resumableStub.probeDownloadSpeed.mockResolvedValue({ bytesPerSec: 200_000, sampleBytes: 524_288 });
+    resumableStub.downloadWithResume
+      .mockRejectedValueOnce(new TypeError('net::ERR_CONNECTION_TIMED_OUT'))
+      .mockResolvedValueOnce({ receivedBytes: SIZE, totalBytes: SIZE, resumedFrom: 0 });
+    resumableStub.installDownloadedBinary.mockResolvedValue(undefined);
+
+    const readCurrent = vi.fn().mockResolvedValueOnce('18.2.8').mockResolvedValue('18.12.6');
+    const res = await runEngineCliUpdate('omp', settings, depsOf({ readCurrent }));
+    expect(res).toMatchObject({ ok: true, engine: 'omp', from: '18.2.8', to: '18.12.6' });
+    expect(resumableStub.downloadWithResume).toHaveBeenCalledTimes(2);
+    // 重试日志保留原始错误文本
+    const retryLog = vi
+      .mocked(log.warn)
+      .mock.calls.find((c) => String(c[1]).includes('0-byte connection timeout; retrying once'));
+    expect(retryLog?.[2]).toMatchObject({ engine: 'omp', error: 'net::ERR_CONNECTION_TIMED_OUT' });
+  });
+
+  it('0 字节连接超时重试仍失败时，主直连路径回退到厂商 updater 并成功', async () => {
+    const target = join(tmp, 'omp.exe');
+    makeNativeTarget(target);
+    armNativeOmp(target);
+    resumableStub.resolveReleaseAsset.mockResolvedValue(ASSET);
+    resumableStub.probeDownloadSpeed.mockResolvedValue({ bytesPerSec: 200_000, sampleBytes: 524_288 });
+    resumableStub.downloadWithResume
+      .mockRejectedValueOnce(new TypeError('net::ERR_CONNECTION_TIMED_OUT'))
+      .mockRejectedValueOnce(new TypeError('net::ERR_CONNECTION_TIMED_OUT'));
+
+    const readCurrent = vi.fn().mockResolvedValueOnce('18.2.8').mockResolvedValue('18.12.6');
+    const res = await runEngineCliUpdate('omp', settings, depsOf({ readCurrent }));
+    expect(res).toMatchObject({ ok: true, engine: 'omp', from: '18.2.8', to: '18.12.6' });
+    expect(resumableStub.downloadWithResume).toHaveBeenCalledTimes(2);
+    const updateCalls = spawnProbeStub.fn.mock.calls.filter((c) => {
+      const args = (c[0] as { args: string[] }).args;
+      return args.length === 1 && args[0] === 'update';
+    });
+    expect(updateCalls).toHaveLength(1);
+    const failLog = vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'resumable direct download failed');
+    expect(failLog?.[2]).toMatchObject({
+      engine: 'omp',
+      partialBytes: 0,
+      totalBytes: SIZE,
+      error: 'net::ERR_CONNECTION_TIMED_OUT',
+    });
+    expect(failLog?.[3]).toBeInstanceOf(Error);
+  });
+
+  it('厂商 updater 失败后兜底直连也遇到 0 字节连接超时 → 日志记录原始错误、界面给出用户可读说明（不暴露 net::ERR_* 且不死循环）', async () => {
+    const target = join(tmp, 'omp.exe');
+    makeNativeTarget(target);
+    resolveStub['omp'] = { command: target, args: [], installType: 'native' };
+    spawnProbeStub.fn.mockImplementation(async (spec: { args: string[] }) => {
+      if (spec.args.includes('--check')) {
+        return {
+          status: 0,
+          stdout: 'Current version: 18.2.8\nNew version available: 18.12.6\n',
+          stderr: '',
+          timedOut: false,
+        };
+      }
+      return { status: 1, stdout: '', stderr: 'vendor download failed', timedOut: false };
+    });
+    // 预检取不到元数据 → 先走厂商更新器；厂商失败后 force 获取到元数据 → 兜底直连
+    resumableStub.resolveReleaseAsset
+      .mockRejectedValueOnce(new Error('metadata unavailable'))
+      .mockResolvedValue(ASSET);
+    resumableStub.downloadWithResume.mockRejectedValue(new TypeError('net::ERR_CONNECTION_TIMED_OUT'));
+
+    const res = await runEngineCliUpdate('omp', settings, depsOf());
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('download-failed');
+    expect(resumableStub.downloadWithResume).toHaveBeenCalledTimes(2);
+    expect(res.message).not.toContain('net::ERR_CONNECTION_TIMED_OUT');
+    expect(res.message).toMatch(/超时|Timed out/i);
+
+    const failLog = vi.mocked(log.warn).mock.calls.find((c) => c[1] === 'resumable direct download failed');
+    expect(failLog?.[2]).toMatchObject({
+      engine: 'omp',
+      partialBytes: 0,
+      totalBytes: SIZE,
+      error: 'net::ERR_CONNECTION_TIMED_OUT',
+    });
+  });
+
+  it('已有部分分片（partialBytes > 0）遇连接超时：不盲目回退更新器、保留分片且提示可继续', async () => {
+    const target = join(tmp, 'omp.exe');
+    makeNativeTarget(target);
+    writeFileSync(`${target}.18.12.6.part`, Buffer.alloc(4096));
+    armNativeOmp(target);
+    resumableStub.resolveReleaseAsset.mockResolvedValue(ASSET);
+    resumableStub.downloadWithResume.mockRejectedValueOnce(new TypeError('net::ERR_CONNECTION_TIMED_OUT'));
+
+    const res = await runEngineCliUpdate('omp', settings, depsOf());
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('download-failed');
+    expect(res.resumable).toBe(true);
+    expect(res.partialBytes).toBe(4096);
+    expect(resumableStub.downloadWithResume).toHaveBeenCalledTimes(1);
+    const updateCalls = spawnProbeStub.fn.mock.calls.filter((c) => {
+      const args = (c[0] as { args: string[] }).args;
+      return args.length === 1 && args[0] === 'update';
+    });
+    expect(updateCalls).toHaveLength(0);
+    expect(res.message).not.toContain('net::ERR_CONNECTION_TIMED_OUT');
+    expect(res.message).toMatch(/保留|resume/i);
+  });
+
+  it('rawErrorDetail / isConnectionTimeoutError / explainDirectDownloadError 覆盖 Chromium 与 Node fetch 错误', () => {
+    const agg = Object.assign(new Error('fetch failed'), {
+      cause: Object.assign(new Error(''), {
+        errors: [Object.assign(new Error('connect ETIMEDOUT 1.2.3.4:443'), { code: 'ETIMEDOUT' })],
+      }),
+    });
+    expect(rawErrorDetail(agg)).toContain('ETIMEDOUT');
+    expect(isConnectionTimeoutError(agg)).toBe(true);
+    expect(isConnectionTimeoutError(new TypeError('net::ERR_CONNECTION_TIMED_OUT'))).toBe(true);
+
+    for (const raw of [
+      'net::ERR_CONNECTION_TIMED_OUT',
+      'net::ERR_PROXY_CONNECTION_FAILED',
+      'net::ERR_NAME_NOT_RESOLVED',
+      'net::ERR_CONNECTION_RESET',
+      'net::ERR_UNKNOWN_FOO',
+    ]) {
+      const friendly = explainDirectDownloadError('omp', raw, 0);
+      expect(friendly).not.toContain('net::ERR_');
+      expect(friendly.length).toBeGreaterThan(8);
+    }
+  });
+});
+
+describe('npm 同 prefix 并发串行化与半拆回退本地离线恢复（2026-12-15 故障回归）', () => {
+  let tmp = '';
+  let nodeModules = '';
+  const savedPath = process.env.PATH;
+
+  const depsOf = (over: Partial<EngineCliUpdateDeps> = {}): EngineCliUpdateDeps => ({
+    gate: { busySessions: () => 0, stopEngine: vi.fn(async () => undefined) },
+    readCurrent: vi.fn(async () => '0.3.0-rc.2'),
+    ...over,
+  });
+
+  function setupNpmPkg(pkgName: string, version: string, binName: string): { pkgRoot: string; shim: string } {
+    const pkgRoot = join(nodeModules, ...pkgName.split('/'));
+    mkdirSync(join(pkgRoot, 'lib'), { recursive: true });
+    writeFileSync(
+      join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: pkgName, version, bin: { [binName]: './lib/bin.js' } }),
+    );
+    writeFileSync(join(pkgRoot, 'lib', 'bin.js'), `#!/usr/bin/env node\nconsole.log('${version}');\n`);
+    const shim =
+      process.platform === 'win32' ? join(tmp, `${binName}.cmd`) : join(tmp, 'bin', binName);
+    mkdirSync(dirname(shim), { recursive: true });
+    if (process.platform === 'win32') {
+      writeFileSync(shim, `@ECHO off\r\nnode "${pkgRoot}\\lib\\bin.js"\r\n`);
+    } else {
+      rmSync(shim, { force: true });
+      symlinkSync(join(pkgRoot, 'lib', 'bin.js'), shim);
+    }
+    return { pkgRoot, shim };
+  }
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'cli-npm-prefix-mutex-'));
+    nodeModules = process.platform === 'win32' ? join(tmp, 'node_modules') : join(tmp, 'lib', 'node_modules');
+    mkdirSync(nodeModules, { recursive: true });
+    npmRoots.value = [nodeModules];
+    const { binDir } = installPathNpm(tmp);
+    process.env.PATH = `${binDir}${delimiter}${savedPath ?? ''}`;
+    primeNpm(tmp);
+  });
+
+  afterEach(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('共用同一 npm prefix 的 dsh 与 codex 并发发起升级 → 严格 FIFO 串行执行，不同时动 node_modules', async () => {
+    const dshPkg = setupNpmPkg('@deepseek-ai/dsh', '0.2.2-rc.5', 'dsh');
+    const codexPkg = setupNpmPkg('@openai/codex', '1.0.0', 'codex');
+    resolveStub.dsh = { command: join(dshPkg.pkgRoot, 'lib', 'bin.js'), args: [], installType: 'npm' };
+    resolveStub.codex = { command: join(codexPkg.pkgRoot, 'lib', 'bin.js'), args: [], installType: 'npm' };
+    primeDistTags({ next: '0.3.0-rc.2', latest: '9.9.9' });
+
+    let activeNpm = 0;
+    let maxActiveNpm = 0;
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+
+    spawnProbeStub.fn.mockImplementation(async (spec: { args: string[] }) => {
+      const target =
+        spec.args.find((a) => !a.startsWith('-') && (a.startsWith('@deepseek-ai/dsh@') || a.startsWith('@openai/codex@'))) ??
+        'unknown';
+      order.push(`start:${target}`);
+      activeNpm += 1;
+      maxActiveNpm = Math.max(maxActiveNpm, activeNpm);
+      if (target.startsWith('@deepseek-ai/dsh@')) {
+        await firstGate;
+      }
+      activeNpm -= 1;
+      order.push(`end:${target}`);
+      return { status: 0, stdout: 'added 1 package', stderr: '', timedOut: false };
+    });
+
+    const dshRead = vi.fn().mockResolvedValueOnce('0.2.2-rc.5').mockResolvedValue('0.3.0-rc.2');
+    const codexRead = vi.fn().mockResolvedValueOnce('1.0.0').mockResolvedValue('9.9.9');
+
+    const pDsh = runEngineCliUpdate('dsh', settings, depsOf({ readCurrent: dshRead }), { allowUncertified: true });
+    const pCodex = runEngineCliUpdate('codex', settings, depsOf({ readCurrent: codexRead }), { allowUncertified: true });
+
+    await vi.waitFor(() => expect(order).toEqual(['start:@deepseek-ai/dsh@0.3.0-rc.2']));
+    // 第二个引擎必须仍在等 prefix 锁，绝不可在第一个结束前 spawn npm
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(['start:@deepseek-ai/dsh@0.3.0-rc.2']);
+
+    releaseFirst();
+    const [rDsh, rCodex] = await Promise.all([pDsh, pCodex]);
+    expect(rDsh.ok).toBe(true);
+    expect(rCodex.ok).toBe(true);
+    expect(maxActiveNpm).toBe(1);
+    expect(order).toEqual([
+      'start:@deepseek-ai/dsh@0.3.0-rc.2',
+      'end:@deepseek-ai/dsh@0.3.0-rc.2',
+      'start:@openai/codex@9.9.9',
+      'end:@openai/codex@9.9.9',
+    ]);
+  });
+
+  it('排队等待同 prefix 锁期间取消第二个引擎升级 → 立即收口为 cancelled，不执行其 npm 安装', async () => {
+    const dshPkg = setupNpmPkg('@deepseek-ai/dsh', '0.2.2-rc.5', 'dsh');
+    const codexPkg = setupNpmPkg('@openai/codex', '1.0.0', 'codex');
+    resolveStub.dsh = { command: join(dshPkg.pkgRoot, 'lib', 'bin.js'), args: [], installType: 'npm' };
+    resolveStub.codex = { command: join(codexPkg.pkgRoot, 'lib', 'bin.js'), args: [], installType: 'npm' };
+    primeDistTags({ next: '0.3.0-rc.2', latest: '9.9.9' });
+
+    let releaseDsh!: () => void;
+    const dshGate = new Promise<void>((r) => {
+      releaseDsh = r;
+    });
+    const installed: string[] = [];
+    spawnProbeStub.fn.mockImplementation(async (spec: { args: string[] }) => {
+      const target =
+        spec.args.find((a) => !a.startsWith('-') && (a.startsWith('@deepseek-ai/dsh@') || a.startsWith('@openai/codex@'))) ??
+        '';
+      installed.push(target);
+      if (target.startsWith('@deepseek-ai/dsh@')) await dshGate;
+      return { status: 0, stdout: 'added 1 package', stderr: '', timedOut: false };
+    });
+
+    const pDsh = runEngineCliUpdate(
+      'dsh',
+      settings,
+      depsOf({ readCurrent: vi.fn().mockResolvedValueOnce('0.2.2-rc.5').mockResolvedValue('0.3.0-rc.2') }),
+      { allowUncertified: true },
+    );
+    const pCodex = runEngineCliUpdate(
+      'codex',
+      settings,
+      depsOf({ readCurrent: vi.fn().mockResolvedValueOnce('1.0.0').mockResolvedValue('9.9.9') }),
+      { allowUncertified: true },
+    );
+
+    await vi.waitFor(() => expect(installed).toEqual(['@deepseek-ai/dsh@0.3.0-rc.2']));
+    await vi.waitFor(() => expect(engineCliUpdateRunning()).toContain('codex'));
+    expect(cancelEngineCliUpdate('codex')).toBe(true);
+
+    const codexRes = await pCodex;
+    expect(codexRes).toMatchObject({ ok: false, engine: 'codex', code: 'cancelled' });
+
+    releaseDsh();
+    const dshRes = await pDsh;
+    expect(dshRes.ok).toBe(true);
+    expect(installed).toEqual(['@deepseek-ai/dsh@0.3.0-rc.2']);
+  });
+
+  it('npm 升级超时并在 Arborist reify 半途中留下半拆目录 + .dsh-* + 丢 shim → 自动回退离线完整恢复（零二次 npm 调用）', async () => {
+    const dshPkg = setupNpmPkg('@deepseek-ai/dsh', '0.2.2-rc.5', 'dsh');
+    resolveStub.dsh = { command: join(dshPkg.pkgRoot, 'lib', 'bin.js'), args: [], installType: 'npm' };
+    primeDistTags({ next: '0.3.0-rc.2', latest: '0.2.1' });
+
+    spawnProbeStub.fn.mockImplementation(async () => {
+      // 模拟日志里的破坏：docs/ 残留 + package.json/lib 移进 .dsh-a1B2c3D4 + bin shim 删除
+      mkdirSync(join(dshPkg.pkgRoot, 'docs'), { recursive: true });
+      writeFileSync(join(dshPkg.pkgRoot, 'docs', 'only-docs-left.md'), 'broken');
+      rmSync(join(dshPkg.pkgRoot, 'package.json'));
+      rmSync(join(dshPkg.pkgRoot, 'lib'), { recursive: true, force: true });
+      mkdirSync(join(dirname(dshPkg.pkgRoot), '.dsh-a1B2c3D4'), { recursive: true });
+      rmSync(dshPkg.shim, { force: true });
+      return { status: null, stdout: '', stderr: '', timedOut: true, stalled: true };
+    });
+
+    const outcome = await runEngineCliUpdate(
+      'dsh',
+      settings,
+      depsOf({ readCurrent: vi.fn().mockResolvedValue('0.2.2-rc.5') }),
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.code).toBe('npm-failed');
+    expect(outcome.rolledBack).toBe(true);
+    // 离线本地快照直接恢复，无需（也不能再次）联网执行第二次 npm install
+    expect(spawnProbeStub.fn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(join(dshPkg.pkgRoot, 'package.json'), 'utf8')).version).toBe('0.2.2-rc.5');
+    expect(readFileSync(join(dshPkg.pkgRoot, 'lib', 'bin.js'), 'utf8')).toContain('0.2.2-rc.5');
+    expect(existsSync(dshPkg.shim)).toBe(true);
+    expect(existsSync(join(dirname(dshPkg.pkgRoot), '.dsh-a1B2c3D4'))).toBe(false);
+    expect(existsSync(join(dshPkg.pkgRoot, 'docs', 'only-docs-left.md'))).toBe(false);
   });
 });
