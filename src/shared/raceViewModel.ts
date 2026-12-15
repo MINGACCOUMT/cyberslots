@@ -254,6 +254,7 @@ export interface RaceViewModel<TEngine extends string = EngineId> {
   audit?: {
     passed: boolean;
     issues: string[];
+    issuesTruncated?: boolean;
     hasBody: boolean;
   };
   auditOverridden?: boolean;
