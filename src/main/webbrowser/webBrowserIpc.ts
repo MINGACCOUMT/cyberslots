@@ -1,13 +1,14 @@
 /**
  * 内置浏览器 IPC 通道注册（从 WebBrowserService 拆出，契约：主进程 IPC 薄入口）。
  */
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc';
 import type { ResolvedMode } from '../../shared/types';
 import type {
-  WebBrowserSettings, WebChromeImportRequest, WebDownloadCmd, WebPasswordCapture,
-  WebPasswordSaveDecision, WebPermissionDecision, WebRecaptureRequest, WebSessionInfo,
-  WebViewportPreset,
+  WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput,
+  WebBookmarkMoveInput, WebBookmarkUpdateInput, WebBrowserSettings, WebChromeImportRequest,
+  WebDownloadCmd, WebPasswordCapture, WebPasswordSaveDecision, WebPermissionDecision,
+  WebPopupBookmarkMenuRequest, WebRecaptureRequest, WebSessionInfo, WebViewportPreset,
 } from '../../shared/webBrowser';
 import { handleIpc as handle } from '../util/ipcHandle';
 import type { WebBrowserService } from './WebBrowserService';
@@ -89,6 +90,25 @@ export function registerWebBrowserIpc(service: WebBrowserService, cwdOf: (id: st
   handle(IPC.webBookmarkList, () => service.bookmarks());
   handle(IPC.webBookmarkAdd, (_e, a: { url: string; title: string }) => service.bookmarkAdd(a.url, a.title));
   handle(IPC.webBookmarkRemove, (_e, a: { id: string }) => service.bookmarkRemove(a.id));
+  handle(IPC.webBookmarkSnapshot, () => service.bookmarkSnapshot());
+  handle(IPC.webBookmarkCreate, (_e, a: WebBookmarkCreateInput) => service.bookmarkCreate(a));
+  handle(IPC.webBookmarkUpdate, (_e, a: WebBookmarkUpdateInput) => service.bookmarkUpdate(a));
+  handle(IPC.webBookmarkDelete, (_e, a: { id: string }) => service.bookmarkDelete(a.id));
+  handle(IPC.webBookmarkFolderCreate, (_e, a: WebBookmarkFolderCreateInput) => service.bookmarkFolderCreate(a));
+  handle(IPC.webBookmarkFolderUpdate, (_e, a: WebBookmarkFolderUpdateInput) => service.bookmarkFolderUpdate(a));
+  handle(IPC.webBookmarkFolderDelete, (_e, a: { id: string }) => service.bookmarkFolderDelete(a.id));
+  handle(IPC.webBookmarkMove, (_e, a: WebBookmarkMoveInput) => service.bookmarkMove(a));
+  handle(IPC.webBookmarkSetBarVisible, (_e, a: { visible: boolean }) => service.bookmarkSetBarVisible(a.visible === true));
+  handle(IPC.webBookmarkOpenAll, (_e, a: { sessionId: string; folderId: string }) =>
+    service.bookmarkOpenAll(a.sessionId, a.folderId, cwdOf(a.sessionId) ?? ''));
+  handle(IPC.webBookmarkExportHtml, (e) =>
+    service.bookmarkExportHtml(BrowserWindow?.fromWebContents?.(e.sender) ?? null));
+  handle(IPC.webBookmarkImportHtml, (e) =>
+    service.bookmarkImportHtml(BrowserWindow?.fromWebContents?.(e.sender) ?? null));
+  handle(IPC.webPopupOverlay, (_e, a: { sessionId: string; open: boolean }) =>
+    service.popupOverlay(a.sessionId, a.open === true));
+  handle(IPC.webPopupBookmarkMenu, (_e, a: WebPopupBookmarkMenuRequest) =>
+    service.popupBookmarkMenu(a));
   // 下载（落盘路径不出主进程：open/reveal 由主进程按 id 查表执行）
   handle(IPC.webDownloadSnapshot, (_e, a: { sessionId: string }) => service.downloadSnapshot(a.sessionId));
   handle(IPC.webDownloadCmd, (_e, a: { sessionId: string; id: string; cmd: WebDownloadCmd }) =>

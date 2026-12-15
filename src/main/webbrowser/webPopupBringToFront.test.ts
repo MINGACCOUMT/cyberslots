@@ -13,10 +13,13 @@
  *   6. 极端异常兜底：若 `g.popped` 为 true 但 popup 已被销毁，open() 必须回嵌自愈并聚焦主窗。
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
 
-const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView } = vi.hoisted(() => {
+const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView, mockShowOpenDialog, mockShowSaveDialog, mockImportChromeData, fsHook, menuCapture } = vi.hoisted(() => {
   type Listener = ((...args: unknown[]) => void) & { listener?: Listener };
 
   class MiniEmitter {
@@ -255,12 +258,19 @@ const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView } = vi.hoisted((
     fakeDisplays: displays,
     FakeWindow: HoistedWindow,
     FakeView: HoistedView,
+    mockShowOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+    mockShowSaveDialog: vi.fn(async () => ({ canceled: true })),
+    mockImportChromeData: vi.fn(),
+    fsHook: { onWriteFile: null as ((filePath: string) => void | Promise<void>) | null },
+    menuCapture: { lastTemplate: [] as Array<{ label?: string; click?: () => void }> },
   };
 });
 
+let testUserDataDir = '/tmp';
+
 vi.mock('electron', () => ({
   app: {
-    getPath: () => '/tmp',
+    getPath: () => testUserDataDir,
     getAppPath: () => '/tmp',
     getName: () => 'cyberslots',
     getVersion: () => '0.0.0',
@@ -271,11 +281,20 @@ vi.mock('electron', () => ({
   nativeTheme: { shouldUseDarkColors: false },
   BrowserWindow: FakeWindow,
   WebContentsView: FakeView,
-  dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
+  dialog: {
+    showMessageBox: vi.fn(async () => ({ response: 1 })),
+    showOpenDialog: mockShowOpenDialog,
+    showSaveDialog: mockShowSaveDialog,
+  },
   shell: { openExternal: vi.fn(async () => undefined) },
   ipcMain: { handle: () => undefined, on: () => undefined },
   clipboard: { writeText: () => undefined },
-  Menu: { buildFromTemplate: () => ({ popup: () => undefined }) },
+  Menu: {
+    buildFromTemplate: (tpl: Array<{ label?: string; click?: () => void }>) => {
+      menuCapture.lastTemplate = tpl;
+      return { popup: () => undefined };
+    },
+  },
   net: { fetch: vi.fn() },
   screen: {
     getPrimaryDisplay: () => fakeDisplays[0],
@@ -295,11 +314,33 @@ vi.mock('electron', () => ({
   },
 }));
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...orig,
+    writeFile: async (filePath: Parameters<typeof orig.writeFile>[0], data: Parameters<typeof orig.writeFile>[1], opts?: Parameters<typeof orig.writeFile>[2]) => {
+      if (fsHook.onWriteFile && typeof filePath === 'string') {
+        await fsHook.onWriteFile(filePath);
+      }
+      return orig.writeFile(filePath, data, opts);
+    },
+  };
+});
+
 vi.mock('../log/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock('./chromeImport', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./chromeImport')>();
+  return {
+    ...orig,
+    importChromeData: (...args: Parameters<typeof orig.importChromeData>) => mockImportChromeData(...args),
+  };
+});
+
 import { WebBrowserService } from './WebBrowserService';
+import { resetBookmarksCache } from './bookmarks';
 
 type TestWin = InstanceType<typeof FakeWindow>;
 type TestView = InstanceType<typeof FakeView>;
@@ -529,6 +570,12 @@ describe('WebBrowserService · 弹出独立窗口自动最大化与还原', () =
   beforeEach(() => {
     fakeWins.length = 0;
     fakeViews.length = 0;
+    testUserDataDir = mkdtempSync(join(tmpdir(), 'cs-webpopup-test-'));
+    resetBookmarksCache();
+  });
+  afterEach(() => {
+    resetBookmarksCache();
+    rmSync(testUserDataDir, { recursive: true, force: true });
   });
 
   it('弹出后自动最大化并铺满工作区 chrome 以下区域；手动还原回到正常尺寸；再弹出仍自动最大化', async () => {
@@ -543,13 +590,13 @@ describe('WebBrowserService · 弹出独立窗口自动最大化与还原', () =
 
     expect(popup.isMaximized()).toBe(true);
     expect(popup.calls).toEqual(['show', 'maximize']);
-    expect(view.currentBounds).toEqual({ x: 0, y: 74, width: 1920, height: 1080 - 74 });
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1920, height: 1080 - 102 });
 
     // 用户点击还原按钮：窗口回到记忆正常尺寸，页面 view 同步缩回
     popup.unmaximize();
     expect(popup.isMaximized()).toBe(false);
     expect(popup.getBounds()).toEqual(saved);
-    expect(view.currentBounds).toEqual({ x: 0, y: 74, width: 960, height: 680 - 74 });
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 960, height: 680 - 102 });
 
     // 回嵌后再次弹出：固定每次弹出自动最大化（不继承上次还原态）
     service.popToggle('s1');
@@ -580,14 +627,14 @@ describe('WebBrowserService · 弹出独立窗口自动最大化与还原', () =
         this.emit('resize');
       };
       popup.webContents.emit('did-finish-load');
-      expect(view.currentBounds).toEqual({ x: 0, y: 74, width: 1120, height: 800 - 74 });
+      expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1120, height: 800 - 102 });
 
       // 10ms 后 WM 更新了真实 contentBounds 且不再补发 resize
       vi.advanceTimersByTime(10);
       popup.contentBoundsOverride = null;
       vi.advanceTimersByTime(50);
 
-      expect(view.currentBounds).toEqual({ x: 0, y: 74, width: 1920, height: 1080 - 74 });
+      expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1920, height: 1080 - 102 });
     } finally {
       vi.useRealTimers();
     }
@@ -856,6 +903,258 @@ describe('WebBrowserService · 对话链接开新页签与上限提示', () => {
         show: false,
         webPreferences: { focusOnNavigation: false },
       },
+    });
+  });
+});
+
+describe('WebBrowserService · 弹出窗书签栏显隐高度联动与快捷键路由', () => {
+  beforeEach(() => {
+    fakeWins.length = 0;
+    fakeViews.length = 0;
+    testUserDataDir = mkdtempSync(join(tmpdir(), 'cs-webbm-test-'));
+    resetBookmarksCache();
+  });
+  afterEach(() => {
+    resetBookmarksCache();
+    rmSync(testUserDataDir, { recursive: true, force: true });
+  });
+
+  it('切换书签栏显示立即重算 popup view bounds 并向主窗与弹出窗广播快照', async () => {
+    const saved = { x: 100, y: 80, width: 1000, height: 700 };
+    const { service, mainWin } = createService(saved);
+    const { popup, view } = await openAndPopOut(service);
+    popup.unmaximize();
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+
+    mainWin.webContents.send.mockClear();
+    popup.webContents.send.mockClear();
+
+    service.bookmarkSetBarVisible(false);
+    expect(view.currentBounds).toEqual({ x: 0, y: 74, width: 1000, height: 700 - 74 });
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(
+      IPC.webBookmarksChanged,
+      expect.objectContaining({ showBar: false }),
+    );
+    expect(popup.webContents.send).toHaveBeenCalledWith(
+      IPC.webBookmarksChanged,
+      expect.objectContaining({ showBar: false }),
+    );
+
+    service.bookmarkSetBarVisible(true);
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+  });
+
+  it('弹出窗页面内按下 Ctrl+D / Ctrl+Shift+B / Ctrl+Shift+O 路由到 popup 而非主窗', async () => {
+    const { service, mainWin } = createService();
+    const { popup, view } = await openAndPopOut(service);
+    mainWin.webContents.send.mockClear();
+    popup.webContents.send.mockClear();
+
+    for (const [key, shift, expected] of [
+      ['d', false, 'bookmark-add'],
+      ['b', true, 'bookmark-bar-toggle'],
+      ['o', true, 'bookmark-manager'],
+    ] as const) {
+      view.webContents.emit(
+        'before-input-event',
+        { preventDefault: () => undefined },
+        { type: 'keyDown', key, control: true, meta: false, shift, alt: false },
+      );
+      expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webShortcut, {
+        sessionId: 's1',
+        key: expected,
+      });
+    }
+    expect(mainWin.webContents.send).not.toHaveBeenCalledWith(
+      IPC.webShortcut,
+      expect.objectContaining({ key: 'bookmark-add' }),
+    );
+  });
+
+  it('权限模态与书签模态交错开关时按来源计数，全部关闭后才恢复页面 view bounds', async () => {
+    const saved = { x: 100, y: 80, width: 1000, height: 700 };
+    const { service } = createService(saved);
+    const { popup, view } = await openAndPopOut(service);
+    popup.unmaximize();
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+
+    // 先开书签模态，再触发权限弹窗
+    service.popupOverlay('s1', true);
+    expect(view.currentBounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+
+    const permPromise = new Promise<boolean>((resolve) => {
+      void service['gatePermission'](
+        view.webContents as never,
+        'geolocation',
+        (ok: boolean) => resolve(ok),
+        {},
+      );
+    });
+    await Promise.resolve();
+    const askCall = popup.webContents.send.mock.calls.find((c) => c[0] === IPC.webPermissionAsk)?.[1] as {
+      requestId: string;
+    };
+    expect(askCall?.requestId).toBeTruthy();
+
+    // 答复权限后，因书签模态仍开启，页面 view 保持隐藏不盖住书签管理器
+    service.answerPermission(askCall.requestId, 'deny');
+    await expect(permPromise).resolves.toBe(false);
+    expect(view.currentBounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+
+    // 只有再关闭书签模态，页面 view 才恢复
+    service.popupOverlay('s1', false);
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+  });
+
+  it('只读锁定时拒绝导出 HTML 与切换书签栏广播，Chrome 导入仅变更标题时仍广播', async () => {
+    const saved = { x: 100, y: 80, width: 1000, height: 700 };
+    const { service, mainWin } = createService(saved);
+    const { popup, view } = await openAndPopOut(service);
+    popup.unmaximize();
+
+    writeFileSync(
+      join(testUserDataDir, 'web-bookmarks.json'),
+      JSON.stringify({ version: 99, showBar: true, showBarExplicit: true, lastFolderId: 'bar', folders: [], entries: [] }),
+    );
+    resetBookmarksCache();
+
+    mainWin.webContents.send.mockClear();
+    popup.webContents.send.mockClear();
+    mockShowSaveDialog.mockClear();
+
+    const exportLocked = await service.bookmarkExportHtml(popup as never);
+    expect(exportLocked).toEqual({ ok: false, error: 'locked' });
+    expect(mockShowSaveDialog).not.toHaveBeenCalled();
+
+    const barLocked = service.bookmarkSetBarVisible(false);
+    expect(barLocked.locked).toBe(true);
+    expect(barLocked.error).toBe('locked');
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+    expect(mainWin.webContents.send).not.toHaveBeenCalledWith(IPC.webBookmarksChanged, expect.anything());
+    expect(popup.webContents.send).not.toHaveBeenCalledWith(IPC.webBookmarksChanged, expect.anything());
+
+    mockImportChromeData.mockResolvedValueOnce({
+      ok: true,
+      profileName: 'Default',
+      historyImported: 0,
+      bookmarksImported: 0,
+      bookmarksChanged: true,
+      errors: [],
+    });
+    const chromeRes = await service.importChrome({ profileId: 'chrome-Default', kinds: ['bookmarks'] });
+    expect(chromeRes.bookmarksChanged).toBe(true);
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(IPC.webBookmarksChanged, expect.anything());
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webBookmarksChanged, expect.anything());
+  });
+
+  it('原生菜单直接动作在锁定/失败时下发错误动作，HTML 导出期间并发修改仍保持文件与计数单快照一致', async () => {
+    const saved = { x: 100, y: 80, width: 1000, height: 700 };
+    const { service } = createService(saved);
+    const { popup } = await openAndPopOut(service);
+
+    // 1) 正常库下先放 1 条书签，模拟导出 writeFile 过程中并发新增第 2 条书签：返回 count 必须等于写入文件的 1 条
+    const firstBm = service.bookmarkCreate({ url: 'https://first.example/', title: 'First' });
+    const exportPath = join(testUserDataDir, 'exported.html');
+    mockShowSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: exportPath } as never);
+    fsHook.onWriteFile = async () => {
+      service.bookmarkCreate({ url: 'https://concurrent.example/', title: 'Concurrent' });
+    };
+    try {
+      const exportRes = await service.bookmarkExportHtml(popup as never);
+      expect(exportRes).toEqual({ ok: true, count: 1 });
+      const html = readFileSync(exportPath, 'utf8');
+      expect(html).toContain('https://first.example/');
+      expect(html).not.toContain('https://concurrent.example/');
+    } finally {
+      fsHook.onWriteFile = null;
+    }
+
+    // 2) 写盘失败时，右键原生菜单点击「删除」下发 mutation-error: persist-failed
+    const storeFile = join(testUserDataDir, 'web-bookmarks.json');
+    rmSync(storeFile, { recursive: true, force: true });
+    mkdirSync(storeFile, { recursive: true });
+    popup.webContents.send.mockClear();
+    service.popupBookmarkMenu({
+      sessionId: 's1',
+      kind: 'context',
+      targetType: 'bookmark',
+      targetId: firstBm.createdId!,
+      x: 10,
+      y: 10,
+    });
+    const delItem = menuCapture.lastTemplate.find((item) => item.label === '删除');
+    expect(delItem?.click).toBeTypeOf('function');
+    delItem!.click!();
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webPopupBookmarkAction, {
+      sessionId: 's1',
+      action: 'mutation-error',
+      error: 'persist-failed',
+    });
+
+    // 3) 高版本锁下通过「更多」原生菜单点击 toggle-bar / export-html 均下发显式锁定错误
+    rmSync(storeFile, { recursive: true, force: true });
+    writeFileSync(
+      storeFile,
+      JSON.stringify({ version: 99, showBar: true, showBarExplicit: true, lastFolderId: 'bar', folders: [], entries: [] }),
+    );
+    resetBookmarksCache();
+    popup.webContents.send.mockClear();
+
+    service.popupBookmarkMenu({ sessionId: 's1', kind: 'more', x: 10, y: 10 });
+    const toggleItem = menuCapture.lastTemplate.find((item) => item.label === '显示书签栏');
+    const exportItem = menuCapture.lastTemplate.find((item) => item.label === '导出书签 (HTML)…');
+    expect(toggleItem?.click).toBeTypeOf('function');
+    expect(exportItem?.click).toBeTypeOf('function');
+    toggleItem!.click!();
+    exportItem!.click!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webPopupBookmarkAction, {
+      sessionId: 's1',
+      action: 'mutation-error',
+      error: 'locked',
+    });
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webPopupBookmarkAction, {
+      sessionId: 's1',
+      action: 'html-export-result',
+      result: { ok: false, error: 'locked' },
+    });
+
+    // 4) 对话框 Promise reject 时：直接调用与原生菜单入口均兜底返回 read-failed / write-failed，不出现未捕获 rejection
+    rmSync(storeFile, { recursive: true, force: true });
+    resetBookmarksCache();
+    mockShowOpenDialog.mockRejectedValueOnce(new Error('open dialog exploded'));
+    await expect(service.bookmarkImportHtml(popup as never)).resolves.toMatchObject({
+      ok: false,
+      error: 'read-failed',
+      added: 0,
+    });
+    mockShowSaveDialog.mockRejectedValueOnce(new Error('save dialog exploded'));
+    await expect(service.bookmarkExportHtml(popup as never)).resolves.toEqual({
+      ok: false,
+      error: 'write-failed',
+    });
+
+    popup.webContents.send.mockClear();
+    service.popupBookmarkMenu({ sessionId: 's1', kind: 'more', x: 10, y: 10 });
+    const importMenu = menuCapture.lastTemplate.find((item) => item.label === '导入书签 (HTML)…')!;
+    const exportMenu = menuCapture.lastTemplate.find((item) => item.label === '导出书签 (HTML)…')!;
+    mockShowOpenDialog.mockRejectedValueOnce(new Error('menu open dialog exploded'));
+    mockShowSaveDialog.mockRejectedValueOnce(new Error('menu save dialog exploded'));
+    importMenu.click!();
+    exportMenu.click!();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webPopupBookmarkAction, {
+      sessionId: 's1',
+      action: 'html-import-result',
+      result: expect.objectContaining({ ok: false, error: 'read-failed', added: 0 }),
+    });
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webPopupBookmarkAction, {
+      sessionId: 's1',
+      action: 'html-export-result',
+      result: { ok: false, error: 'write-failed' },
     });
   });
 });

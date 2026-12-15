@@ -14,10 +14,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile } from '@shared/webBrowser';
+import type { WebBookmarkRootId, WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile } from '@shared/webBrowser';
+import { WEB_BOOKMARK_ROOT_BAR, WEB_BOOKMARK_ROOT_OTHER } from '@shared/webBrowser';
+import { cutText } from '@shared/text';
 import { browserProfileRoots } from '../util/chromeProfiles';
 import { log } from '../log/logger';
-import { importChromeBookmarks, listBookmarks } from './bookmarks';
+import { importChromeBookmarksDetailed, listBookmarks, readFileBoundedUtf8, type ChromeBookmarkImportInputItem } from './bookmarks';
 import { listChromeHistory, mergeChromeHistory } from './chromeHistoryStore';
 import { L } from '../i18n';
 
@@ -26,6 +28,8 @@ import initSqlJs from 'sql.js/dist/sql-asm.js';
 
 /** History SQLite 大小护栏：超过则拒绝加载，避免在 JS/WASM 堆里 OOM。 */
 const MAX_HISTORY_DB_BYTES = 512 * 1024 * 1024;
+/** Bookmarks JSON 大小护栏：先 stat 再 readFile，防超大 JSON 撑爆堆内存。 */
+const MAX_CHROME_BOOKMARKS_BYTES = 32 * 1024 * 1024;
 /** 单次查询最多取的历史条数（sql.js 全库加载后再截断，限制内存侧结果集）。 */
 const HISTORY_QUERY_LIMIT = 1000;
 /** 导入到地址栏建议的最大条数（chromeHistoryStore 还会再截 300）。 */
@@ -72,7 +76,66 @@ export function stripForSuggestions(rawUrl: unknown): string | null {
   }
 }
 
-/** 纯函数：从 Chrome Bookmarks JSON 解析书签（书签栏 / 其他书签 / 已同步）。 */
+const CHROME_REDUNDANT_ROOT_TITLE: Record<WebBookmarkRootId, Set<string>> = {
+  bar: new Set(['bookmark_bar', '书签栏', 'Bookmarks bar', 'Bookmarks Bar']),
+  other: new Set(['other', 'synced', '其他书签', 'Other bookmarks', 'Other Bookmarks']),
+};
+
+/** 纯函数：结构化解析 Chrome Bookmarks JSON，保留文件名中原本的斜杠不拆段，并按「目录 + URL」去重。 */
+export function parseChromeBookmarksStructured(raw: string): ChromeBookmarkImportInputItem[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch {
+    return [];
+  }
+  const roots = data as { roots?: Record<string, unknown> };
+  const out: ChromeBookmarkImportInputItem[] = [];
+  const seen = new Set<string>();
+  const walk = (node: unknown, rootId: WebBookmarkRootId, rootKey: string, segments: string[]): void => {
+    if (!node || typeof node !== 'object') return;
+    const n = node as { type?: string; name?: string; url?: string; children?: unknown[] };
+    if (n.type === 'url' && typeof n.url === 'string' && n.url.startsWith('http')) {
+      const folder = [rootKey, ...segments].filter(Boolean).join('/');
+      const key = `${rootId}\0${segments.join('\0')}\0${n.url}`;
+      if (out.length >= 500 || seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        url: n.url,
+        title: cutText(String(n.name ?? n.url), 300),
+        folder,
+        rootId,
+        folderSegments: segments,
+      });
+      return;
+    }
+    if (n.type === 'folder' && Array.isArray(n.children)) {
+      const seg = cutText(String(n.name ?? '').trim(), 80);
+      const nextSegments =
+        segments.length === 0 && seg && CHROME_REDUNDANT_ROOT_TITLE[rootId].has(seg)
+          ? segments
+          : seg
+            ? [...segments, seg]
+            : segments;
+      for (const child of n.children) walk(child, rootId, rootKey, nextSegments);
+    }
+  };
+  for (const key of ['bookmark_bar', 'other', 'synced'] as const) {
+    const root = roots.roots?.[key];
+    if (root && typeof root === 'object') {
+      const rootId: WebBookmarkRootId = key === 'bookmark_bar' ? WEB_BOOKMARK_ROOT_BAR : WEB_BOOKMARK_ROOT_OTHER;
+      const rootObj = root as { children?: unknown[] };
+      if (Array.isArray(rootObj.children)) {
+        for (const child of rootObj.children) walk(child, rootId, key, []);
+      } else {
+        walk(root, rootId, key, []);
+      }
+    }
+  }
+  return out;
+}
+
+/** 纯函数（旧兼容签名）：从 Chrome Bookmarks JSON 解析书签（书签栏 / 其他书签 / 已同步）。 */
 export function parseChromeBookmarks(raw: string): Array<{ url: string; title: string; folder: string }> {
   let data: unknown;
   try {
@@ -87,13 +150,15 @@ export function parseChromeBookmarks(raw: string): Array<{ url: string; title: s
     if (!node || typeof node !== 'object') return;
     const n = node as { type?: string; name?: string; url?: string; children?: unknown[] };
     if (n.type === 'url' && typeof n.url === 'string' && n.url.startsWith('http')) {
-      if (out.length >= 500 || seen.has(n.url)) return;
-      seen.add(n.url);
-      out.push({ url: n.url, title: String(n.name ?? n.url).slice(0, 300), folder });
+      const key = `${folder}\0${n.url}`;
+      if (out.length >= 500 || seen.has(key)) return;
+      seen.add(key);
+      out.push({ url: n.url, title: cutText(String(n.name ?? n.url), 300), folder });
       return;
     }
     if (n.type === 'folder' && Array.isArray(n.children)) {
-      const childFolder = folder ? `${folder}/${String(n.name ?? '').slice(0, 80)}` : String(n.name ?? '').slice(0, 80);
+      const name = cutText(String(n.name ?? ''), 80);
+      const childFolder = folder ? `${folder}/${name}` : name;
       for (const child of n.children) walk(child, childFolder);
     }
   };
@@ -238,6 +303,7 @@ export async function importChromeData(req: WebChromeImportRequest): Promise<Web
   const errors: string[] = [];
   let historyImported = 0;
   let bookmarksImported = 0;
+  let bookmarksChanged = false;
   for (const kind of req.kinds) {
     try {
       if (kind === 'history') {
@@ -249,13 +315,34 @@ export async function importChromeData(req: WebChromeImportRequest): Promise<Web
         if (!profile.hasBookmarks) {
           throw new Error(L('该 profile 没有 Bookmarks 文件', 'This profile has no Bookmarks file'));
         }
-        const items = parseChromeBookmarks(readFileSync(join(profile.profileDir, 'Bookmarks'), 'utf8'));
+        const bmPath = join(profile.profileDir, 'Bookmarks');
+        const readRes = await readFileBoundedUtf8(bmPath, MAX_CHROME_BOOKMARKS_BYTES);
+        if (!readRes.ok) {
+          throw new Error(
+            readRes.error === 'file-too-large'
+              ? L('Bookmarks 文件超过 32 MiB 限制', 'Bookmarks file exceeds 32 MiB limit')
+              : L('无法读取 Bookmarks 文件', 'Could not read Bookmarks file'),
+          );
+        }
+        const items = parseChromeBookmarksStructured(readRes.content);
         if (!items.length) {
           throw new Error(
             L('Bookmarks 中没有可导入的 http(s) 书签', 'No importable http(s) bookmarks found'),
           );
         }
-        bookmarksImported = importChromeBookmarks(items);
+        const res = importChromeBookmarksDetailed(items);
+        if (res.error === 'locked') {
+          throw new Error(
+            L('书签数据已被更高版本锁定为只读，无法导入', 'Bookmarks file is locked read-only by a newer version'),
+          );
+        }
+        if (res.error === 'persist-failed') {
+          throw new Error(
+            L('书签写入磁盘失败，导入未保存', 'Could not persist imported bookmarks to disk'),
+          );
+        }
+        bookmarksImported = res.added;
+        bookmarksChanged = res.changed;
       }
     } catch (err) {
       errors.push(
@@ -274,6 +361,7 @@ export async function importChromeData(req: WebChromeImportRequest): Promise<Web
     profileName: profile.profileName,
     historyImported,
     bookmarksImported,
+    bookmarksChanged,
     errors,
   };
 }

@@ -228,9 +228,11 @@ export interface WebGroup {
    *  activateTab / tabClose / newTab 路径（挂载目标由本标志决定）。 */
   popped: boolean;
   popup: BrowserWindow | null;
-  /** 权限确认浮层正显示在 popup chrome 页上：期间页面 view 归零隐藏
+  /** 权限确认/书签浮层正显示在 popup chrome 页上：期间页面 view 归零隐藏
    *  （WebContentsView 恒在 chrome 页之上，HTML z-index 盖不住）。 */
   popupOverlayOpen: boolean;
+  /** popupOverlayOpen 的按来源持有集合（permission / bookmarks）；全部清零后才恢复 WCV。 */
+  popupOverlayReasons?: Set<'permission' | 'bookmarks'>;
   sessionTitle?: string;
   /** window.open 放行的真实 popup 客窗集合（区别于上面 dock 弹出态的 popup）。
    *  did-create-window 入组、closed 摘除；destroyGroup 统一销毁防孤儿。 */
@@ -267,6 +269,8 @@ export const CAPTURE_WARMUP_MAX_MS = 5000;
 export const DEBUGGER_BOUND = new WeakSet<Electron.Debugger>();
 /** 弹出窗自绘工具条（chrome toolbar）高度（DIP）：位于页签条下方，包含前进后退刷新与胶囊地址栏。 */
 export const POPUP_TOOLBAR_H = 38;
+/** 弹出窗书签栏高度（DIP）：位于工具条下方，开启“显示书签栏”时计入 chrome 总高。 */
+export const POPUP_BOOKMARKS_BAR_H = 28;
 /** 下载进度推送节流（ms）：DownloadItem 'updated' 触发极频，合并到此间隔再推明细事件。 */
 export const DOWNLOAD_PUSH_MS = 200;
 /** chrome 总高 = 页签条 + 工具条：popup 内 WebContentsView 铺在这条线以下。 */

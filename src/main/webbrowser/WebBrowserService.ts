@@ -18,16 +18,19 @@ import type { ContextMenuParams, WebContents } from 'electron';
 import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
 import type {
-  WebBookmark, WebBrowserSettings, WebChromeHistoryEntry, WebChromeImportRequest,
+  WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput,
+  WebBookmarkHtmlExportResult, WebBookmarkHtmlImportResult, WebBookmarkMoveInput, WebBookmarkMutationResult,
+  WebBookmarkSnapshot, WebBookmarkUpdateInput, WebBrowserSettings, WebChromeHistoryEntry, WebChromeImportRequest,
   WebChromeImportResult, WebChromeProfile, WebDebugSnapshot, WebDownloadCmd, WebDownloadItem,
-  WebErrorReport, WebPermission, WebPermissionAsk, WebPermissionDecision, WebRecaptureRequest,
-  WebRecaptureResult, WebSessionInfo, WebTabOpenResult, WebViewState, WebViewportPreset, WebRecordingAttachResult,
-  WebRecordingSnapshot,
+  WebErrorReport, WebPermission, WebPermissionAsk, WebPermissionDecision, WebPopupBookmarkMenuRequest,
+  WebRecaptureRequest, WebRecaptureResult, WebSessionInfo, WebTabOpenResult, WebViewState, WebViewportPreset,
+  WebRecordingAttachResult, WebRecordingSnapshot,
 } from '../../shared/webBrowser';
 import { WEB_NARROW_VIEWPORT_PX, WEB_TAB_LIMIT_DEFAULT, WEB_VIEW_OFF, WEB_VIEWPORT_PRESETS } from '../../shared/webBrowser';
 import type { ResolvedMode } from '../../shared/types';
 import type { SettingsStore } from '../config/settings';
 import { log } from '../log/logger';
+import { sendToRenderer } from '../util/ipcSend';
 import { L } from '../i18n';
 import { WCO_OVERLAY_COLOR, appIconPath, applyWindowTheme, attachWindowChromeState, chromeFor, resolveMode, usesWcoOverlay } from '../windowTheme';
 import { applyZoom, attachZoomShortcuts, clampZoom } from '../windowState';
@@ -69,7 +72,7 @@ function syncPopupChromeVars(popup: BrowserWindow, zoom: number): void {
     .catch(() => undefined);
 }
 import { listUrls as poolListUrls, noteUrl as poolNoteUrl, removeUrl as poolRemoveUrl } from './urlPool';
-import { addBookmark, listBookmarks as bookmarkList, removeBookmark } from './bookmarks';
+import { applyPopupOverlayReason, WebBookmarkHost } from './webBookmarkHost';
 import { importChromeData, listChromeHistory, listChromeProfiles } from './chromeImport';
 import { removeChromeHistory } from './chromeHistoryStore';
 import { WebPasswordStore } from './passwordStore';
@@ -128,6 +131,22 @@ export class WebBrowserService {
     send: (channel, payload) => this.send(channel, payload),
     pushState: (g) => this.pushState(g),
     findTabByWc: (wcId) => this.bridge.findTabByWc(wcId),
+  });
+  private readonly bookmarkHost = new WebBookmarkHost({
+    getWin: () => this.win,
+    getGroup: (id) => this.groups.get(id),
+    activeTab: (g) => this.activeTab(g),
+    allGroups: () => this.groups.values(),
+    tabLimit: () => this.tabLimit(),
+    navigateTab: (sid, url, root) => this.navigate(sid, url, root),
+    tabNew: (sid, url) => this.tabNew(sid, url),
+    fitPopup: (g) => this.fitPopup(g),
+    setPopupOverlay: (g, open, reason) => this.setPopupOverlay(g, open, reason),
+    lang: () => (this.settings.get().language === 'en' ? 'en' : 'zh'),
+    sendMainChanged: (snap) => this.send(IPC.webBookmarksChanged, snap),
+    sendPopupChanged: (popup, snap) => sendToRenderer(popup, IPC.webBookmarksChanged, snap, { mode: 'ordered-stream' }),
+    sendPopupAction: (popup, action) => sendToRenderer(popup, IPC.webPopupBookmarkAction, action, { mode: 'ordered-stream' }),
+    sendPopupShortcut: (popup, evt) => sendToRenderer(popup, IPC.webShortcut, evt, { mode: 'ordered-stream' }),
   });
   private readonly bridge = new WebAgentBridgeHost({
     groups: this.groups,
@@ -426,7 +445,7 @@ export class WebBrowserService {
       // 先送 clear 再恢复页面，模态离场瞬间不会闪回被页面盖住的一帧。
       this.setPopupOverlay(p.g, false);
     } else {
-      p.g.popupOverlayOpen = false;
+      p.g.popupOverlayOpen = applyPopupOverlayReason(p.g, 'permission', false);
     }
     p.cb(allow);
   }
@@ -921,7 +940,7 @@ export class WebBrowserService {
     wc.on('before-input-event', (event, input) => {
       handleBeforeInputEvent({
         id, tab, event, input,
-        send: (ch, payload) => this.send(ch, payload),
+        send: (ch, payload) => this.bookmarkHost.routeShortcut(g, ch, payload, (c, p) => this.send(c, p)),
         toggleDevtools: (sid) => this.toggleDevtools(sid),
         annotate: (sid, active) => this.annotate(sid, active),
         setRecord: (sid, active) => this.setRecord(sid, active),
@@ -1373,7 +1392,7 @@ export class WebBrowserService {
     let zoom = 1;
     try { zoom = popup.webContents.getZoomFactor() || 1; } catch { /* 窗口销毁竞态：按 1 算 */ }
     if (process.platform === 'darwin') syncPopupChromeVars(popup, zoom);
-    return Math.round(POPUP_CHROME_TOTAL_H * zoom);
+    return Math.round((POPUP_CHROME_TOTAL_H + this.bookmarkHost.popupBarExtraCssHeight()) * zoom);
   }
 
   /** popup 内 view 铺满 chrome 以下区域（自绘 chrome 条 = 页签 + 工具条，按缩放换算 DIP）。 */
@@ -1390,10 +1409,11 @@ export class WebBrowserService {
     this.maybeEmitAgentViewReady(g);
   }
 
-  /** 权限确认浮层开/关：置标志并立即重排 popup 内页面 view（隐藏/恢复）。 */
-  private setPopupOverlay(g: WebGroup, open: boolean): void {
-    if (g.popupOverlayOpen === open) return;
-    g.popupOverlayOpen = open;
+  /** 权限确认/书签浮层开/关：按来源记账并立即重排 popup 内页面 view（全部关闭才恢复）。 */
+  private setPopupOverlay(g: WebGroup, open: boolean, reason: 'permission' | 'bookmarks' = 'permission'): void {
+    const nextOpen = applyPopupOverlayReason(g, reason, open);
+    if (g.popupOverlayOpen === nextOpen) return;
+    g.popupOverlayOpen = nextOpen;
     if (g.popped && g.popup && !g.popup.isDestroyed()) this.fitPopup(g);
   }
 
@@ -1440,6 +1460,7 @@ export class WebBrowserService {
     const view = tab.view;
     if (g.popped || !view || !this.win || this.win.isDestroyed()) return;
     // 新弹出的窗口不得继承上一次弹出期间的权限浮层隐藏态。
+    g.popupOverlayReasons?.clear();
     g.popupOverlayOpen = false;
     // 位置记忆 + 落位（§3.3）：返回矩形恒满足「顶部页签条可抓 + 尺寸落进工作区」——
     // 页签条是 titleBarStyle:'hidden' 下唯一的拖拽手柄，顶边出屏 = 窗口再也挪不动
@@ -1593,6 +1614,7 @@ export class WebBrowserService {
     g.popped = false;
     g.popup = null;
     // 回嵌后不再有 popup chrome 上的权限浮层；防止下次弹出继承陈旧隐藏态。
+    g.popupOverlayReasons?.clear();
     g.popupOverlayOpen = false;
     popInViews(popup, this.win, g.tabs, view, OFF);
     g.visible = false;
@@ -1908,8 +1930,10 @@ export class WebBrowserService {
     return listChromeProfiles();
   }
 
-  importChrome(req: WebChromeImportRequest): Promise<WebChromeImportResult> {
-    return importChromeData(req);
+  async importChrome(req: WebChromeImportRequest): Promise<WebChromeImportResult> {
+    const res = await importChromeData(req);
+    if (res.bookmarksImported > 0 || res.bookmarksChanged) this.bookmarkHost.broadcastSnapshot();
+    return res;
   }
 
   chromeHistory(): WebChromeHistoryEntry[] {
@@ -1921,15 +1945,71 @@ export class WebBrowserService {
   }
 
   bookmarks(): WebBookmark[] {
-    return bookmarkList();
+    return this.bookmarkHost.listLegacy();
   }
 
   bookmarkAdd(url: string, title: string): WebBookmark[] {
-    return addBookmark(url, title);
+    return this.bookmarkHost.addLegacy(url, title);
   }
 
   bookmarkRemove(id: string): WebBookmark[] {
-    return removeBookmark(id);
+    return this.bookmarkHost.removeLegacy(id);
+  }
+
+  bookmarkSnapshot(): WebBookmarkSnapshot {
+    return this.bookmarkHost.snapshot();
+  }
+
+  bookmarkCreate(input: WebBookmarkCreateInput): WebBookmarkMutationResult {
+    return this.bookmarkHost.create(input);
+  }
+
+  bookmarkUpdate(input: WebBookmarkUpdateInput): WebBookmarkMutationResult {
+    return this.bookmarkHost.update(input);
+  }
+
+  bookmarkDelete(id: string): WebBookmarkMutationResult {
+    return this.bookmarkHost.remove(id);
+  }
+
+  bookmarkFolderCreate(input: WebBookmarkFolderCreateInput): WebBookmarkMutationResult {
+    return this.bookmarkHost.createFolder(input);
+  }
+
+  bookmarkFolderUpdate(input: WebBookmarkFolderUpdateInput): WebBookmarkMutationResult {
+    return this.bookmarkHost.updateFolder(input);
+  }
+
+  bookmarkFolderDelete(id: string): WebBookmarkMutationResult {
+    return this.bookmarkHost.removeFolder(id);
+  }
+
+  bookmarkMove(input: WebBookmarkMoveInput): WebBookmarkMutationResult {
+    return this.bookmarkHost.move(input);
+  }
+
+  bookmarkSetBarVisible(visible: boolean): WebBookmarkSnapshot {
+    return this.bookmarkHost.setBarVisible(visible);
+  }
+
+  bookmarkOpenAll(sessionId: string, folderId: string, root = ''): { opened: number; total: number } {
+    return this.bookmarkHost.openAll(sessionId, folderId, root);
+  }
+
+  bookmarkExportHtml(parent?: BrowserWindow | null): Promise<WebBookmarkHtmlExportResult> {
+    return this.bookmarkHost.exportHtml(parent);
+  }
+
+  bookmarkImportHtml(parent?: BrowserWindow | null): Promise<WebBookmarkHtmlImportResult> {
+    return this.bookmarkHost.importHtml(parent);
+  }
+
+  popupOverlay(sessionId: string, open: boolean): void {
+    this.bookmarkHost.setOverlay(sessionId, open);
+  }
+
+  popupBookmarkMenu(req: WebPopupBookmarkMenuRequest): void {
+    this.bookmarkHost.popupMenu(req);
   }
 
   async urlProbe(url: string): Promise<boolean> {

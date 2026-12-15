@@ -8,7 +8,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 import type { CyberSlotsApi, DataDirMigrateProgress, ExternalFolderDelivery, HtmlPreviewPublishRequest, LoginItemStatus, RemoteConfigureRequest, RemotePushDeviceView, RemoteStatusView, WindowChromeState } from '@shared/ipc';
 import { IPC } from '@shared/ipc';
 import type { AppSettings, CompatAuditSnapshot, ContextMenuStatus, CronRun, CronTask, DshCatalog, EngineCliUpdateProgress, EngineCliUpdateResult, EngineEventEnvelope, BrowserPanelState, ComputerPanelState, NotificationCenterItem, OpencodeCatalog, OpencodeIntegrationsSnapshot, QueuedMessage, ResolvedMode, SessionMeta, SubagentApplyStatus, UnifiedMessage } from '@shared/types';
-import type { WebAnnotation, WebAnnotationEvent, WebConsoleEntry, WebDownloadEvent, WebNetworkEntry, WebPasswordSaveAsk, WebPermissionAsk, WebRecordingEvent, WebShortcutEvent, WebViewState, WebNotifyEvent } from '@shared/webBrowser';
+import type { WebAnnotation, WebAnnotationEvent, WebBookmarkSnapshot, WebConsoleEntry, WebDownloadEvent, WebNetworkEntry, WebPasswordSaveAsk, WebPermissionAsk, WebPopupBookmarkAction, WebRecordingEvent, WebShortcutEvent, WebViewState, WebNotifyEvent } from '@shared/webBrowser';
 import type { RaceEventEnvelope } from '@shared/race';
 import type { AntigravityAccountPoolSnapshot } from '@shared/antigravity';
 import type { AppUpdateState } from '@shared/appUpdate';
@@ -562,6 +562,20 @@ const api: CyberSlotsApi = {
   webBookmarkList: () => ipcRenderer.invoke(IPC.webBookmarkList),
   webBookmarkAdd: (url, title) => ipcRenderer.invoke(IPC.webBookmarkAdd, { url, title }),
   webBookmarkRemove: (id) => ipcRenderer.invoke(IPC.webBookmarkRemove, { id }),
+  webBookmarkSnapshot: () => ipcRenderer.invoke(IPC.webBookmarkSnapshot),
+  webBookmarkCreate: (input) => ipcRenderer.invoke(IPC.webBookmarkCreate, input),
+  webBookmarkUpdate: (input) => ipcRenderer.invoke(IPC.webBookmarkUpdate, input),
+  webBookmarkDelete: (id) => ipcRenderer.invoke(IPC.webBookmarkDelete, { id }),
+  webBookmarkFolderCreate: (input) => ipcRenderer.invoke(IPC.webBookmarkFolderCreate, input),
+  webBookmarkFolderUpdate: (input) => ipcRenderer.invoke(IPC.webBookmarkFolderUpdate, input),
+  webBookmarkFolderDelete: (id) => ipcRenderer.invoke(IPC.webBookmarkFolderDelete, { id }),
+  webBookmarkMove: (input) => ipcRenderer.invoke(IPC.webBookmarkMove, input),
+  webBookmarkSetBarVisible: (visible) => ipcRenderer.invoke(IPC.webBookmarkSetBarVisible, { visible }),
+  webBookmarkOpenAll: (sessionId, folderId) => ipcRenderer.invoke(IPC.webBookmarkOpenAll, { sessionId, folderId }),
+  webBookmarkExportHtml: () => ipcRenderer.invoke(IPC.webBookmarkExportHtml),
+  webBookmarkImportHtml: () => ipcRenderer.invoke(IPC.webBookmarkImportHtml),
+  webPopupOverlay: (sessionId, open) => ipcRenderer.invoke(IPC.webPopupOverlay, { sessionId, open }),
+  webPopupBookmarkMenu: (req) => ipcRenderer.invoke(IPC.webPopupBookmarkMenu, req),
   // --- 下载（落盘路径不出主进程：渲染层只传 id） ---
   webDownloadSnapshot: (sessionId) => ipcRenderer.invoke(IPC.webDownloadSnapshot, { sessionId }),
   webDownloadCmd: (sessionId, id, cmd) => ipcRenderer.invoke(IPC.webDownloadCmd, { sessionId, id, cmd }),
@@ -638,6 +652,16 @@ const api: CyberSlotsApi = {
     const wrapped = (_e: Electron.IpcRendererEvent, evt: WebShortcutEvent): void => listener(evt);
     ipcRenderer.on(IPC.webShortcut, wrapped);
     return () => ipcRenderer.removeListener(IPC.webShortcut, wrapped);
+  },
+  onWebBookmarksChanged: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, snap: WebBookmarkSnapshot): void => listener(snap);
+    ipcRenderer.on(IPC.webBookmarksChanged, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webBookmarksChanged, wrapped);
+  },
+  onWebPopupBookmarkAction: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, action: WebPopupBookmarkAction): void => listener(action);
+    ipcRenderer.on(IPC.webPopupBookmarkAction, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webPopupBookmarkAction, wrapped);
   },
   onWebNotify: (listener) => {
     const wrapped = (_e: Electron.IpcRendererEvent, evt: WebNotifyEvent): void => listener(evt);

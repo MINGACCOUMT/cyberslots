@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  ArrowLeft, ArrowRight, Bookmark, Bot, BringToFront, Check, Circle, Download, ExternalLink, Globe, MoreHorizontal, PanelBottom,
+  ArrowLeft, ArrowRight, Bot, BringToFront, Check, Circle, Download, ExternalLink, Globe, MoreHorizontal, PanelBottom,
   PenLine, Plus, RotateCw, Search, Send, ShieldAlert, Snowflake, Star, Trash2, TriangleAlert, X,
 } from 'lucide-react';
 import { Tip } from './Tip';
@@ -27,7 +27,6 @@ import type { SessionMeta } from '@shared/types';
 import {
   WEB_AGENT_WIDE_VIEWPORT_PX,
   WEB_TAB_LIMIT_DEFAULT,
-  type WebBookmark,
   type WebChromeHistoryEntry,
   type WebTabOpenResult,
   type WebUrlPoolEntry,
@@ -40,6 +39,8 @@ import WebErrorReportReview from './WebErrorReportReview';
 import WebRecordingReview from './WebRecordingReview';
 import PopoverSurface from './PopoverSurface';
 import OnboardingTipBanner, { useDismissibleFlag } from './onboarding/OnboardingTipBanner';
+import BookmarkBar from './bookmarks/BookmarkBar';
+import { useWebBookmarks } from './bookmarks/useWebBookmarks';
 import { useChatStore } from '../store/chatStore';
 import {
   allocateWebWriteGen,
@@ -80,7 +81,7 @@ class WebWriteFifo {
 }
 
 const webWriteFifo = new WebWriteFifo();
-import { readUiPreference, writeUiPreference } from '../store/uiPreferenceStore';
+import { readUiPreference } from '../store/uiPreferenceStore';
 import { showToast } from '../store/toastStore';
 import { useSidebarLayoutStore } from '../store/sidebarLayoutStore';
 import { useAirspaceHidden, useAirspaceLayer, useAirspaceStore } from '../store/airspaceStore';
@@ -267,7 +268,6 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const [addrFocused, setAddrFocused] = useState(false);
   const [pool, setPool] = useState<WebUrlPoolEntry[]>([]);
   const [chromeHistory, setChromeHistory] = useState<WebChromeHistoryEntry[]>([]);
-  const [bookmarks, setBookmarks] = useState<WebBookmark[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   // 一键反馈报错：复核层内补说明 + 粘贴图，确认后才发送（显隐存 Tier A web.session）。
   const [errorReviewOpen, setErrorReviewOpenState] = useState(() => initWsMem?.errorReviewOpen ?? false);
@@ -275,14 +275,6 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const { menuOpen: menuShown, leaving: menuLeaving } = useMenuAnimation(menuOpen);
   useEscClose(menuOpen, () => setMenuOpen(false));
   const moreBtnRef = useRef<HTMLButtonElement>(null);
-  const [showBookmarks, setShowBookmarks] = useState<boolean>(() => readUiPreference('webShowBookmarks'));
-  const toggleShowBookmarks = useCallback(() => {
-    setShowBookmarks((prev) => {
-      const next = !prev;
-      writeUiPreference('webShowBookmarks', next);
-      return next;
-    });
-  }, []);
   const [narrowHintDismissed, dismissNarrowHint] = useDismissibleFlag(WEB_NARROW_HINT_DISMISSED_KEY);
   const [agentNarrowHintDismissed, dismissAgentNarrowHint] = useDismissibleFlag(WEB_AGENT_NARROW_HINT_DISMISSED_KEY);
   const [editingAnn, setEditingAnnState] = useState<string | null>(() => initWsMem?.annotationsUi.editingAnnId ?? null);
@@ -586,35 +578,6 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     void window.cyberslots.webSetBounds(sessionId, null).catch(() => undefined);
   }, [sessionId]);
 
-  // ---------- view 内白名单快捷键（主进程镜像转发） ----------
-  // 挂载瞬间的存量事件不回放（切走再切回 tab 会重演上一条）。
-  const seenShortcut = useRef<number>(webShortcut?.nonce ?? -1);
-  useEffect(() => {
-    if (!webShortcut || webShortcut.sessionId !== sessionId) return;
-    if (webShortcut.nonce === seenShortcut.current) return;
-    seenShortcut.current = webShortcut.nonce;
-    // 弹出态面板不渲染地址栏（addrRef 为 null，focus 静默 no-op）：
-    // Ctrl+L 由独立窗口自己的 Omnibox 承接，主窗面板不做第二次入口。
-    if (webShortcut.key === 'addressbar') addrRef.current?.focus();
-    else if (webShortcut.key === 'settings') useChatStore.getState().openSettings();
-    else if (webShortcut.key === 'debugdrawer') {
-      // 弹出态由 store 层拦截（登记请求 + 展开本面板，网页不回嵌），到这里必是内嵌态。
-      setDrawerOpen((v) => !v);
-    } else if (webShortcut.key === 'downloaddrawer') {
-      // 弹出态由 store 层拦截（登记请求 + 展开本面板），到这里必是内嵌态。
-      setDownloadOpen((v) => !v);
-    } else if (webShortcut.key === 'find') {
-      setFindOpen(true);
-      setTimeout(() => findRef.current?.focus(), 0);
-    } else if (webShortcut.key === 'record-review') {
-      setReviewOpen(true);
-      setReviewFocusNonce((n) => n + 1);
-    } else if (webShortcut.key === 'weberrorreport') {
-      setErrorReviewOpen(true);
-      setErrorReviewFocusNonce((n) => n + 1);
-    }
-  }, [webShortcut, sessionId]);
-
   // 弹出窗「调试数据」：store 已在弹出态登记请求并展开本面板（网页不回嵌）；重挂后消费并开抽屉。
   useEffect(() => {
     if (debugDrawerRequest === undefined) return;
@@ -710,7 +673,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     [sessionId],
   );
 
-  // ---------- 地址栏 ----------
+  // ---------- 地址栏与书签 ----------
   const openUrl = useCallback((raw: string): void => {
     const url = raw.trim();
     if (!url) return;
@@ -724,6 +687,70 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webNavigate(sessionId, url));
   }, [sessionId, tabEpoch, memTabId, clearAddrBlurTimer, runWebTabWrite]);
 
+  const openNewTab = useCallback((url: string): void => {
+    if (!hasView) {
+      openUrl(url);
+      return;
+    }
+    runWebTabWrite(
+      tabEpoch,
+      memTabId,
+      () => window.cyberslots.webTabNew(sessionId, url),
+      undefined,
+      (res) => {
+        const r = res as WebTabOpenResult | undefined;
+        if (r && !r.ok && r.reason === 'tab-limit') {
+          showToast({ message: t('webTabLimitToast', { n: r.limit ?? tabLimit }), kind: 'warn' });
+        }
+      },
+    );
+  }, [hasView, openUrl, runWebTabWrite, tabEpoch, memTabId, sessionId, tabLimit, t]);
+
+  const bm = useWebBookmarks({
+    sessionId,
+    hasView,
+    popped,
+    pageUrl: view?.url ?? '',
+    pageTitle: view?.title ?? '',
+    onOpenUrl: openUrl,
+    onOpenNewTab: openNewTab,
+  });
+
+  // ---------- view 内白名单快捷键（主进程镜像转发） ----------
+  // 挂载瞬间的存量事件不回放（切走再切回 tab 会重演上一条）。
+  const seenShortcut = useRef<number>(webShortcut?.nonce ?? -1);
+  useEffect(() => {
+    if (!webShortcut || webShortcut.sessionId !== sessionId) return;
+    if (webShortcut.nonce === seenShortcut.current) return;
+    seenShortcut.current = webShortcut.nonce;
+    // 弹出态面板不渲染地址栏（addrRef 为 null，focus 静默 no-op）：
+    // Ctrl+L 由独立窗口自己的 Omnibox 承接，主窗面板不做第二次入口。
+    if (webShortcut.key === 'addressbar') addrRef.current?.focus();
+    else if (webShortcut.key === 'settings') useChatStore.getState().openSettings();
+    else if (webShortcut.key === 'debugdrawer') {
+      // 弹出态由 store 层拦截（登记请求 + 展开本面板，网页不回嵌），到这里必是内嵌态。
+      setDrawerOpen((v) => !v);
+    } else if (webShortcut.key === 'downloaddrawer') {
+      // 弹出态由 store 层拦截（登记请求 + 展开本面板），到这里必是内嵌态。
+      setDownloadOpen((v) => !v);
+    } else if (webShortcut.key === 'find') {
+      setFindOpen(true);
+      setTimeout(() => findRef.current?.focus(), 0);
+    } else if (webShortcut.key === 'record-review') {
+      setReviewOpen(true);
+      setReviewFocusNonce((n) => n + 1);
+    } else if (webShortcut.key === 'weberrorreport') {
+      setErrorReviewOpen(true);
+      setErrorReviewFocusNonce((n) => n + 1);
+    } else if (webShortcut.key === 'bookmark-add') {
+      void bm.handleStarClick();
+    } else if (webShortcut.key === 'bookmark-bar-toggle') {
+      bm.toggleShowBookmarks();
+    } else if (webShortcut.key === 'bookmark-manager') {
+      bm.openManager();
+    }
+  }, [webShortcut, sessionId, bm.handleStarClick, bm.toggleShowBookmarks, bm.openManager]);
+
   const loadPool = useCallback((): void => {
     if (!meta.cwd) return;
     void window.cyberslots.webUrlPool(meta.cwd).then(setPool).catch(() => undefined);
@@ -733,23 +760,19 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     void window.cyberslots.webChromeHistory().then(setChromeHistory).catch(() => undefined);
   }, []);
 
-  const loadBookmarks = useCallback((): void => {
-    void window.cyberslots.webBookmarkList().then(setBookmarks).catch(() => undefined);
-  }, []);
-
   useEffect(() => {
     loadChromeHistory();
-    loadBookmarks();
-  }, [loadChromeHistory, loadBookmarks]);
+    bm.loadBookmarks();
+  }, [loadChromeHistory, bm.loadBookmarks]);
 
   // 设置页里完成 Chrome 导入后回面板时刷新书签/建议（面板在浮层下保持挂载）。
   // 以 airspace 总隐藏态为回归信号：任一浮层/视图关闭后刷新一次，多刷无副作用。
   useEffect(() => {
     if (!airspaceHidden) {
       loadChromeHistory();
-      loadBookmarks();
+      bm.loadBookmarks();
     }
-  }, [airspaceHidden, loadChromeHistory, loadBookmarks]);
+  }, [airspaceHidden, loadChromeHistory, bm.loadBookmarks]);
 
   /** 地址栏历史 URL 悬浮删除：按来源调对应通道，主进程落盘后回填。 */
   const removePoolUrl = useCallback((url: string, kind: 'native' | 'chrome'): void => {
@@ -766,19 +789,6 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
         .catch(() => undefined);
     }
   }, [meta.cwd]);
-
-  /** 星标当前页：已收藏则取消，否则加入书签。 */
-  const toggleBookmark = useCallback((): void => {
-    const url = view?.url;
-    if (!url || !/^https?:/i.test(url)) return;
-    const existing = bookmarks.find((b) => b.url === url);
-    const req = existing
-      ? window.cyberslots.webBookmarkRemove(existing.id)
-      : window.cyberslots.webBookmarkAdd(url, view?.title || url);
-    void req.then(setBookmarks).catch(() => undefined);
-  }, [view?.url, view?.title, bookmarks]);
-
-  const isBookmarked = !!view?.url && bookmarks.some((b) => b.url === view.url);
 
   // 无 view 时的空态也拉一次 URL 池（dev server 链接一键打开）。
   useEffect(() => { if (!hasView) loadPool(); }, [hasView, loadPool]);
@@ -877,7 +887,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     },
   });
   const bookmarkStripScroll = useScrollPositionRestore({
-    enabled: showBookmarks && (hasView || bookmarks.length > 0),
+    enabled: bm.showBookmarks && (hasView || bm.bookmarks.length > 0 || bm.folders.length > 0),
     restoreKey: `${sessionId}\0bmStrip`,
     scrollRef: bookmarkStripRef,
     savedPosition: wsForScroll ? { left: wsForScroll.bookmarkStripScrollLeft } : null,
@@ -922,7 +932,11 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     // 不加 shrink-0：dockFocus/侧栏展开会让 DockReveal 轨道变窄，这里必须实际收缩；
     // 若保持固定宽度被 overflow-clip 裁掉左缘，boxRef.getBoundingClientRect() 仍是
     // 未裁剪宽，主进程会把原生 WCV 摆到对话区上方（网页/panel 看似 z-index 不同）。
-    <aside className={`panel-in relative flex min-h-0 min-w-0 flex-col bg-bg-panel${widthTransition ? ` ${widthTransition}` : ''}`} style={{ width }}>
+    <aside
+      onKeyDown={bm.handlePanelKeyDown}
+      className={`panel-in relative flex min-h-0 min-w-0 flex-col bg-bg-panel${widthTransition ? ` ${widthTransition}` : ''}`}
+      style={{ width }}
+    >
       {/* 苹果风一体化顶栏（去层层硬横线，统一胶囊底槽与卡片层级） */}
       <header className="flex shrink-0 flex-col border-b border-line/50 bg-bg-panel/95">
         {/* tab 条（Safari 浮起卡片式标签页；弹出态不显示） */}
@@ -1079,6 +1093,22 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
                   if (e.key === 'Escape') { clearAddrBlurTimer(); setAddrFocused(false); addrRef.current?.blur(); }
                 }}
               />
+              {hasView && !popped && /^https?:/i.test(view?.url ?? '') && (
+                <Tip content={bm.isBookmarked ? t('webBookmarkEditCurrent') : t('webBookmarkCurrent')}>
+                  <button
+                    type="button"
+                    data-bookmark-star
+                    aria-label={bm.isBookmarked ? t('webBookmarkEditCurrent') : t('webBookmarkCurrent')}
+                    className={`ml-1 shrink-0 rounded p-0.5 transition ${
+                      bm.isBookmarked ? 'text-accent' : 'text-ink-faint hover:text-ink'
+                    }`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void bm.handleStarClick()}
+                  >
+                    <Star size={12} fill={bm.isBookmarked ? 'currentColor' : 'none'} />
+                  </button>
+                </Tip>
+              )}
             </div>
             {/* URL 池下拉（本会话 → 同工程其他会话 → Chrome 导入；airspace：
                 仅在矩形真实伸进 dock 原生 view 区域时隐藏网页） */}
@@ -1307,13 +1337,22 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
 
               <div className="my-1 border-t border-line/60" />
 
-              {/* 书签栏开关 */}
+              {/* 书签栏开关与书签管理器 */}
               <button
                 className="flex w-full items-center justify-between px-2.5 py-1 text-left text-[12px] text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-                onClick={toggleShowBookmarks}
+                onClick={bm.toggleShowBookmarks}
               >
                 <span>{t('webShowBookmarksBar')}</span>
-                {showBookmarks && <Check size={13} className="shrink-0 text-accent" />}
+                {bm.showBookmarks && <Check size={13} className="shrink-0 text-accent" />}
+              </button>
+              <button
+                className="block w-full px-2.5 py-1 text-left text-[12px] text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+                onClick={() => {
+                  setMenuOpen(false);
+                  bm.openManager();
+                }}
+              >
+                {t('webBookmarkManagerMenu')}
               </button>
 
               <div className="my-1 border-t border-line/60" />
@@ -1371,51 +1410,15 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
                 {t('webCloseView')}
               </button>
       </PopoverSurface>
-        {/* 书签条（受 showBookmarks 控制；无 view 且无书签时隐藏） */}
-        {showBookmarks && (hasView || bookmarks.length > 0) && (
-          <div
-            ref={bookmarkStripRef}
-            onScroll={() => bookmarkStripScroll.onScroll()}
-            className="flex shrink-0 items-center gap-1 overflow-x-auto px-2 py-0.5 text-[11px]"
-          >
-            <Tip content={isBookmarked ? t('webBookmarkRemoveCurrent') : t('webBookmarkCurrent')}>
-              <button
-                className={`shrink-0 rounded-md p-1 transition disabled:opacity-30 ${
-                  isBookmarked ? 'text-accent' : 'text-ink-faint hover:bg-bg/60 hover:text-ink'
-                }`}
-                disabled={!view?.url || !/^https?:/i.test(view.url)}
-                onClick={toggleBookmark}
-              >
-                <Star size={12} />
-              </button>
-            </Tip>
-            {bookmarks.length === 0 ? (
-              <span className="px-1 text-[10.5px] text-ink-faint">{t('webBookmarkEmpty')}</span>
-            ) : (
-              bookmarks.map((b) => (
-                <div key={b.id} className="group/bm relative shrink-0">
-                  <Tip content={`${b.title}\n${b.url}${b.source === 'chrome' ? `\n${t('webBookmarkFromChrome')}` : ''}`} side="bottom">
-                    <button
-                      className="flex max-w-40 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-ink-soft transition hover:bg-bg/60 hover:text-ink"
-                      onMouseDown={(e) => { e.preventDefault(); openUrl(b.url); }}
-                    >
-                      <Bookmark size={10} className="shrink-0 text-ink-faint" />
-                      <span className="truncate">{b.title}</span>
-                    </button>
-                  </Tip>
-                  <Tip content={t('webBookmarkDelete')}>
-                    <button
-                      className="absolute -right-0.5 -top-0.5 z-10 hidden rounded-full bg-bg-input p-0.5 text-ink-faint shadow group-hover/bm:block hover:text-err"
-                      onClick={(e) => { e.stopPropagation(); void window.cyberslots.webBookmarkRemove(b.id).then(setBookmarks).catch(() => undefined); }}
-                    >
-                      <X size={9} />
-                    </button>
-                  </Tip>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        {/* 书签条（受 showBookmarks 控制；完整文件夹/编辑/上下文菜单/管理器由 BookmarkBar 承担） */}
+        <BookmarkBar
+          controller={bm}
+          hasView={hasView}
+          pageUrl={view?.url ?? ''}
+          pageTitle={view?.title ?? ''}
+          stripRef={bookmarkStripRef}
+          onStripScroll={() => bookmarkStripScroll.onScroll()}
+        />
 
         {/* OAuth 回退提示：页面被 Electron UA 拒绝时，一键改系统浏览器完成登录 */}
         {oauthFallback && (

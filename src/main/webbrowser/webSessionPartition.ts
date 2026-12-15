@@ -789,6 +789,9 @@ export function handleBeforeInputEvent(params: {
     return;
   }
   if (mod && key === 'l') { event.preventDefault(); emit('addressbar'); return; }
+  if (mod && !input.shift && !input.alt && key === 'd') { event.preventDefault(); emit('bookmark-add'); return; }
+  if (mod && input.shift && !input.alt && key === 'b') { event.preventDefault(); emit('bookmark-bar-toggle'); return; }
+  if (mod && input.shift && !input.alt && key === 'o') { event.preventDefault(); emit('bookmark-manager'); return; }
   if (mod && !input.shift && key === 'f') { event.preventDefault(); emit('find'); return; }
   if (mod && !input.shift && key === ',') { event.preventDefault(); emit('settings'); return; }
 }

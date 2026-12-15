@@ -105,7 +105,7 @@ import type {
 import type { RaceViewModel } from './raceViewModel';
 import type { RemotePushDeviceView, RemoteQueueConsumedItem, RemoteQueuedItem, RemoteScreencastInputView, RemoteStatusView, SettingsWritePatch } from './remote';
 export type { RemoteStatusView, RemotePushDeviceView, RemoteScreencastInputView };
-import type { WebAnnotation, WebAnnotationEvent, WebBookmark, WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile, WebDebugEvent, WebDebugSnapshot, WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebErrorReport, WebExternalCapture, WebExternalWindow, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSnapshot, WebPermissionAsk, WebPermissionDecision, WebRecaptureRequest, WebRecaptureResult, WebRecordingEvent, WebRecordingAttachResult, WebRecordingSnapshot, WebShortcutEvent, WebSessionInfo, WebTabOpenResult, WebUrlPoolEntry, WebViewState, WebViewportPreset, WebNotifyEvent, WebWriteAck } from './webBrowser';
+import type { WebAnnotation, WebAnnotationEvent, WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput, WebBookmarkHtmlExportResult, WebBookmarkHtmlImportResult, WebBookmarkMoveInput, WebBookmarkMutationResult, WebBookmarkSnapshot, WebBookmarkUpdateInput, WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile, WebDebugEvent, WebDebugSnapshot, WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebErrorReport, WebExternalCapture, WebExternalWindow, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSnapshot, WebPermissionAsk, WebPermissionDecision, WebPopupBookmarkAction, WebPopupBookmarkMenuRequest, WebRecaptureRequest, WebRecaptureResult, WebRecordingEvent, WebRecordingAttachResult, WebRecordingSnapshot, WebShortcutEvent, WebSessionInfo, WebTabOpenResult, WebUrlPoolEntry, WebViewState, WebViewportPreset, WebNotifyEvent, WebWriteAck } from './webBrowser';
 export const IPC = {
   // renderer → main (invoke/handle)
   sessionCreate: 'session:create',
@@ -488,6 +488,20 @@ export const IPC = {
   webBookmarkList: 'web:bookmark-list',
   webBookmarkAdd: 'web:bookmark-add',
   webBookmarkRemove: 'web:bookmark-remove',
+  webBookmarkSnapshot: 'web:bookmark-snapshot',
+  webBookmarkCreate: 'web:bookmark-create',
+  webBookmarkUpdate: 'web:bookmark-update',
+  webBookmarkDelete: 'web:bookmark-delete',
+  webBookmarkFolderCreate: 'web:bookmark-folder-create',
+  webBookmarkFolderUpdate: 'web:bookmark-folder-update',
+  webBookmarkFolderDelete: 'web:bookmark-folder-delete',
+  webBookmarkMove: 'web:bookmark-move',
+  webBookmarkSetBarVisible: 'web:bookmark-set-bar-visible',
+  webBookmarkOpenAll: 'web:bookmark-open-all',
+  webBookmarkExportHtml: 'web:bookmark-export-html',
+  webBookmarkImportHtml: 'web:bookmark-import-html',
+  webPopupOverlay: 'web:popup-overlay',
+  webPopupBookmarkMenu: 'web:popup-bookmark-menu',
   // 下载（明细 SSOT 在主进程：快照拉取 + 增量事件；单条动作统一走 webDownloadCmd）
   webDownloadSnapshot: 'web:download-snapshot',
   webDownloadCmd: 'web:download-cmd',
@@ -533,6 +547,8 @@ export const IPC = {
   webRecordingEvent: 'web:recording-event',
   webDownloadEvent: 'web:download-event',
   webShortcut: 'web:shortcut',
+  webBookmarksChanged: 'web:bookmarks-changed',
+  webPopupBookmarkAction: 'web:popup-bookmark-action',
   webDebugEvent: 'web:debug-event',
   /** 网页通知（页面 Notification/setAppBadge 经主世界注入层回传；独立通道，
    *  **不进通知中心**）。 */
@@ -2546,6 +2562,23 @@ export interface CyberSlotsApi {
   webBookmarkList(): Promise<WebBookmark[]>;
   webBookmarkAdd(url: string, title: string): Promise<WebBookmark[]>;
   webBookmarkRemove(id: string): Promise<WebBookmark[]>;
+  /** 书签全量权威快照（含文件夹树与显示状态）。 */
+  webBookmarkSnapshot(): Promise<WebBookmarkSnapshot>;
+  webBookmarkCreate(input: WebBookmarkCreateInput): Promise<WebBookmarkMutationResult>;
+  webBookmarkUpdate(input: WebBookmarkUpdateInput): Promise<WebBookmarkMutationResult>;
+  webBookmarkDelete(id: string): Promise<WebBookmarkMutationResult>;
+  webBookmarkFolderCreate(input: WebBookmarkFolderCreateInput): Promise<WebBookmarkMutationResult>;
+  webBookmarkFolderUpdate(input: WebBookmarkFolderUpdateInput): Promise<WebBookmarkMutationResult>;
+  webBookmarkFolderDelete(id: string): Promise<WebBookmarkMutationResult>;
+  webBookmarkMove(input: WebBookmarkMoveInput): Promise<WebBookmarkMutationResult>;
+  webBookmarkSetBarVisible(visible: boolean): Promise<WebBookmarkSnapshot>;
+  webBookmarkOpenAll(sessionId: string, folderId: string): Promise<{ opened: number; total: number }>;
+  webBookmarkExportHtml(): Promise<WebBookmarkHtmlExportResult>;
+  webBookmarkImportHtml(): Promise<WebBookmarkHtmlImportResult>;
+  webPopupOverlay(sessionId: string, open: boolean): Promise<void>;
+  webPopupBookmarkMenu(req: WebPopupBookmarkMenuRequest): Promise<void>;
+  onWebBookmarksChanged(listener: (snapshot: WebBookmarkSnapshot) => void): () => void;
+  onWebPopupBookmarkAction(listener: (action: WebPopupBookmarkAction) => void): () => void;
   // --- 下载（落盘 Downloads/CyberSlots；明细 SSOT 在主进程） ---
   /** 下载明细快照（打开抽屉 / 面板重挂时拉齐；新的在前）。 */
   webDownloadSnapshot(sessionId: string): Promise<WebDownloadItem[]>;

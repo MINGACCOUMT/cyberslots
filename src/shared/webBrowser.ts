@@ -622,7 +622,19 @@ export interface WebDebugEvent {
 export interface WebShortcutEvent {
   sessionId: string;
 
-  key: 'addressbar' | 'settings' | 'debugdrawer' | 'downloaddrawer' | 'weberrorreport' | 'find' | 'record-review' | 'annotate-send-all' | 'annotate-list';
+  key:
+    | 'addressbar'
+    | 'settings'
+    | 'debugdrawer'
+    | 'downloaddrawer'
+    | 'weberrorreport'
+    | 'find'
+    | 'record-review'
+    | 'annotate-send-all'
+    | 'annotate-list'
+    | 'bookmark-add'
+    | 'bookmark-bar-toggle'
+    | 'bookmark-manager';
 }
 
 /** URL 池条目（按工程 root 分组持久化；query/hash 已剥离）。 */
@@ -664,15 +676,145 @@ export interface WebChromeHistoryEntry {
   importedAt: number;
 }
 
+/** 内置浏览器书签根容器：书签栏 / 其他书签（对齐 Chrome 树形书签模型）。 */
+export const WEB_BOOKMARK_ROOT_BAR = 'bar' as const;
+export const WEB_BOOKMARK_ROOT_OTHER = 'other' as const;
+export type WebBookmarkRootId = typeof WEB_BOOKMARK_ROOT_BAR | typeof WEB_BOOKMARK_ROOT_OTHER;
+
+/** 内置浏览器书签文件夹。 */
+export interface WebBookmarkFolder {
+  id: string;
+  /** 父文件夹 ID（'bar' | 'other' | <folder.id>）。 */
+  parentId: string;
+  title: string;
+  /** 同父级下与书签混排的序号（0-based）。 */
+  order: number;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 /** 内置浏览器书签。source = user（面板星标） / chrome（从 Chrome 导入）。 */
 export interface WebBookmark {
   id: string;
   url: string;
   title: string;
   source: 'user' | 'chrome';
-  /** Chrome 书签文件夹路径（如 bookmark_bar/Dev；用户书签为空）。 */
+  /** Chrome 书签文件夹路径（如 bookmark_bar/Dev；兼容保留与派生）。 */
   folder?: string;
+  /** 所属父文件夹 ID（'bar' | 'other' | <folder.id>；缺省归入 'bar'）。 */
+  parentId?: string;
+  /** 同父级下与文件夹混排的序号（0-based）。 */
+  order?: number;
   createdAt: number;
+  updatedAt?: number;
+}
+
+/** 书签权威全量快照（主进程 → 渲染层 / 弹出窗多端同源同步）。 */
+export interface WebBookmarkSnapshot {
+  entries: WebBookmark[];
+  folders: WebBookmarkFolder[];
+  showBar: boolean;
+  lastFolderId: string;
+  /** showBar 是否曾由用户显式落盘（供老版本 localStorage cs.webShowBookmarks 首次迁移对齐）。 */
+  showBarExplicit?: boolean;
+  /** 本地磁盘持久化版本高于当前软件支持代次：只读锁定，禁止内存/磁盘改动。 */
+  locked?: boolean;
+  /** 可选写失败回执（用于显隐切换锁定/写盘失败时让渲染层回弹并提示原因）。 */
+  error?: 'locked' | 'persist-failed';
+}
+
+export interface WebBookmarkCreateInput {
+  url: string;
+  title?: string;
+  parentId?: string;
+  index?: number;
+}
+
+export interface WebBookmarkUpdateInput {
+  id: string;
+  title?: string;
+  url?: string;
+  parentId?: string;
+  index?: number;
+}
+
+export interface WebBookmarkFolderCreateInput {
+  title: string;
+  parentId?: string;
+  index?: number;
+}
+
+export interface WebBookmarkFolderUpdateInput {
+  id: string;
+  title?: string;
+  parentId?: string;
+  index?: number;
+}
+
+export interface WebBookmarkMoveInput {
+  nodeType: 'bookmark' | 'folder';
+  id: string;
+  targetParentId: string;
+  targetIndex?: number;
+}
+
+export type WebBookmarkMutationError =
+  | 'invalid-url'
+  | 'invalid-title'
+  | 'not-found'
+  | 'invalid-parent'
+  | 'cycle'
+  | 'cap-reached'
+  | 'locked'
+  | 'persist-failed';
+
+export interface WebBookmarkMutationResult {
+  ok: boolean;
+  error?: WebBookmarkMutationError;
+  snapshot: WebBookmarkSnapshot;
+  createdId?: string;
+}
+
+export type WebPopupBookmarkMenuRequest =
+  | { sessionId: string; kind: 'folder'; folderId: string; x: number; y: number }
+  | { sessionId: string; kind: 'overflow'; fromIndex: number; x: number; y: number }
+  | {
+      sessionId: string;
+      kind: 'context';
+      targetType: 'bookmark' | 'folder' | 'bar';
+      targetId?: string;
+      folderId?: string;
+      pageUrl?: string;
+      pageTitle?: string;
+      x: number;
+      y: number;
+    }
+  | { sessionId: string; kind: 'more'; x: number; y: number };
+
+export type WebPopupBookmarkAction =
+  | { sessionId: string; action: 'edit-bookmark'; bookmarkId: string }
+  | { sessionId: string; action: 'add-bookmark'; parentId?: string; url?: string; title?: string }
+  | { sessionId: string; action: 'add-folder'; parentId?: string }
+  | { sessionId: string; action: 'rename-folder'; folderId: string }
+  | { sessionId: string; action: 'delete-folder'; folderId: string }
+  | { sessionId: string; action: 'open-manager'; folderId?: string }
+  | { sessionId: string; action: 'mutation-error'; error: WebBookmarkMutationError }
+  | { sessionId: string; action: 'html-import-result'; result: WebBookmarkHtmlImportResult }
+  | { sessionId: string; action: 'html-export-result'; result: WebBookmarkHtmlExportResult };
+
+export interface WebBookmarkHtmlImportResult {
+  ok: boolean;
+  added: number;
+  canceled?: boolean;
+  error?: 'file-too-large' | 'read-failed' | 'locked' | 'persist-failed';
+  snapshot: WebBookmarkSnapshot;
+}
+
+export interface WebBookmarkHtmlExportResult {
+  ok: boolean;
+  count?: number;
+  canceled?: boolean;
+  error?: 'locked' | 'write-failed';
 }
 
 export interface WebChromeImportRequest {
@@ -686,6 +828,7 @@ export interface WebChromeImportResult {
   profileName: string;
   historyImported: number;
   bookmarksImported: number;
+  bookmarksChanged?: boolean;
   errors: string[];
 }
 

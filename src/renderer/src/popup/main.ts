@@ -12,6 +12,7 @@ import {
   type WebViewState,
 } from '@shared/webBrowser';
 import { escapeHtml } from '@shared/text';
+import { initPopupBookmarks } from './popupBookmarks';
 import { popupTipLines, setPopupTip, unmountPopupTips } from './popupTip';
 
 const query = new URLSearchParams(location.search);
@@ -187,7 +188,11 @@ const dlBarFill = dlBar?.querySelector<HTMLElement>('i') ?? null;
 const btnError = el<HTMLButtonElement>('btn-error');
 const btnPin = el<HTMLButtonElement>('btn-pin');
 const btnDock = el<HTMLButtonElement>('btn-dock');
+const btnBookmark = el<HTMLButtonElement>('btn-bookmark');
+const btnMore = el<HTMLButtonElement>('btn-more');
 const addr = el<HTMLInputElement>('addr');
+const bookmarksBar = el<HTMLDivElement>('bookmarks-bar');
+const bmOverlay = el<HTMLDivElement>('bm-overlay');
 const hint = el<HTMLDivElement>('hint');
 const tabStrip = el<HTMLDivElement>('tabs');
 
@@ -494,6 +499,7 @@ function applyState(s: WebViewState): void {
   applyDevtoolsMode(s.devtoolsMode);
   // 地址栏聚焦输入时不回写，避免覆盖用户正在敲的内容
   if (document.activeElement !== addr && addr.value !== s.url) addr.value = s.url;
+  bookmarksCtl.updatePage(s.url, s.title);
   applyTabs(s);
 }
 
@@ -563,6 +569,15 @@ window.cyberslots.onWebDownloadEvent((evt) => {
   if (lastState) applyDownloadState(lastState);
 });
 // 首帧：推送可能先于页面加载完成，主动拉一次当前态
+const bookmarksCtl = initPopupBookmarks({
+  sessionId,
+  initialLang: lang,
+  btnStar: btnBookmark,
+  btnMore,
+  barEl: bookmarksBar,
+  overlayEl: bmOverlay,
+  showHint,
+});
 void window.cyberslots.webGetState(sessionId).then(applyState);
 
 // ---------- 网页权限确认模态（统一自绘闸；主窗 React 版同款四键） ----------
@@ -659,10 +674,44 @@ extOverlay.addEventListener('click', (e) => {
   if (e.target === extOverlay) answerPermission('deny');
 });
 window.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (!e.shiftKey && k === 'd') {
+      e.preventDefault();
+      void bookmarksCtl.handleStarOrShortcut();
+      return;
+    }
+    if (e.shiftKey && k === 'b') {
+      e.preventDefault();
+      void bookmarksCtl.toggleBar();
+      return;
+    }
+    if (e.shiftKey && k === 'o') {
+      e.preventDefault();
+      bookmarksCtl.openManager();
+      return;
+    }
+    if (!e.shiftKey && k === 'l') {
+      e.preventDefault();
+      addr.focus();
+      addr.select();
+      return;
+    }
+  }
   if (e.key !== 'Escape' || e.isComposing) return;
   if (extRequestId) { answerPermission('deny'); return; }
+  if (bookmarksCtl.isModalOpen()) { bookmarksCtl.closeModal(); return; }
   if (document.activeElement === addr) { addr.blur(); return; }
   if (annotating) { e.preventDefault(); void window.cyberslots.webAnnotate(sessionId, false); }
+});
+
+window.cyberslots.onWebShortcut?.((evt) => {
+  if (evt.sessionId !== sessionId) return;
+  bookmarksCtl.handleShortcut(evt.key, () => {
+    addr.focus();
+    addr.select();
+  });
 });
 
 // 权限确认推送：null = 主进程已了结收弹窗；按 sessionId 过滤归属。

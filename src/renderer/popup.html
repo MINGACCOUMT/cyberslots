@@ -593,34 +593,600 @@
       height: 16px;
     }
 
-    /* 地址栏：Chrome 经典大圆角胶囊 Omnibox。
-       text-overflow: ellipsis —— 长 URL 在失焦态显示省略号（聚焦态 Chromium 原生让位给
-       编辑滚动，不遮挡光标）；input 的 UA 默认 overflow:hidden 已提供裁切。 */
-    #addr {
+    /* 地址栏：Chrome 经典大圆角胶囊 Omnibox（内嵌书签星标按钮）。 */
+    .omnibox {
       flex: 1 1 auto;
       min-width: 140px;
       height: 28px;
       box-sizing: border-box;
+      display: flex;
+      align-items: center;
       border: 1px solid var(--bar-border);
       border-radius: 9999px;
       background: var(--input-bg);
-      color: var(--input-fg);
-      font-size: 12.5px;
-      padding: 0 14px;
-      text-overflow: ellipsis;
-      outline: none;
+      padding: 0 6px 0 14px;
       margin: 0 4px;
       transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
     }
 
-    #addr:focus {
+    .omnibox:focus-within {
       border-color: var(--accent);
       box-shadow: 0 0 0 1px var(--accent);
+    }
+
+    #addr {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 100%;
+      box-sizing: border-box;
+      border: none;
+      background: transparent;
+      color: var(--input-fg);
+      font-size: 12.5px;
+      padding: 0;
+      text-overflow: ellipsis;
+      outline: none;
     }
 
     #addr::placeholder {
       opacity: 1;
       color: var(--input-placeholder);
+    }
+
+    #bar button.omnibox-star {
+      flex: none;
+      width: 22px;
+      height: 22px;
+      margin-left: 4px;
+      border-radius: 50%;
+      opacity: .75;
+    }
+
+    #bar button.omnibox-star[hidden] {
+      display: none;
+    }
+
+    #bar button.omnibox-star svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    #bar button.omnibox-star.bookmarked {
+      color: var(--accent);
+      opacity: 1;
+    }
+
+    #bar button.omnibox-star.bookmarked svg {
+      fill: currentColor;
+    }
+
+    /* ---------- 第三层：书签栏（工具栏下方 28px，POPUP_BOOKMARKS_BAR_H=28 严丝对齐） ---------- */
+    #bookmarks-bar {
+      box-sizing: border-box;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px;
+      background: var(--bar-bg);
+      color: var(--bar-fg);
+      border-bottom: 1px solid var(--bar-border);
+      user-select: none;
+      -webkit-app-region: no-drag;
+    }
+
+    #bookmarks-bar[hidden] {
+      display: none;
+    }
+
+    #bookmarks-bar .bm-items {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      overflow: hidden;
+    }
+
+    #bookmarks-bar .bm-btn {
+      flex: none;
+      max-width: 152px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 7px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--bar-fg);
+      font-family: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: background .12s ease;
+    }
+
+    #bookmarks-bar .bm-btn[hidden] {
+      display: none;
+    }
+
+    #bookmarks-bar .bm-btn:hover {
+      background: var(--btn-hover);
+    }
+
+    #bookmarks-bar .bm-btn.bm-overflow {
+      padding: 0 5px;
+      max-width: none;
+    }
+
+    #bookmarks-bar .bm-btn.bm-other {
+      border-left: 1px solid var(--bar-border);
+      border-radius: 0 6px 6px 0;
+      padding-left: 9px;
+      margin-left: 2px;
+    }
+
+    #bookmarks-bar .bm-ico {
+      flex: none;
+      display: inline-flex;
+      opacity: .68;
+    }
+
+    #bookmarks-bar .bm-ico svg,
+    #bookmarks-bar .bm-btn.bm-overflow svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    #bookmarks-bar .bm-lbl {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #bookmarks-bar .bm-empty {
+      font-size: 11px;
+      opacity: .55;
+      padding: 0 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ---------- 书签编辑/文件夹/管理器模态（开启前调 webPopupOverlay 隐掉 WCV） ---------- */
+    #bm-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, .34);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .16s ease;
+    }
+
+    #bm-overlay.show {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .bm-card {
+      width: 400px;
+      max-width: calc(100vw - 32px);
+      max-height: calc(100vh - 32px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--bar-border);
+      border-radius: 12px;
+      background: var(--bar-bg);
+      color: var(--bar-fg);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, .38);
+    }
+
+    .bm-card.bm-manager {
+      width: 760px;
+      height: 520px;
+    }
+
+    .bm-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--bar-border);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .bm-x {
+      margin-left: auto;
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      opacity: .65;
+      cursor: pointer;
+    }
+
+    .bm-x:hover {
+      background: var(--btn-hover);
+      opacity: 1;
+    }
+
+    .bm-x svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .bm-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+
+    .bm-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .bm-field-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .bm-field input,
+    .bm-mgr-search,
+    .bm-inline-folder input {
+      box-sizing: border-box;
+      width: 100%;
+      height: 30px;
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      background: var(--input-bg);
+      color: var(--input-fg);
+      padding: 0 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .bm-field input:focus,
+    .bm-mgr-search:focus,
+    .bm-inline-folder input:focus {
+      border-color: var(--accent);
+    }
+
+    .bm-select {
+      position: relative;
+    }
+
+    .bm-select-btn {
+      width: 100%;
+      height: 30px;
+      text-align: left;
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      background: var(--input-bg);
+      color: var(--input-fg);
+      padding: 0 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .bm-select-list {
+      margin-top: 4px;
+      max-height: 150px;
+      overflow-y: auto;
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      background: var(--input-bg);
+      padding: 3px;
+    }
+
+    .bm-select-list[hidden] {
+      display: none;
+    }
+
+    .bm-select-opt {
+      display: block;
+      width: 100%;
+      text-align: left;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--input-fg);
+      padding: 5px 8px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .bm-select-opt:hover {
+      background: var(--btn-hover);
+    }
+
+    .bm-select-opt.active {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .bm-link {
+      border: none;
+      background: transparent;
+      color: var(--accent);
+      font-size: 11.5px;
+      font-family: inherit;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .bm-inline-folder {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .bm-inline-folder[hidden] {
+      display: none;
+    }
+
+    .bm-err {
+      font-size: 11.5px;
+      color: var(--err);
+    }
+
+    .bm-err[hidden] {
+      display: none;
+    }
+
+    .bm-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 6px;
+    }
+
+    .bm-foot-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .bm-btn-primary,
+    .bm-btn-secondary,
+    .bm-btn-danger,
+    .bm-btn-danger-solid,
+    .bm-btn-small {
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .bm-btn-primary {
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 500;
+    }
+
+    .bm-btn-secondary,
+    .bm-btn-small {
+      border: 1px solid var(--bar-border);
+      background: transparent;
+      color: var(--bar-fg);
+    }
+
+    .bm-btn-small {
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
+
+    .bm-btn-small.primary {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .bm-btn-danger {
+      border: 1px solid var(--err);
+      background: transparent;
+      color: var(--err);
+    }
+
+    .bm-btn-danger-solid {
+      border: none;
+      background: var(--err);
+      color: #fff;
+    }
+
+    .bm-confirm-desc {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      opacity: .88;
+    }
+
+    .bm-mgr-head {
+      flex-wrap: wrap;
+    }
+
+    .bm-mgr-search {
+      flex: 1 1 160px;
+      width: auto;
+      height: 28px;
+    }
+
+    .bm-mgr-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bm-notice {
+      padding: 6px 14px;
+      font-size: 11.5px;
+      color: var(--accent);
+      border-bottom: 1px solid var(--bar-border);
+    }
+
+    .bm-mgr-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+    }
+
+    .bm-mgr-tree {
+      width: 210px;
+      flex: none;
+      border-right: 1px solid var(--bar-border);
+      padding: 8px;
+      overflow-y: auto;
+    }
+
+    .bm-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+
+    .bm-tree-row:hover {
+      background: var(--btn-hover);
+    }
+
+    .bm-tree-row.active {
+      background: var(--btn-active);
+      color: var(--accent);
+    }
+
+    .bm-tree-exp {
+      width: 14px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 0;
+      font-size: 11px;
+    }
+
+    .bm-tree-lbl {
+      flex: 1 1 auto;
+      min-width: 0;
+      text-align: left;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .bm-mgr-list {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 10px;
+      overflow-y: auto;
+    }
+
+    .bm-mgr-crumb {
+      font-size: 11px;
+      opacity: .6;
+      padding: 0 6px 6px;
+    }
+
+    .bm-mgr-empty {
+      padding: 40px 12px;
+      text-align: center;
+      font-size: 12px;
+      opacity: .6;
+    }
+
+    .bm-list-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 8px;
+    }
+
+    .bm-list-row:hover {
+      background: var(--btn-hover);
+    }
+
+    .bm-list-info {
+      flex: 1 1 auto;
+      min-width: 0;
+      text-align: left;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .bm-row-t {
+      font-size: 12.5px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bm-row-u {
+      font-size: 11px;
+      opacity: .6;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bm-row-ops {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .bm-mini {
+      border: 1px solid var(--bar-border);
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .bm-mini:disabled {
+      opacity: .35;
+      cursor: default;
+    }
+
+    .bm-mini.danger {
+      color: var(--err);
     }
 
     /* 轻提示（锚定在触发按钮下方）：如「调试面板已在主窗打开」 */
@@ -666,11 +1232,11 @@
       to { opacity: 0; transform: scale(0.96) translate(var(--tip-dx, 0), var(--tip-dy, 0)); }
     }
 
-    /* ---------- 网页权限确认模态（统一自绘闸；主窗 React 版同款四键） ---------- */
+    /* ---------- 网页权限确认模态（统一自绘闸；安全最高层压过书签模态） ---------- */
     #ext-overlay {
       position: fixed;
       inset: 0;
-      z-index: 40;
+      z-index: 50;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -870,7 +1436,15 @@
         <path d="M3 21v-5h5" />
       </svg>
     </button>
-    <input id="addr" type="text" spellcheck="false" autocomplete="off" />
+    <div class="omnibox">
+      <input id="addr" type="text" spellcheck="false" autocomplete="off" />
+      <button id="btn-bookmark" type="button" class="omnibox-star" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+          stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      </button>
+    </div>
     <button id="btn-annotate" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
         stroke-linejoin="round">
@@ -941,8 +1515,18 @@
         <path d="M15 3v18" />
       </svg>
     </button>
+    <button id="btn-more" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+        stroke-linejoin="round">
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+        <circle cx="5" cy="12" r="1" />
+      </svg>
+    </button>
   </div>
+  <div id="bookmarks-bar" hidden></div>
   <div id="hint" role="status"></div>
+  <div id="bm-overlay"></div>
   <!-- 网页权限确认模态（统一自绘闸；showPermissionAsk 按 ask 类型填充后挂 .show） -->
   <div id="ext-overlay">
     <div id="ext-card">
