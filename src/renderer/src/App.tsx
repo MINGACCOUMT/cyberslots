@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
+import { countBoardInbox } from '@shared/boardSessions';
 import { useChatStore } from './store/chatStore';
 import { SIDEBAR_WIDTH_DEFAULT, useSidebarLayoutStore } from './store/sidebarLayoutStore';
 import { useRaceStore } from './store/raceStore';
@@ -113,16 +114,7 @@ function useTaskbarBadge(): void {
   const sessions = useChatStore((s) => s.sessions);
   const hostRaces = useHostRaceSummaries();
   useEffect(() => {
-    // 宿主已归档的赛马不计入角标（与总控台/侧栏口径一致）；按宿主计数。
-    const archivedIds = new Set(sessions.filter((m) => m.archived).map((m) => m.id));
-    let raceAwaiting = 0;
-    for (const [hostId, summary] of hostRaces) {
-      if (summary.hasAwaiting && !archivedIds.has(hostId)) raceAwaiting += 1;
-    }
-    const count =
-      sessions.filter(
-        (m) => !m.archived && !m.raceId && !m.sidechat && m.derivedKind !== 'xagent' && (m.status === 'awaiting' || m.status === 'error'),
-      ).length + raceAwaiting;
+    const count = countBoardInbox(sessions, hostRaces);
     if (count === 0) {
       void window.cyberslots.badgeSet(null, '');
       return;

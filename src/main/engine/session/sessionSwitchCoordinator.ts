@@ -1153,6 +1153,11 @@ export class SessionSwitchCoordinator {
       createdAt: Date.now(),
     };
     await this.host.saveMessages(id, [...history, divider], { copyTranscriptsFrom: sessionId });
+    if (src.meta.status === 'error' && !sourceBusyAtEntry) {
+      src.meta.status = src.adapter ? 'idle' : 'closed';
+      this.host.persistMetas();
+      this.host.forward(src.meta.id, { type: 'session.status', status: src.meta.status });
+    }
     if (sourceBusyAtEntry || this.handoverSourceBusy(sessionId)) {
       await this.appendBusyHandoverNote(id, !!forkedWorktree);
     }

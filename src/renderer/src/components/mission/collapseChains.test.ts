@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { SessionMeta } from '@shared/types';
 
-import { boardSessionLane, collapseChainedAncestors, isBackgroundRunning, selectBoardSessions } from '@shared/boardSessions';
+import { boardSessionLane, collapseChainedAncestors, countBoardInbox, isBackgroundRunning, selectBoardSessions } from '@shared/boardSessions';
 
 const meta = (id: string, parentId?: string, chained?: boolean): SessionMeta => ({
   id,
@@ -205,5 +205,23 @@ describe('collapseChainedAncestors', () => {
     expect(isBackgroundRunning('idle', undefined, false, true)).toBe(true);
     expect(isBackgroundRunning('idle', undefined, true, true)).toBe(false);
     expect(isBackgroundRunning('running', undefined, false, true)).toBe(false);
+  });
+
+  it('countBoardInbox 与 selectBoardSessions 同源：折叠后的 error 父会话不计入角标，排除 xagent/sidechat/归档', () => {
+    const sessions: SessionMeta[] = [
+      { ...meta('parent'), status: 'error', updatedAt: 100 },
+      { ...meta('child', 'parent', true), status: 'running', updatedAt: 200 },
+      { ...meta('xagent', 'child'), derivedKind: 'xagent', status: 'error' },
+      { ...meta('side', 'child'), sidechat: true, status: 'awaiting' },
+      { ...meta('archived'), archived: true, status: 'error' },
+      { ...meta('active-awaiting'), status: 'awaiting' },
+    ];
+    const races = new Map([
+      ['archived', { hasAwaiting: true }],
+      ['child', { hasAwaiting: true }],
+    ]);
+    // 只有 active-awaiting 会话 + 非归档宿主 child 的赛马待处理计入角标
+    expect(countBoardInbox(sessions, races)).toBe(2);
+    expect(countBoardInbox([sessions[0]!, sessions[1]!])).toBe(0);
   });
 });

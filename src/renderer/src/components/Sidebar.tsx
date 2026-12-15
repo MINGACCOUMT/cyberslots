@@ -16,6 +16,7 @@ import { Archive, CalendarClock, LayoutDashboard, Plus, Search, X } from 'lucide
 import { useChatStore } from '../store/chatStore';
 import { useSidebarLayoutStore } from '../store/sidebarLayoutStore';
 import { useXAgentStore } from '../store/xagentStore';
+import { countBoardInbox } from '@shared/boardSessions';
 import type { EngineId, WorkspaceInfo } from '@shared/types';
 import { useT } from '../i18n';
 import { formatShortcutText } from '../shortcuts';
@@ -100,17 +101,7 @@ export default function Sidebar({ overlay }: { overlay?: boolean }): JSX.Element
   // 总控制台入口角标：等你处理的会话数（awaiting/error）+ 等人工处理的赛马宿主。
   // 用低频赛马签名聚合表按宿主计数：interrupted 不进 awaiting，finalize 与共享 awaiting 一致。
   const hostRaces = useHostRaceSummaries();
-  const inboxCount = useMemo(() => {
-    const archivedIds = new Set(sessions.filter((session) => session.archived).map((session) => session.id));
-    let raceAwaiting = 0;
-    for (const [hostId, summary] of hostRaces) {
-      if (summary.hasAwaiting && !archivedIds.has(hostId)) raceAwaiting += 1;
-    }
-    return (
-      sessions.filter((m) => !m.archived && !m.raceId && !m.sidechat && (m.status === 'awaiting' || m.status === 'error')).length +
-      raceAwaiting
-    );
-  }, [sessions, hostRaces]);
+  const inboxCount = useMemo(() => countBoardInbox(sessions, hostRaces), [sessions, hostRaces]);
 
   // 分组头“+”快捷创建 — 先选引擎再建会话，避免进会话后切引擎产生分支
   const createSession = useChatStore((s) => s.createSession);

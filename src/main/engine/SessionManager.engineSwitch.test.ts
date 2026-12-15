@@ -1597,3 +1597,57 @@ describe('Antigravity 单条投递上限与当前消息优先', () => {
     expect(seedOf(sm, created.id)).toBe('');
   });
 });
+
+describe('forkToEngine · error 父会话状态收口', () => {
+  it('原会话处于 error 且非运行中，切引擎创建 chained 子会话后父会话 status 收口为 closed/idle 并广播', async () => {
+    const sm = makeSM({ omp: { modelId: 'claude-sonnet-4-5' } });
+    injectSession(sm, metaOf('err-src', 'dsh', { status: 'error' }));
+    seedMessages(sm, 'err-src', [
+      { kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 1 },
+      { kind: 'error', id: 'e1', turnId: 1, message: 'dsh CLI not found', createdAt: 2 },
+    ]);
+    const events: string[] = [];
+    const unsub = sm.domainEvents.onEnvelopeBatch((batch) => {
+      for (const env of batch) {
+        if (env.sessionId === 'err-src' && env.event.type === 'session.status') {
+          events.push(env.event.status);
+        }
+      }
+    });
+    state.window = 1_000_000;
+
+    const child = await sm.forkToEngine('err-src', 'omp');
+    sm.flushBatchNow();
+    unsub();
+    expect(child.chained).toBe(true);
+    expect(child.parentId).toBe('err-src');
+    expect(liveSessions(sm).get('err-src')?.meta.status).toBe('closed');
+    expect(events).toContain('closed');
+  });
+
+  it('原会话处于 error 且仍挂着 adapter 时，切引擎后父会话收口为 idle', async () => {
+    const sm = makeSM({ omp: { modelId: 'claude-sonnet-4-5' } });
+    injectSession(sm, metaOf('err-idle', 'dsh', { status: 'error' }));
+    const live = liveSessions(sm).get('err-idle')!;
+    live.adapter = { isBusy: () => false, stop: async () => {} } as unknown as LiveSession['adapter'];
+    seedMessages(sm, 'err-idle', [
+      { kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 1 },
+      { kind: 'error', id: 'e1', turnId: 1, message: 'err', createdAt: 2 },
+    ]);
+    const events: string[] = [];
+    const unsub = sm.domainEvents.onEnvelopeBatch((batch) => {
+      for (const env of batch) {
+        if (env.sessionId === 'err-idle' && env.event.type === 'session.status') {
+          events.push(env.event.status);
+        }
+      }
+    });
+    state.window = 1_000_000;
+
+    await sm.forkToEngine('err-idle', 'omp');
+    sm.flushBatchNow();
+    unsub();
+    expect(liveSessions(sm).get('err-idle')?.meta.status).toBe('idle');
+    expect(events).toContain('idle');
+  });
+});

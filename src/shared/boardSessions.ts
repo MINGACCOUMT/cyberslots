@@ -99,6 +99,27 @@ export function selectBoardSessions(sessions: SessionMeta[]): SessionMeta[] {
   );
 }
 
+/** 总控台入口与任务栏共用的待处理角标计数：折叠 chained 祖先后的 awaiting/error 会话 + 非归档赛马宿主待处理数。 */
+export function countBoardInbox(
+  sessions: SessionMeta[],
+  hostRaces?: ReadonlyMap<string, { hasAwaiting: boolean }>,
+): number {
+  let count = 0;
+  for (const m of selectBoardSessions(sessions)) {
+    if (m.status === 'awaiting' || m.status === 'error') count += 1;
+  }
+  if (hostRaces && hostRaces.size > 0) {
+    const archivedIds = new Set<string>();
+    for (const s of sessions) {
+      if (s.archived) archivedIds.add(s.id);
+    }
+    for (const [hostId, summary] of hostRaces) {
+      if (summary.hasAwaiting && !archivedIds.has(hostId)) count += 1;
+    }
+  }
+  return count;
+}
+
 /** 引擎后台任务计数快照（`background.status` 的 alive/pending）。 */
 export interface BackgroundCounts {
   alive: number;
