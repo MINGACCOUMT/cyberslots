@@ -91,6 +91,30 @@ describe('decidePromptStop', () => {
     expect(
       decidePromptStop({
         stopReason: 'end_turn',
+        tail: '⚠ 5-hour third-party usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'end', unrecognizedQuota: true });
+    expect(
+      decidePromptStop({
+        stopReason: 'end_turn',
+        tail: '⚠ Usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'end', unrecognizedQuota: true });
+    expect(
+      decidePromptStop({
+        stopReason: 'end_turn',
+        tail: '我先看文件。\n⚠ Quota limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'end', unrecognizedQuota: true });
+    expect(
+      decidePromptStop({
+        stopReason: 'end_turn',
+        tail: 'Usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'end' });
+    expect(
+      decidePromptStop({
+        stopReason: 'end_turn',
         tail: '⚠ Individual quota reached. Resets in 54.3s.',
         quotaNotice: '⚠ Individual quota reached. Resets in 54.3s.',
       }),
@@ -105,6 +129,24 @@ describe('decidePromptStop', () => {
       decidePromptStop({
         stopReason: 'cancelled',
         tail: '⚠ Third-party quota reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'cancelled' });
+    expect(
+      decidePromptStop({
+        stopReason: 'cancelled',
+        tail: '⚠ 5-hour third-party usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'cancelled' });
+    expect(
+      decidePromptStop({
+        stopReason: 'cancelled',
+        tail: '⚠ Usage limit reached. Custom unknown suffix.',
+      }),
+    ).toEqual({ kind: 'cancelled' });
+    expect(
+      decidePromptStop({
+        stopReason: 'cancelled',
+        tail: '⚠ Quota limit reached. Custom unknown suffix.',
       }),
     ).toEqual({ kind: 'cancelled' });
   });

@@ -190,26 +190,51 @@ export function parseAntigravityUsage(result: AntigravityHeadlessResult, queried
 const ANTIGRAVITY_QUOTA_EXHAUSTED_EPSILON = 0.001;
 const QUOTA_NOTICE_DURATION_SOURCE =
   '(?=\\d+(?:\\.\\d+)?[dhms])(?:(\\d+)d)?(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?(?![0-9A-Za-z_])';
-const QUOTA_NOTICE_HEAD_SOURCE = '(?:Individual|Third-party)\\s+quota\\s+reached';
-const QUOTA_NOTICE_CORE_SOURCE =
-  `${QUOTA_NOTICE_HEAD_SOURCE}\\.\\s+Please\\s+(?:switch\\s+to\\s+Gemini\\s+models\\s+or\\s+)?upgrade\\s+your\\s+subscription\\s+to\\s+increase\\s+your\\s+limits\\.\\s+Resets\\s+in\\s+${QUOTA_NOTICE_DURATION_SOURCE}`;
+const QUOTA_NOTICE_WINDOW_PREFIX_SOURCE = '(?:5[-\\s]?hour|weekly|daily)';
+const QUOTA_NOTICE_SCOPE_SOURCE = '(?:individual|third-party)';
+const QUOTA_NOTICE_LIMIT_PHRASE_SOURCE = '(?:usage|quota)\\s+limit\\s+reached';
+const QUOTA_NOTICE_HEAD_SOURCE =
+  `(?<![A-Za-z0-9_-])(?:${QUOTA_NOTICE_SCOPE_SOURCE}\\s+quota\\s+reached|(?:${QUOTA_NOTICE_WINDOW_PREFIX_SOURCE}\\s+(?:${QUOTA_NOTICE_SCOPE_SOURCE}\\s+)?|${QUOTA_NOTICE_SCOPE_SOURCE}\\s+)${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE})`;
+const QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE = QUOTA_NOTICE_LIMIT_PHRASE_SOURCE;
+const QUOTA_NOTICE_KNOWN_PREFIX_SOURCE =
+  '(?:RESOURCE_EXHAUSTED(?:\\s*\\(code\\s*\\d{3}\\))?\\s*:|Resource\\s+has\\s+been\\s+exhausted\\s*\\(e\\.g\\.\\s*check\\s+quota\\)\\.|Antigravity\\s+(?:当前账号或模型通道额度已耗尽\\s*：|quota\\s+is\\s+exhausted(?:\\s+for\\s+the\\s+current\\s+account\\s+or\\s+model\\s+channel)?\\s*:)|(?:agent\\s+executor\\s+error|failed\\s+to\\s+construct\\s+executor|generating\\s+and\\s+executing)\\s*:|transport\\s+error\\s*\\(\\s*ResourceExhausted\\b[^()\\n]*\\)\\s*:)';
+const QUOTA_NOTICE_CONTEXT_USAGE_HEAD_SOURCE =
+  `(?:(?:^|\\n)\\s*⚠?|⚠|${QUOTA_NOTICE_KNOWN_PREFIX_SOURCE})\\s*${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE}`;
+const QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE =
+  '(?:upgrade\\s+your\\s+subscription(?:\\s+to\\s+increase\\s+your\\s+limits)?|wait\\s+for\\s+your\\s+limit\\s+to\\s+reset)';
+const QUOTA_NOTICE_ACTION_SOURCE =
+  `(?:Please\\s+)?(?:(?:switch\\s+to|select)\\s+(?:Gemini\\s+models|another\\s+model)(?:\\s+or\\s+${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})?|${QUOTA_NOTICE_UPGRADE_OR_WAIT_SOURCE})`;
+const QUOTA_NOTICE_TAIL_SOURCE =
+  `\\.\\s+${QUOTA_NOTICE_ACTION_SOURCE}\\.\\s+Resets\\s+in\\s+${QUOTA_NOTICE_DURATION_SOURCE}`;
 
-/** agy 1.5.3+ 会把硬额度耗尽作为普通 assistant 文本 + end_turn 返回（含标准 Individual 与第三方模型 Third-party 模板）。
+/** agy 1.5.3+ 会把硬额度耗尽作为普通 assistant 文本 + end_turn 返回（含旧版 Individual / Third-party quota reached 与新版 5-hour / weekly usage limit reached 模板）。
  *  只认末尾独立的官方通知段；正文里提到 quota 或逐行分析通知时不误判。 */
 const QUOTA_NOTICE_HEAD_PATTERN = new RegExp(QUOTA_NOTICE_HEAD_SOURCE, 'i');
-const QUOTA_NOTICE_PATTERN = new RegExp(`(?:^|\\n)\\s*⚠?\\s*${QUOTA_NOTICE_CORE_SOURCE}\\.?\\s*$`, 'i');
-const QUOTA_RESET_DETAIL_PATTERN = new RegExp(`${QUOTA_NOTICE_CORE_SOURCE}\\.?`, 'i');
+const UNRECOGNIZED_QUOTA_LINE_PATTERN = new RegExp(`(?:^|\\n)\\s*⚠\\s*${QUOTA_NOTICE_LIMIT_PHRASE_SOURCE}\\b`, 'i');
+const QUOTA_NOTICE_PATTERN = new RegExp(
+  `(?:^|\\n)\\s*⚠?\\s*(?:${QUOTA_NOTICE_HEAD_SOURCE}|${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?\\s*$`,
+  'i',
+);
+const QUOTA_RESET_DETAIL_PATTERN = new RegExp(
+  `(?:${QUOTA_NOTICE_HEAD_SOURCE}|${QUOTA_NOTICE_CONTEXT_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?`,
+  'i',
+);
 
 export function isAntigravityQuotaFractionExhausted(remainingFraction: number): boolean {
   return remainingFraction <= ANTIGRAVITY_QUOTA_EXHAUSTED_EPSILON;
 }
 
-/** 是否包含 Antigravity 官方硬额度提示头（`Individual quota reached` / `Third-party quota reached`）。 */
+/** 是否包含 Antigravity 官方硬额度提示头（如 `Individual/Third-party quota reached` 或 `5-hour (third-party) usage limit reached`）。 */
 export function hasAntigravityQuotaReachedHeader(text: string): boolean {
   return QUOTA_NOTICE_HEAD_PATTERN.test(text);
 }
 
-/** 从官方 `Individual/Third-party quota reached ... Resets in ...` 错误原文提取重置剩余毫秒数；非官方额度原文返回 undefined。 */
+/** 是否包含应记入协议漂移审计的硬额度提示头（含独立通知行上带 `⚠` 前缀的裸 `Usage/Quota limit reached`）。 */
+export function hasAntigravityUnrecognizedQuotaHeader(text: string): boolean {
+  return hasAntigravityQuotaReachedHeader(text) || UNRECOGNIZED_QUOTA_LINE_PATTERN.test(text);
+}
+
+/** 从官方硬额度通知原文（含 `Resets in ...`）提取重置剩余毫秒数；非官方额度原文返回 undefined。 */
 export function parseAntigravityQuotaResetMs(text: string): number | undefined {
   const match = QUOTA_RESET_DETAIL_PATTERN.exec(text);
   if (!match) return undefined;

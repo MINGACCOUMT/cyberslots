@@ -2,7 +2,10 @@ import type { PromptResponse } from '@agentclientprotocol/sdk';
 
 import { antigravityChannelForModel } from '@shared/antigravity';
 import { log } from '../../log/logger';
-import { hasAntigravityQuotaReachedHeader } from '../../providers/antigravity/antigravityQuota';
+import {
+  hasAntigravityQuotaReachedHeader,
+  parseAntigravityQuotaResetMs,
+} from '../../providers/antigravity/antigravityQuota';
 import type { AntigravityQuotaClassifier } from '../../providers/antigravity/ports';
 import { compatAudit } from '../compatAudit';
 import {
@@ -78,7 +81,9 @@ const SYSTEM_MESSAGE_ENVELOPE_RE =
 export function isAntigravitySubagentHardQuotaDetail(detail: string): boolean {
   const trimmed = detail.trim();
   if (!trimmed || isAntigravityGenericResourceExhausted(trimmed)) return false;
-  if (hasAntigravityQuotaReachedHeader(trimmed)) return true;
+  if (hasAntigravityQuotaReachedHeader(trimmed) || parseAntigravityQuotaResetMs(trimmed) !== undefined) {
+    return true;
+  }
   if (/\bRESOURCE_EXHAUSTED\b/i.test(trimmed) && /(?:quota|usage limit|resets?\s+in)/i.test(trimmed)) {
     return true;
   }

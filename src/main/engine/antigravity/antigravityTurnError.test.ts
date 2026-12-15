@@ -49,6 +49,19 @@ describe('classifyAntigravityTurnError', () => {
       DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
     );
     expect(thirdParty).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
+
+    const compoundBareUsageLimit = classifyAntigravityTurnError(
+      'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(compoundBareUsageLimit).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
+
+    const compoundThirdPartyApiLimit = classifyAntigravityTurnError(
+      'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(compoundThirdPartyApiLimit).toMatchObject({ code: 'antigravity-transient', transient: true });
+    expect(compoundThirdPartyApiLimit.quotaExhausted).toBeUndefined();
   });
 
   it('限流 429 归 transient', () => {

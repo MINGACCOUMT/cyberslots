@@ -67,6 +67,26 @@ describe('parseAntigravitySubagentQuotaFailure', () => {
       workerName: 'Codebase Researcher',
       detail: thirdPartyQuota,
     });
+    const rollingThirdPartyQuota =
+      '5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.';
+    expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, rollingThirdPartyQuota))).toEqual({
+      childId: CHILD,
+      workerName: 'Codebase Researcher',
+      detail: rollingThirdPartyQuota,
+    });
+    const bareOfficialUsageLimit = '⚠ Usage limit reached. Wait for your limit to reset. Resets in 30m.';
+    expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, bareOfficialUsageLimit))).toEqual({
+      childId: CHILD,
+      workerName: 'Codebase Researcher',
+      detail: bareOfficialUsageLimit,
+    });
+    const compoundGenericBareLimit =
+      'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). Usage limit reached. Wait for your limit to reset. Resets in 30m.';
+    expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, compoundGenericBareLimit))).toEqual({
+      childId: CHILD,
+      workerName: 'Codebase Researcher',
+      detail: compoundGenericBareLimit,
+    });
 
     // 通用 429 瞬时限流不得误归类为硬额度
     const generic429 = 'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).';
@@ -74,6 +94,22 @@ describe('parseAntigravitySubagentQuotaFailure', () => {
     // 业务/磁盘/第三方 API quota 字样不得误归类为平台账号硬额度
     expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, 'disk quota exceeded on /tmp'))).toBeUndefined();
     expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, 'GitHub API usage limit exceeded'))).toBeUndefined();
+    expect(parseAntigravitySubagentQuotaFailure(text.replace(hardQuota, 'GitHub API usage limit reached'))).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API usage limit reached. Wait for your limit to reset. Resets in 1h.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravitySubagentQuotaFailure(
+        text.replace(hardQuota, 'WorkflowError: quota limit reached. Wait for your limit to reset. Resets in 30m.'),
+      ),
+    ).toBeUndefined();
     // 正文夹带引用（非标准信封开头）、无 SYSTEM_MESSAGE 包裹、非 system 发送方均忽略
     expect(parseAntigravitySubagentQuotaFailure(`示例说明：\n${text}`)).toBeUndefined();
     expect(parseAntigravitySubagentFailure(`示例说明：\n<SYSTEM_MESSAGE>\n[Message] sender=system content=The subagent Swarm Worker (w) (worker) with id "${CHILD}" encountered an error and has either stopped or failed to start execution: ${hardQuota}\n</SYSTEM_MESSAGE>`)).toBeUndefined();

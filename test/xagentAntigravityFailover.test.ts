@@ -554,7 +554,23 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
     expect(childSlots).toEqual([2]);
   });
 
-  async function runRealAdapterThirdPartyFailover(cliPath: string) {
+  async function runRealAdapterThirdPartyFailover(
+    cliPath: string,
+    opts?: {
+      slotNotices?: Record<number, { noticeLine: string; expectedHeader: string }>;
+      noticeLine?: string;
+      expectedHeader?: string;
+      expectedSlots?: number[];
+    },
+  ) {
+    const slotNotices = opts?.slotNotices ?? {
+      1: {
+        noticeLine:
+          opts?.noticeLine ??
+          '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h56m47s.',
+        expectedHeader: opts?.expectedHeader ?? 'Third-party quota reached',
+      },
+    };
     const { sm: manager, xagent: svc, store, emitToSession, watchParentTurnEnd } = setupHarness({ cliPath });
     const parentId = 'p-agy-3p-real';
     watchParentTurnEnd(parentId);
@@ -580,9 +596,20 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
       meta: parentMeta, adapter: parentAdapter, adapterLastUsedAt: Date.now(), bgAlive: 0, bgPending: 0,
     });
 
+    const agyRecovery = (manager as unknown as {
+      agyRecovery: { notePrompt: (id: string, input: { commandId?: string }) => void };
+    }).agyRecovery;
+    const origNotePrompt = agyRecovery.notePrompt.bind(agyRecovery);
+    const childNotePromptCommandIds: Array<string | undefined> = [];
+    vi.spyOn(agyRecovery, 'notePrompt').mockImplementation((id, input) => {
+      if (id !== parentId) childNotePromptCommandIds.push(input.commandId);
+      origNotePrompt(id, input);
+    });
+
     const beforeSpawnMs = Date.now();
     const childSlotsSeen: number[] = [];
-    const slot1QuotaErrors: Array<{ code?: string; quotaExhausted?: boolean; message: string }> = [];
+    const quotaErrorsBySlot = new Map<number, Array<{ code?: string; quotaExhausted?: boolean; message: string }>>();
+    let finalSuccessSlot: number | undefined;
     (manager as unknown as { buildAdapter: (m: SessionMeta) => Promise<EngineAdapter> }).buildAdapter = vi.fn(
       async (m: SessionMeta) => {
         const assignedSlot = m.antigravityAccountSlot ?? 1;
@@ -590,14 +617,16 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
         const agentDir = mkdtempSync(join(state.dir, `fake-3p-slot-${assignedSlot}-`));
         const logPath = join(agentDir, 'requests.jsonl');
         const script = join(agentDir, 'agent.cjs');
-        const promptHandler = assignedSlot === 1
+        const failureSpec = slotNotices[assignedSlot];
+        if (!failureSpec) finalSuccessSlot = assignedSlot;
+        const promptHandler = failureSpec
           ? `
-            update({ sessionUpdate: 'tool_call', toolCallId: 'read-1', kind: 'read', title: 'read diff', status: 'completed' });
-            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h56m47s.\\n' } });
+            update({ sessionUpdate: 'tool_call', toolCallId: 'read-${assignedSlot}', kind: 'read', title: 'read diff', status: 'completed' });
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(`\n${failureSpec.noticeLine}\n`)} } });
             result(message.id, { stopReason: 'end_turn' });
           `
           : `
-            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'slot-2 thirdParty review complete' } });
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(`slot-${assignedSlot} thirdParty review complete`)} } });
             result(message.id, { stopReason: 'end_turn' });
           `;
         writeFileSync(script, fakeAgentSource(logPath, { promptHandler }));
@@ -614,8 +643,10 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
             protocolProfile: resolveProtocolProfile(ANTIGRAVITY_PLUGIN.protocolProfile),
           },
           (event) => {
-            if (assignedSlot === 1 && event.type === 'error' && event.quotaExhausted) {
-              slot1QuotaErrors.push({ code: event.code, quotaExhausted: event.quotaExhausted, message: event.message });
+            if (failureSpec && event.type === 'error' && event.quotaExhausted) {
+              const list = quotaErrorsBySlot.get(assignedSlot) ?? [];
+              list.push({ code: event.code, quotaExhausted: event.quotaExhausted, message: event.message });
+              quotaErrorsBySlot.set(assignedSlot, list);
             }
             emitToSession(m.id, event);
           },
@@ -639,23 +670,37 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
     }, { timeout: 15_000 });
 
     const task = store.get(taskId)!;
-    const slot1Snap = antigravityAccountPool({ rootDir: join(state.dir, 'antigravity'), cliPath })
-      .snapshot()
-      .accounts.find((a) => a.slot === 1);
-    expect(slot1QuotaErrors).toEqual([
-      expect.objectContaining({ code: 'antigravity-quota-exhausted', quotaExhausted: true }),
-    ]);
-    expect(slot1QuotaErrors[0]!.message).toContain('Third-party quota reached');
-    expect(slot1Snap?.cooldowns?.gemini).toBeUndefined();
-    expect(childSlotsSeen.length).toBeGreaterThanOrEqual(2);
-    expect(childSlotsSeen[0]).toBe(1);
-    expect(childSlotsSeen[1]).not.toBe(1);
+    const poolAccounts = antigravityAccountPool({ rootDir: join(state.dir, 'antigravity'), cliPath }).snapshot().accounts;
+    const slotSnap = (slot: number) => poolAccounts.find((a) => a.slot === slot);
+
+    for (const [slotStr, spec] of Object.entries(slotNotices)) {
+      const slot = Number(slotStr);
+      const errs = quotaErrorsBySlot.get(slot) ?? [];
+      expect(errs).toEqual([
+        expect.objectContaining({ code: 'antigravity-quota-exhausted', quotaExhausted: true }),
+      ]);
+      expect(errs[0]!.message).toContain(spec.expectedHeader);
+      expect(slotSnap(slot)?.cooldowns?.gemini).toBeUndefined();
+      expect(task.resultSummary).not.toContain(spec.expectedHeader);
+      expect(parentPrompts.some((p) => p.includes(spec.expectedHeader))).toBe(false);
+    }
+
+    if (opts?.expectedSlots) {
+      expect(childSlotsSeen).toEqual(opts.expectedSlots);
+    } else {
+      expect(childSlotsSeen.length).toBeGreaterThanOrEqual(2);
+      expect(childSlotsSeen[0]).toBe(1);
+      expect(childSlotsSeen[1]).not.toBe(1);
+    }
+    expect(finalSuccessSlot).toBeDefined();
+    const expectedText = `slot-${finalSuccessSlot} thirdParty review complete`;
+    expect(childNotePromptCommandIds.length).toBe(childSlotsSeen.length);
+    expect(childNotePromptCommandIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+    expect(new Set(childNotePromptCommandIds).size).toBe(1);
     expect(task.error).toBeUndefined();
-    expect(task.resultSummary).toContain('slot-2 thirdParty review complete');
-    expect(task.resultSummary).not.toContain('Third-party quota reached');
-    expect(parentPrompts.some((p) => p.includes('slot-2 thirdParty review complete'))).toBe(true);
-    expect(parentPrompts.some((p) => p.includes('Third-party quota reached'))).toBe(false);
-    return { beforeSpawnMs, slot1Snap };
+    expect(task.resultSummary).toContain(expectedText);
+    expect(parentPrompts.some((p) => p.includes(expectedText))).toBe(true);
+    return { beforeSpawnMs, slot1Snap: slotSnap(1), slotSnap };
   }
 
   it('真实 AntigravityAdapter 遇到 Third-party quota reached（end_turn 伪装）时触发 XAgent 自动切号并回传 2 号槽结果', async () => {
@@ -669,6 +714,136 @@ describe('XAgent + Antigravity 真实接缝切号与结果回传集成测试', (
     const expectedResetDeltaMs = ((4 * 60 + 56) * 60 + 47) * 1000;
     expect(slot1Snap?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforeSpawnMs + expectedResetDeltaMs - 5_000);
     expect(slot1Snap?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + expectedResetDeltaMs + 5_000);
+  });
+
+  it('真实 AntigravityAdapter 遇到新版 5-hour third-party usage limit reached（end_turn 伪装）时触发 XAgent 自动切号并钉住 4h7m25s 冷却', async () => {
+    const staleAvailableCli = writeUsageStub(state.dir, { alwaysAvailable: true });
+    const { beforeSpawnMs, slot1Snap } = await runRealAdapterThirdPartyFailover(staleAvailableCli, {
+      noticeLine:
+        '⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.',
+      expectedHeader: '5-hour third-party usage limit reached',
+    });
+    const expectedResetDeltaMs = ((4 * 3600) + (7 * 60) + 25) * 1000;
+    expect(slot1Snap?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforeSpawnMs + expectedResetDeltaMs - 5_000);
+    expect(slot1Snap?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + expectedResetDeltaMs + 5_000);
+  });
+
+  it('真实 AntigravityAdapter 连续两跳（#1 旧版 Third-party → #2 新版 5-hour third-party，均 end_turn 伪装）时切到 #3、分别钉住冷却并沿用原 commandId', async () => {
+    const staleAvailableCli = writeUsageStub(state.dir, { alwaysAvailable: true });
+    const { beforeSpawnMs, slotSnap } = await runRealAdapterThirdPartyFailover(staleAvailableCli, {
+      expectedSlots: [1, 2, 3],
+      slotNotices: {
+        1: {
+          noticeLine:
+            '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 35h5m34s.',
+          expectedHeader: 'Third-party quota reached',
+        },
+        2: {
+          noticeLine:
+            '⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.',
+          expectedHeader: '5-hour third-party usage limit reached',
+        },
+      },
+    });
+    const slot1DeltaMs = ((35 * 3600) + (5 * 60) + 34) * 1000;
+    const slot2DeltaMs = ((4 * 3600) + (7 * 60) + 25) * 1000;
+    expect(slotSnap(1)?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforeSpawnMs + slot1DeltaMs - 5_000);
+    expect(slotSnap(1)?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + slot1DeltaMs + 5_000);
+    expect(slotSnap(2)?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforeSpawnMs + slot2DeltaMs - 5_000);
+    expect(slotSnap(2)?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + slot2DeltaMs + 5_000);
+  });
+
+  it('普通 Antigravity 会话使用真实 AntigravityAdapter 遇到新版 5-hour third-party usage limit reached（end_turn 伪装）时自动切号并续跑', async () => {
+    const staleAvailableCli = writeUsageStub(state.dir, { alwaysAvailable: true });
+    const { sm: manager, emitToSession } = setupHarness({ cliPath: staleAvailableCli });
+    const sessionId = 'normal-agy-5h-real';
+    const meta: SessionMeta = {
+      ...makeParentMeta(sessionId),
+      modelId: 'claude-opus-5-5',
+      antigravityAccountSlot: 1,
+    };
+    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(sessionId, {
+      meta,
+      adapter: undefined,
+      adapterLastUsedAt: Date.now(),
+      bgAlive: 0,
+      bgPending: 0,
+    });
+
+    const agyRecovery = (manager as unknown as {
+      agyRecovery: { notePrompt: (id: string, input: { commandId?: string }) => void };
+    }).agyRecovery;
+    const origNotePrompt = agyRecovery.notePrompt.bind(agyRecovery);
+    const commandIds: Array<string | undefined> = [];
+    vi.spyOn(agyRecovery, 'notePrompt').mockImplementation((id, input) => {
+      if (id === sessionId) commandIds.push(input.commandId);
+      origNotePrompt(id, input);
+    });
+
+    const beforePromptMs = Date.now();
+    const slotsSeen: number[] = [];
+    const emittedTexts: string[] = [];
+    const slot1Notice =
+      '⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.';
+    (manager as unknown as { buildAdapter: (m: SessionMeta) => Promise<EngineAdapter> }).buildAdapter = vi.fn(
+      async (m: SessionMeta) => {
+        const assignedSlot = m.antigravityAccountSlot ?? 1;
+        slotsSeen.push(assignedSlot);
+        const agentDir = mkdtempSync(join(state.dir, `fake-normal-5h-slot-${assignedSlot}-`));
+        const logPath = join(agentDir, 'requests.jsonl');
+        const script = join(agentDir, 'agent.cjs');
+        const promptHandler =
+          assignedSlot === 1
+            ? `
+              update({ sessionUpdate: 'tool_call', toolCallId: 'read-normal-1', kind: 'read', title: 'read file', status: 'completed' });
+              update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(`\n${slot1Notice}\n`)} } });
+              result(message.id, { stopReason: 'end_turn' });
+            `
+            : `
+              update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'normal session slot-2 complete' } });
+              result(message.id, { stopReason: 'end_turn' });
+            `;
+        writeFileSync(script, fakeAgentSource(logPath, { promptHandler }));
+        return new AntigravityAdapter(
+          {
+            cwd: m.cwd,
+            modelId: m.modelId,
+            effort: m.effort,
+            permissionMode: m.permissionMode,
+            accountSlot: assignedSlot,
+            probeVersion: () => '1.5.18',
+            resolveSpawn: () => ({ command: process.execPath, args: [script], label: 'fake agy', installType: 'native' }),
+            quota: DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+            protocolProfile: resolveProtocolProfile(ANTIGRAVITY_PLUGIN.protocolProfile),
+          },
+          (event) => {
+            if (event.type === 'text.delta') emittedTexts.push(event.text);
+            emitToSession(m.id, event);
+          },
+        );
+      },
+    );
+
+    await manager.prompt(sessionId, 'review diff with opus', undefined, undefined, undefined, 'user');
+
+    await vi.waitFor(() => {
+      expect(manager.metaOf(sessionId)?.antigravityAccountSlot).toBe(2);
+      expect(manager.metaOf(sessionId)?.status).toBe('idle');
+      expect(emittedTexts.join('')).toContain('normal session slot-2 complete');
+    }, { timeout: 15_000 });
+
+    const slot1Snap = antigravityAccountPool({ rootDir: join(state.dir, 'antigravity'), cliPath: staleAvailableCli })
+      .snapshot()
+      .accounts.find((a) => a.slot === 1);
+    const expectedResetDeltaMs = ((4 * 3600) + (7 * 60) + 25) * 1000;
+    expect(slotsSeen).toEqual([1, 2]);
+    expect(slot1Snap?.cooldowns?.thirdParty).toBeGreaterThanOrEqual(beforePromptMs + expectedResetDeltaMs - 5_000);
+    expect(slot1Snap?.cooldowns?.thirdParty).toBeLessThanOrEqual(Date.now() + expectedResetDeltaMs + 5_000);
+    expect(slot1Snap?.cooldowns?.gemini).toBeUndefined();
+    expect(commandIds).toHaveLength(2);
+    expect(commandIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+    expect(new Set(commandIds).size).toBe(1);
+    expect(emittedTexts.join('')).toContain('normal session slot-2 complete');
   });
 
   it('普通 Antigravity 父会话收到 XAgent 自动回传后命中额度耗尽，必须自动切号并续跑（不被误判为 Cron 无人值守）', async () => {

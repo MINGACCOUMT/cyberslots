@@ -10,7 +10,10 @@
  */
 import { L } from '../../i18n';
 import { isAntigravityAuthRequired } from './antigravityProtocol';
-import { hasAntigravityQuotaReachedHeader } from '../../providers/antigravity/antigravityQuota';
+import {
+  hasAntigravityQuotaReachedHeader,
+  parseAntigravityQuotaResetMs,
+} from '../../providers/antigravity/antigravityQuota';
 import type { AntigravityQuotaClassifier } from '../../providers/antigravity/ports';
 
 const NOOP_QUOTA_CLASSIFIER: AntigravityQuotaClassifier = {
@@ -54,7 +57,8 @@ export function isAntigravityGenericResourceExhausted(detail: string): boolean {
   return (
     /RESOURCE_EXHAUSTED\s*\(code\s*429\)/i.test(detail) &&
     /Resource has been exhausted\s*\(e\.g\.\s*check quota\)/i.test(detail) &&
-    !hasAntigravityQuotaReachedHeader(detail)
+    !hasAntigravityQuotaReachedHeader(detail) &&
+    parseAntigravityQuotaResetMs(detail) === undefined
   );
 }
 

@@ -252,6 +252,57 @@ describe('pollAntigravityFailureLog', () => {
       code: 'antigravity-quota-exhausted',
       quotaExhausted: true,
     });
+
+    const bareRollingThirdPartyLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h7m25s.',
+    );
+    expect(bareRollingThirdPartyLog).toMatchObject({ kind: 'quota' });
+    expect(antigravityFailureError(bareRollingThirdPartyLog)).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
+
+    const bareRollingUsageNotice = parseAntigravityTerminalNotice(
+      '⚠ failed to construct executor: 5-hour usage limit reached. Wait for your limit to reset. Resets in 2h10m.',
+    );
+    expect(bareRollingUsageNotice).toMatchObject({ kind: 'quota' });
+    expect(antigravityFailureError(bareRollingUsageNotice)).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
+
+    const bareUsageLimitLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(bareUsageLimitLog).toMatchObject({ kind: 'quota' });
+    expect(antigravityFailureError(bareUsageLimitLog)).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
+
+    const thirdPartyApiUsageLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API usage limit reached. Wait for your limit to reset. Resets in 1h.',
+    );
+    expect(thirdPartyApiUsageLog).toMatchObject({ kind: 'upstream' });
+
+    const colonThirdPartyApiLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: GitHub API: usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(colonThirdPartyApiLog).toMatchObject({ kind: 'upstream' });
+
+    const workflowColonQuotaLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: WorkflowError: quota limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(workflowColonQuotaLog).toMatchObject({ kind: 'upstream' });
+
+    const compoundGenericWithBareUsageLog = parseAntigravityFailureLog(
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota). Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+    );
+    expect(compoundGenericWithBareUsageLog).toMatchObject({ kind: 'quota' });
+    expect(antigravityFailureError(compoundGenericWithBareUsageLog)).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
   });
 });
 
