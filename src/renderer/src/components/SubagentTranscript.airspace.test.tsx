@@ -137,4 +137,48 @@ describe('子代理执行过程大窗 airspace 避让', () => {
     expect(surface.textContent).toContain('过程正文');
     await h.unmount();
   });
+
+  it('大窗卡片保持四角完整圆角（rounded-2xl，无 rounded-b-2xl 切平顶角），并按作用域区分顶距', async () => {
+    const col = await mountWithLayerRoot(
+      'column',
+      <SubagentTranscriptModal
+        open
+        title="列内子代理"
+        entries={[{ seq: 1, kind: 'text', text: '正文', ts: 1 }]}
+        closed={false}
+        sessionId="s1"
+        onClose={() => undefined}
+      />,
+      'column',
+    );
+    const colSurface = col.container.querySelector('[data-layer-scope="column"]') as HTMLElement;
+    const colClasses = colSurface.className.split(/\s+/);
+    expect(colClasses).toContain('pt-0');
+    expect(colClasses).toContain('pb-4');
+    expect(colClasses).toContain('px-4');
+    const colCard = colSurface.querySelector('.max-w-4xl') as HTMLElement;
+    expect(colCard.className.split(/\s+/)).toContain('rounded-2xl');
+    expect(colCard.className.split(/\s+/)).not.toContain('rounded-b-2xl');
+    await col.unmount();
+
+    const win = await mountWithLayerRoot(
+      'window',
+      <SubagentTranscriptModal
+        open
+        title="总控台子代理"
+        entries={[{ seq: 1, kind: 'text', text: '正文', ts: 1 }]}
+        closed={false}
+        sessionId="s1"
+        fallbackScope="window"
+        onClose={() => undefined}
+      />,
+    );
+    const winSurface = win.rootEl.querySelector('[data-layer-scope="window"]') as HTMLElement;
+    expectRootPath(winSurface, win.rootEl);
+    expect(winSurface.className.split(/\s+/)).toContain('p-4');
+    const winCard = winSurface.querySelector('.max-w-4xl') as HTMLElement;
+    expect(winCard.className.split(/\s+/)).toContain('rounded-2xl');
+    expect(winCard.className.split(/\s+/)).not.toContain('rounded-b-2xl');
+    await win.unmount();
+  });
 });

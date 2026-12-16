@@ -429,4 +429,42 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     });
     expect(dialog.textContent).toContain('发送第一条消息开始对话');
   });
+
+  it('放大窗尺寸与 Subagent 大窗对齐（全视口高度去 840px 封顶，宽度 896px 配同心 rounded-modal）', async () => {
+    useChatStore.setState({
+      sessions: [makeMeta({ status: 'idle' })],
+      ui: { [SID]: makeUi({ hydrated: true, messages: [] }) } as never,
+      queues: {},
+      goals: {},
+      snoozedDecisions: {},
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <MissionControlQuickZoom
+            sessionId={SID}
+            composerActive={false}
+            onClose={vi.fn()}
+            onNavigateToSession={vi.fn()}
+          />
+        </>,
+      );
+    });
+
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    const tokens = dialog.className.split(/\s+/);
+    expect(tokens).toContain('h-[calc(100vh-64px)]');
+    expect(tokens).toContain('w-[896px]');
+    expect(tokens).toContain('max-w-[calc(100vw-32px)]');
+    expect(tokens).toContain('rounded-modal');
+    expect(tokens).not.toContain('h-[84vh]');
+    expect(tokens).not.toContain('max-h-[840px]');
+  });
 });

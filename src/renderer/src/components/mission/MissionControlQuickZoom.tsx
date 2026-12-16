@@ -279,7 +279,7 @@ export function MissionControlQuickZoom({
       closeOnBackdrop={false}
       source="mission.quickZoom"
       ariaLabel={displayMeta?.title ?? t('mcQuickZoomOpen')}
-      className="flex h-[84vh] max-h-[840px] w-[860px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl"
+      className="flex h-[calc(100vh-64px)] w-[896px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl"
     >
       {displayMeta && (
         <QuickZoomContent
