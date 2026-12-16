@@ -649,8 +649,10 @@ export function SessionRow({
     >
       {/* 嵌套子分支折叠箭头：收起/展开全部后代行（fork 父子嵌套）。
           有子分支的行展示折叠按钮；无子分支的根会话保留 15px 占位槽使标题与有分支的根行对齐；
-          而无子分支的分支会话（isBranch=true）直接省略该空白占位槽，使 EngineIcon 紧贴
-          卡片前部（左侧仅留 8px 内边距），实现导轨引线与引擎图标紧密咬合，彻底消除 31px 虚空。 */}
+          而无子分支的分支会话（isBranch=true）直接省略空白占位槽，将引擎图标直接放入
+          15px 首列居中插槽（左侧仅留 8px 内边距），实现导轨引线与引擎图标紧密咬合，并与
+          有子分支行中后置的引擎图标（15px 槽 + gap-2 + ml-px = 24px 步长）及下一级折叠箭头
+          严格共线（X_center = 15.5 + col * RAIL_STEP）。 */}
       {hasChildren ? (
         <SessionBranchChevron
           collapsed={Boolean(childrenCollapsed)}
@@ -662,12 +664,16 @@ export function SessionRow({
           <EngineIcon engine={meta.engine} size={12} className="shrink-0 text-ink-soft" />
         </SidebarLeadSlot>
       )}
-        {/* 发生过分叉的会话家族（子分支或有分支的父会话）：默认常态常驻展示引擎图标，
-            一眼看清整棵分支树（父与子）多引擎接力脉络；普通无分支会话平时纯净无图标，
-            鼠标悬浮时在左侧 15px 占位槽原位平滑淡入（文字 0 抖动）。 */}
-        {(isBranch || hasChildren) && (
-          <EngineIcon engine={meta.engine} size={12} className="shrink-0 self-center text-ink-soft" />
-        )}
+      {/* 发生过分叉的会话家族（子分支或有分支的父会话）：默认常态常驻展示引擎图标，
+          一眼看清整棵分支树（父与子）多引擎接力脉络；普通无分支会话平时纯净无图标，
+          鼠标悬浮时在左侧 15px 占位槽原位平滑淡入（文字 0 抖动）。
+          统一使用 SidebarLeadSlot（15px 定宽居中插槽），并在前置折叠箭头时追加 ml-px
+          使槽位步长 = 15 + 8(gap-2) + 1 = 24px = RAIL_STEP，保证跨层级折叠箭头与引擎图标同轴对齐。 */}
+      {(isBranch || hasChildren) && (
+        <SidebarLeadSlot className={hasChildren ? 'ml-px' : undefined}>
+          <EngineIcon engine={meta.engine} size={12} className="shrink-0 text-ink-soft" />
+        </SidebarLeadSlot>
+      )}
         {renaming ? (
           /* 原位重命名：单行紧凑输入框，自动聚焦全选；Enter/blur 落盘、Esc 还原。
              不切换会话即可就地修正 `?` 与「新会话」。 */

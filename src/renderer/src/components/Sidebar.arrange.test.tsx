@@ -372,7 +372,7 @@ describe('SessionRow · 分支导轨流线弧度与图标紧密咬合契约', ()
     host.remove();
   });
 
-  it('叶子分支行（isBranch && !hasChildren）省略 15px 空白占位槽，紧密咬合 EngineIcon', async () => {
+  it('叶子分支行（isBranch && !hasChildren）省略 15px 空白占位槽，引擎图标直接落入首列 15px 插槽紧密咬合导轨', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -390,12 +390,15 @@ describe('SessionRow · 分支导轨流线弧度与图标紧密咬合契约', ()
     });
 
     const card = host.querySelector('[data-session-id="B"] .cursor-pointer') as HTMLElement;
-    // 关键契约：无子分支的叶子分支行不得渲染 15px 空白占位 span
-    const placeholder = card.querySelector('span.w-\\[15px\\]');
-    expect(placeholder).toBeNull();
-
-    // 首位内容直接为 EngineIcon，与卡片左内边缘仅留 8px 内边距（px-2）
-    const engineIcon = card.querySelector('svg');
+    // 关键契约：不得存在「空白 15px 占位槽 + EngineIcon」的 31px 空洞；
+    // 卡片首个元素即为承载 EngineIcon 的 15px 插槽（含 svg、无 ml-px、紧邻标题）。
+    const slots = card.querySelectorAll('span.w-\\[15px\\]');
+    expect(slots).toHaveLength(1);
+    const firstSlot = card.firstElementChild as HTMLElement;
+    expect(firstSlot).toBe(slots[0]);
+    expect(firstSlot.className).not.toContain('ml-px');
+    expect(firstSlot.className).not.toContain('opacity-0');
+    const engineIcon = firstSlot.querySelector('svg');
     expect(engineIcon).toBeTruthy();
 
     await act(async () => {
@@ -472,7 +475,7 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     host.remove();
   });
 
-  it('有子分支的父会话行（!isBranch && hasChildren）：左侧呈现折叠箭头，同时紧随常驻展示引擎图标（父子多引擎对称）', async () => {
+  it('有子分支的父会话行（!isBranch && hasChildren）：左侧呈现折叠箭头，同时紧随常驻展示 15px 居中引擎图标槽（与下一级同轴）', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -493,12 +496,16 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     // 左侧呈现 15px 折叠按钮（无 opacity-0 槽位）
     const chevronBtn = card.querySelector('button.w-\\[15px\\]');
     expect(chevronBtn).toBeTruthy();
-    expect(card.querySelector('span.w-\\[15px\\]')).toBeNull();
+    expect(card.querySelector('span.w-\\[15px\\].opacity-0')).toBeNull();
 
-    // 紧随折叠箭头常驻呈现 EngineIcon（位于折叠按钮和标题之间，非透明）
+    // 紧随折叠箭头常驻呈现 15px 引擎图标槽（带 ml-px 使 15 + 8(gap-2) + 1 = 24px = RAIL_STEP）
     const chevronTip = chevronBtn?.closest('span') ?? chevronBtn;
-    const engineIcon = chevronTip?.nextElementSibling;
-    expect(engineIcon?.tagName.toLowerCase()).toBe('svg');
+    const engineSlot = chevronTip?.nextElementSibling as HTMLElement | null;
+    expect(engineSlot?.tagName.toLowerCase()).toBe('span');
+    expect(engineSlot?.className ?? '').toContain('w-[15px]');
+    expect(engineSlot?.className ?? '').toContain('ml-px');
+    expect(engineSlot?.className ?? '').not.toContain('opacity-0');
+    const engineIcon = engineSlot?.querySelector('svg');
     expect(engineIcon?.getAttribute('class') ?? '').toContain('text-ink-soft');
     await act(async () => {
       root.unmount();
@@ -506,7 +513,7 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     host.remove();
   });
 
-  it('叶子分支行（isBranch && !hasChildren）：无 15px 槽位，默认常态展示引擎图标', async () => {
+  it('叶子分支行（isBranch && !hasChildren）：首位 15px 槽位直接常驻展示引擎图标（无空白占位、无 ml-px）', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -524,8 +531,11 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     });
 
     const card = host.querySelector('[data-session-id="B"] .cursor-pointer') as HTMLElement;
-    expect(card.querySelector('.w-\\[15px\\]')).toBeNull();
-    const firstSvg = card.querySelector('svg');
+    const firstSlot = card.firstElementChild as HTMLElement;
+    expect(firstSlot.className).toContain('w-[15px]');
+    expect(firstSlot.className).not.toContain('ml-px');
+    expect(firstSlot.className).not.toContain('opacity-0');
+    const firstSvg = firstSlot.querySelector('svg');
     expect(firstSvg).toBeTruthy();
     expect(firstSvg?.getAttribute('class') ?? '').toContain('text-ink-soft');
     await act(async () => {
@@ -534,7 +544,7 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     host.remove();
   });
 
-  it('多级分支中间父会话（isBranch && hasChildren）：左侧呈现折叠箭头，同时常驻展示自身引擎图标', async () => {
+  it('多级分支中间父会话（isBranch && hasChildren）：左侧呈现折叠箭头，同时常驻展示 15px 居中引擎图标槽（带 ml-px）', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -556,11 +566,80 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     const chevronBtn = card.querySelector('button.w-\\[15px\\]');
     expect(chevronBtn).toBeTruthy();
 
-    // 紧随其后呈现常驻自身的 EngineIcon
+    // 紧随其后呈现常驻 15px 引擎图标槽（带 ml-px 对齐 depth=2 列轴线）
     const chevronTip = chevronBtn?.closest('span') ?? chevronBtn;
-    const engineIcon = chevronTip?.nextElementSibling;
-    expect(engineIcon?.tagName.toLowerCase()).toBe('svg');
+    const engineSlot = chevronTip?.nextElementSibling as HTMLElement | null;
+    expect(engineSlot?.tagName.toLowerCase()).toBe('span');
+    expect(engineSlot?.className ?? '').toContain('w-[15px]');
+    expect(engineSlot?.className ?? '').toContain('ml-px');
+    expect(engineSlot?.className ?? '').not.toContain('opacity-0');
+    const engineIcon = engineSlot?.querySelector('svg');
     expect(engineIcon?.getAttribute('class') ?? '').toContain('text-ink-soft');
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it('跨层级轴线几何：父行引擎图标、子级折叠箭头、子级叶子引擎图标与导轨干线共用同一垂直轴线', async () => {
+    // 列几何：cardLeft = depth * RAIL_STEP(24), pl-2(8), slot=15, gap-2(8), ml-px(1)
+    // → 任意列 k 的图标/箭头中心均为 15.5 + k * 24；父行与下一级叶子行标题左缘均为 55 + depth * 24。
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const bLeaf = meta('B2', { parentId: 'A', engine: 'codex' });
+    const cMeta = meta('C', { parentId: 'B', engine: 'codex' });
+    await act(async () => {
+      root.render(
+        <>
+          <SessionRow meta={A} depth={0} isBranch={false} hasChildren active={false} onClick={() => undefined} />
+          <SessionRow meta={B} depth={1} isBranch hasChildren active={false} onClick={() => undefined} />
+          <SessionRow meta={cMeta} depth={2} isBranch hasChildren={false} active={false} onClick={() => undefined} />
+          <SessionRow meta={bLeaf} depth={1} isBranch hasChildren={false} active={false} onClick={() => undefined} />
+        </>,
+      );
+    });
+
+    const measureDomSlots = (sessionId: string) => {
+      const card = host.querySelector(`[data-session-id="${sessionId}"] .cursor-pointer`) as HTMLElement;
+      expect(card.className).toContain('pl-2');
+      expect(card.className).toContain('gap-2');
+      const cardLeft = Number.parseFloat(card.style.marginLeft || '0');
+      const slots = [...card.querySelectorAll<HTMLElement>(':scope > .w-\\[15px\\]')];
+      let x = cardLeft + 8;
+      const centers: number[] = [];
+      for (const s of slots) {
+        if (centers.length > 0) x += 8;
+        if (s.className.split(/\s+/).includes('ml-px')) x += 1;
+        centers.push(x + 15 / 2);
+        x += 15;
+      }
+      const titleLeft = x + 8;
+      return { centers, titleLeft };
+    };
+
+    const row0 = measureDomSlots('A');
+    const row1Parent = measureDomSlots('B');
+    const row2Leaf = measureDomSlots('C');
+    const row1Leaf = measureDomSlots('B2');
+
+    // Col 0 轴线（15.5px）：depth=0 折叠箭头 == level 1 导轨干线中心
+    expect(row0.centers[0]).toBe(15.5);
+    expect(RAIL_BASE_X + 0.5).toBe(15.5);
+
+    // Col 1 轴线（39.5px）：depth=0 父行引擎图标 == depth=1 子行折叠箭头 == depth=1 叶子行引擎图标 == level 2 导轨干线中心
+    expect(row0.centers[1]).toBe(39.5);
+    expect(row1Parent.centers[0]).toBe(row0.centers[1]);
+    expect(row1Leaf.centers[0]).toBe(row0.centers[1]);
+    expect(RAIL_BASE_X + RAIL_STEP + 0.5).toBe(row0.centers[1]);
+    expect(row0.titleLeft).toBe(row1Leaf.titleLeft);
+
+    // Col 2 轴线（63.5px）：depth=1 父行引擎图标 == depth=2 叶子行引擎图标 == level 3 导轨干线中心
+    expect(row1Parent.centers[1]).toBe(63.5);
+    expect(row2Leaf.centers[0]).toBe(row1Parent.centers[1]);
+    expect(RAIL_BASE_X + 2 * RAIL_STEP + 0.5).toBe(row1Parent.centers[1]);
+    expect(row1Parent.titleLeft).toBe(row2Leaf.titleLeft);
+
     await act(async () => {
       root.unmount();
     });
