@@ -109,6 +109,8 @@ function installWindowMocks(): void {
       browserStatus: vi.fn().mockResolvedValue({ running: false }),
       computerStatus: vi.fn().mockResolvedValue({ running: false }),
       worktreeInspect: vi.fn().mockResolvedValue({ available: false, nonGitFolders: [] }),
+      sessionChangesList: vi.fn().mockResolvedValue([]),
+      sessionMessagesGet: vi.fn().mockResolvedValue([]),
     },
     {
       get(target, prop) {
@@ -513,5 +515,137 @@ describe('App 折叠侧栏悬停浮出与设置按钮交互', () => {
     expect(pops).toHaveLength(1);
     expect(pops[0]!.className).toContain('z-20');
     expect(pops[0]!.style.zIndex).toBe('');
+  });
+
+  it('切对话不立即隐藏 peek，且在窗口失焦/指针离窗/侧栏外点击及关闭态防误触时可靠收起', async () => {
+    useChatStore.setState({ activeSessionId: 's-ws', sidebarCollapsed: true });
+    await mountApp();
+    await act(async () => {
+      vi.advanceTimersByTime(1100);
+    });
+
+    const hotzone = peekHotzone();
+    const panel = peekPanel();
+    hotzone.getBoundingClientRect = () => makeRect({ left: 0, top: 40, width: 8, height: 700 });
+    panel.getBoundingClientRect = () => makeRect({ left: 0, top: 40, width: 256, height: 700 });
+
+    // 关闭态应带 pointer-events-none，避免滑出动画期误吃悬停重开 peek
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+    expect(panel.className).toContain('pointer-events-none');
+
+    // 1. 悬停左缘打开，点击其他对话 s-proj：保持展开直到离开，且 sidebarCollapsed 维持 true
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('open');
+    expect(panel.className).not.toContain('pointer-events-none');
+
+    const projCard = panel.querySelector<HTMLElement>('[data-session-id="s-proj"] > .cursor-pointer')!;
+    expect(projCard).toBeTruthy();
+    await act(async () => {
+      projCard.click();
+      vi.advanceTimersByTime(300);
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('s-proj');
+    expect(useChatStore.getState().sidebarCollapsed).toBe(true);
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('open');
+
+    // 场景 A：窗口失焦（如点击内置浏览器 WebContentsView / 切窗）后延迟收起
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      vi.advanceTimersByTime(300);
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+    expect(panel.className).toContain('pointer-events-none');
+
+    // 场景 B：再次悬停并点击 s-chat 后指针直接离开视口（documentElement mouseleave）→ 收起
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    const chatCard = panel.querySelector<HTMLElement>('[data-session-id="s-chat"] > .cursor-pointer')!;
+    expect(chatCard).toBeTruthy();
+    await act(async () => {
+      chatCard.click();
+      document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(useChatStore.getState().activeSessionId).toBe('s-chat');
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+
+    // 场景 C：在侧栏外直接 pointerdown（无前置 pointermove）→ 收起
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 500, clientY: 300 }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+
+    // 场景 D：可交互工作区 Tip 持锁期间窗口失焦 → Tip 退场释放锁后仍能补发收起 peek
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    const wsBtn = Array.from(panel.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('多根工作区'),
+    )!;
+    await act(async () => {
+      hoverPointer(wsBtn);
+      vi.advanceTimersByTime(550);
+    });
+    expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+
+    // 场景 E：菜单持锁期间指针已离窗，随后 Esc 关菜单释放锁 → 也必须收起 peek
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    await act(async () => {
+      gearButtonIn(panel).click();
+    });
+    expect(popovers()).toHaveLength(1);
+    await act(async () => {
+      document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(popovers()).toHaveLength(0);
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
+
+    // 场景 F：Tip 持锁期间鼠标沿标题栏上沿边界 (y === 40) 移入标题栏 .drag 区，锁释放后仍判定已在侧栏外并收起
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    await act(async () => {
+      hoverPointer(wsBtn);
+      vi.advanceTimersByTime(550);
+    });
+    expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull();
+    const headerEl = document.querySelector('header')!;
+    await act(async () => {
+      wsBtn.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: headerEl, clientX: 120, clientY: 40 }));
+      wsBtn.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: headerEl, clientX: 120, clientY: 40 }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
   });
 });

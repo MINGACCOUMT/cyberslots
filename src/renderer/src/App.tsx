@@ -152,10 +152,19 @@ interface PointerPoint {
   y: number;
 }
 
+const OUTSIDE_PEEK_POINT: PointerPoint = { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY };
+
 function pointInElement(el: HTMLElement | null, pt: PointerPoint): boolean {
   if (!el) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
+}
+
+function peekHasLayout(panel: HTMLElement | null, hotzone: HTMLElement | null): boolean {
+  return (
+    (panel?.getBoundingClientRect().width ?? 0) > 0 ||
+    (hotzone?.getBoundingClientRect().width ?? 0) > 0
+  );
 }
 
 function pointInPeekArea(
@@ -227,6 +236,7 @@ export default function App(): JSX.Element {
   const peekHotzoneRef = useRef<HTMLDivElement>(null);
   const peekPanelRef = useRef<HTMLDivElement>(null);
   const lastPointerRef = useRef<PointerPoint | null>(null);
+  const windowBlurredRef = useRef(false);
   const sidebarWidthRef = useRef(sidebarWidth);
   sidebarWidthRef.current = sidebarWidth;
 
@@ -420,6 +430,7 @@ export default function App(): JSX.Element {
   }, []);
 
   const peekEnter = (e?: ReactMouseEvent): void => {
+    windowBlurredRef.current = false;
     if (e && (e.clientX !== 0 || e.clientY !== 0)) {
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
     }
@@ -429,8 +440,22 @@ export default function App(): JSX.Element {
     setPeek(true);
   };
   const peekLeave = (e?: ReactMouseEvent): void => {
-    if (e && (e.clientX !== 0 || e.clientY !== 0)) {
-      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    if (e) {
+      const rel = e.relatedTarget;
+      const hr = peekHotzoneRef.current?.getBoundingClientRect();
+      // 向上移入标题栏（.drag 非客户区在 Electron 中可能不再派发 pointermove）：
+      // 若恰好停在边界 y === hr.top，仍按热区上沿之外记录，避免锁释放后误判仍在侧栏内。
+      const movedAboveIntoTitlebar =
+        rel instanceof Element &&
+        !rel.closest('[data-airspace-popover], [role="tooltip"]') &&
+        hr != null &&
+        hr.height > 0 &&
+        e.clientY <= hr.top;
+      if (movedAboveIntoTitlebar) {
+        lastPointerRef.current = { x: e.clientX, y: hr.top - 1 };
+      } else if (e.clientX !== 0 || e.clientY !== 0) {
+        lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      }
     }
     schedulePeekLeave();
   };
@@ -447,13 +472,14 @@ export default function App(): JSX.Element {
           released = true;
           peekLockCountRef.current = Math.max(0, peekLockCountRef.current - 1);
           if (peekLockCountRef.current > 0) return;
+          if (windowBlurredRef.current) {
+            schedulePeekLeave();
+            return;
+          }
           const pt = lastPointerRef.current;
           const panel = peekPanelRef.current;
           const hotzone = peekHotzoneRef.current;
-          const hasLayout =
-            (panel?.getBoundingClientRect().width ?? 0) > 0 ||
-            (hotzone?.getBoundingClientRect().width ?? 0) > 0;
-          if (pt && hasLayout && !pointInPeekArea(panel, hotzone, sidebarWidthRef.current, pt)) {
+          if (pt && peekHasLayout(panel, hotzone) && !pointInPeekArea(panel, hotzone, sidebarWidthRef.current, pt)) {
             schedulePeekLeave();
           }
         };
@@ -468,25 +494,25 @@ export default function App(): JSX.Element {
   // 防止浮出侧栏残留在覆盖层之下、关闭设置后悬停态异常复现。
   useEffect(() => {
     if (!sidebarCollapsed || windowOverlayOpen) {
+      windowBlurredRef.current = false;
       cancelPeekLeave();
       setPeek(false);
     }
   }, [sidebarCollapsed, windowOverlayOpen, cancelPeekLeave]);
 
   // peek 展开期间跟踪指针：既在弹层锁持有时记录点击遮罩关闭的落点，也兜底修复
-  // 「遮罩卸载后指针未重新 enter 即直接移出侧栏时漏派发 onMouseLeave」的竞态。
+  // 「遮罩卸载后指针未重新 enter 即直接移出侧栏时漏派发 onMouseLeave」的竞态；
+  // 同时兜底窗口失焦（如点击内置浏览器 WebContentsView / 切窗）与指针直接离窗。
   useEffect(() => {
     if (!sidebarCollapsed || !peek) return;
     const onPointerMove = (e: PointerEvent): void => {
+      windowBlurredRef.current = false;
       const pt = { x: e.clientX, y: e.clientY };
       lastPointerRef.current = pt;
       if (peekLockCountRef.current > 0) return;
       const panel = peekPanelRef.current;
       const hotzone = peekHotzoneRef.current;
-      const hasLayout =
-        (panel?.getBoundingClientRect().width ?? 0) > 0 ||
-        (hotzone?.getBoundingClientRect().width ?? 0) > 0;
-      if (!hasLayout) return;
+      if (!peekHasLayout(panel, hotzone)) return;
       if (pointInPeekArea(panel, hotzone, sidebarWidthRef.current, pt)) {
         cancelPeekLeave();
       } else {
@@ -494,15 +520,41 @@ export default function App(): JSX.Element {
       }
     };
     const onPointerDown = (e: PointerEvent): void => {
-      if (e.clientX !== 0 || e.clientY !== 0) {
-        lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      windowBlurredRef.current = false;
+      if (e.clientX === 0 && e.clientY === 0) return;
+      const pt = { x: e.clientX, y: e.clientY };
+      lastPointerRef.current = pt;
+      if (peekLockCountRef.current > 0) return;
+      const panel = peekPanelRef.current;
+      const hotzone = peekHotzoneRef.current;
+      if (peekHasLayout(panel, hotzone) && !pointInPeekArea(panel, hotzone, sidebarWidthRef.current, pt)) {
+        schedulePeekLeave();
       }
     };
+    const onWindowBlur = (): void => {
+      windowBlurredRef.current = true;
+      schedulePeekLeave();
+    };
+    const onWindowFocus = (): void => {
+      windowBlurredRef.current = false;
+    };
+    const onDocMouseLeave = (): void => {
+      lastPointerRef.current = OUTSIDE_PEEK_POINT;
+      schedulePeekLeave();
+    };
+    const docEl = document.documentElement;
     window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    docEl?.addEventListener('mouseleave', onDocMouseLeave);
     return () => {
+      windowBlurredRef.current = false;
       window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      docEl?.removeEventListener('mouseleave', onDocMouseLeave);
     };
   }, [sidebarCollapsed, peek, cancelPeekLeave, schedulePeekLeave]);
 
@@ -622,7 +674,7 @@ export default function App(): JSX.Element {
               onMouseLeave={peekLeave}
               style={{ marginLeft: peek ? 0 : -sidebarWidth }}
               className={`absolute bottom-0 left-0 top-0 z-30 shadow-2xl transition-[margin-left,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-                peek ? 'opacity-100' : 'opacity-0'
+                peek ? 'opacity-100' : 'pointer-events-none opacity-0'
               }`}
             >
               <SidebarOverlayContext.Provider value={sidebarOverlayApi}>
