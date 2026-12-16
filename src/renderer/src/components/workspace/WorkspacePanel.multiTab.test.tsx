@@ -14,6 +14,7 @@ import { confirmRootCaseInsensitive, disposeRightPanelSession } from '../../stor
 import { resetUiPreferenceStoreForTest } from '../../store/uiPreferenceStore';
 import { LayerScopeProvider } from '../../layers/LayerScope';
 import { getI18nLang, setI18nLang } from '../../i18nLang';
+import { translate } from '../../i18n';
 import { installGlobalShortcuts } from '../../shortcuts';
 import RightDock from '../RightDock';
 import { UnsavedChangesDialog } from './FilePreviewChrome';
@@ -378,6 +379,8 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     expect(children[0]?.getAttribute('data-workspace-pane')).toBe('list');
     expect(children[1]?.hasAttribute('data-workspace-divider')).toBe(true);
     expect(children[2]?.getAttribute('data-workspace-pane')).toBe('diff');
+    expect(children[2]?.className).toContain('flex-auto');
+    expect(children[2]?.className).not.toContain('shrink-0');
     expect(host.querySelector('[data-change-active="true"]')).toBeTruthy();
 
     // 收起变更列表
@@ -385,6 +388,7 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     await act(async () => collapseBtn.click());
     await flush();
     expect(host.querySelector<HTMLElement>('[data-workspace-pane="list"]')?.dataset.paneMode).toBe('collapsed-list');
+    expect(host.querySelector<HTMLElement>('[data-workspace-pane="diff"]')?.className).toContain('flex-auto');
 
     // 从 DiffView 顶栏重新展开
     const expandBtn = host.querySelector<HTMLButtonElement>('[data-workspace-pane="diff"] button[data-action="diff-show-list"]')!;
@@ -518,6 +522,7 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
       // 窄屏初始：列表隐藏（inert），预览可见
       expect(host.querySelector<HTMLElement>('[data-workspace-pane="list"]')?.hasAttribute('inert')).toBe(true);
       expect(host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')?.hasAttribute('inert')).toBe(false);
+      expect(host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')?.className).toContain('flex-auto');
 
       // 窄屏 Ctrl+B 立即翻转 narrowShowList（列表可见、预览 inert），且不污染 fileTreeCollapsed
       await act(async () => {
@@ -526,6 +531,8 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
       await flush();
       expect(host.querySelector<HTMLElement>('[data-workspace-pane="list"]')?.hasAttribute('inert')).toBe(false);
       expect(host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')?.hasAttribute('inert')).toBe(true);
+      expect(host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')?.className).toContain('shrink-0');
+      expect(host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')?.className).not.toContain('flex-auto');
       expect(useChatStore.getState().workspaceViews[SID]?.fileTreeCollapsed).not.toBe(true);
 
       // repeat=true 长按必须忽略
@@ -835,10 +842,15 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     );
 
     const treeHeader = host.querySelector<HTMLElement>('[data-file-tree-header]')!;
+    const treeHeaderRow = host.querySelector<HTMLElement>('[data-file-tree-header-row]')!;
     const tabBar = host.querySelector<HTMLElement>('[data-editor-tab-bar]')!;
     const tabItem = host.querySelector<HTMLElement>(`[data-editor-tab="${FILE_A}"]`)!;
     expect(treeHeader.className).toContain('h-10');
+    expect(treeHeader.className).toContain('items-end');
+    expect(treeHeaderRow.className).toContain('h-8');
+    expect(treeHeaderRow.className).toContain('items-center');
     expect(tabBar.className).toContain('h-10');
+    expect(tabBar.className).toContain('items-end');
     expect(tabItem.className).toContain('h-8');
   });
 
@@ -1087,16 +1099,23 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
 
       const listPane = () => host.querySelector<HTMLElement>('[data-workspace-pane="list"]')!;
       const listInner = () => host.querySelector<HTMLElement>('[data-workspace-list-inner]')!;
+      const previewPane = () => host.querySelector<HTMLElement>('[data-workspace-pane="preview"]')!;
       const dockBody = Array.from(host.querySelectorAll<HTMLElement>('div[style]')).find(
         (el) => el.contains(listPane()) && el.style.width === '800px',
       );
       expect(dockBody).toBeTruthy();
       expect(dockBody!.className).toContain('overflow-clip');
       expect(dockBody!.className).toContain('transition-[width]');
+      expect(previewPane().className).toContain('flex-auto');
+      expect(previewPane().className).not.toContain('shrink-0');
 
-      // 1. 文件树头部的工程名与收起按钮同在 h-6 容器内居中；右侧 EditorTabBar 采用 items-end 底对齐 h-8 标签与右侧下拉钮
+      // 1. 文件树头部与右侧 EditorTabBar 同用 h-10 items-end + h-8 items-center 行壳底对齐（工程名、操作钮、标签与右侧下拉钮同落 y=24 轴）
       const treeHeader = host.querySelector<HTMLElement>('[data-file-tree-header]')!;
-      const collapseBtn = treeHeader.querySelector<HTMLButtonElement>('button[data-action="collapse-list"]')!;
+      expect(treeHeader.className).toContain('items-end');
+      const treeHeaderRow = treeHeader.querySelector<HTMLElement>('[data-file-tree-header-row]')!;
+      expect(treeHeaderRow.className).toContain('h-8');
+      expect(treeHeaderRow.className).toContain('items-center');
+      const collapseBtn = treeHeaderRow.querySelector<HTMLButtonElement>('button[data-action="collapse-list"]')!;
       expect(collapseBtn.className).toContain('h-6');
       const projectSlot = collapseBtn.nextElementSibling as HTMLElement;
       expect(projectSlot.className).toContain('h-6');
@@ -1129,6 +1148,8 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
       expect(listInner().querySelector('button[data-action="collapse-list"]')).toBeTruthy();
       expect(host.querySelector('[data-workspace-divider]')).toBeNull();
       expect(dockBody!.style.width).toBe('800px');
+      expect(previewPane().className).toContain('flex-auto');
+      expect(previewPane().className).not.toContain('shrink-0');
 
       // 4. 收起后左侧展开按钮与标签行同处 h-8 容器内底对齐
       const leadingSlot = host.querySelector<HTMLElement>('[data-tab-bar-leading]')!;
@@ -1146,6 +1167,8 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
       expect(listInner().style.width).toBe(`${TREE_MINI_DEF}px`);
       expect(host.querySelector('[data-workspace-divider]')).toBeTruthy();
       expect(dockBody!.style.width).toBe('800px');
+      expect(previewPane().className).toContain('flex-auto');
+      expect(previewPane().className).not.toContain('shrink-0');
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth });
     }
@@ -1300,5 +1323,69 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     } finally {
       setI18nLang(prevLang);
     }
+  });
+
+  it('方案 A 极简去线收口：文件树头/标签栏/面包屑去 border-b，中缝柔化且编辑区与状态栏统一 bg-bg', async () => {
+    useChatStore.setState({
+      workspaceViews: {
+        [SID]: {
+          openFiles: [{ path: FILE_A }, { path: FILE_C }],
+          activeFilePath: FILE_A,
+          file: { path: FILE_A },
+          diff: null,
+        },
+      },
+    });
+
+    const { host } = await mount(
+      <WorkspacePanel
+        sessionId={SID}
+        roots={[ROOT]}
+        activeRoot={ROOT}
+        tab="files"
+        treeWidth={760}
+        changes={[]}
+        changesLoading={false}
+        changesNonce={0}
+        onRefreshChanges={() => undefined}
+      />,
+    );
+
+    const listInner = host.querySelector<HTMLElement>('[data-workspace-list-inner]')!;
+    const divider = host.querySelector<HTMLElement>('[data-workspace-divider]')!;
+    const treeHeader = host.querySelector<HTMLElement>('[data-file-tree-header]')!;
+    const searchInput = host.querySelector<HTMLInputElement>(`input[placeholder="${translate('treeSearch')}"]`)!;
+    const tabBar = host.querySelector<HTMLElement>('[data-editor-tab-bar]')!;
+    const activeTab = host.querySelector<HTMLElement>(`[data-editor-tab="${FILE_A}"]`)!;
+    const inactiveTab = host.querySelector<HTMLElement>(`[data-editor-tab="${FILE_C}"]`)!;
+    const previewHeader = host.querySelector<HTMLElement>('[data-file-preview-header]')!;
+    const cmWrapper = host.querySelector<HTMLElement>('.cm-editor')?.parentElement ?? null;
+    const statusBar = host.querySelector<HTMLElement>('[data-editor-status-bar]')!;
+
+    expect(listInner.className).toContain('border-r');
+    expect(listInner.className).toContain('border-line/45');
+    expect(divider.className).toContain('bg-bg');
+
+    expect(treeHeader.className).not.toContain('border-b');
+    expect(searchInput.className).toContain('border-transparent');
+    expect(searchInput.className).not.toContain('border-line');
+
+    expect(tabBar.className).toContain('bg-bg');
+    expect(tabBar.className).not.toContain('bg-bg-panel/60');
+    expect(tabBar.className).not.toContain('border-b');
+    expect(activeTab.className).toContain('rounded-md');
+    expect(activeTab.className).toContain('bg-bg-active');
+    expect(activeTab.className).not.toContain('after:bg-accent');
+    expect(inactiveTab.className).toContain('rounded-md');
+
+    expect(previewHeader.className).not.toContain('border-b');
+    expect(previewHeader.className).not.toContain('border-line');
+
+    expect(cmWrapper).toBeTruthy();
+    expect(cmWrapper!.className).toContain('bg-bg');
+    expect(cmWrapper!.className).not.toContain('bg-bg-input');
+    expect(statusBar.className).toContain('bg-bg');
+    expect(statusBar.className).toContain('border-line/40');
+    expect(statusBar.className).not.toContain('bg-bg-panel');
   });
 });

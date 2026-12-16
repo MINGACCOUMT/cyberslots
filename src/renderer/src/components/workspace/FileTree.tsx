@@ -1059,10 +1059,15 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
       }}
       onDrop={onDrop}
     >
+      {/* 与 EditorTabBar（h-10 items-end + h-8 槽位）及右侧 Rail 首图标（pt-2 + h-8）同轴底对齐，中心同落 y=24 */}
       <div
         data-file-tree-header=""
-        className="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-line px-2"
+        className="flex h-10 min-w-0 shrink-0 items-end px-2"
       >
+        <div
+          data-file-tree-header-row=""
+          className="flex h-8 w-full min-w-0 items-center gap-1"
+        >
         {canCollapseList && onCollapseList && (
           <Tip content={formatShortcutText(t('wsCollapseFileTree'))}>
             <button
@@ -1122,9 +1127,10 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             </button>
           </Tip>
         </div>
+        </div>
       </div>
       {/* 搜索过滤 — 顶部固定，不随树滚动 */}
-      <div className="flex min-w-0 items-center gap-1 px-2 py-1">
+      <div className="flex min-w-0 items-center gap-1 px-2 pb-1.5 pt-0.5">
         <div className="relative flex min-w-0 flex-1 items-center">
           <Search size={12} className="pointer-events-none absolute left-2 text-ink-faint" />
           <input
@@ -1132,7 +1138,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder={t('treeSearch')}
-            className="h-7 w-full min-w-0 rounded-md border border-line bg-bg-input pl-7 pr-7 text-[12px] text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+            className="h-7 w-full min-w-0 rounded-md border border-transparent bg-bg-hover/70 pl-7 pr-7 text-[12px] text-ink transition-colors placeholder:text-ink-faint hover:bg-bg-hover focus:border-accent/60 focus:bg-bg-input focus:outline-none"
           />
           {filter && (
             <Tip content={t('treeSearchClear')}>
