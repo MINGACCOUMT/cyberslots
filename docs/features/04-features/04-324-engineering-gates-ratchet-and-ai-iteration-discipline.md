@@ -371,3 +371,16 @@ DAG 模型（移植 dsh 的 run-gates）：
 - 按契约 417 **未跑全量**；桌面/手机真实交互压测**待用户实测**（多子代理并发 + 大会话切换后核对三端 `perf.*`、`CS_PERF_LOG=0` 静默、`CS_PERF_STRICT=1` 抛错）。
 
 **行为口诀**：**「先有度量再上门禁，先有护栏再重构 —— 新功能漏填性能语义，就让编译器和门禁替人记住」**；**「性能债只减不增，绝对墙钟不进 CI」**；**「大结构终态就搬出快照，未知字段只做有界采样，绝不拿 `JSON.stringify` 当尺子」**。
+
+## 十九、本地三层隐私门禁与 `.gitignore` 本地特殊词黑名单（2026-12-16 追加，契约 839）
+
+**背景与判据**：用户要求「做严格的本地隐私信息门禁机制，特殊词我需要做个黑名单，名单本身是严格放到 gitignore 的」，随后补充了一批个人敏感词。此前 `repo-pii-guard` / `engine-fixture-privacy-guard` 只挂在 CI `ci-static` 与手动 `land` / `npm run privacy:*`，本地 `pre-commit` 仅跑 `lint-guard --staged`、`commit-msg` 只看 trailers，隐私命中会先进入本地提交历史、事后才被远端 CI 打红；同时缺少一份「本地可维护、永不入库、命中零回显」的个人敏感词名单。判据为**功能设计遗漏补齐**（本地执行面与个人词黑名单均属原门禁设计盲区），非纯代码 bug。
+
+**落地**：
+
+- **本地黑名单（`scripts/lib/piiDenylist.mjs` / `scripts/repo-pii-guard.mjs`）** —— 默认落点 `.dev/pii-denylist.local.txt`（经 `git rev-parse --git-common-dir` 跨 linked worktree 共享；支持 `CS_PII_DENYLIST` / `CS_PII_REQUIRE_DENYLIST`），支持不区分大小写子串、`exact:`、`word:` ASCII 词边界、`re:` 正则四类语法；命中与错误输出只报「本地黑名单 #L<行号>」与命中长度、绝不回显原文；坏语法 / 过短词 / 可匹配空串正则 / 显式路径缺失一律 fail-closed；`.gitignore` 屏蔽常规 add，`git add -f` 由 `repo-pii-guard`（`denylist-file-tracked`）与 `verify-tracked-artifacts`（`local-privacy-denylist`）零容忍双重拦截；`--init-denylist` 仅在 `git check-ignore` 确认被忽略时创建 600 权限模板。
+- **三层本地钩子** —— `scripts/git-hooks/pre-commit.mjs` 直读 git index `:0` 暂存 blob（不受工作区未暂存编辑影响）扫暂存内容 / 路径 / 黑名单文件 / 夹具零容忍 / git 作者与提交者身份，通过后再串联 `lint-guard.mjs --staged`；`scripts/git-hooks/commit-msg.mjs` 增扫提交信息与身份，隐私红线**禁止 `CS_COMMIT_BYPASS_REASON` 旁路**；`scripts/git-hooks/pre-push.mjs` 扫描待推送区间内每个提交（含曾 `--no-verify` 绕过本地提交钩子的提交）的身份、提交信息、触及路径与文本对象。`scripts/install-hooks.mjs` 升级为三钩子并同步 `cs-hooks` 镜像（新增 `repo-pii-guard` / `engine-fixture-privacy-guard` / `piiDenylist` / 两个新钩子脚本，旧分支 worktree 同样生效）；`scripts/precommit-guard.mjs` 升级为 `HOOK_BODY` + `pre-commit.mjs` 执行体双层静态守卫（9 个变异体自检）；`scripts/run-gates.mjs` 在 `ci-static` 接入 `pre-commit:selftest` / `pre-push:selftest`；`package.json` 增加 `privacy:staged` / `privacy:denylist:init` / `hooks:install` / `hooks:status`。
+
+**验证**：`repo-pii-guard` / `pre-commit` / `commit-msg` / `pre-push` / `install-hooks` / `precommit-guard` / `verify-tracked-artifacts` / `run-gates` 全部 `--selftest` 通过（覆盖 unborn HEAD 读 index 而非工作区、`git add -f` 黑名单拦截、零回显、隐私禁旁路、`--no-verify` 后推送拦截、中间脏提交拦截、linked worktree 共享黑名单与 `cs-hooks` 兜底）；本地实装 `npm run privacy:denylist:init`（权限 600，`git check-ignore` 命中 `.dev/`）+ `npm run hooks:install`（三钩子就位）；`npm run privacy:staged` / `npm run privacy:guard` / `npm run lint`（90 ≤ 基线 105）/ `npm run typecheck` 四段 exit 0；定向 `npx vitest run src/main/worktree/WorktreeMerge.test.ts` **47/47** 通过（按契约 417 **未跑全量**）。**待用户实测**：向本地黑名单填入个人敏感词后，含该词的暂存文件 `git commit` 应被秒级拦截且终端不回显原文；`git add -f` 黑名单文件应被拒；`git push` 对待推送历史中的脏提交同样拦截。
+
+**行为口诀**：**「本地黑名单严格 gitignore、命中只报行号绝不回显；pre-commit 读 index、commit-msg 禁旁路、pre-push 扫全区间 —— 三层都在对象离开本机前拦住」**。

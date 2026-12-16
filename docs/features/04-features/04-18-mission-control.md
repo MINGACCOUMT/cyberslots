@@ -200,4 +200,9 @@
   - **④ 回归锚点与验证** —— `SessionCard.steer.test.tsx` 增断言：胶囊含 `items-center`、**首个按钮**带 `data-session-drag-handle`、整卡只有一个手柄、胶囊内按钮全为 `h-6 w-6`；同时把「点击打开追加指令」的取钮选择器由 `.absolute button`（原先命中的是胶囊首钮）改为 `button[aria-label="追加指令"]`。`MissionControl.live.test.tsx` 增断言：实况卡标题行不再出现 `data-session-drag-handle`、胶囊含 `items-center`、`pillButtons[0]` 即手柄。定向 `npx vitest run`（`SessionCard.steer` / `MissionControl.live` / `MissionControl.layout` / `sessionLinkUi`）**4 文件 / 73 例全绿**；`npm run typecheck` 四段（node / web 含全链静态与架构守卫 / mobile / tests）exit 0、`npm run lint` 91 ≤ 基线 105、`scope:check` 通过。按契约 417 **未跑全量**。**待用户实测**：悬停总控台概览卡与实况卡右上角，`Link2` 与右侧各图标等宽等距、中心线水平贯通；按住手柄仍可拖到其他卡片 / 输入框，点击仍只弹「请按住拖到…」提示。
   - **⑤ 行为口诀** —— **「右上角的动作都住在同一个胶囊里：同一 24px 几何、同一 4px 间距，手柄也不例外」**。
 
+- **总控台 Quick Zoom 尺寸对齐 Subagent 大窗（2026-12-16 追加，视觉收口，详见 [00-changelog.md](../00-changelog.md) 与 [index.md](../index.md) 同日条目 · 新增契约 840）**：
+  - **判据（视觉收口，用户裁决）** —— 用户要求「总控台放大也做成 subagent 这么大（主要是高度）」。Quick Zoom 此前 `h-[84vh] max-h-[840px] w-[860px]`，比 Subagent 大窗（`h-full max-w-4xl` = 896px）矮一截且被 840px 封顶。
+  - **改动（`src/renderer/src/components/mission/MissionControlQuickZoom.tsx`）** —— `DialogFrame` 类改为 `h-[calc(100vh-64px)] w-[896px] max-w-[calc(100vw-32px)]`：去掉 `840px` 高度封顶随视口铺满（上下各留 32px），宽度对齐 `max-w-4xl`（896px），`rounded-modal` 同心圆角（外 24px − 内距 12px = 内嵌壳 `rounded-xl` 12px）与 `closeOnBackdrop={false}` 不变。
+  - **回归锚点与验证** —— `MissionControlQuickZoom.align.test.tsx` 新增尺寸用例断言 `h-[calc(100vh-64px)]` / `w-[896px]` / `max-w-[calc(100vw-32px)]` / `rounded-modal` 且无 `h-[84vh]` / `max-h-[840px]`；定向 Vitest 12 文件 **137 例全绿**、`npm run typecheck` 四段与 `npx electron-vite build` 产物 CSS 通过（按契约 417 **未跑全量**）。**待用户实测**：总控台点卡片放大钮，弹窗高度随窗口铺满（上下各留 32px、不再被 840px 卡死）、宽度与 Subagent 大窗一致（896px），内嵌输入框与底栏对齐无溢出。
+
 > [← 返回总览](../index.md)

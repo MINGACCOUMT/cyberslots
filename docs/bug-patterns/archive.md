@@ -1,6 +1,6 @@
 # Bug Pattern Registry（历史归档）
 
-> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 94 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
+> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 103 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
 > 活跃模式见 [index.md](index.md)；维护规则见 [README.md](README.md)。
 > 单文件预算 ≤ 256 KB（超限后按年切分 `archive-YYYY.md`）。
 
@@ -8,6 +8,7 @@
 
 | ID | 症状 | 次数 | 域 | 修复模式 | 归档日期 | 备注 |
 |---|---|---:|---|---|---|---|
+| BP-REMOTE-008 | 异步回包只在成功路径校验代次，过期错误与无 turnId 事件仍改写进行态 | 3 | remote | 请求序号 + 回合代次在成功/失败两径同守卫；无 turnId 的边沿只许 starting 推进 | 2026-12-17 | 原状态：✅ 单测锚点（`SideChatOverlay.turnActive` / `remoteStore.subagentApply`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-007 | 多域刷新共用一个拉取代次，并发刷新抢先即整轮丢弃其余域快照 | 1 | remote | 代次按域拆（`refreshAll` / `sessionList` / `archived`），只让位被抢先的那一域，其余按各自同步车道落地；单路失败不连坐、被取代轮次不刷新鲜度 | 2026-12-15 | 原状态：✅ 单测锚点（`remoteStore.approvalsReconcile` / `archiveEcho` / `navigateRefresh`）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
 | BP-PROC-007 | 晋级门禁对结构变化/新增无基线场景无放行口，自检喂 CLEAN 假行使闸假绿 | 3 | process | 三处同源放行（structural-change/new-baseline 只降 REVIEW）；自检喂真实行级 BLOCKING | 2026-12-15 | 原状态：✅ 单测锚点（`scripts/engine-candidate-eval.test.ts` + doctor selftest）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
 | BP-ENG-039 | 旁路列表/落盘取证只在事件到达瞬间查一次，异步落盘未就绪被当作不存在 | 2 | engine | 未命中不判无：后续生命周期信号补拉 + 事件自报字段兜底；RPC 明确 `-32600`/`-32601` 才短路 | 2026-12-15 | 原状态：✅ 单测锚点（`CodexAdapter.subagentMetaFetch`）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
@@ -59,7 +60,6 @@
 | BP-ENG-020 | 重叠回合共享单槽回合态/账本，续跑被吞且正文与用量串账 | 2 | engine | 回合态与用量按 localTurn/engineTurnId 分槽（K2 `spontaneousTurns` / K3 `turnSlots`）；settled 槽不再认领；后到样本进 background 池 | 2026-12-15 | 原状态：✅ 单测锚点；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
 | BP-COMPUTER-002 | 侧车门把主动停机当崩溃：正常退出误报 warn 并污染服务态；并发启动未合并等待致假报未就绪 | 2 | computer | exit 回调先判子进程归属分流；`ensure` 用 `ensureInFlight` 合并等待 + `lifecycleGen` 防跨代回写 | 2026-12-15 | 原状态：✅ 单测锚点（`ComputerHost.test.ts` / `ComputerService.test.ts`）；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
 | BP-PROC-008 | 重试函数写着「带退避」实现零等待，连续撞同一限流窗口全败 | 2 | process | 退避 5/10/20/40s（上限 60s）+ 可注入 sleep；selftest 钉退避序列与快慢路径 | 2026-12-15 | 原状态：✅ selftest + 单测锚点；最后出现 2026-11-17；为守活跃表 ≤30 迁入归档 |
-| BP-ENG-019 | 回放断言钉了非语义不变量（录制值/版本/事件顺序），重录重放必假红 | 3 | engine | 断言只钉语义不变量：用量/版本从录制或认证清单取，notice 位置比对前归一；禁字面录制值 | 2026-12-15 | 原状态：✅ 单测锚点（codex replay）；最后出现 2026-11-17；为守活跃表 ≤30 迁入归档 |
 | BP-BROWSER-006 | 截断 JSON/正文进 URLSearchParams 编码或缺右引号绕过行内脱敏 | 1 | browser | 先全量脱敏再裁尾；`{`/`[` 或无 `=` 禁转 URLSearchParams；行内正则兜底未闭合尾部引号 | 2026-12-15 | 原状态：✅ 单测锚点；最后出现 2026-11-17；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-002 | partial 清账帧用 `undefined` 表达清零，JSON 序列化丢键致手机端旧值永不消失 | 1 | remote | 清零一律用 JSON 安全值（`null` + 消费端归一化删除），单测必须做 `JSON.parse(JSON.stringify())` 往返 | 2026-12-15 | 原状态：✅ 单测锚点；最后出现 2026-11-16；为守活跃表 ≤30 迁入归档 |
 | BP-PROC-006 | 门禁按 `git ls-files` 扫工作区，已删未提交文件报「无法读取」假红并阻断打包 | 1 | process | 叠加 `git ls-files --deleted` 剔除工作区已删项；非删除不可读仍红，补两组 selftest 反例 | 2026-12-15 | 原状态：✅ selftest；最后出现 2026-11-16；为守活跃表 ≤30 迁入归档 |
@@ -102,3 +102,12 @@
 | BP-SHARED-001 | 按码元截断劈开 UTF-16 代理对，孤立代理项毒死 codex 整行 | 1 | shared | 见备注/原详情文件 | 2026-11-17 | 为保持活跃表 ≤30 提前归档（契约 456；自 2026-10-30 起未复发，回归锚点保留） |
 | BP-UI-009 | 未就绪表单用 absolute 遮罩覆盖，内部控件 z-index 未 isolate 穿透显形 | 1 | ui | 见备注/原详情文件 | 2026-11-17 | 为保持活跃表 ≤30 提前归档（单测锚点；自 2026-10-30 起未复发，回归锚点保留） |
 | BP-UI-010 | 离场/防抖定时器在卸载或宿主能力缺失后仍执行，迟到回调污染状态 | 2 | ui | 见备注/原详情文件 | 2026-11-17 | 为保持活跃表 ≤30 提前归档（单测锚点；自 2026-11-02 起未复发，回归锚点保留） |
+| BP-BROWSER-009 | 新增证据与错误回执出口未过统一脱敏，页面 URL 凭据原样外泄 | 6 | browser | 证据/回执/日志新增出口一律先过 `redactUrlForTool`，非 URL 形态再走 `maskSensitiveInlineText` | 2026-12-16 | 原状态：✅ 单测锚点；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-044 | 同代迟到回执/同回合 `error` 被自己的退役门控吞掉，或反被形态巡检误报（`turnId` 哨兵 / 契约 504 迟到确认）（原重号 BP-ENG-021） | 6 | engine | 同回合 `error` 必须早于 `turn.ended`；非中止迟到达标放行（`turnId: 0` 哨兵回填）；合成/回合外事件禁借已退休 `turnId` | 2026-12-16 | 原状态：✅ 单测锚点（`kapTurnErrorOrder` / `kapEventStream`）；最后出现 2026-11-28；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-024 | 回合收尾/进程退出后微任务补发 `idle`，把 `running`/`error`/`closed` 终态覆写成假空闲（含续跑接手后旧 finally 重复补发） | 8 | engine | 收尾一律 `emitIdle:false` + `shouldEmitIdleOnFinally` / `emitIdleIfTurnOwnsSession` 守卫；仅无开回合、非 error/closed 且本回合仍是最新回合才回 idle | 2026-12-16 | 原状态：✅ 单测锚点（8 引擎退出/销毁 + kimi 续跑 finally）；最后出现 2026-11-26；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-014 | 适配器瘦身拆叶子时搬移代码改了语义（正则/清理序/发帧入口/状态快照） | 7 | engine | 拆分只搬不改：正则/清理序/状态实时 getter 逐字保留，工具卡统一入口，对照基线补回归锚点 | 2026-12-16 | 原状态：✅ 单测锚点；最后出现 2026-11-19；为守活跃表 ≤30 迁入归档 |
+| BP-UI-005 | 弹窗遮罩手写 bg-black/*，浅色模式呈水泥灰/泥浆黑脏块 | 6 | ui | LayerSurface 作用域默认遮罩 + ui-guard U8 静态零容忍门禁 | 2026-12-16 | 原状态：✅ 静态守卫；最后出现 2026-10-29；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-004 | 工作流卡聚合用量把累计快照逐拍累加，卡头按结算顺序膨胀 | 15 | engine | 聚合行取成员累计快照只增不减（`Math.max`），时长才增量 | 2026-12-16 | 原状态：✅ 单测锚点；最后出现 2026-10-23；为守活跃表 ≤30 迁入归档 |
+| BP-BROWSER-008 | 导航期 CDP 上下文销毁被当致命错误：每次跨文档跳转刷 warn 且错误文案误导排查 | 13 | browser | 白名单常量识别 `Execution context was destroyed` / `Cannot find context …`，降 debug 并回固定协议错误 | 2026-12-16 | 原状态：✅ 单测锚点（`builtinCdpBridge.test.ts`）；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
+| BP-COMPUTER-001 | `xdotool mousemove --sync` 指针已在目标点时死等，同坐标连点/连滚必 4s 超时且动作未发出 | 13 | computer | 坐标注入禁用 `--sync`（XTest 同连接天然 FIFO）；负坐标经 `--` 分隔防被当选项 | 2026-12-16 | 原状态：✅ 单测锚点（`DesktopSidecar.test.ts`）；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
+| BP-SESSION-001 | 并发切档只做 UI 序号，主进程无写链且回滚取爆发前旧值，界面与引擎撕裂 | 3 | session | 每会话串行写链 + 适配器成功即提交 + 回滚到最后已确认值 + 失败按权威 list 对账 | 2026-12-17 | 原状态：✅ 单测锚点（`SessionManager.setModel` / `subagentApplyEvents` / 双端 `sessionSettingController`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |

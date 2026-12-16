@@ -75,6 +75,23 @@ CyberSlots（赛博老虎机）— Electron 多引擎 AI 赛马桌面客户端�
 
 所有 React 函数组件与自定义 Hook 必须在顶层无条件执行，严禁在 early return 之后或在 `if / switch / for / while / try` 等条件/循环块内部调用 Hook（违反会导致前后渲染调度链表错位引发 React #310 错误乃至整树黑屏卸载，2026-08-27 事故）；构建链已通过 `scripts/hooks-guard.mjs`（`typecheck:web` 挂钩）在静态 AST 层面硬性守卫，违规直接阻断编译。
 
+## UI 对齐与去多余分隔线公理（强制速查）
+
+完整例外表、光学补偿标注与三级验收协议见 [`docs/agents/ui-axioms.md`](docs/agents/ui-axioms.md)（渲染层视觉改动必遵守；线条保留现有多档 `border-line/NN` 透明度不强收）。
+
+- **D1 分隔梯队**：分区优先靠留白（`gap`/`space-y`）→ 轻底衬 → 最后才是线；能靠空间与色阶读懂归属就不画线。
+- **D2 禁 Box-in-Box**：卡片/弹窗/行壳/分组容器内的控件、输入框、自由文本徽标默认无边框幽灵态或柔和无框底衬，禁套实线小方盒。
+- **D3 贴边线静动分流**：静态桌面弹窗顶底栏禁挂 `border-b`/`border-t`（用 `DialogHeader`/`DialogFooter`）；仅可滚正文从固定头底栏下穿过时允许 `scrollDivider` 或移动毛玻璃/羽化遮罩。
+- **D4 禁叠线与单向归属**：平行线间距 ≤4px 禁双线（含外框与 `.card-sweep` 金线）；列表分隔显隐由父容器/栈单源推导（`divide-y` 或 `RailStack` 单向顶线），禁子项再挂 `border-t`/`border-b` 或写 `last:border-b-0`。
+- **D5 禁装饰性左右横线**：里程碑/通知节点禁「左右 `flex-1` 横线 + 居中裸字」（仅 `⇄` 切引擎断点例外），改通栏轻底衬卡或左对齐小字。
+- **A1 跨区同轴列壳与滚动条对称**：上下同列区块消费同一列壳真源对齐视觉切点；滚动区与非滚动区并列时对称处理滚动条槽位。
+- **A2 同心圆角与等高贴底**：嵌套圆角满足 `R_inner = R_outer - padding`；等高网格卡片底部动作区 `mt-auto` 贴底齐平。
+- **A3 相邻面板内容轴齐平**：并排面板不止看顶栏外高，必须保证内部交互控件中心线或首行文字墨迹顶线跨栏对齐。
+- **A4 列表行三槽与命名纵轴**：重复列表行用定宽居中首槽（`RowIconSlot`/`SidebarLeadSlot`/`RailIconSlot`）+ 内容 + 尾槽；活动流导轨与正文左轴复用 `ACTIVITY_RAIL_AXIS_CLASS`/`ACTIVITY_TEXT_AXIS_PL`/`ACTIVITY_TEXT_AXIS_ML`（移动行条用 `RailHint`），禁散写魔法 px。
+- **A5 单行行盒、混排基线分流与 0.5px 口径**：定高头行/胶囊共用唯一整数行盒（`h-5`/`h-6`+`items-center`，禁定高胶囊 `py` 撑高；折行/`line-clamp` 例外用 `min-h-*`）；混字号纯文本用 `items-baseline`，但含 `<svg>` 嵌套 flex、≥20px 圆片锚点、20px 工具行走 `items-center`。**DOM 布局盒几何严格 ≤0.5px**；`dpr=1` 墨迹微调标注 `data-optical-offset="<axis>:<val>:<reason>"` 显式扣除后再验残差（定向 PNG 墨迹探针 ≤1.0px）。
+- **A6 对称三列居中 & 多行定宽网格**：居中标题左右不等宽用 `grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)]`；多行数值列用定宽 Grid + `tabular-nums` + 按最长文案预留。
+- **A7 窄宽弹性退避**：单行控件条中图标/徽标/思考深度/原子数值恒 `shrink-0 whitespace-nowrap`，可变长文本独占 `min-w-0 flex-1 truncate`。
+
 ## 日志系统规范（强制）
 
 本程序行为全量留痕、引擎行为归引擎。完整设计与 scope 表见 `docs/logging.md`，要点：

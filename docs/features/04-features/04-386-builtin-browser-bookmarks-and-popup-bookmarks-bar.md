@@ -28,7 +28,7 @@
 ### 2.3 主进程服务、原生菜单与 IPC（`webBookmarkHost.ts` / `webBookmarkMenu.ts` / `WebBrowserService.ts` / `webBrowserIpc.ts` / `webSessionPartition.ts` / `shared/ipc.ts` / `preload/index.ts`）
 
 - `WebBookmarkHost` 收口全部书签动作与广播：`IPC.webBookmarksChanged` 同时下发主窗与弹出窗，保证 Dock / Popup 双端快照同源；HTML 导出在同一份不可变快照上生成文件正文与条目数。
-- 弹出窗叠加层按来源计数（`WebGroup.popupOverlayReasons` 管理 `permission` / `bookmarks`），仅当全部来源关闭才恢复页面 `WebContentsView` bounds；新弹出与回嵌时清空计数防继承陈旧隐藏态。
+- 弹出窗叠加层按来源计数（`WebGroup.popupOverlayReasons` 管理 `permission` / `bookmarks`），仅用于驱动 Agent 可见阻断标记（`popupOverlayOpen` / `agentViewReady`）；2026-12-16 后续弹出窗工作台改造（代码提交 `27f96dad`，详见 [04-389](04-389-builtin-browser-popup-workbench-and-cross-window-relay.md)）已取消「归零 WCV 换浮层可见」，页面让位统一由 `popupLayout` 求解、`WebContentsView` 恒保持非零可视；新弹出与回嵌时清空计数防继承陈旧阻断态。
 - 弹出窗书签栏显隐联动视口高度：`POPUP_CHROME_TOTAL_H`（74 DIP）+ 书签栏高度（28 CSS px，经 `cssPxToDipLength` 换算）决定页面 `fitPopup` 的顶部偏移（显示 102 / 隐藏 74）。
 - 弹出窗内书签栏下拉、溢出 `»`、右键与 `···` 更多菜单走主进程原生 `Menu.popup`（`webBookmarkMenu.ts` 纯函数构建模板），绕过 `WebContentsView` airspace 遮挡；菜单动作结果（`mutation-error` / `html-import-result` / `html-export-result`）回传 Popup 提示。
 - 快捷键路由：弹出窗内 `Ctrl/Cmd+D`、`Ctrl/Cmd+Shift+B`、`Ctrl/Cmd+Shift+O`、`Ctrl/Cmd+L` 路由至 Popup 而非主窗；主窗 Dock 内 `Ctrl/Cmd+Shift+B` / `O` / `D` 在面板内拦截并阻止冒泡。
@@ -46,7 +46,7 @@
 
 ### 2.5 独立弹出窗 UI（`src/renderer/popup.html` / `src/renderer/src/popup/**`）
 
-- `popupBookmarks.ts`（原生 TS，零 React，适配 WCV airspace）：弹出窗书签栏（溢出折叠、文件夹 / 右键 / `···` 原生菜单）、星标添加 / 编辑模态、双栏书签管理器与删除文件夹确认框；模态打开 / 关闭成对调用 `webPopupOverlay`，输入类模态禁止点遮罩误关。
+- `popupBookmarks.ts`（原生 TS，零 React，适配 WCV airspace）：弹出窗书签栏（溢出折叠、文件夹 / 右键 / `···` 原生菜单）、星标添加 / 编辑模态、双栏书签管理器与删除文件夹确认框；模态打开 / 关闭成对调用 `webPopupOverlay` 登记 / 释放 `bookmarks` 来源的 Agent 阻断（后续 `27f96dad` 起停靠右侧工作槽并通过 `onModalLayout` 缩窄让位，见 [04-389](04-389-builtin-browser-popup-workbench-and-cross-window-relay.md)），输入类模态禁止点遮罩误关。
 - 模态导航代次与被动快照重绘解耦：`onWebBookmarksChanged` 刷新管理器内容时不让在途导入 / 导出 / 星标操作失效，不重建搜索输入框；外层表单与内联新建文件夹共用同一提交锁，防双击重入与并发提交；管理器新操作开始与成功时清除旧错误提示。
 - 快捷键提示按平台生成（macOS 显示 `Cmd+D`，其余 `Ctrl+D`），i18n 英文词典无中文残留；禁用原生 `title` 与 `<select>`，统一走 `popupTip` 与自绘下拉。
 
@@ -67,6 +67,6 @@
   1. 在右侧内置浏览器打开任意网页 → 点击地址栏星标收藏，确认弹出「已添加书签」对话框，可修改名称 / 网址 / 所属文件夹或内联新建文件夹；再次点击星标进入「编辑此书签」并可删除。
   2. 在书签栏与书签管理器（`Ctrl/Cmd+Shift+O`）中测试右键编辑、新建文件夹、删除非空文件夹确认、搜索、拖拽重排、HTML 导入 / 导出与「从 Chrome 导入」跳转。
   3. 将内置浏览器弹出为独立窗口 → 确认地址栏右侧星标与 `···` 菜单可用，`Ctrl/Cmd+Shift+B` 切换书签栏显示时下方网页视口高度同步让出 / 收回，文件夹与右键菜单以原生菜单弹出不遮挡网页。
-  4. 在 Dock 与 Popup 任一端增删改书签或切换书签栏显隐，确认另一端即时同步；权限确认框与书签模态交错打开 / 关闭后网页恢复可见且不被遮挡。
+  4. 在 Dock 与 Popup 任一端增删改书签或切换书签栏显隐，确认另一端即时同步；权限确认框与书签模态交错打开 / 关闭时 Agent 阻断按来源维持与解除，网页始终保持可见且不被遮挡。
 
 > 行为口诀：**「书签只有一个主进程真源，V1 迁移先原子留底再覆盖、高版本只读锁一律显式报错；Dock 与弹窗只吃快照广播，弹窗叠加层按来源计数，全部关闭才让网页回来」**。

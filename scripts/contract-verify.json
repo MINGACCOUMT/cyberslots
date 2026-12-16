@@ -233,6 +233,16 @@
         "src/main/engine/opencode/OpencodeServerHost.ts"
       ]
     },
+    "179": {
+      "kind": "visual",
+      "verify": [
+        "src/renderer/src/components/ChatView.webRail.test.ts",
+        "src/renderer/src/components/RailButton.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/ChatView.tsx"
+      ]
+    },
     "188": {
       "kind": "invariant",
       "verify": [
@@ -5481,6 +5491,214 @@
         "mobile/src/pages/SessionPage.tsx"
       ]
     },
+    "828": {
+      "kind": "visual",
+      "verify": [
+        "src/renderer/src/components/WebBrowserPanel.tabAndAddress.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/hooks/useHorizontalWheelScroll.ts",
+        "src/renderer/src/components/WebBrowserPanel.tsx"
+      ]
+    },
+    "829": {
+      "kind": "visual",
+      "verify": [
+        "src/main/webbrowser/popupLayout.test.ts",
+        "src/main/webbrowser/popupOverlay.test.ts",
+        "src/main/webbrowser/popupWindowSecurity.test.ts",
+        "src/main/webbrowser/webPopupBringToFront.test.ts",
+        "src/renderer/src/popup/PopupWorkbench.test.tsx",
+        "src/renderer/src/components/Tip.test.tsx",
+        "scripts/popup-airspace-guard.mjs"
+      ],
+      "owner": [
+        "src/shared/popupLayout.ts",
+        "src/main/webbrowser/popupLayout.ts",
+        "src/main/webbrowser/popupOverlay.ts",
+        "src/main/webbrowser/popupWindowSecurity.ts",
+        "src/main/webbrowser/WebBrowserService.ts",
+        "src/renderer/popup.html",
+        "src/renderer/src/popup/PopupWorkbench.tsx",
+        "src/renderer/src/popup/popupWorkbenchState.ts",
+        "src/renderer/src/popup/popupWorkbench.css",
+        "src/renderer/src/components/Tip.tsx",
+        "scripts/popup-airspace-guard.mjs"
+      ]
+    },
+    "830": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/webbrowser/webHostAuth.test.ts",
+        "src/main/webbrowser/webActionRelay.test.ts",
+        "src/main/webbrowser/webBrowserIpc.test.ts",
+        "src/renderer/src/store/chatStore.webRecordingDelivery.test.ts",
+        "src/renderer/src/components/WebBrowserPanel.popupFocus.test.tsx"
+      ],
+      "owner": [
+        "src/main/webbrowser/webHostAuth.ts",
+        "src/main/webbrowser/webActionRelay.ts",
+        "src/main/webbrowser/webBrowserIpc.ts",
+        "src/renderer/src/store/webActionMainHandler.ts",
+        "src/renderer/src/web/host/WebWorkbenchHost.tsx",
+        "src/renderer/src/web/host/DockWebHost.ts"
+      ]
+    },
+    "831": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/webbrowser/webAnnotationRecorder.test.ts",
+        "src/main/webbrowser/webAgentBridgeHost.test.ts",
+        "src/renderer/src/store/chatStore.webRecordingDelivery.test.ts",
+        "src/renderer/src/components/WebRecordingReview.test.tsx",
+        "src/renderer/src/components/WebErrorReportReview.test.tsx",
+        "src/renderer/src/components/WebDebugDrawer.test.tsx"
+      ],
+      "owner": [
+        "src/main/webbrowser/webAnnotationRecorder.ts",
+        "src/main/webbrowser/recordArtifacts.ts",
+        "src/renderer/src/store/chatStoreWebActions.ts",
+        "src/renderer/src/store/rightPanelMemoryStore.ts",
+        "src/renderer/src/components/WebRecordingReview.tsx",
+        "src/renderer/src/components/WebErrorReportReview.tsx",
+        "src/renderer/src/components/WebDebugDrawer.tsx"
+      ]
+    },
+    "832": {
+      "kind": "visual",
+      "verify": [
+        "src/renderer/src/components/workspace/WorkspacePanel.multiTab.test.tsx",
+        "src/renderer/src/components/ChatView.railAlign.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/workspace/FileTree.tsx",
+        "src/renderer/src/components/workspace/EditorTabBar.tsx",
+        "src/renderer/src/components/ChatView.tsx"
+      ]
+    },
+    "833": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/mdCodeHighlight.test.ts",
+        "src/renderer/src/components/MdCodeBlock.test.tsx",
+        "mobile/src/components/MdCodeBlock.test.tsx",
+        "src/renderer/src/components/workspace/FilePreviewPanels.mdHtml.test.tsx",
+        "mobile/src/components/workspace/FilePreviewView.mdHtml.test.tsx",
+        "src/renderer/src/styles/themeTokens.test.ts",
+        "scripts/check-reuse.mjs"
+      ],
+      "owner": [
+        "src/shared/mdCodeHighlight.ts",
+        "src/renderer/src/components/MdCodeBlock.tsx",
+        "mobile/src/components/MdCodeBlock.tsx",
+        "src/renderer/src/components/MdRender.tsx",
+        "mobile/src/components/MdBody.tsx",
+        "src/renderer/src/mdFence.tsx",
+        "mobile/src/components/mdFence.tsx",
+        "scripts/check-reuse.mjs"
+      ]
+    },
+    "834": {
+      "kind": "invariant",
+      "verify": [
+        "mobile/src/pages/messageWindow.test.ts",
+        "mobile/src/components/QuestionPin.test.tsx",
+        "mobile/src/pages/SessionPage.questionJump.test.tsx"
+      ],
+      "owner": [
+        "mobile/src/pages/messageWindow.ts",
+        "mobile/src/pages/session/useJumpLock.ts",
+        "mobile/src/components/QuestionPin.tsx",
+        "mobile/src/services/remoteRpc.ts",
+        "mobile/src/pages/SessionPage.tsx",
+        "mobile/src/components/SideChatOverlay.tsx"
+      ]
+    },
+    "835": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/readOnlyCanary.test.ts",
+        "src/main/engine/kimi/KimiKapAdapter.test.ts",
+        "src/main/engine/kimi/kapTranscriptIngress.test.ts",
+        "src/main/engine/SessionManager.sidechatReadOnly.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/kimi/KimiKapAdapter.ts",
+        "src/main/engine/kimi/kimiReadOnly.ts",
+        "src/main/engine/kimi/kapTranscriptItemProjector.ts",
+        "src/main/engine/kimi/kapTranscriptStore.ts"
+      ]
+    },
+    "836": {
+      "kind": "invariant",
+      "verify": [
+        "mobile/src/pages/SessionPage.imageLightbox.test.tsx"
+      ],
+      "owner": [
+        "mobile/src/hooks/useMessageLightbox.ts",
+        "mobile/src/pages/SessionPage.tsx",
+        "mobile/src/components/SideChatOverlay.tsx",
+        "mobile/src/components/MessageBubble.tsx",
+        "mobile/src/pages/session/useSessionMessages.ts",
+        "mobile/src/pages/session/useSessionSendAndQueue.ts"
+      ]
+    },
+    "837": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/workspace/fileSaveCoordinator.test.ts",
+        "src/renderer/src/components/workspace/FilePreview.toolbarAndDiffOverview.test.tsx",
+        "src/renderer/src/store/sessionMemoryLifecycle.test.ts"
+      ],
+      "owner": [
+        "src/renderer/src/components/workspace/filePreviewHelpers.ts",
+        "src/renderer/src/components/workspace/filePreviewMemory.ts",
+        "src/renderer/src/components/workspace/FilePreview.tsx",
+        "src/renderer/src/components/workspace/fileSaveCoordinator.ts",
+        "src/renderer/src/store/chatStoreTypes.ts",
+        "src/renderer/src/store/rightPanelMemoryStore.ts",
+        "src/renderer/src/store/sessionMemoryLifecycle.ts"
+      ]
+    },
+    "838": {
+      "kind": "visual",
+      "verify": [
+        "src/renderer/src/components/workspace/WorkspacePanel.multiTab.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/workspace/WorkspacePanel.tsx"
+      ]
+    },
+    "839": {
+      "kind": "process",
+      "verify": [
+        "scripts/repo-pii-guard.mjs",
+        "scripts/git-hooks/pre-commit.mjs",
+        "scripts/git-hooks/pre-push.mjs",
+        "scripts/precommit-guard.mjs"
+      ],
+      "owner": [
+        "scripts/lib/piiDenylist.mjs",
+        "scripts/repo-pii-guard.mjs",
+        "scripts/git-hooks/pre-commit.mjs",
+        "scripts/git-hooks/commit-msg.mjs",
+        "scripts/git-hooks/pre-push.mjs",
+        "scripts/install-hooks.mjs",
+        "scripts/precommit-guard.mjs",
+        "scripts/verify-tracked-artifacts.mjs"
+      ]
+    },
+    "840": {
+      "kind": "visual",
+      "verify": [
+        "src/renderer/src/components/SubagentTranscript.airspace.test.tsx",
+        "src/renderer/src/components/mission/MissionControlQuickZoom.align.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/SubagentTranscript.tsx",
+        "src/renderer/src/components/mission/MissionControlQuickZoom.tsx"
+      ]
+    },
     "841": {
       "kind": "process",
       "verify": [
@@ -5496,6 +5714,49 @@
         "src/shared/appUpdate.ts",
         "src/renderer/src/components/AppUpdateDialog.tsx",
         "src/renderer/src/components/AppUpdateBanner.tsx"
+      ]
+    },
+    "842": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/webReloadShortcut.test.ts",
+        "src/main/webbrowser/webBeforeInputReload.test.ts",
+        "src/renderer/src/popup/popupReloadAndTabs.test.ts",
+        "src/renderer/src/components/WebBrowserPanel.tabAndAddress.test.tsx",
+        "src/renderer/src/shortcuts.test.ts"
+      ],
+      "owner": [
+        "src/shared/webBrowser.ts",
+        "src/main/webbrowser/webSessionPartition.ts",
+        "src/main/webbrowser/WebBrowserService.ts",
+        "src/renderer/popup.html",
+        "src/renderer/src/popup/main.ts",
+        "src/renderer/src/web/useWebReloadControl.ts",
+        "src/renderer/src/styles/index.css",
+        "src/renderer/src/components/WebBrowserPanel.tsx",
+        "src/renderer/src/shortcuts.ts"
+      ]
+    },
+    "843": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/webbrowser/webFreezeFrame.test.ts",
+        "src/renderer/src/web/useWebFreezeFrame.test.tsx",
+        "src/renderer/src/components/WebBrowserPanel.airspace.test.tsx",
+        "src/renderer/src/components/WebBrowserPanel.popupFocus.test.tsx",
+        "src/renderer/src/components/AirspaceMigration.test.tsx",
+        "src/renderer/src/hooks/useDrawerMaxHeight.test.ts"
+      ],
+      "owner": [
+        "src/main/webbrowser/webFreezeFrame.ts",
+        "src/main/webbrowser/webBrowserIpc.ts",
+        "src/main/webbrowser/webBrowserTypes.ts",
+        "src/renderer/src/web/useWebFreezeFrame.ts",
+        "src/renderer/src/web/WebFreezeOverlay.tsx",
+        "src/renderer/src/components/WebPasswordSaveCard.tsx",
+        "src/renderer/src/components/WebPasswordSaveDialog.tsx",
+        "src/renderer/src/hooks/useDrawerMaxHeight.ts",
+        "src/renderer/src/components/WebBrowserPanel.tsx"
       ]
     }
   }

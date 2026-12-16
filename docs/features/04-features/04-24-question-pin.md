@@ -49,4 +49,15 @@
 
 - **统一视口托管与跨 Portal fail-fast（2026-12-15，契约 816）**：桌面 `QuestionPin` 不再由各宿主手挂，统一经 `<StreamViewport>` 按 `SURFACE_PROFILES` 装配（`main` / `sidechat` / `mission-zoom` 开启，`mission-card` 显式关闭并写明理由）；几何档位由 `ConversationColumnShell` 上下文自动派生（`chat` / `mission-zoom` / `mission-card`），跨 Portal 弹层经 `<ConversationSurfaceReset>` 归零后若未传显式 `columnLayout` 直接 fail-fast 抛错，不再静默回退 `'chat'`；`[data-msg-id]` 选择器统一走 `@shared/turnOutline` 的 `escapeCssAttrValue`（`CSS.escape` 缺失环境兜底转义）。回归锚点：`QuestionPin.test.tsx`、`StreamViewport.test.tsx`。
 
+## 移动端跨未加载历史提问胶囊跳转补页容错与加载反馈（2026-12-16，纯代码缺陷 + 交互反馈补齐，契约 834）
+
+**用户诉求与判据**：用户反馈「移动端有时加载出了提问气泡，但点击没有跳转到提问位置，点击没反应，我自己往上滑，发现中间隔着『加载更早消息』的那个」。判据为**纯代码缺陷 + 功能设计遗漏补齐**：兜底胶囊依赖 `session.getTurnOutline` 钉住尚未加载进本地窗口的提问（见上文 2026-11-15 节），但点击后的补页链缺异常兜底、强制拉全量且全程零反馈 —— 任一页 RPC 异常或用户轻触即静默丢弃已拉历史，用户只能看到中间隔着「加载更早消息」。
+
+- **① 补页容错与参数透传**：`runJumpOlderPaging`（`mobile/src/pages/messageWindow.ts`）为 `fetchPage` / `onAnchorMissing` 补 `try/catch`，单页抛错或空页时先提交本批已成功前序页，再按 `JUMP_OLDER_RETRY_BASE_MS = 250ms` 线性退避重试最多 3 次，返回 `JumpOlderPagingOutcome`（`hit` / `cancelled` / `exhausted` / `failed`）不再抛未捕获异常或白丢已拉历史；`fetchOlderRange` 透传最新 `total` 与 `start`，`runSessionOlderRangeLoad` 将 `resolvedStart` / `pageTotal` 透传给 `waitForIdle` 与 `commitOlderSlice`，避免锚点漂移时 `start < 0` 丢整段或残留假「加载更早消息」。
+- **② 按目标早停与在途幂等**：`useJumpLock` 删除 `window.start - minStart <= FULL_LOAD_PAGE` 时强制 `loadAllOlder()` 拉到下标 0 的阻塞分支，统一走按目标早停的批量补页；同一目标在途连点幂等不重发 RPC；前序在途分页失败不连坐新点击；重试耗尽失败时清锁并回调 `onJumpError`，保持离底不回底。
+- **③ 加载反馈与失败提示**：`QuestionPin` 新增可选 `loading` 属性 —— 补页期在胶囊内联展示 `BrandSpinner` 并挂 `aria-busy="true"`，常态仍为纯文本零图标；`SessionPage` / `SideChatOverlay` 接线 `pagingOlder` 与 `onJumpError`，新增双语文案 `jumpOlderFailed`（`加载更早消息失败，请重试` / `Failed to load older messages. Please try again.`）。
+- **关键文件**：`mobile/src/pages/messageWindow.ts`、`mobile/src/pages/session/useJumpLock.ts`、`mobile/src/components/QuestionPin.tsx`、`mobile/src/pages/SessionPage.tsx`、`mobile/src/components/SideChatOverlay.tsx`、`mobile/src/services/remoteRpc.ts`、`mobile/src/store/remoteStore.ts`、`mobile/src/i18n/{types,zh,en}.ts`。
+- **验证**：定向 Vitest **7 文件 / 102 例全绿**（`remoteRpc.test.ts` 12、`messageWindow.test.ts` 17、`QuestionPin.test.tsx` 14、`SideChatOverlay.scrollPin.test.tsx` 12、`i18nParity.test.ts` 17、`i18nEnglishPurity.test.ts` 11、`SessionPage.questionJump.test.tsx` 19，含新增用例 O）；`typecheck:mobile` / `hooks-guard` / `oxlint` / `scope-guard` 通过；按契约 417 **未跑全量**。**待用户实测**：手机端长会话或长 SideChat 分支中点未加载提问的兜底胶囊 → 胶囊立刻显示加载微标并自动补页落位（12±8px、不回底），加载期连点不重发，断网时弹「加载更早消息失败，请重试」且恢复后可再次点击成功。
+- **行为口诀**：**「跨页补页先兜错、半批先落再退避；命中目标立即停，连点幂等不重发；补页期胶囊转微标，失败给 Toast 不静默」**。
+
 > [← 返回总览](../index.md)

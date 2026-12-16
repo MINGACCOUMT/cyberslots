@@ -51,7 +51,7 @@
 ### 5. 直接可编辑与 Markdown / HTML 双态（`FilePreview.tsx` + 新 `filePreviewHelpers.ts` / `FilePreviewChrome.tsx`）
 
 * **代码 / 配置 / 纯文本**：打开即 `edit`（不抢焦点 —— 只渲染编辑器，不 `focus()`；点进代码区才落光标），取消「只读源码 ⇄ 编辑」两态与铅笔按钮；`Ctrl+S` 保存后**保持编辑态**（`stayMode = 当前 mode`）。
-* **Markdown / HTML**：默认渲染预览，顶栏只留 `预览 ⇄ 编辑` 二态；编辑态改了内容直接点「预览」**按当前草稿实时渲染**（不弹丢弃框），顶部出「正在实时预览未保存草稿 + 保存」横幅。
+* **Markdown / HTML**：Markdown 与可静态渲染的 HTML 默认渲染预览，顶栏只留 `预览 ⇄ 编辑` 二态；编辑态改了内容直接点「预览」**按当前草稿实时渲染**（不弹丢弃框），顶部出「正在实时预览未保存草稿 + 保存」横幅。可编辑未截断且去脚本后无静态主体的 HTML（如 Vite/Vue 入口）首次打开直接进编辑，显式切回 Preview 才停留预览（见第 12 节）。
 * **只读 / 截断 / 二进制**：工作区外只读文档仍 `source` 只读；`>2MB` 截断文件停在只读源码，点铅笔先 `fsRead(path, true)` 拉全量再进编辑；二进制（首 8KB 含 NUL）只给提示不挂编辑器。
 * **`Ctrl/Cmd+S` 捕获阶段仲裁**（`evaluatePreviewSaveShortcut`）：焦点在预览区 / 标签栏 / `document.body` 时由 `FilePreview` 先拦截（`preventDefault + stopImmediatePropagation`），不再被 `ChatView` 的冒泡监听劫持去新建 Sidechat；焦点在主 Composer / 终端 / 覆盖层时照常放行。`FilePreview` 容器 `tabIndex={-1}` 保证点预览正文后焦点落在容器内而非 `document.body`。
 * 顶栏 / 横幅 / 更多菜单 / 外部打开菜单 / 未保存确认框抽到 `FilePreviewChrome.tsx`，编辑器状态机留在 `FilePreview.tsx`（架构体量棘轮内）。
@@ -92,6 +92,21 @@
 * 列表内层 `[data-workspace-list-inner]` 锁定 `expandedListWidth`（`split` / `collapsed-list` 下固定 `splitLayout.listWidth`，`single` 下锁定 `Math.max(0, treeWidth)`）并保留 `border-r border-line` 与收起/展开按钮，收起/展开 `transition-[width]` 过程中文字行与头部不实时挤压换行或首帧跳位；`single` 模式下预览 / Diff 内层同步固定宽度。
 * 目录与多根折叠箭头改用 `ChevronRight`（`transition-transform duration-200 ease-spring`，展开态 `rotate-90`）；仅交互点击展开的新增子目录包裹 `pane-in` 动画并由 `onAnimationEnd` / 切会话清理 `animatingDirs`，不影响非交互揭示滚动几何。
 
+### 12. HTML 空脚本 SPA 默认直进编辑与显式预览偏好（2026-12-16 追加，`filePreviewHelpers.ts` / `filePreviewMemory.ts` / `FilePreview.tsx` / `chatStoreTypes.ts` / `rightPanelMemoryStore.ts`）
+
+* **背景与判据**：用户打开 Vite/Vue 入口 `app/index.html` 时 Preview 固定展示静态降级卡，必须再点「Switch to edit」才能看源码，普通可编辑文本却默认直进编辑。属**功能设计遗漏补齐（默认视图收敛 + 显式偏好与默认写入区分）**；静态降级卡是安全沙箱的预期行为，不改 CSP / 沙箱策略。
+* **默认态收敛**：`resolveInitialFileMode` / `resolveLoadedFileMode` / `resolveInitialFileHydration` 统一判定 —— 可编辑、未截断且 `analyzeHtmlStaticPreview(text).likelyEmptyWithoutScripts` 为真的 HTML 首次打开直接进 `edit`；只读、`truncated` 与含静态主体的 HTML 保持 `preview`。沿用既有顶栏警告图标 + tooltip，不新增提示横幅，降级卡不新增按钮。
+* **显式偏好与默认写入区分**：`FilePreviewViewState.modeExplicit` 与 `FilePreviewHtmlMemory.explicitMode` 标记用户显式选择（`fileSaveCoordinator.ts` 保存快照透传、`sessionMemoryLifecycle.ts` 派生只读继承剥离草稿但保留显式偏好），旧非显式 `{ mode: 'preview' }` 快照不抵消新默认；用户主动切回 Preview 经 `recordEditableHtmlPreference` 记住选择（关闭标签清除 `filePreviewViews` 后重开仍停留 Preview），点「Switch to edit」或顶部 Edit 清除偏好；编辑中不因分析结果自动切态，切回 Preview 时 `SandboxedHtmlPreview` 按最新 `draft` 重新判定（有静态主体则正常渲染并出顶部提示条，仍无主体则显示降级卡）。
+* **防闪烁与收口**：Tier B 缓存命中首帧同步水合直进 `edit`；无缓存冷加载在 `fsRead` 落地同拍收敛，避免先闪降级卡再跳转。`filePreviewMemory.ts` 抽 `getPreviewFindBucket` / `recordEditableHtmlPreference` / `resolveBinaryRecoveryMode` 收口分支，`FilePreview.tsx` 保持架构体量预算内。
+* **验证与待实测**：定向 Vitest 12 文件 **151 例全绿**（新增/更新 `FilePreview.toolbarAndDiffOverview.test.tsx` / `fileSaveCoordinator.test.ts` / `sessionMemoryLifecycle.test.ts`，含改坏实现 4/4 报红自检）；`tsc --noEmit`（web / test）、`oxlint` 10 文件 0/0 与渲染层静态守卫通过，按契约 417 **未跑全量**。**待用户实测**：① 首次打开 `app/index.html` 直接进入编辑并保留顶栏警告图标，无额外横幅；② 点回 Preview 展示既有降级卡，关闭标签重开仍停留 Preview；③ 点「Switch to edit」补入静态正文后切 Preview 正常渲染静态部分与顶部提示条；④ 只读或 >2MB 截断 HTML 仍默认 Preview。
+
+### 13. 文件编辑器极简去线收口（方案 A，2026-12-16 追加，`WorkspacePanel.tsx` / `FileTree.tsx` / `EditorTabBar.tsx` / `FilePreviewChrome.tsx` / `FilePreview.tsx` / `filePreviewCodeMirror.ts` / `FilePreviewPanels.tsx` / `DiffView.tsx`）
+
+* **背景与判据**：用户截图反馈文件编辑器顶部「三层横线压顶」+ 中缝 4px 沟旁再画竖线，整体显得碎。判据为 **UI 设计收口**：主窗口已遵循「靠色块明度阶梯与圆角分层，不用分隔线」（`App.tsx` 主内容浮层与主侧栏隐形拖拽热区），工作区编辑器沿用了传统 IDE 的 `border` 切格法，导致同一边界「换底色 + 画线 + 留沟」三重叠加。
+* **方案 A 极简无缝风**：同一处边界只用一种语言（色阶 / 留白 / 至多 1 条极淡发丝线）。文件树头、标签栏、面包屑（`hideClose` 态）、草稿预览横幅去 `border-b`；搜索框改无边框填充胶囊（`border-transparent bg-bg-hover/70`，悬停 `hover:bg-bg-hover`，聚焦才亮 `border-accent/60` + `bg-bg-input`）；标签栏改 `bg-bg` + `DockTab` 同款 `rounded-md` 胶囊浮片（激活 `bg-bg-active`，移除旧 `rounded-t-md` 与底部金色下划线），两端渐隐同步 `from="main"`。
+* **中缝与色阶统一**：左栏内胆 `border-r border-line/45`，拖拽把手 `bg-bg` 与两侧融接并以 `before:-left-0.5` 外扩热区（保持 `PANE_DIVIDER_W = 4` 与 `files` 384px / `changes` 404px 单栏阈值契约 751 不变）；编辑区 CodeMirror 容器与 `.cm-gutters` 统一 `bg-bg` / `var(--bg)`，Sticky Bar 与 `EditorStatusBar`（新增 `data-editor-status-bar` 锚点）统一 `bg-bg` + `border-line/45` / `border-line/40`，消除面包屑到首行代码的隐形色差边缘；`DiffView` 顶栏、两栏中缝、提示条与布局切换钮同步柔化去框。
+* **回归与验证**：`WorkspacePanel.multiTab.test.tsx` 新增「方案 A 极简去线收口」用例锁定去 `border-b` / 无边框搜索框 / 胶囊标签 / 统一 `bg-bg` / 状态栏 `border-line/40`（临时恢复 `FileTree` 头 `border-b` 可精确判红）；`WorkspacePanel.committed.test.tsx` 头部定位由 `.border-b.border-line` 改为语义锚点 `[data-changes-header]`。定向 Vitest 18 文件 **174 例全绿**，`npm run typecheck`（node / web 全套守卫 / mobile / tests）与 `npm run lint`（90 / 基线 105）通过，按契约 417 **未跑全量**。**待用户实测**：打开多标签文件面板，确认树头与搜索框无外框线、标签为胶囊浮片无底部金线、中缝仅 1 条极淡竖线且可拖拽、面包屑与代码区同底色无缝、深浅两肤及 Sticky Scroll 下无多层横线堆叠。
+
 ## 四、验证与待实测
 
 * **定向单测（按契约 417 未跑全量）**：15 个相关文件 / **170 例全绿**（`workspaceTabs` / `panelPaneWidths` / `fsEventPlan` / `fileSaveCoordinator` / `WorkspacePanel.multiTab` / `WorkspacePanel.committed` / `FilePreview.switchSave` / `FilePreview.toolbarAndDiffOverview` / `FilePreview.deleted` / `FilePreview.gitBase` / `WebBrowserPanel.popupFocus` / `sessionMemoryLifecycle` / i18n parity & purity / `packGate.smoke` 基建自检），零 unhandled error。
@@ -99,12 +114,15 @@
 * **静态守卫与 lint**：`arch-budget-guard` / `hooks-guard` / `airspace-guard` / `check-reuse` / `ui-guard` / `check-deps` / `split-i18n --selftest` 全绿；涉改 20 个源码文件 `oxlint` 0 warning / 0 error。
 * **只读交叉审核**：原生子代理 + Kimi XAgent 双路共 4 轮（每轮列出 P0/P1/P2 后修复再复审），最终 **VERDICT: PASS**，无残留缺陷。
 * **2026-12-15 后续收口验证**：HTML 空白引导轮定向 Vitest 26 文件 305 例、首帧缓存轮 17 文件 192 例、放大态会话隔离轮 12 文件 126 例、宽度过渡轮 12 文件 78 例、文件树动效轮 7 文件 72 例、英文弹窗轮 6 文件 73 例全绿；各轮四端 `tsc`、`oxlint` 与 9 项渲染层静态守卫全通过；按契约 417 **未跑全量**。
-* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。⑧ 打开 Vue/Vite `index.html` 不再白屏，显示禁用脚本引导卡与警告图标且可一键切编辑；纯静态 HTML 正常渲染；连续切多标签首帧即出内容、无 loading 闪烁。⑨ 会话 A 放大 → 切会话 B / 新建对话 / 切总控台 / 归档删除 A 不串放大态且侧栏自动恢复；点放大/缩小右侧面板与左侧栏同步 300ms 过渡、拖拽仍跟手；文件树收起/展开与目录箭头动画顺滑。
+* **2026-12-16 极简去线轮验证**：定向 Vitest 18 文件 **174 例全绿**；`npm run typecheck`（node / web 全套守卫 / mobile / tests）与 `npm run lint`（90 / 基线 105）通过，按契约 417 **未跑全量**。**待用户实测**：同第 13 节。
+* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。⑧ 首次打开 Vue/Vite `index.html` 直接进编辑并保留警告图标，主动点回 Preview 展示禁用脚本降级卡且关闭重开仍停留 Preview；纯静态 HTML 默认预览正常渲染；连续切多标签首帧即出内容、无 loading 闪烁。⑨ 会话 A 放大 → 切会话 B / 新建对话 / 切总控台 / 归档删除 A 不串放大态且侧栏自动恢复；点放大/缩小右侧面板与左侧栏同步 300ms 过渡、拖拽仍跟手；文件树收起/展开与目录箭头动画顺滑。
 
 ## 五、行为口诀
 
-> **「文件面板是编辑器 —— 单击即常驻多开、已开只聚焦；树可主动收起但绝不卸载；放大按钮归顶栏，全 Tab 共用一个；代码打开就能改，文档先看渲染再改；关闭前必读盘，基线不符绝不写」**
+> **「文件面板是编辑器 —— 单击即常驻多开、已开只聚焦；树可主动收起但绝不卸载；放大按钮归顶栏，全 Tab 共用一个；代码与空脚本 SPA 打开就能改，静态文档先看渲染再改；关闭前必读盘，基线不符绝不写」**
 
 > **「HTML 静态预览脚本永远锁死、空 SPA 给引导不白屏；文件正文进 LRU、首帧水合后台对账；放大态是会话私产，宽度过渡只给点击收展，拖拽 1:1 跟手」**
+
+> **「同一处边界只用一种语言：有底色差就不画线、留了热区就不留沟；编辑器与面包屑同底色，搜索框聚焦才亮框，标签走胶囊不挂下划线」**
 
 > [← 返回总览](../index.md)

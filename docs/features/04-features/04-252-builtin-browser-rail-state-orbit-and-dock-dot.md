@@ -1,4 +1,4 @@
-# 4.252 桌面端内置浏览器侧栏折叠态图标高亮与感知气泡（2026-09-18 立 · 2026-09-27 改版）
+# 4.252 桌面端内置浏览器侧栏折叠态图标高亮与感知气泡（2026-09-18 立 · 2026-09-27 改版 · 2026-12-16 非聚焦态口径修订）
 
 ## 业务背景与设计意图
 
@@ -19,16 +19,27 @@
 
 故本轮按用户要求改版：**不管页面进行状态**，只要有页签加载了网页且右侧面板折叠，Globe 按钮就**图标高亮（无背景色）**；背景色只在面板展开时才出现。**废除底点与 `alive` 属性，新增 `glow`**，并与星轨 / 录制红点改为**并存叠加**。
 
+### 2026-12-16 修订（非聚焦态高亮，契约 179 口径修订）
+
+用户反馈：「内置浏览器打开了网页，折叠右侧栏时内置浏览器栏目可以高亮，但是展开文件编辑器后，浏览器的高亮就没了」。
+
+根因是 `ChatView.tsx` 的高亮条件写成 `glow={webLoaded && !panelOpen}`，把「未在看浏览器」错误等价成「右侧面板折叠」，漏掉了**第三种状态** —— 右侧面板已展开但停在 `files` / `changes` / `search` / 终端等非 `web` 页签。
+
+本轮按方案 A 收口：抽出与同文件 sidechat 同构的前景判据 `webTabFocused = panelOpen && activeTab === 'web'`，`RailButton` 的 `active` 与 `glow` 共用同一判据（`active={webTabFocused}`、`glow={webLoaded && !webTabFocused}`）。不新增任何视觉语言，仅补齐漏掉的「后台非聚焦」状态。判据为**功能设计遗漏补齐（非聚焦态模型漏状态）**。
+
 ---
 
 ## 核心设计与落地方案
 
-### 1. 视觉权重分级（2026-09-27 现状）
+### 1. 视觉权重分级（2026-12-16 现状）
 
 ```
-[active] 面板已展开且当前 tab = 内置浏览器 ──→ accent 图标 + 浅金底（bg-accent-soft）  ← 背景色专属
-[glow]   面板折叠 + 组内有页签已载入网页    ──→ 仅 accent 图标（text-accent），无背景色  ← 折叠态主信号
-[默认]   面板折叠 + 无已载页面（或整组销毁）──→ text-ink，仅 hover 给底色
+[active] 面板已展开且当前 tab = 内置浏览器（panelOpen && activeTab === 'web'）
+         ──→ accent 图标 + 浅金底（bg-accent-soft）  ← 背景色专属（同一时刻最多一个）
+[glow]   未处于内置浏览器前台页签（!webTabFocused）且组内有页签已载入网页
+         —— 含「面板折叠」与「面板展开但停在文件/变更/终端等其他 tab」两态
+         ──→ 仅 accent 图标（text-accent），无背景色  ← 后台有货主信号
+[默认]   无已载页面（或整组销毁）              ──→ text-ink，仅 hover 给底色
 [叠加]   orbit 加载星轨 / badge=record 录制红点 ──→ 与以上同帧叠加，互不压制
 ```
 
@@ -55,9 +66,9 @@ export function hasLoadedWebPage(state: WebViewState | undefined): boolean {
 ### 3. RailButton 的 `glow` 态（`ChatView.tsx`）
 
 - **废除**：Mac Dock 4px 居中底点（`absolute bottom-1 left-1/2 h-1 w-1 rounded-full bg-ink-faint`）与 `alive` 属性；
-- **新增 `glow`**：折叠态 + 有已载页面 → `text-accent`，**无背景色**；hover 仍按通用规则给 `bg-bg-hover`；
-- **视觉连续性**：展开面板后同一颗金色图标只多一块 `bg-accent-soft` 底，状态切换无跳变；
-- **调用点**：`glow={webLoaded && !panelOpen}`（其中 `webLoaded = hasLoadedWebPage(webView)`）。
+- **新增 `glow`**：未处于内置浏览器前台页签 + 有已载页面 → `text-accent`，**无背景色**；hover 仍按通用规则给 `bg-bg-hover`；
+- **视觉连续性**：切回内置浏览器前台后同一颗金色图标只多一块 `bg-accent-soft` 底，状态切换无跳变；
+- **调用点**：`webTabFocused = panelOpen && activeTab === 'web'`，`active={webTabFocused}`、`glow={webLoaded && !webTabFocused}`（其中 `webLoaded = hasLoadedWebPage(webView)`）；2026-12-16 前为 `!panelOpen`，已修订。
 
 ### 4. 动态任务态：桌面端通用天体引力公转星轨（`PlanetOrbit.tsx`，初版即落地）
 
@@ -96,12 +107,13 @@ export function hasLoadedWebPage(state: WebViewState | undefined): boolean {
 
 - `src/renderer/src/components/PlanetOrbit.tsx`（桌面端通用天体引力公转动效组件，2026-09-18）
 - `src/renderer/src/components/PlanetOrbit.test.tsx`（单元测试）
-- `src/renderer/src/components/ChatView.tsx`（`RailButton` 的 `glow` 态 + `hasLoadedWebPage` 判定源 + `webRailTip` 结构化气泡；2026-09-27 废除 `alive` 底点）
-- `src/renderer/src/components/RailButton.test.tsx`（7 例状态指示契约）
-- `src/renderer/src/components/ChatView.webRail.test.ts`（6 例高亮判定源契约，2026-09-27 新增）
+- `src/renderer/src/components/ChatView.tsx`（`RailButton` 的 `glow` 态 + `hasLoadedWebPage` 判定源 + `webRailTip` 结构化气泡；2026-09-27 废除 `alive` 底点；2026-12-16 新增 `webTabFocused` 前景判据，`active` / `glow` 共用并修订注释）
+- `src/renderer/src/components/RailButton.test.tsx`（9 例状态指示契约）
+- `src/renderer/src/components/ChatView.webRail.test.ts`（2026-09-27 新增 6 例高亮判定源契约；2026-12-16 补 2 例 `ChatView` 挂载集成用例：已载网页时折叠 / `files` / `changes` 保持 `glow`、点回 `web` 转 `active`、空白页不亮）
 - `src/renderer/src/i18n/domains/panels.ts`（中英文国际化词条）
-- `AGENTS.md`（契约 179，2026-09-27 按新语义重写）
-- `docs/features/04-features/04-40-builtin-browser-panel.md`（模块文档同步）
+- `docs/agents/browser-computer.md`（契约 179，2026-09-27 重写；2026-12-16 口径改为「未处于内置浏览器前台页签」）
+- `scripts/contract-verify.json`（契约 179 强绑定：`ChatView.webRail.test.ts` + `RailButton.test.tsx`，owner `ChatView.tsx`）
+- `docs/features/04-features/04-40-builtin-browser-panel.md`（模块文档同步，2026-12-16 未改——存量棘轮零增长）
 - `docs/features/04-features/04-252-builtin-browser-rail-state-orbit-and-dock-dot.md`（本文件）
 
 ---
@@ -114,3 +126,7 @@ export function hasLoadedWebPage(state: WebViewState | undefined): boolean {
    - `PlanetOrbit.test.tsx`（3/3 PASS，初版即绿）；
    - 改动当次全量 `npx vitest run`：416 文件 / 3507 用例全绿。
 2. **静态代码与规范校验（2026-09-27 复跑）**：`npm run typecheck:web`（tsc + hooks-guard + check-reuse）零错误通过。
+3. **非聚焦态修订验证（2026-12-16，代码提交 `80212f18`）**：
+   - 定向 Vitest 4 文件 **20 例全绿**：`ChatView.webRail.test.ts`（8 例，含新增挂载集成用例：已载网页时折叠 / `files` / `changes` 均保持 `text-accent` 且不含 `bg-accent-soft`，点回 `web` 转 `active`；空白页不亮）、`RailButton.test.tsx`（9 例）、`ChatView.sidechatStatus.test.tsx`（2 例）、`ChatView.railAlign.test.tsx`（1 例）；按契约 417 **未跑全量**；
+   - `npm run typecheck`（node / web 全套守卫含 `agents-md check` 与 `contract-verify` / mobile / tests）exit 0，`oxlint`（`ChatView.tsx` / `ChatView.webRail.test.ts`）0 warning / 0 error，`scope-guard` 通过。
+   - **待用户实测**：打开内置浏览器访问网页 → 展开文件编辑器或切到变更 / 搜索 / 终端页签 → 文件钮呈浅金底 + 金标，同时右侧 rail Globe 保持金标无底色；点回浏览器转浅金底 + 金标；仅留空白页 / 关闭浏览器组后恢复灰白。

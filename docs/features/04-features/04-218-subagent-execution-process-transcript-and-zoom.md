@@ -1182,6 +1182,7 @@ KAP 对同一 `toolCallId` 先发裸 `tool.call.started`（只有工具名），
 - **不动的部分** —— 遮罩透明度（契约 289 零蒙层）、层级（`z-50` / `ColumnOverlay` portal 进会话列，契约 445）、离场动画（`modal-scale-in/out`）与底部 16px 呼吸位全部保持。
 - **验证** —— Electron 离屏像素探针（临时脚本，已删）：大窗卡片顶缘相对 columnHost 顶 gap **0px**、顶部圆角计算值 `0px`、底部仍 16px；`--revert` 复刻修复前形态（`paddingTop:16px` + 16px 顶部圆角）后同两条判据转红（gap 16px / radius 16px）。定向 `SubagentTranscript.{airspace,window,layout,editCard,liveWindow}` 与 `WorkflowCard.execModal`、`MessageItem.taskSummary` 全绿；`airspace-guard` / `check-reuse` / `contract-verify` OK。按契约 417 未跑全量，真机**待用户实测**。
 - **回归锚点缺口（如实记录）** —— 当前没有单测断言大窗的顶部内缩与顶部圆角（离屏探针是一次性脚本），需代码会话补一条 DOM 断言后再沉淀为编号契约。
+- **2026-12-16 修订**：顶部两角切平（`rounded-b-2xl`）与无条件 `pt-0` 已按用户裁决回退 —— 卡片恢复四角完整 `rounded-2xl`，顶距改为按作用域分流（`column` 仍 `pt-0`、`window` 回 `p-4`）；DOM 回归断言已补并沉淀为契约 840，详见 §36。
 
 ## 35. 子代理任务卡完成态左圆片去绿：纯净中性圆片 + 主墨色，完成只说一次（2026-12-13，视觉收口 · 契约 29 / 774 文本改写）
 
@@ -1193,5 +1194,14 @@ KAP 对同一 `toolCallId` 先发裸 `tool.call.started`（只有工具名），
 - **测试锚点** —— `src/shared/xagentCardEngine.test.ts` 与 `mobile/src/components/xagentCardEngine.test.ts` 断言原生 `done` 槽为 `bg-bg-hover text-ink`；桌面 `MessageItem.subagentBadge.test.tsx`、手机 `TurnParts.taskCard.test.tsx` / `TurnParts.taskProgress.test.tsx` 的完成态断言改为 `classList` 精确判 `bg-bg-hover` + `text-ink`、且 `not text-ink-faint` / `not subagent-done-avatar` / 无 `ring-`；诚实性边界用例补「兜底 / 取消必须是 `text-ink-faint` 而非 `text-ink`」，防「去绿顺手放宽判据」。
 - **验证与待实测** —— 定向 `npx vitest run` **8 文件 / 158 例全绿**；`npm run typecheck` 四段（node / web 含全链静态守卫 / mobile / tests）exit 0；6 个改动文件 `oxlint --type-aware` 0 warning / 0 error；`npx electron-vite build` + `npm run build:mobile` 成功，`out/renderer/assets/*.css` 与 `mobile/dist/assets/*.css` 均含 `.bg-bg-hover`（`var(--bg-hover)`）与 `.text-ink`（`var(--ink)`）；`scope:check` 通过。按契约 417 **未跑全量**。**待用户实测**：双端深浅色各看一张已完成原生子代理卡（与等待卡）→ 左圆片中性灰底 + 主墨色图标、无绿环，右端仍柔绿 `✓ 已完成 / Done`；失败红底 / 取消灰底不变；大窗顶栏状态胶囊仍柔绿。
 - **行为口诀** —— **「左圆片只说身份，完成只说一次 —— 同一张卡上不重复染绿」**。
+
+## 36. ⤢ 大窗恢复四角圆角、顶距按作用域分流与总控台 Quick Zoom 尺寸对齐（2026-12-16，视觉收口 · 契约 840）
+
+用户反馈「subagent 弹窗上面怎么没有圆角了」，并要求「总控台放大也做成 subagent 这么大（主要是高度）」。判据为 **UI 视觉收口（用户裁决）**：§34 为贴住内容区上缘把卡片改成 `rounded-b-2xl` 切平顶部两角，但顶部圆角缺口并不露底（卡片自身 `bg-bg` 覆盖内容，缺口外是透明遮罩下的会话列），反而丢了弹窗应有的饱满圆角；总控台 Quick Zoom 仍沿用 `h-[84vh] max-h-[840px] w-[860px]`，比 Subagent 大窗（`max-w-4xl` = 896px、`h-full`）矮一截、窄一档。
+
+- **子代理大窗（`src/renderer/src/components/SubagentTranscript.tsx`）** —— 卡片类 `rounded-b-2xl` → `rounded-2xl`；经 `useResolvedLayerScope('column', fallbackScope)` 判生效作用域，`column` 宿（ChatView 会话列，位于标题栏下方）保持 `px-4 pb-4 pt-0` 贴内容区上缘不露底行正文，`window` 宿（总控台等直达窗顶 y=0）保留 `p-4` 四周呼吸位避免贴死标题栏。
+- **总控台 Quick Zoom（`src/renderer/src/components/mission/MissionControlQuickZoom.tsx`）** —— `DialogFrame` 类由 `h-[84vh] max-h-[840px] w-[860px]` 改为 `h-[calc(100vh-64px)] w-[896px] max-w-[calc(100vw-32px)]`：去掉 `840px` 高度封顶随视口铺满（上下各留 32px），宽度对齐 Subagent 大窗 `max-w-4xl`（896px），`rounded-modal` 同心圆角与 `closeOnBackdrop={false}` 不变。
+- **回归锚点与验证** —— `SubagentTranscript.airspace.test.tsx` 新增「四角 `rounded-2xl`（非 `rounded-b-2xl`）+ `column` `px-4 pb-4 pt-0` / `window` `p-4`」；`MissionControlQuickZoom.align.test.tsx` 新增「`h-[calc(100vh-64px)]` / `w-[896px]` / `max-w-[calc(100vw-32px)]` / `rounded-modal` 且无 `h-[84vh]` / `max-h-[840px]`」。定向 Vitest 12 文件 **137 例全绿**（`SubagentTranscript.{airspace,layout,editCard,liveWindow,toolSummary,window,workedRow}`、`WorkflowCard.execModal`、`MissionControlQuickZoom.align`、`MissionControl.{layout,live}`、`conversationSurfaces.conformance`）；`npm run typecheck` 四段（node / web 含全链静态守卫 / mobile / tests）exit 0、`oxlint` 4 文件 0/0、`npx electron-vite build` 产物 CSS 含 `h-[calc(100vh-64px)]` 与 `w-[896px]`；按契约 417 **未跑全量**。**待用户实测**：会话内打开 Subagent 大窗顶部两角恢复圆角且上缘无底层正文横条；总控台点卡片放大钮，弹窗高度随窗口铺满（不再被 840px 卡死）、宽度与 Subagent 大窗一致（896px）。
+- **行为口诀** —— **「贴顶用顶距分流，别切圆角：column 贴内容区上缘、window 留呼吸位，卡片四角永远完整圆角；总控台放大窗跟子代理大窗同宽同高（去 840px 封顶）」**。
 
 > [← 返回功能索引](../index.md)

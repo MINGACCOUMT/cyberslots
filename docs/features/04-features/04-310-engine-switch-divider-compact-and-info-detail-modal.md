@@ -136,4 +136,13 @@ export function parseEngineSwitchDivider(msg: { text: string; detail?: string })
 
 **验证**：`src/shared/engineSwitch.test.ts` 新增 `collectPreSwitchErrorIds` 单测（无分割线 / 分割线前多 error / 分割线后 error 不归类 / 共享空集引用）；`src/renderer/src/components/ErrorCard.historical.test.tsx` 与 `mobile/src/components/MessageBubble.historicalError.test.tsx` 覆盖双端中性折叠、点击展开 meta/原文、分割线后维持红卡、无分割线不误判、流式更新 Set 引用稳定；`MessageBubble.errorDetail.test.tsx` / `StreamItems.memo.test.tsx` / `i18nParity` / `i18nEnglishPurity` 回归通过。定向 16 文件 400 例全绿；`npm run typecheck` 四段与静态守卫通过；按契约 417 **未跑全量**。**待用户实测**：切引擎后的运行卡片实况流（及主对话、移动端）中，分割线前历史错误默认折叠为中性「切换前历史错误」条，点开可见原文与 meta；分割线后再报错仍显示红色告警卡。
 
-**行为口诀**：**「分割线是历史与当前的分水岭：之前的错只留中性折叠证据，之后的错才配红色告警与重试」**。
+### 6.1 方案 A 无框极简折叠行（2026-12-16 追加 · 代码提交 `293b23db`）
+
+**背景（UI 设计收口）**：2026-12-15 首版历史错误折叠条采用「外层 `rounded-xl` 边框卡片 + 内层 `rounded` 边框标签胶囊」的 Box-in-Box 形态，且长英文标签 `Pre-switch historical error` 在手机端挤压正文摘要，连续多条历史错误叠成灰框墙。按用户选定的方案 A（对齐 `ThinkingBlock` / `ToolSummary` 的无框流内折叠语言）双端同构重构：
+
+- **桌面端（`src/renderer/src/components/stream/leaves/ErrorCard.tsx`）** —— 历史错误分支移除外层 `rounded-xl border border-line/70 bg-bg-canvas/60` 卡片框与内层标签胶囊边框；收起态改为单行无框折叠条：`RowIconSlot`（13px `History` 图标）+ 短标签 + `· 单行摘要`（`truncate`）+ 紧随文字的 `ChevronRight`（`w-fit max-w-full min-w-0`）；展开态隐藏重复摘要并切 `ChevronDown`，正文经 `ml-[6px] mt-1.5 border-l-2 border-line pl-3.5` 左竖线时间线导轨与图标槽中心轴贯通；`ErrorMetaAndRaw` 新增 `neutralSurface` 可选 prop，历史错误场景原文 `<pre>` 改用 `bg-bg-panel` 底衬。
+- **移动端（`mobile/src/components/MessageBubble.tsx`）** —— `ErrorBubble` 的 `historicalPreSwitch` 分支同构移除内外双层边框与灰底盒，接入 `RowIconSlot(History)`、`Collapsible` 展开与 `border-l-2` 左竖线导轨，点击补 `haptics.impact('light')`；保留 `data-historical-error` 锚点、`overflowWrap: anywhere` 防溢出层级契约与无红色/重试入口约束；`MobileErrorMetaAndRaw` 同步支持 `neutralSurface`（原文区 `var(--bg-panel)`）。
+- **共享文案（`src/shared/i18n/sharedUi.ts`）** —— `preSwitchHistoricalError` 中英精简为「切换前错误」/ `Pre-switch error`。
+- **验证** —— 双端历史错误测试补充无外框/无标签内框断言、展开后标题不复读摘要、左竖线导轨存在、原文区中性底衬与英文短标签用例；定向 Vitest 8 文件 104 例全绿（`ErrorCard.historical` / `MessageItem.errorCard` / `MessageBubble.historicalError` / `MessageBubble.errorDetail` / `MessageBubble.overflow` / `engineSwitch` / `i18nParity` / `i18nEnglishPurity`），`npm run typecheck` 全链与改动文件 `oxlint` 通过（按契约 417 **未跑全量**）。**待用户实测**：双端切引擎会话历史错误显示为无框单行折叠条，展开沿左竖线呈现完整报错与 meta/原文。
+
+**行为口诀**：**「分割线是历史与当前的分水岭：之前的错只留中性折叠证据，之后的错才配红色告警与重试」**；**「历史错误只留一行无框证据：图标槽 + 短标签 + 摘要 + 箭头；展开才走左竖线时间线，别在流里再套灰框」**。

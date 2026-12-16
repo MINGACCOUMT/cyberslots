@@ -235,3 +235,22 @@
 **待用户实测**：开启 `antigravityAutoSwitch` 且存在多个可用 Pro 槽位，在 XAgent 与普通会话用 `claude-opus-5-5` 跑到命中 `5-hour third-party usage limit reached … Resets in …`：界面出现 quota 错误而非「完成」，源槽 `thirdParty` 按 `Resets in` 钉冷却（`gemini` 不受影响），自动切下一可用槽继续跑并把真实结果回传；预热通道命中同类文案时按显式重置时间唤醒而非等 weekly reset。
 
 **行为口诀**：**「滚动窗口限额也认模板：5-hour / weekly / daily、quota reached 与 usage/quota limit reached 同一真源；只认行首/⚠/受信任包装头，第三方前缀与伪造 429 不切号；通用 429 只当瞬时，显式 Resets in 优先于 weekly 与 12h」**。
+
+## 2026-12-16：硬配额收口统一止损与配额包装头单一真源（自动切号不再被旧进程帧打断）
+
+**背景**：用户截图问「怎么没自动切号」。实机日志（`main-2026-12-16.jsonl` 与 slot 3 `acp-server`）还原两道叠加缺陷：① 16:50:39 slot 3 命中 `Individual quota reached` 后已启动切号探测并探到可用 Pro 槽，但该回合走 `resolveAntigravityTurnDecision` 的 `decision.kind === 'quota'` 分支，未像 `finishTranscriptFailure` 那样停转录尾随器、置 `idleSuppressed` 并向旧 ACP 进程发 `session/cancel`，旧进程 16:50:59 迟到 `tool_call_update` 被接管为自起回合（`turn.started(origin:'continuation')`）覆盖原 `attempt` 并 `cancelProbe`，把已完成的切号探测作废；② 后续 3 次日志轮询捕获的 `generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached…: RESOURCE_EXHAUSTED (code 429): …` 因受信任包装头只认 `(ResourceExhausted[, code 429])` / `(HTTP 429)` 而剥不掉包装，全部落入 `kind:'upstream'`（`antigravity-upstream-terminated`），恢复器不会切号；串联尾段还让 `Resets in …` 尾部不满足行尾 `$`，冷却时长也解析不到。
+
+**判据**：功能设计遗漏（硬额度止损只覆盖子代理 / 日志单条路径，未在多入口收口对齐；受信任包装头模板覆盖漏组合变体）+ 纯边界缺陷（串联尾段解析）。
+
+**落地**：
+
+1. **包装头单一真源（`src/main/providers/antigravity/antigravityQuota.ts`）** —— `ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE` 补齐 `ResourceExhausted` 后的 `HTTP[/x.y] 429 [Too Many Requests]` 组合，并抽出 `TRANSPORT_HTTP_429_SOURCE` 共用；`QUOTA_WRAPPER_ONLY_STEP_RE` 改为复用同一源（不再手抄副本）；`parseAntigravityQuotaResetMs` 经 `QUOTA_NOTICE_WITH_CHAINED_GRPC_RE` 兼容 agy 日志串联的 `: RESOURCE_EXHAUSTED …` / `Resource has been exhausted…` / `transport error (…)` 重复尾段（含 300 字截断残尾），助手纯文本通知 `antigravityQuotaNotice` 仍保持严格行尾 `$` 校验，继续拒认第三方前缀与普通 429。
+2. **硬配额收口统一止损（`src/main/engine/antigravity/AntigravityAdapter.ts`）** —— 凡 `stopReason === 'error' && turnError.quotaExhausted === true`（覆盖普通回合文本通知、终止句日志配额、自起回合与 RPC 报错）统一在 `finishTurn` 收口：先停 `transcriptWatcher`、置 `needsTranscriptCursorSync`、结清后台任务、置 `idleSuppressed` 并向旧 ACP 进程发 `session/cancel`（`awaitTurn` 异常与 `finishTranscriptFailure` 通过 `skipProcessCancel` / 分支判定去重，不重复发 cancel）；`adoptSelfResumedTurn` 在 `idleSuppressed` 且无后台任务时阻止新建自起回合，`upsertTool` 在该空闲抑制期屏蔽迟到工具帧的看门狗 / 计划捕获 / 子代理派发 / 后台跟踪等副作用（卡片仍可就地落终态），避免幽灵 `continuation` 顶掉在途 `findFailover`；`preparePrompt` 冻结期原有子代理登记语义保持不变。
+
+**回归锚点**：`antigravityQuota.test.ts`（`(ResourceExhausted, HTTP 429)` 正例、串联尾段与截断残尾提取 `quotaResetMs`、第三方 / 普通 429 反例）、`antigravityFailure.test.ts`（真实日志行归 `kind:'quota'`、下游 `AntigravityRecovery.findFailover` 传出 `quotaResetMs`）、`antigravityTurnError.test.ts`、`AntigravityAdapter.test.ts`（普通回合带在途工具撞配额后立即 cancel 旧进程、无幽灵自起、后续新 prompt 正常恢复）、`AntigravityAdapter.continuation.test.ts`（普通回合配额进入异步 `findFailover` 期间迟到 `tool_call_update` 不得打断切号，完成 `handover + resume`）。
+
+**验证**：`npm run typecheck`（node / web 全套守卫 / mobile / tests）通过；改动 7 文件 `oxlint` 0 warning / 0 error；定向 Vitest 10 文件 269 例中 268 例通过，唯一失败为 `antigravityQuota.test.ts` 既有 150ms 墙钟断言在满载下抖动（169ms），单独复跑该文件 29/29 全绿（143ms）。按契约 417 **未跑全量**。代码提交 `4b282b77`。
+
+**待用户实测**：重启应用，确认 `antigravityAutoSwitch` 开启且存在同通道有余量的备用槽；在接近耗尽的槽位跑一轮带工具调用的长回合，待其命中 `Individual quota reached` / `transport error (ResourceExhausted, HTTP 429)`：不再连续出现 `antigravity-upstream-terminated` 红卡、不被旧进程迟到帧打断，弹出「已坐实账号 #X 的当前模型通道额度耗尽，切换到账号 #Y，并在原会话内交接续跑」并在新槽自动续跑。
+
+**行为口诀**：**「硬额度收口只走一个出口：先停转录、再置空闲抑制、再取消旧进程；配额包装头只认单一正则源，串联尾段照样取 Resets in」**。
