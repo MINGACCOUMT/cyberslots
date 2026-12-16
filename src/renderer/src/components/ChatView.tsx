@@ -102,7 +102,8 @@ function isLoadedPageUrl(url: string | undefined): boolean {
  * 「有页签已载入网页」判定（内置浏览器 rail 钮的图标高亮源）：组内任一 tab —— 含冻结的
  * 后台 / agent tab —— 已真正载入页面即为真，**与页面进行状态无关**（loading / ready /
  * error / crashed 一律算）；空白新页与整组销毁（tabs 清空）天然为假。
- * 面板折叠时该信号把图标点成 accent 色；面板展开则由 active 的背景色接管。
+ * 未处于内置浏览器前台页签（面板折叠，或面板展开但停在文件/终端等其他 tab）时，
+ * 该信号把图标点成 accent 色；切换到内置浏览器前台页签则由 active 的背景色接管。
  */
 export function hasLoadedWebPage(state: WebViewState | undefined): boolean {
   if (!state) return false;
@@ -143,8 +144,9 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
   const webRecording = webView?.recording.active ?? false;
   const webLoading = webView?.status === 'loading';
   // rail 图标高亮条件 = 有页签已载入网页（判定见 hasLoadedWebPage，不管页面进行状态）；
-  // 折叠态即高亮（glow），展开态由 active 的背景色接管。
+  // 未处于内置浏览器前台页签（面板折叠，或展开在其他 tab）时保持 glow，切到内置浏览器前台则由 active 背景色接管。
   const webLoaded = hasLoadedWebPage(webView);
+  const webTabFocused = panelOpen && activeTab === 'web';
   const webRailTip = useMemo(() => {
     // webLoaded 是函数结果（非别名条件），TS 收不到收窄 —— 显式判 webView 拿窄类型。
     if (!webView || !webLoaded) return t('railWeb');
@@ -712,10 +714,10 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
       <RailButton
         title={webRailTip}
         ariaLabel={t('railWeb')}
-        active={panelOpen && activeTab === 'web'}
+        active={webTabFocused}
         badge={webRecording ? 'record' : undefined}
         orbit={webLoading}
-        glow={webLoaded && !panelOpen}
+        glow={webLoaded && !webTabFocused}
         onClick={() => openTab('web')}
       >
         <Globe size={16} />
@@ -1277,8 +1279,8 @@ export function RailButton({
   badge?: 'record' | 'accent' | 'warn' | 'err';
   /** 天体引力公转动效：动态任务态（如网页加载中） */
   orbit?: boolean;
-  /** 后台已载页态：面板折叠 + 内部有已载页面时的「有货」信号 —— 只把图标点亮成
-   *  accent 色，不给背景色（背景色是「面板已展开且当前 tab 就是它」的 active 专属）；
+  /** 后台有货态：当前未聚焦该面板（面板折叠，或展开在别的 tab）但后台有内容/状态时的信号 ——
+   *  只把图标点亮成 accent 色，不给背景色（背景色是「面板已展开且当前 tab 就是它」的 active 专属）；
    *  与 orbit / badge 互不压制：不管页面进行状态，图标恒亮。 */
   glow?: boolean;
   children: React.ReactNode;
