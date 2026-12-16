@@ -21,9 +21,12 @@ import { dockWidthTransitionClass } from './rightDockWidth';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useEscClose } from '../hooks/useEscClose';
 import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
+import { useSlotMaxHeightStyle } from '../hooks/useDrawerMaxHeight';
 import { revealHorizontalChild, useHorizontalWheelScroll } from '../hooks/useHorizontalWheelScroll';
-import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
+import { useWebFreezeFrame } from '../web/useWebFreezeFrame';
 import { useWebReloadControl } from '../web/useWebReloadControl';
+import { WebFreezeOverlay } from '../web/WebFreezeOverlay';
+import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 
 import type { SessionMeta } from '@shared/types';
 import {
@@ -547,6 +550,14 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   });
 
   const hidden = airspaceHidden || blocking;
+  const { freezeSrc, capturing: freezeCapturing, hideBounds } = useWebFreezeFrame({
+    sessionId,
+    hasView,
+    popped,
+    hidden,
+    blocking,
+    resetKey: `${sessionId}\0${tabEpoch}\0${activeTabId}`,
+  });
   const roundedWidth = Math.round(width);
   const isAgentTab = activeTabInfo?.owner === 'agent';
   const showAgentNarrowHint =
@@ -570,9 +581,8 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     rlog.debug('web.panel', 'bounds effect', { sessionId, hasEl: !!el, hasView, hidden, airspaceHidden, blocking });
     if (!hasView || popped) return;
     if (hidden) {
-      // blocking（崩溃/卡死/加载错误）时占位 div 不渲染、el 为 null：仍主动报 null，
-      // 与主进程的归零兜底双保险。
-      void window.cyberslots.webSetBounds(sessionId, null).catch(() => undefined);
+      // blocking（崩溃/卡死/加载错误）直接归零；airspace 临时隐藏先抓瞬时冻帧再归零。
+      hideBounds(blocking);
       return;
     }
     if (!el) return;
@@ -604,14 +614,21 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     const wake = (): void => { if (!raf) { calm = 0; raf = requestAnimationFrame(frame); } };
     const ro = new ResizeObserver(wake);
     ro.observe(el);
+    const parent = el.parentElement;
+    let mo: MutationObserver | null = null;
+    if (parent && typeof MutationObserver === 'function') {
+      mo = new MutationObserver(wake);
+      mo.observe(parent, { childList: true });
+    }
     window.addEventListener('resize', wake);
     wake();
     return () => {
       ro.disconnect();
+      mo?.disconnect();
       window.removeEventListener('resize', wake);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [sessionId, hasView, hidden, popped, sidebarCollapsed, sidebarWidth, panelOpen]);
+  }, [sessionId, hasView, hidden, blocking, hideBounds, popped, sidebarCollapsed, sidebarWidth, panelOpen]);
 
   // 卸载/切走：确保 view 归零（单可见不变量由主进程兜底，这里主动报 null 更干净）。
   useEffect(() => () => {
@@ -1007,6 +1024,10 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const oauthFallback = !!view && !popped && /accounts\.google\.com|github\.com\/login|login\.microsoftonline\.com|appleid\.apple\.com/i.test(view.url ?? '');
   // 待验收批次（§5.6：归因回合台账有改动的批次；pending=false 的待锚定/在途批次不展示）。
   const pendingBatches = (acceptBatches ?? []).filter((b) => b.pending);
+  const acceptVisible = pendingBatches.length > 0;
+  const acceptMaxStyle = useSlotMaxHeightStyle(acceptListRef, { tier: 2, maxCapPx: 176, active: acceptVisible });
+  const annVisible = anns.length > 0 && !recording && !reviewOpen;
+  const annMaxStyle = useSlotMaxHeightStyle(annListRef, { tier: 2, maxCapPx: 176, active: annVisible });
   const removeAcceptBatch = useWebAcceptStore((s) => s.removeBatch);
   const openAcceptCompare = useWebAcceptStore((s) => s.openCompare);
   const widthTransition = dockWidthTransitionClass(resizing);
@@ -1702,23 +1723,17 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
           )}
         </div>
       ) : (
-        // boxRef 必须挂在真正撑满剩余高度的 flex item 上：若外层是普通 block，
-        // 内层 div 的 flex-1 不生效，高度会塌成 0（内嵌态网页不可见）。
-        // data-web-dock-placeholder：浮层相交判据（PopoverSurface / DEV 审计）的
-        // 单一几何真源 —— 与下面上报给原生 view 的 4px 左缘内缩口径一致。
-        <div ref={boxRef} data-web-dock-placeholder className="relative min-h-0 flex-1">
-          {airspaceHintVisible && (
-            <div
-              data-airspace-hidden-hint
-              role="status"
-              className="pointer-events-none absolute inset-0 flex select-none items-center justify-center px-6 text-center text-[12.5px] leading-5 text-ink-faint"
-            >
-              {t('airspaceHiddenHint')}
-            </div>
-          )}
-          {/* 密码保存气泡锚定在页面视口内（airspace 下弹层期间 view 会被隐藏；全屏叠层覆盖时让位于 App 全局回退） */}
-          {!windowOverlayOpen && <WebPasswordSaveDialog sessionId={sessionId} />}
-        </div>
+        <>
+          {/* 密码保存卡停靠在占位区上方独立 flex 槽位，压缩 boxRef 高度让出物理区但不触发 airspace 归零白屏；面板收起/全屏叠层覆盖时让位于 App 全局兜底。 */}
+          {panelOpen && !windowOverlayOpen && <WebPasswordSaveDialog anchor="dock" sessionId={sessionId} />}
+          {/* boxRef 必须挂在真正撑满剩余高度的 flex item 上：若外层是普通 block，
+              内层 div 的 flex-1 不生效，高度会塌成 0（内嵌态网页不可见）。
+              data-web-dock-placeholder：浮层相交判据（PopoverSurface / DEV 审计）的
+              单一几何真源 —— 与下面上报给原生 view 的 4px 左缘内缩口径一致。 */}
+          <div ref={boxRef} data-web-dock-placeholder className="relative min-h-0 flex-1">
+            <WebFreezeOverlay freezeSrc={freezeSrc} capturing={freezeCapturing} showFallbackHint={airspaceHintVisible} />
+          </div>
+        </>
       )}
       {/* 下载抽屉（在调试抽屉之上：更轻更常用；同为布局行，占位 div 自动收缩，网页保持显示不黑屏） */}
       {downloadOpen && <WebDownloadDrawer sessionId={sessionId} onClose={() => setDownloadOpen(false)} />}
@@ -1727,9 +1742,11 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       {!popped && view?.status !== 'off' && drawerOpen && <WebDebugDrawer sessionId={sessionId} />}
 
       {/* 待验收区块（V1.5 §5.6 验收闭环：批次卡 + 条目级复验，并排对比浮层挂 App 根部） */}
-      {pendingBatches.length > 0 && (
+      {acceptVisible && (
         <div
           ref={acceptListRef}
+          data-panel-slot-tier="2"
+          style={acceptMaxStyle}
           onScroll={() => acceptListScroll.onScroll()}
           className="max-h-44 shrink-0 overflow-y-auto border-t border-line"
         >
@@ -1789,9 +1806,11 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       {/* 批注清单底条（§5.5：合并发送走现有发送管线）。录制进行中不渲染：
           录制时用户注意力在页面里（操作走页内条），批注入口临时让位；复核弹层
           打开时同样不渲染（弹层整面覆盖）。 */}
-      {anns.length > 0 && !recording && !reviewOpen && (
+      {annVisible && (
         <div
           ref={annListRef}
+          data-panel-slot-tier="2"
+          style={annMaxStyle}
           onScroll={() => annListScroll.onScroll()}
           className="max-h-44 shrink-0 overflow-y-auto border-t border-line"
         >

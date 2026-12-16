@@ -417,4 +417,44 @@ describe('WebBrowserPanel airspace 隐藏链', () => {
       clearTimeoutSpy.mockRestore();
     }
   });
+
+  it('存在 webFreezeFrame 时隐藏前抓取变暗冻帧覆盖占位区；失败/超时退回隐藏提示，恢复后立即清空', async () => {
+    const freezeFrame = vi.fn(async () => 'data:image/jpeg;base64,ZnJlZXpl');
+    window.cyberslots = {
+      ...window.cyberslots,
+      webFreezeFrame: freezeFrame,
+    } as unknown as typeof window.cyberslots;
+
+    await mount();
+    let release: () => void = () => undefined;
+    await act(async () => {
+      release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'test.modal' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(freezeFrame).toHaveBeenCalledWith(SID);
+    const frameEl = document.querySelector<HTMLElement>('[data-web-freeze-frame]');
+    expect(frameEl).not.toBeNull();
+    expect(frameEl!.querySelector('img')?.getAttribute('src')).toBe('data:image/jpeg;base64,ZnJlZXpl');
+    expect(document.querySelector('[data-airspace-hidden-hint]')).toBeNull();
+
+    await act(async () => {
+      release();
+    });
+    expect(document.querySelector('[data-web-freeze-frame]')).toBeNull();
+
+    // 捕获失败回退提示文案
+    freezeFrame.mockResolvedValueOnce(null as unknown as string);
+    await act(async () => {
+      release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'test.modal2' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.querySelector('[data-web-freeze-frame]')).toBeNull();
+    expect(document.querySelector('[data-airspace-hidden-hint]')).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+  });
 });

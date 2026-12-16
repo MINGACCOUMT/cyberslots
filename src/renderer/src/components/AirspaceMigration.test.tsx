@@ -2,7 +2,7 @@
 /**
  * airspace 迁移契约测试（Phase 2）：
  * - 五个漏网浮层 + 全局确认层都经 OverlaySurface/useAirspaceLayer 自动登记；
- * - 密码气泡只在面板内挂载登记（global 弹出态不登记）；
+ * - 密码气泡：停靠态（dock）与 global 弹出态均不再登记 web.passwordAsk 隐藏网页；
  * - view 级组件（设置/用量/定时/归档）在源码层保留 useAirspaceLayer('view')；
  * - 工作流/赛马/文件夹选择/赛马发令等以源码形状锚定迁移结果。
  *
@@ -31,6 +31,8 @@ import WebExternalAnnotateDialog from './WebExternalAnnotateDialog';
 import SelectionViewerModal from './SelectionViewerModal';
 import WorkspaceDialog from './WorkspaceDialog';
 import WebPasswordSaveDialog, { shouldShowGlobalPasswordPrompt } from './WebPasswordSaveDialog';
+import { PASSWORD_SAVE_PROTECT_MS } from './WebPasswordSaveCard';
+import { translate } from '../i18n';
 
 const roots: Root[] = [];
 
@@ -135,14 +137,19 @@ describe('全局浮层自动登记', () => {
     expect(reasons()).toEqual([{ kind: 'overlay', source: 'web.extAnnotate' }]);
   });
 
-  it('WebPasswordSaveDialog：面板内挂载登记；global 弹出态不登记', async () => {
-    await mount(<WebPasswordSaveDialog />);
+  it('WebPasswordSaveDialog：dock 停靠态走零白屏让位且与 global 弹出态均不登记 airspace', async () => {
+    await mount(<WebPasswordSaveDialog sessionId="s-dock" />);
     await act(async () => {
-      useWebPasswordStore.setState({ pending: { requestId: 'p1', origin: 'https://a.test', username: 'u' } });
+      useWebPasswordStore.setState({
+        pending: { requestId: 'p1', sessionId: 's-dock', origin: 'https://a.test', username: 'u' },
+      });
     });
-    expect(reasons()).toEqual([{ kind: 'overlay', source: 'web.passwordAsk' }]);
+    expect(reasons()).toEqual([]);
+    const dockEl = document.querySelector('[data-web-password-dock]');
+    expect(dockEl).not.toBeNull();
+    expect(dockEl?.querySelector('.w-full')).not.toBeNull();
 
-    // 卸载面板内实例，换 global 挂载。
+    // 卸载面板内实例，换 global 挂载同样不登记 airspace。
     for (const root of roots.splice(0)) {
       await act(async () => {
         root.unmount();
@@ -153,40 +160,151 @@ describe('全局浮层自动登记', () => {
     expect(reasons()).toEqual([]);
   });
 
-  it('WebPasswordSaveDialog：上方有其他 overlay 时屏蔽外部 pointerdown 误取消与 Esc 抢占', async () => {
+  it('WebPasswordSaveDialog：dock 仅焦点在卡内时响应 Esc 且带 500ms 防误点；global 避让右栏、点外部只收起成钥匙图标不取消', async () => {
     const answerSpy = vi.fn(async () => ({ ok: true as const }));
     (window as unknown as { cyberslots: unknown }).cyberslots = {
       ...(window.cyberslots ?? {}),
       webPasswordSaveAnswer: answerSpy,
     };
-    await mount(<WebPasswordSaveDialog />);
-    const ask = { requestId: 'p-mask', origin: 'https://a.test', username: 'alice' };
-    await act(async () => {
-      useWebPasswordStore.setState({ pending: ask });
-    });
-    let release!: () => void;
-    await act(async () => {
-      release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'web.permission' });
-    });
+    const askDock = { requestId: 'p-dock', sessionId: 's-dock', origin: 'https://a.test', username: 'alice' };
+    vi.useFakeTimers();
     try {
+      await mount(<WebPasswordSaveDialog sessionId="s-dock" />);
+      await act(async () => {
+        useWebPasswordStore.setState({ pending: askDock });
+      });
+
+      const dockEl = document.querySelector<HTMLElement>('[data-web-password-dock]')!;
+      // 用户名带显式前缀标签且与截断值分离，防网页注入长文案冒充说明
+      expect(dockEl.textContent).toContain(translate('webPwSaveUserLabel'));
+      expect(dockEl.querySelector('[data-web-pw-username]')?.textContent).toBe('alice');
+
+      // 500ms 防误点保护窗内点击「保存」/「永不」均被免疫
+      const saveBtnEarly = [...dockEl.querySelectorAll('button')].find((b) => b.textContent?.trim() === translate('webPwSave'))!;
+      await act(async () => {
+        saveBtnEarly.click();
+      });
+      expect(answerSpy).not.toHaveBeenCalled();
+      expect(useWebPasswordStore.getState().pending).toEqual(askDock);
+
+      // 超过 500ms 后点击有效（这里先测 Esc 与 overlay 隔离，再测按钮）
+      await act(async () => {
+        vi.advanceTimersByTime(PASSWORD_SAVE_PROTECT_MS + 20);
+      });
+
+      // 1. dock 态：上方有其他 overlay 时加 inert 并屏蔽 Esc；焦点在卡外（如聊天输入框）时按 Esc 也不误取消
+      let release!: () => void;
+      await act(async () => {
+        release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'web.permission' });
+      });
+      try {
+        expect(dockEl.hasAttribute('inert')).toBe(true);
+        await act(async () => {
+          document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        expect(useWebPasswordStore.getState().pending).toEqual(askDock);
+        expect(answerSpy).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => {
+          release();
+        });
+      }
+      expect(dockEl.hasAttribute('inert')).toBe(false);
       await act(async () => {
         document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       });
-      expect(useWebPasswordStore.getState().pending).toEqual(ask);
+      expect(useWebPasswordStore.getState().pending).toEqual(askDock);
       expect(answerSpy).not.toHaveBeenCalled();
-    } finally {
-      await act(async () => {
-        release();
-      });
-    }
 
-    // 顶层浮层关闭后，外部点击与 Esc 恢复正常工作
-    await act(async () => {
-      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
-    });
-    expect(useWebPasswordStore.getState().pending).toBeNull();
-    expect(answerSpy).toHaveBeenCalledWith('p-mask', 'cancel');
+      // 焦点移入停靠卡内，Esc 正常取消
+      await act(async () => {
+        saveBtnEarly.focus();
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(useWebPasswordStore.getState().pending).toBeNull();
+      expect(answerSpy).toHaveBeenCalledWith('p-dock', 'cancel');
+
+      // 2. global 弹出态：右侧存在另一个会话的网页 dock 时主动左移避让且不登记 airspace
+      for (const root of roots.splice(0)) {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+      answerSpy.mockClear();
+      const fakeDock = document.createElement('div');
+      fakeDock.setAttribute('data-web-dock-placeholder', '');
+      fakeDock.getBoundingClientRect = () =>
+        ({ left: 600, top: 80, right: 1020, bottom: 700, width: 420, height: 620, x: 600, y: 80, toJSON: () => ({}) }) as DOMRect;
+      document.body.appendChild(fakeDock);
+
+      const askGlobal = { requestId: 'p-mask', sessionId: 's-other', origin: 'https://a.test', username: 'alice' };
+      await mount(<WebPasswordSaveDialog anchor="global" />);
+      await act(async () => {
+        useWebPasswordStore.setState({ pending: askGlobal });
+      });
+      const globalCard = document.querySelector<HTMLElement>('div.fixed.top-14')!;
+      expect(globalCard).not.toBeNull();
+      // 右偏移 >= window.innerWidth - (600 + DOCK_LEFT_INSET 4) + 12，避开 B 会话右栏网页且 0 airspace 隐藏
+      const rightPx = Number.parseInt(globalCard.style.right, 10);
+      expect(rightPx).toBeGreaterThanOrEqual(window.innerWidth - 604 + 12);
+      expect(reasons()).toEqual([]);
+
+      // 上方有其他 overlay 时外部 pointerdown 不收起也不取消；overlay 关闭后外部点击仅收起成钥匙图标（绝不取消请求！）
+      await act(async () => {
+        release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'web.permission' });
+      });
+      try {
+        await act(async () => {
+          document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        expect(useWebPasswordStore.getState().pending).toEqual(askGlobal);
+        expect(document.querySelector('[data-web-password-collapsed]')).toBeNull();
+        expect(answerSpy).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => {
+          release();
+        });
+      }
+
+      await act(async () => {
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+      });
+      // 收起为小钥匙图标，pending 完整保留、answerSpy 未被调用 cancel
+      expect(useWebPasswordStore.getState().pending).toEqual(askGlobal);
+      expect(answerSpy).not.toHaveBeenCalled();
+      const collapsedPill = document.querySelector<HTMLElement>('[data-web-password-collapsed]');
+      expect(collapsedPill).not.toBeNull();
+      // 收起态不抢 Esc
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(useWebPasswordStore.getState().pending).toEqual(askGlobal);
+
+      // 点小钥匙图标重新展开并重新武装 500ms 防误点保护
+      await act(async () => {
+        collapsedPill!.querySelector('button')!.click();
+      });
+      expect(document.querySelector('[data-web-password-collapsed]')).toBeNull();
+      const saveGlobalEarly = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === translate('webPwSave'))!;
+      await act(async () => {
+        saveGlobalEarly.click();
+      });
+      expect(answerSpy).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(PASSWORD_SAVE_PROTECT_MS + 20);
+      });
+      await act(async () => {
+        saveGlobalEarly.click();
+      });
+      expect(answerSpy).toHaveBeenCalledWith('p-mask', 'save');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shouldShowGlobalPasswordPrompt 在回嵌切会话/全屏叠层/非 web 面板时开启全局兜底且与面板内视口严格互斥', () => {

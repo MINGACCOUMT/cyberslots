@@ -123,6 +123,7 @@ import {
 } from './webTabLifecycle';
 import { buildRestoredGroup, WebTabRestoreStore } from './webTabRestoreStore';
 import { planWebOpen } from './webTabOpenPolicy';
+import { bumpFreezeSeq, captureFreezeFrameAndHide } from './webFreezeFrame';
 
 export class WebBrowserService {
   private win: BrowserWindow | null = null;
@@ -1302,6 +1303,7 @@ export class WebBrowserService {
       return;
     }
     if (g.popped) return; // 弹出中：view 挂在 popup 窗口，dock 布局同步不适用
+    bumpFreezeSeq(g);
     // 单可见不变量：给某会话设界 → 其余全部归零
     for (const other of this.groups.values()) {
       if (other.sessionId !== sessionId && other.visible) {
@@ -1346,6 +1348,7 @@ export class WebBrowserService {
 
   hideAll(): void {
     for (const g of this.groups.values()) {
+      bumpFreezeSeq(g);
       if (g.visible) {
         const tab = this.activeTab(g);
         tab.view?.setBounds(OFF);
@@ -1564,10 +1567,20 @@ export class WebBrowserService {
     }
   }
 
+  freezeFrame(sessionId: string): Promise<string | null> {
+    return captureFreezeFrameAndHide({
+      group: this.groups.get(sessionId),
+      win: this.win,
+      activeTab: (g) => this.activeTab(g),
+      hideView: () => this.setBounds(sessionId, null),
+    });
+  }
+
   private popOut(g: WebGroup, title?: string): void {
     const tab = this.activeTab(g);
     const view = tab.view;
     if (g.popped || !view || !this.win || this.win.isDestroyed()) return;
+    bumpFreezeSeq(g);
     // 新弹出的窗口不得继承上一次弹出期间的权限浮层隐藏态与停靠让位。
     g.popupOverlayReasons?.clear();
     g.popupOverlayOpen = false;

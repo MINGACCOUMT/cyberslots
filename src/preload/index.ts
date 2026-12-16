@@ -527,6 +527,7 @@ const api: CyberSlotsApi = {
   webGoForward: (sessionId) => ipcRenderer.invoke(IPC.webGoForward, { sessionId }),
   webReload: (sessionId, hard) => ipcRenderer.invoke(IPC.webReload, { sessionId, hard }),
   webSetBounds: (sessionId, rect) => ipcRenderer.invoke(IPC.webSetBounds, { sessionId, rect }),
+  webFreezeFrame: (sessionId) => ipcRenderer.invoke(IPC.webFreezeFrame, { sessionId }),
   webGetState: (sessionId) => ipcRenderer.invoke(IPC.webGetState, { sessionId }),
   webSetViewport: (sessionId, preset) => ipcRenderer.invoke(IPC.webSetViewport, { sessionId, preset }),
   webOpenDevtools: (sessionId) => ipcRenderer.invoke(IPC.webOpenDevtools, { sessionId }),

@@ -127,6 +127,12 @@ export function registerWebBrowserIpc(service: WebBrowserService, cwdOf: (id: st
     if (a.rect) service.touch(a.sessionId);
     service.setBounds(a.sessionId, a.rect);
   });
+  handle(IPC.webFreezeFrame, (e, a: { sessionId: string }): Promise<string | null> => {
+    if (!a?.sessionId || !assertMainWindow(auth(), e.sender, IPC.webFreezeFrame)) {
+      return Promise.resolve(null);
+    }
+    return service.freezeFrame(a.sessionId);
+  });
   handle(IPC.webGetState, (e, a: { sessionId: string }) =>
     requireHost(auth(), e.sender, a?.sessionId, IPC.webGetState)
       ? service.getState(a.sessionId)

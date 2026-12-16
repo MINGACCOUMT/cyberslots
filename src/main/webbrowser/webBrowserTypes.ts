@@ -251,6 +251,8 @@ export interface WebGroup {
   permDecisions: Map<string, 'allow' | 'deny'>;
   /** 会话级待发送批注清单（SSOT；切 tab / 导航 / 按 Esc 退出批注模式均保留）。 */
   annotations?: WebAnnotation[];
+  /** 冻帧截图并发代次：任何恢复显示、弹出、切页或销毁动作递增此值，作废在途 capturePage。 */
+  freezeSeq?: number;
 }
 
 /** Page.getFrameTree 平铺用 frame 节点。 */

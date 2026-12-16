@@ -447,6 +447,7 @@ export const IPC = {
   webGoForward: 'web:go-forward',
   webReload: 'web:reload',
   webSetBounds: 'web:set-bounds',
+  webFreezeFrame: 'web:freeze-frame',
   webGetState: 'web:get-state',
   webSetViewport: 'web:set-viewport',
   webOpenDevtools: 'web:open-devtools',
@@ -2500,6 +2501,8 @@ export interface CyberSlotsApi {
   webReload(sessionId: string, hard?: boolean): Promise<WebWriteAck | void>;
   /** 布局同步通道：占位 div 的 rect（DIP，主窗客户区坐标系）；null = 隐藏（overlay 打开/切会话）。 */
   webSetBounds(sessionId: string, rect: { x: number; y: number; width: number; height: number } | null): Promise<void>;
+  /** 隐藏前瞬时冻帧截图兜底（120ms 内捕获并顺带归零视图；超时/失败回 null 由渲染层退回文字提示）。 */
+  webFreezeFrame(sessionId: string): Promise<string | null>;
   webGetState(sessionId: string): Promise<WebViewState>;
   webSetViewport(sessionId: string, preset: WebViewportPreset): Promise<void>;
   webOpenDevtools(sessionId: string): Promise<void>;

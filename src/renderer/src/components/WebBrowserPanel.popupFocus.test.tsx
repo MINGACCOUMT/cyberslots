@@ -17,6 +17,7 @@ import type { WebViewState, WebUrlPoolEntry } from '@shared/webBrowser';
 import { translate } from '../i18n';
 import { useAirspaceStore } from '../store/airspaceStore';
 import { useChatStore } from '../store/chatStore';
+import { useWebPasswordStore } from '../store/webPasswordStore';
 import { ensureSessionMemory } from '../store/rightPanelMemoryStore';
 import { resetUiPreferenceStoreForTest } from '../store/uiPreferenceStore';
 import WebBrowserPanel from './WebBrowserPanel';
@@ -664,6 +665,91 @@ describe('WebBrowserPanel 无地址空态工具栏按钮与去除控制态势条
       expect(document.querySelector('input[placeholder]')).toBeNull();
     } finally {
       if (mem) mem.web.session.errorReviewOpen = false;
+      useAirspaceStore.getState().clear();
+    }
+  });
+
+  it('右侧面板内保存密码卡停靠在占位区上方独立槽位（零白屏不登记 airspace），切走或打开全屏叠层时让位于全局兜底', async () => {
+    const webSetBounds = vi.fn(async () => undefined);
+    const webPasswordSaveAnswer = vi.fn(async () => ({ ok: true as const }));
+    window.cyberslots = {
+      ...window.cyberslots,
+      webSetBounds,
+      webPasswordSaveAnswer,
+    } as unknown as typeof window.cyberslots;
+
+    useAirspaceStore.getState().clear();
+    useWebPasswordStore.getState().setPending(null);
+    vi.useFakeTimers();
+
+    try {
+      await mount(false, { status: 'ready' });
+      await act(async () => {
+        useChatStore.setState((s) => ({
+          rightPanels: { ...s.rightPanels, [SID]: { open: true, activeTab: 'web' } },
+        }));
+        useWebPasswordStore.getState().setPending({
+          requestId: 'pw-dock-1',
+          sessionId: SID,
+          origin: 'https://login.example',
+          username: 'alice',
+        });
+      });
+
+      const dockCard = document.querySelector<HTMLElement>('[data-web-password-dock]');
+      const placeholder = document.querySelector<HTMLElement>('[data-web-dock-placeholder]');
+      expect(dockCard).not.toBeNull();
+      expect(placeholder).not.toBeNull();
+      // 必须与占位区同级、位于占位区之前，绝不嵌在 boxRef 内，且不登记任何 airspace 隐藏网页
+      expect(placeholder!.contains(dockCard)).toBe(false);
+      expect(dockCard!.nextElementSibling).toBe(placeholder);
+      expect(dockCard!.textContent).toContain('alice');
+      expect(useAirspaceStore.getState().reasons.size).toBe(0);
+      expect(document.querySelector('[data-airspace-hidden-hint]')).toBeNull();
+      expect(webSetBounds).not.toHaveBeenCalledWith(SID, null);
+
+      // 打开全屏设置叠层或收起右栏时，停靠卡退场，避免与 App 全局兜底双份挂载
+      await act(async () => {
+        useChatStore.setState({ settingsOpen: true });
+      });
+      expect(document.querySelector('[data-web-password-dock]')).toBeNull();
+
+      await act(async () => {
+        useChatStore.setState({ settingsOpen: false });
+      });
+      expect(document.querySelector('[data-web-password-dock]')).not.toBeNull();
+
+      await act(async () => {
+        useChatStore.setState((s) => ({
+          rightPanels: { ...s.rightPanels, [SID]: { open: false, activeTab: 'web' } },
+        }));
+      });
+      expect(document.querySelector('[data-web-password-dock]')).toBeNull();
+
+      await act(async () => {
+        useChatStore.setState((s) => ({
+          rightPanels: { ...s.rightPanels, [SID]: { open: true, activeTab: 'web' } },
+        }));
+      });
+      const saveBtn = buttonByText(translate('webPwSave'))!;
+      // 刚重挂载的 500ms 防误点保护窗内点击不触发
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(webPasswordSaveAnswer).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(520);
+      });
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(webPasswordSaveAnswer).toHaveBeenCalledWith('pw-dock-1', 'save');
+      expect(useWebPasswordStore.getState().pending).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      useWebPasswordStore.getState().setPending(null);
+      useChatStore.setState({ settingsOpen: false });
       useAirspaceStore.getState().clear();
     }
   });

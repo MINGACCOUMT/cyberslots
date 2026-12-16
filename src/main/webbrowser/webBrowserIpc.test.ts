@@ -76,6 +76,7 @@ describe('registerWebBrowserIpc · 发送方归属鉴权与拒绝返回契约', 
       setPopupLayoutInsets: vi.fn(),
       downloadOpenFolder: vi.fn(() => true),
       setBounds: vi.fn(),
+      freezeFrame: vi.fn(async () => 'data:image/jpeg;base64,ZmFrZQ=='),
       touch: vi.fn(),
       syncTheme: vi.fn(),
       sessionIdForWebContents: vi.fn((wc: unknown) => (wc === popupS1Wc ? 's1' : undefined)),
@@ -269,5 +270,13 @@ describe('registerWebBrowserIpc · 发送方归属鉴权与拒绝返回契约', 
     await expect(setBounds({ sender: mainWc }, undefined)).resolves.toBeUndefined();
     await expect(gateRelay({ sender: mainWc }, undefined)).resolves.toBe(false);
     await expect(themeSync({ sender: mainWc }, undefined)).resolves.toBeUndefined();
+
+    // webFreezeFrame 只允许主窗调用且 null-safe
+    const freezeFrame = registeredHandlers.get(IPC.webFreezeFrame)!;
+    await expect(freezeFrame({ sender: foreignWc }, { sessionId: 's1' })).resolves.toBeNull();
+    await expect(freezeFrame({ sender: popupS1Wc }, { sessionId: 's1' })).resolves.toBeNull();
+    await expect(freezeFrame({ sender: mainWc }, undefined)).resolves.toBeNull();
+    await expect(freezeFrame({ sender: mainWc }, { sessionId: 's1' })).resolves.toBe('data:image/jpeg;base64,ZmFrZQ==');
+    expect(service.freezeFrame).toHaveBeenCalledWith('s1');
   });
 });

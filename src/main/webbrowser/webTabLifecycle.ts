@@ -19,6 +19,7 @@ import {
 import { clearNetBuffers } from './netCapture';
 import { sweepNetFiles } from './recordArtifacts';
 import { CAPTURE_WARMUP_MAX_MS, OFF, type WebGroup, type WebTab } from './webBrowserTypes';
+import { bumpFreezeSeq } from './webFreezeFrame';
 import { pickLruVictim, shouldEvictGroup } from './webLru';
 import { clearPartitionData } from './webSessionPartition';
 import { isPopupReady } from './popupWindowSecurity';
@@ -119,6 +120,7 @@ export function activateTabImpl(h: WebTabLifecycleHost, sessionId: string, tabId
   if (tab.id === g.activeTabId && !tab.frozen) {
     return { ok: true, sessionId, epoch: g.epoch, tabId: tab.id };
   }
+  bumpFreezeSeq(g);
   const prev = h.activeTab(g);
   if (prev && prev.id !== tab.id) {
     if (prev.annotating) {
@@ -327,6 +329,7 @@ export function destroyViewImpl(h: WebTabLifecycleHost, g: WebGroup, tab: WebTab
 
 /** 销毁整个会话 WebGroup：了结挂起权限、回收未交付裁图、销毁弹出窗与所有 view。 */
 export function destroyGroupImpl(h: WebTabLifecycleHost, g: WebGroup): void {
+  bumpFreezeSeq(g);
   h.settlePermPendingIfGroup(g);
   for (const tab of g.tabs) h.sweepRecordCrops(tab);
   sweepNetFiles();
