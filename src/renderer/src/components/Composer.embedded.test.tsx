@@ -191,6 +191,7 @@ describe('Composer 嵌入式宿主策略、无活跃会话隔离、window scope 
       piModels: [],
       sending: {},
       dispatching: {},
+      dispatchAcked: {},
       cancelling: {},
       undoing: {},
       queues: {},
@@ -240,6 +241,12 @@ describe('Composer 嵌入式宿主策略、无活跃会话隔离、window scope 
     expect(sessionPromptSpy).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: SID, text: '普通发送测试' }),
     );
+    // 发送回执后的 dispatchAcked 交接闩会保持停止钮直到回合起跑/收尾；本用例只测显式寻址，
+    // 显式模拟回合已收尾（清掉交接闩）以便继续测 Goal 模式按钮。
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+      useChatStore.setState({ dispatchAcked: {} });
+    });
 
     // 2. Goal 模式发送 → setGoalTo(SID, ...)
     const goalToggle = Array.from(container.querySelectorAll('button')).find((b) =>

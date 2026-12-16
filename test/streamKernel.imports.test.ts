@@ -55,6 +55,20 @@ const FORBIDDEN_MODULES = new Set([
 /** 宿主叶子目录（设计 §4.2 B10）：叶子允许宿主依赖，但不许把壳 import 回来。 */
 const LEAVES_DIR = resolve(STREAM_DIR, 'leaves');
 
+/** 宿主装配壳（契约 816）：StreamViewport / conversationSurface 是四类统一对话列的视口与能力配置真源，
+ *  设计上必须装配宿主视图（MessageList / TurnRail / QuestionPin / BackToBottom / PermissionSheet），
+ *  不属于无宿主流内核；单列更窄判据：允许宿主视图与布局配置，仍禁止全局 store / 路由 / 壳模块。 */
+const HOST_SHELL_FILES = new Set(
+  ['StreamViewport.tsx', 'conversationSurface.ts'].map((name) => resolve(STREAM_DIR, name)),
+);
+const HOST_SHELL_FORBIDDEN_MODULES = new Set([
+  'MessageItem',
+  'SubagentTranscript',
+  'ExecTranscriptModalHost',
+  'execTranscriptStore',
+  'chatStore',
+]);
+
 /** 叶子禁止依赖的壳模块 —— import 它们等于把 R15 刚拆掉的环重新长出来。 */
 const FORBIDDEN_SHELL_MODULES = new Set([
   'MessageItem',
@@ -140,12 +154,32 @@ function leafViolationOf(spec: string, file: string): string | undefined {
   return undefined;
 }
 
+/** 宿主装配壳的窄判据：可装配宿主视图与布局配置，仍禁全局 store / 路由 / 壳模块。 */
+function shellViolationOf(spec: string, file: string): string | undefined {
+  if (!spec.startsWith('.')) {
+    const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]!;
+    if (FORBIDDEN_PACKAGES.has(pkg)) return `${file} 依赖了路由包 ${spec}`;
+    if (ALLOWED_PACKAGES.has(spec) || ALLOWED_PREFIXES.some((p) => spec.startsWith(p))) return undefined;
+    return `${file} 依赖了未登记的包 ${spec}`;
+  }
+  const target = resolve(dirname(file), spec);
+  if (HOST_SHELL_FORBIDDEN_MODULES.has(basename(target))) {
+    return `${file} 依赖了宿主壳/全局 store 模块 ${spec}`;
+  }
+  return undefined;
+}
+
 function isLeaf(file: string): boolean {
   return file.startsWith(LEAVES_DIR + sep);
 }
 
+function isHostShell(file: string): boolean {
+  return HOST_SHELL_FILES.has(file);
+}
+
 const allFiles = kernelFiles(STREAM_DIR);
-const files = allFiles.filter((f) => !isLeaf(f));
+const shellFiles = allFiles.filter(isHostShell);
+const files = allFiles.filter((f) => !isLeaf(f) && !isHostShell(f));
 const leafFiles = allFiles.filter(isLeaf);
 const imports = files.flatMap((file) =>
   importSpecifiers(readFileSync(file, 'utf8')).map((spec) => ({ file, spec })),
@@ -153,11 +187,17 @@ const imports = files.flatMap((file) =>
 const leafImports = leafFiles.flatMap((file) =>
   importSpecifiers(readFileSync(file, 'utf8')).map((spec) => ({ file, spec })),
 );
+const shellImports = shellFiles.flatMap((file) =>
+  importSpecifiers(readFileSync(file, 'utf8')).map((spec) => ({ file, spec })),
+);
 const violations = imports
   .map(({ file, spec }) => violationOf(spec, file))
   .filter((v): v is string => v !== undefined);
 const leafViolations = leafImports
   .map(({ file, spec }) => leafViolationOf(spec, file))
+  .filter((v): v is string => v !== undefined);
+const shellViolations = shellImports
+  .map(({ file, spec }) => shellViolationOf(spec, file))
   .filter((v): v is string => v !== undefined);
 
 describe('stream 内核依赖方向（设计 §3.5）', () => {
@@ -176,6 +216,13 @@ describe('stream 内核依赖方向（设计 §3.5）', () => {
     expect(violations).toEqual([]);
   });
 
+  it('宿主装配壳（StreamViewport / conversationSurface）可装配宿主视图，但不依赖全局 store / 路由 / 壳模块', () => {
+    expect(shellFiles.map((f) => basename(f))).toEqual(
+      expect.arrayContaining(['StreamViewport.tsx', 'conversationSurface.ts']),
+    );
+    expect(shellViolations).toEqual([]);
+  });
+
   it('宿主叶子不依赖壳模块 / 路由（宿主依赖本身放行）', () => {
     expect(leafViolations).toEqual([]);
   });
@@ -192,6 +239,12 @@ describe('stream 内核依赖方向（设计 §3.5）', () => {
     expect(check("import type { CollapsedRow } from '@shared/turnFold';")).toBeUndefined();
     expect(check("import { TailWindowed } from './TailWindowed';")).toBeUndefined();
     expect(check("import { useT } from '../../i18n';")).toBeUndefined();
+    // 宿主装配壳自检：宿主视图放行，全局 store 仍判红。
+    const viewport = join(STREAM_DIR, 'StreamViewport.tsx');
+    const checkShell = (line: string): string | undefined => shellViolationOf(importSpecifiers(line)[0]!, viewport);
+    expect(checkShell("import MessageList from '../MessageList';")).toBeUndefined();
+    expect(checkShell("import { useChatStore } from '../../store/chatStore';")).toContain('全局 store');
+    expect(checkShell("import { useNavigate } from 'react-router-dom';")).toContain('路由包');
   });
 
   it('叶子判据自检：壳 import 必须判红，宿主 store / hooks / 组件放行', () => {

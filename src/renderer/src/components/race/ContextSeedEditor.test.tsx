@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serializeContextSeed, type RaceSeedItem } from '@shared/raceSeed';
 
 import { translate } from '../../i18n';
+import { setI18nLang } from '../../i18nLang';
 import ContextSeedEditor, { seedRecipientLabels } from './ContextSeedEditor';
 
 const seedItems = (): RaceSeedItem[] => [
@@ -93,6 +94,7 @@ const boxes = (): HTMLInputElement[] => [...container.querySelectorAll<HTMLInput
 
 describe('ContextSeedEditor', () => {
   beforeEach(() => {
+    setI18nLang('zh');
     container = document.createElement('div');
     document.body.appendChild(container);
     onToggle = vi.fn();
@@ -108,6 +110,7 @@ describe('ContextSeedEditor', () => {
       act(() => root.unmount());
     }
     document.body.innerHTML = '';
+    setI18nLang('en');
   });
 
   it('收起态只显示块头：选项文案 + 已勾选计数 + 字符数，条目不外露', () => {

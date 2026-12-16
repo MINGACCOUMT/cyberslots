@@ -144,7 +144,17 @@ describe('ControlStatusBadges & 右侧控制面板收口', () => {
       appLogsTail: vi.fn(async () => []),
     };
     window.cyberslots = new Proxy(ipcStubs, {
-      get: (target, key) => (typeof key === 'string' && key in target ? target[key] : () => Promise.resolve(undefined)),
+      get: (target, key) => {
+        if (typeof key === 'string' && key in target) return target[key];
+        // on* 订阅必须返回卸载函数，而不是 Promise（否则 hook 清理期调用 unsub() 会炸）。
+        if (typeof key === 'string' && /^on[A-Z]/.test(key)) {
+          const unsubscribe = () => undefined;
+          const subscribe = vi.fn(() => unsubscribe);
+          target[key] = subscribe;
+          return subscribe;
+        }
+        return () => Promise.resolve(undefined);
+      },
     }) as unknown as typeof window.cyberslots;
 
     useChatStore.setState({

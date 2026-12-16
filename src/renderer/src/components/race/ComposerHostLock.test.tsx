@@ -123,6 +123,7 @@ function installStores(draft = '', races: Record<string, RaceViewModel> = {}): v
     sending: {},
     cancelling: {},
     dispatching: {},
+    dispatchAcked: {},
     undoing: {},
     queues: {},
     composerDrafts: {},
@@ -267,6 +268,12 @@ describe('Composer 整机 · Plan A 宿主写锁与 RaceToggle 历史/克隆菜�
     expect(sessionPromptMock).toHaveBeenCalledWith(
       expect.objectContaining({ displayText: '请帮我补充日志' }),
     );
+    // 发送回执后 dispatchAcked 交接闩会保持停止钮直到回合起跑/收尾；本用例只验证宿主写锁，
+    // 显式模拟回合已收尾（清掉交接闩）再继续后续阶段断言。
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+      useChatStore.setState({ dispatchAcked: {} });
+    });
 
     // 解锁状态重新键入草稿，供后续验证「有草稿 + 运行中 + 写锁」时禁用排队按钮
     await act(async () => {

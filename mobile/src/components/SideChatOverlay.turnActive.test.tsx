@@ -50,7 +50,7 @@ const makeBranch = (status: SidechatOpenResult['status']): SidechatOpenResult =>
 });
 
 const rt: SessionRuntimeView = {
-  models: { current: 'gpt-5', available: ['gpt-5'] },
+  models: { current: 'gpt-5', available: ['gpt-5', 'gpt-6'] },
   modes: { current: 'default', available: ['default', 'auto', 'yolo'], planMode: false },
 };
 
@@ -83,22 +83,35 @@ async function renderOverlay(branch: SidechatOpenResult, onClose: () => void = (
   return host;
 }
 
-async function pickPermissionMode(host: HTMLElement, labelIncludes: string): Promise<void> {
-  const permBtn = host.querySelector('button[aria-label="权限模式"]') as HTMLButtonElement | null;
-  expect(permBtn).not.toBeNull();
+/** 切一次模型：ModelEffortPicker 的 busy 取自 turnActive，是当前仅存的 turnActive 可观察消费面。 */
+async function switchModel(host: HTMLElement): Promise<void> {
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="模型:"]');
+  expect(trigger).not.toBeNull();
   await act(async () => {
-    permBtn!.click();
+    trigger!.click();
   });
-  const opt = Array.from(document.body.querySelectorAll('button')).find((b) =>
-    b.textContent?.includes(labelIncludes),
+  const mainRow = document.querySelector<HTMLElement>('[data-model-dashboard-row]');
+  expect(mainRow).not.toBeNull();
+  await act(async () => {
+    mainRow!.click();
+  });
+  const current = useRemoteStore.getState().runtimeBySession[BRANCH]?.models?.current;
+  const targetId = current === 'gpt-5' ? 'gpt-6' : 'gpt-5';
+  const option = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => (b.textContent ?? '').trim() === targetId,
   );
-  expect(opt).toBeTruthy();
+  expect(option).toBeTruthy();
   await act(async () => {
-    opt!.click();
-  });
-  await act(async () => {
+    option!.click();
     await new Promise((r) => setTimeout(r, 20));
   });
+}
+
+/** 切一次模型并断言生效提示档位：busy(turnActive)=true → 下轮生效；false → 普通成功。 */
+async function probeTurnActive(host: HTMLElement, active: boolean): Promise<void> {
+  toasts.length = 0;
+  await switchModel(host);
+  expect(toasts.at(-1)).toBe(active ? zh.settingEffectModelNextTurn : zh.success);
 }
 
 describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
@@ -153,9 +166,8 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
 
     const host = await renderOverlay(makeBranch('starting'));
 
-    // 仍在 starting：切权限传 busy=false，不弹「下轮生效」说明
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast).toBeNull();
+    // 仍在 starting：ModelEffortPicker 收到 busy=false，不弹「下轮生效」说明
+    await probeTurnActive(host, false);
 
     // 收到 session.stream 后进入真实运行态
     metaStatus = 'running';
@@ -163,8 +175,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
       emitEvent('session.stream', { sessionId: BRANCH, turnId: 1, append: 'hello' });
     });
 
-    await pickPermissionMode(host, 'YOLO');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('idle 开层后 getMeta 报 starting → session.runtime 触发对账变为 running 后 turnActive 置 true', async () => {
@@ -179,8 +190,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
     const host = await renderOverlay(makeBranch('idle'));
 
     // getMeta 返回 starting：即使 branch.status 为 idle，也不能误判成 busy
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast).toBeNull();
+    await probeTurnActive(host, false);
 
     // 引擎真实跑到 running，session.runtime 触发一次 getMeta 刷新把 starting 退掉
     metaStatus = 'running';
@@ -189,8 +199,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
       await new Promise((r) => setTimeout(r, 20));
     });
 
-    await pickPermissionMode(host, 'YOLO');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('竞态 1：getMeta(starting) 在途 → session.stream 先到达 → 迟到的 getMeta(starting) 不得覆盖 turnActive', async () => {
@@ -217,8 +226,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
       await new Promise((r) => setTimeout(r, 15));
     });
 
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('竞态 2：session.turnEnded 后迟到的同回合 session.stream 不得重燃 turnActive；新回合 turnId 正常重燃', async () => {
@@ -237,15 +245,13 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
     await act(async () => {
       emitEvent('session.stream', { sessionId: BRANCH, turnId: 1, append: 'late tail' });
     });
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast).toBeNull();
+    await probeTurnActive(host, false);
 
     // 新回合 turnId=2 正常切为 running
     await act(async () => {
       emitEvent('session.stream', { sessionId: BRANCH, turnId: 2, append: 'new turn' });
     });
-    await pickPermissionMode(host, 'YOLO');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('竞态 3：getMeta(starting) 在途 → doSend 成功 → 迟到的 getMeta(starting) 不得覆盖 turnActive', async () => {
@@ -285,8 +291,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
       await new Promise((r) => setTimeout(r, 15));
     });
 
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('竞态 4（P1-3）：过期的 session.getMeta 4004 错误晚于新 running/listChanged 响应到达时，不得弹删除提示或关闭 SideChat', async () => {
@@ -333,8 +338,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
 
     expect(onClose).not.toHaveBeenCalled();
     expect(toasts).not.toContain(zh.sidechatDeleted);
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 
   it('竞态 5（P1-3）：syncSidechatState 在途 getMeta 于组件卸载后迟到 4004，不得弹删除提示或关闭', async () => {
@@ -443,8 +447,7 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
     await act(async () => {
       emitEvent('session.toolActivity', { sessionId: BRANCH, acting: true });
     });
-    await pickPermissionMode(host, '全自动');
-    expect(useRemoteStore.getState().toast).toBeNull();
+    await probeTurnActive(host, false);
 
     // 主动发送进入 starting 后，无 turnId 的 toolActivity 允许平滑切为 running
     const input = host.querySelector('textarea') as HTMLTextAreaElement | null;
@@ -465,7 +468,6 @@ describe('SideChatOverlay 实时 turnActive（P1-7）', () => {
     await act(async () => {
       emitEvent('session.toolActivity', { sessionId: BRANCH, acting: true });
     });
-    await pickPermissionMode(host, 'YOLO');
-    expect(useRemoteStore.getState().toast?.message).toBe(zh.settingEffectPermNextTurn);
+    await probeTurnActive(host, true);
   });
 });

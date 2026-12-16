@@ -143,9 +143,9 @@ describe('SideChatPanel · 回退提问回填分支输入框', () => {
 });
 
 describe('SideChatPanel · 权限设置入口', () => {
-  it('展示分支继承的权限档，切换时显式带分支 sessionId（绝不串主会话）', async () => {
+  it('sidechat 分支固定只读：隐藏权限切换入口并展示只读徽标，绝不向主进程发 sessionSetMode', () => {
     resetSessionSettingControllerForTest();
-    const sessionSetMode = vi.spyOn(window.cyberslots, 'sessionSetMode').mockResolvedValue('yolo');
+    const sessionSetMode = vi.spyOn(window.cyberslots, 'sessionSetMode');
     useChatStore.setState({
       activeSessionId: 's-main-parent',
       sessions: [
@@ -156,20 +156,10 @@ describe('SideChatPanel · 权限设置入口', () => {
     } as never);
     act(() => root.render(<SideChatPanel sessionId={SID} width={360} />));
 
-    const trigger = container.querySelector('button[aria-label="全自动"]') as HTMLButtonElement | null;
-    expect(trigger).not.toBeNull();
-    await act(async () => {
-      trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-
-    const menu = document.querySelector('[class~="min-w-40"]') as HTMLElement | null;
-    expect(menu).not.toBeNull();
-    const options = Array.from(menu!.querySelectorAll('button'));
-    expect(options.length).toBe(3);
-    await act(async () => {
-      options[2]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(sessionSetMode).toHaveBeenCalledWith(SID, 'yolo');
+    expect(container.querySelector('button[aria-label="全自动"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="每次询问"]')).toBeNull();
+    expect(container.textContent ?? '').toContain('只读分支');
+    expect(sessionSetMode).not.toHaveBeenCalled();
     sessionSetMode.mockRestore();
     resetSessionSettingControllerForTest();
   });

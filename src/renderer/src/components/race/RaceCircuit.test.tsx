@@ -11,11 +11,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RaceStage } from '@shared/race';
 import type { RaceCircuitAwaitingKind } from '@shared/raceViewModel';
 
+import { setI18nLang } from '../../i18nLang';
 import RaceCircuit from './RaceCircuit';
 
 const roots: Root[] = [];
@@ -57,6 +58,10 @@ async function mount(props: {
   return { container };
 }
 
+beforeEach(() => {
+  setI18nLang('zh');
+});
+
 afterEach(async () => {
   for (const root of roots.splice(0)) {
     await act(async () => {
@@ -64,6 +69,7 @@ afterEach(async () => {
     });
   }
   document.body.innerHTML = '';
+  setI18nLang('en');
 });
 
 /** 六个节点 = 六个 w-16 可点击簇（label 在其内）。 */

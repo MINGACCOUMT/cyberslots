@@ -19,6 +19,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { latestTestedVersion } from '@shared/engineCertification';
 import type {
   EngineCliUpdateProgress,
   EngineCliUpdateResult,
@@ -1270,13 +1271,17 @@ describe('EngineCliVersionSection：检查更新进行中', () => {
     expect(text).toContain('2.0.0');
   });
   it('方案 A：不再渲染「当前版本未认证」灰标，升级弹窗一步内联温和提示并直接升级', async () => {
+    // 实测基线会随引擎认证晋级上移；从真源派生目标版本，避免写死字面量后「高于基线」变成「低于基线」。
+    const tested = latestTestedVersion('claude') ?? '2.1.347';
+    const [major = 2, minor = 1, patch = 347] = tested.split('.').map(Number);
+    const target = `${major}.${minor}.${patch + 1}`;
     const beforeSnap: EngineCliVersionsSnapshot = {
       versions: [
         base({
           engine: 'claude',
           state: 'outdated',
-          current: '2.1.331',
-          latest: '2.1.335',
+          current: tested,
+          latest: target,
           package: '@anthropic-ai/claude-code',
           anchorRoot: 'C:/npm-global',
         }),
@@ -1289,16 +1294,16 @@ describe('EngineCliVersionSection：检查更新进行中', () => {
         base({
           engine: 'claude',
           state: 'current',
-          current: '2.1.335',
-          latest: '2.1.335',
+          current: target,
+          latest: target,
           package: '@anthropic-ai/claude-code',
           anchorRoot: 'C:/npm-global',
           rollbackTargets: [
             {
-              version: '2.1.331',
+              version: tested,
               source: 'previous',
               method: 'npm',
-              command: 'npm install -g --prefix "C:/npm-global" @anthropic-ai/claude-code@2.1.331',
+              command: `npm install -g --prefix "C:/npm-global" @anthropic-ai/claude-code@${tested}`,
             },
           ],
         }),
@@ -1318,21 +1323,21 @@ describe('EngineCliVersionSection：检查更新进行中', () => {
     await clickText('升级');
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]:not(.modal-scale-out)')!;
     const dialogText = dialog.textContent ?? '';
-    expect(dialogText).toContain('2.1.335 高于最近实测版本');
+    expect(dialogText).toContain(`${target} 高于最近实测版本`);
     expect(dialogText).toContain('通常向下兼容');
     // 取消按钮带 data-autofocus（焦点绝不默认落在破坏性确认键上）。
     const cancelBtn = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === '取消');
     expect(cancelBtn?.hasAttribute('data-autofocus')).toBe(true);
 
-    updateMock.mockResolvedValue({ ok: true, engine: 'claude', from: '2.1.331', to: '2.1.335' });
+    updateMock.mockResolvedValue({ ok: true, engine: 'claude', from: tested, to: target });
     await clickText('确认升级');
     expect(updateMock).toHaveBeenCalledTimes(1);
     expect(updateMock).toHaveBeenCalledWith('claude');
     expect(document.body.textContent ?? '').not.toContain('该版本未通过兼容认证');
     // 升级至高于实测基线且具备 rollbackTargets 时给出反悔微条 + 快捷回退按钮。
     const afterText = document.body.textContent ?? '';
-    expect(afterText).toContain('已升级至 v2.1.335');
-    expect(afterText).toContain('回退到 v2.1.331');
+    expect(afterText).toContain(`已升级至 v${target}`);
+    expect(afterText).toContain(`回退到 v${tested}`);
   });
 
   it('方案 A：低于实测基线的目标版本（滞后镜像）不谎称「高于最近实测版本」', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   toDataURL: vi.fn(async (_text: string) => 'data:image/png;base64,FAKEQR'),
@@ -12,6 +12,7 @@ vi.mock('qrcode', () => ({
 }));
 
 import type { RemoteStatusView } from '@shared/remote';
+import { setI18nLang } from '../i18nLang';
 import { applySettingsSearchHighlights } from './SettingRow';
 import { RemoteSection } from './SettingsRemote';
 import { LanRelayCard } from './SettingsRemoteLan';
@@ -31,6 +32,10 @@ function mount(node: JSX.Element): HTMLElement {
   return el;
 }
 
+beforeEach(() => {
+  setI18nLang('zh');
+});
+
 afterEach(() => {
   for (const { root, el } of roots) {
     act(() => {
@@ -40,6 +45,7 @@ afterEach(() => {
   }
   roots = [];
   vi.clearAllMocks();
+  setI18nLang('en');
 });
 
 function baseStatus(overrides: Partial<RemoteStatusView> = {}): RemoteStatusView {
