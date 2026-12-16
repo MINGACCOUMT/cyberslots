@@ -905,6 +905,45 @@ describe('AntigravityAdapter（真实 ACP stdio fake agent）', () => {
     });
   });
 
+  it('普通回合带在途工具撞官方额度通知后立即 cancel 旧进程并抑制旧工具/文本触发幽灵自起回合，后续新 prompt 正常恢复', async () => {
+    const h = harness({
+      promptHandler: `
+        if (promptCount === 1) {
+          update({ sessionUpdate: 'tool_call', toolCallId: 'call-in-progress-at-quota', kind: 'execute', title: 'sleep 10', status: 'in_progress', rawInput: { CommandLine: 'sleep 10' } });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h55m4s.\\n' } });
+          result(message.id, { stopReason: 'end_turn' });
+          setTimeout(() => {
+            update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-in-progress-at-quota', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'late finish' } }] });
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'GHOST_CHUNK_AFTER_QUOTA' } });
+          }, 25);
+        } else {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SECOND_PROMPT_OK' } });
+          result(message.id, { stopReason: 'end_turn' });
+        }
+      `,
+    });
+    await h.adapter.start();
+    await h.adapter.prompt('first');
+    expect(of(h.events, 'error').at(-1)).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
+    expect(of(h.events, 'turn.ended').at(-1)).toMatchObject({ stopReason: 'error', quotaExhausted: true });
+    await waitFor(() => h.requests().some((message) => message.method === 'session/cancel'));
+    await waitFor(() =>
+      of(h.events, 'tool.upsert').some((e) => e.toolCallId === 'call-in-progress-at-quota' && e.status === 'completed'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // 在途工具迟到回传只就地更新卡片终态，绝不起第 2 个幽灵自起回合，也绝不放行紧随文本
+    expect(of(h.events, 'turn.started')).toHaveLength(1);
+    expect(of(h.events, 'turn.ended')).toHaveLength(1);
+    expect(of(h.events, 'text.delta').some((e) => e.text.includes('GHOST_CHUNK_AFTER_QUOTA'))).toBe(false);
+
+    // 后续显式新 prompt 正常清掉空闲抑制并完成回合
+    await h.adapter.prompt('second');
+    expect(of(h.events, 'turn.started')).toHaveLength(2);
+    expect(of(h.events, 'turn.ended')).toHaveLength(2);
+    expect(of(h.events, 'text.delta').some((e) => e.text.includes('SECOND_PROMPT_OK'))).toBe(true);
+  });
+
   it('通用终止句从本会话 agy 日志提取真实地区限制并显示原始错误', async () => {
     const geminiHome = mkdtempSync(join(tmpdir(), 'agy-gemini-failure-'));
     cleanups.push(async () => rmSync(geminiHome, { recursive: true, force: true }));

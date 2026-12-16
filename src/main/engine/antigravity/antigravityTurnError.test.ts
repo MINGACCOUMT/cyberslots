@@ -196,4 +196,19 @@ describe('classifyAntigravityTurnError', () => {
     expect(classifyAntigravityTurnError(`${'insufficient '.repeat(5_000)}prepaid\nbalance`, DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
     expect(performance.now() - prepaidStartMs).toBeLessThan(100);
   });
+
+  it('transport error (ResourceExhausted, HTTP 429) 精确区分官方硬配额与通用 429', () => {
+    const hardQuota = classifyAntigravityTurnError(
+      'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(hardQuota).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
+
+    const generic429 = classifyAntigravityTurnError(
+      'generating and executing: transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).',
+      DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER,
+    );
+    expect(generic429).toMatchObject({ code: 'antigravity-transient', transient: true });
+    expect(generic429.quotaExhausted).toBeUndefined();
+  });
 });

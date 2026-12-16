@@ -186,9 +186,11 @@ export function parseAntigravityUsage(result: AntigravityHeadlessResult, queried
   return { windows, queriedAt };
 }
 
+const TRANSPORT_HTTP_429_SOURCE =
+  '(?:HTTP(?:\\/\\d(?:\\.\\d)?)?[ \\t]+)?429(?:[ \\t]*(?:[-:,][ \\t]*)?Too[ \\t]+Many[ \\t]+Requests)?';
 /** 仅受信任的 Antigravity / gRPC 429 传输包装前缀（严格限定状态词与线性边界，避免误吞第三方错误或回溯）。 */
 export const ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE =
-  'transport[ \\t]+error[ \\t]*\\([ \\t]*(?:ResourceExhausted(?:[ \\t]*(?:[,:-][ \\t]*)?(?:code[ \\t]+)?429)?|(?:HTTP(?:\\/\\d(?:\\.\\d)?)?[ \\t]+)?429(?:[ \\t]*(?:[-:,][ \\t]*)?Too[ \\t]+Many[ \\t]+Requests)?)[ \\t]*\\)[ \\t]*:';
+  `transport[ \\t]+error[ \\t]*\\([ \\t]*(?:ResourceExhausted(?:[ \\t]*(?:[,:-][ \\t]*)?(?:code[ \\t]+|HTTP(?:\\/\\d(?:\\.\\d)?)?[ \\t]+)?429(?:[ \\t]*(?:[-:,][ \\t]*)?Too[ \\t]+Many[ \\t]+Requests)?)?|${TRANSPORT_HTTP_429_SOURCE})[ \\t]*\\)[ \\t]*:`;
 
 /** agy /usage 返回单精度浮点余量，偶现 0.0004–0.0008（UI 取整为 0%）却已拒收；仅吸收浮点底噪，不影响 1%+ 真余量。 */
 const ANTIGRAVITY_QUOTA_EXHAUSTED_EPSILON = 0.001;
@@ -216,8 +218,11 @@ const GLOG_LINE_PREFIX_RE =
 const QUOTA_KNOWN_PREFIX_STEP_RE = new RegExp(`^(?:${QUOTA_NOTICE_KNOWN_PREFIX_SOURCE})[ \\t]*`, 'i');
 const QUOTA_NOTICE_HEAD_CORE_RE = new RegExp(`^${QUOTA_NOTICE_HEAD_CORE_SOURCE}`, 'i');
 const QUOTA_NOTICE_BARE_USAGE_HEAD_RE = new RegExp(`^${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE}`, 'i');
-const QUOTA_NOTICE_FULL_RE = new RegExp(
-  `^(?:${QUOTA_NOTICE_HEAD_CORE_SOURCE}|${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}\\.?[ \\t\\r\\n]*$`,
+const QUOTA_NOTICE_BODY_SOURCE =
+  `^(?:${QUOTA_NOTICE_HEAD_CORE_SOURCE}|${QUOTA_NOTICE_LINE_START_USAGE_HEAD_SOURCE})${QUOTA_NOTICE_TAIL_SOURCE}`;
+const QUOTA_NOTICE_FULL_RE = new RegExp(`${QUOTA_NOTICE_BODY_SOURCE}\\.?[ \\t\\r\\n]*$`, 'i');
+const QUOTA_NOTICE_WITH_CHAINED_GRPC_RE = new RegExp(
+  `${QUOTA_NOTICE_BODY_SOURCE}\\.?(?:[ \\t\\r\\n]*$|[ \\t]*:[ \\t]*(?:RESOURCE_EXHAUSTED\\b|Resource[ \\t]+has[ \\t]+been[ \\t]+exhausted\\b|${ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE})[^\\r\\n]*$)`,
   'i',
 );
 
@@ -317,8 +322,10 @@ function scanTrustedQuotaLines(text: string): TrustedQuotaLineScan[] {
   return results;
 }
 
-const QUOTA_WRAPPER_ONLY_STEP_RE =
-  /^(?:Antigravity[ \t]+(?:当前账号或模型通道额度已耗尽[ \t]*：|quota[ \t]+is[ \t]+exhausted(?:[ \t]+for[ \t]+the[ \t]+current[ \t]+account[ \t]+or[ \t]+model[ \t]+channel)?[ \t]*:)|(?:agent[ \t]+executor[ \t]+error|failed[ \t]+to[ \t]+construct[ \t]+executor|generating[ \t]+and[ \t]+executing)[ \t]*:|transport[ \t]+error[ \t]*\([ \t]*(?:ResourceExhausted(?:[ \t]*(?:[,:-][ \t]*)?(?:code[ \t]+)?429)?|(?:HTTP(?:\/\d(?:\.\d)?)?[ \t]+)?429(?:[ \t]*(?:[-:,][ \t]*)?Too[ \t]+Many[ \t]+Requests)?)[ \t]*\)[ \t]*:)[ \t]*/i;
+const QUOTA_WRAPPER_ONLY_STEP_RE = new RegExp(
+  `^(?:Antigravity[ \\t]+(?:当前账号或模型通道额度已耗尽[ \\t]*：|quota[ \\t]+is[ \\t]+exhausted(?:[ \\t]+for[ \\t]+the[ \\t]+current[ \\t]+account[ \\t]+or[ \\t]+model[ \\t]+channel)?[ \\t]*:)|(?:agent[ \\t]+executor[ \\t]+error|failed[ \\t]+to[ \\t]+construct[ \\t]+executor|generating[ \\t]+and[ \\t]+executing)[ \\t]*:|${ANTIGRAVITY_QUOTA_TRANSPORT_PREFIX_SOURCE})[ \\t]*`,
+  'i',
+);
 const GRPC_RESOURCE_EXHAUSTED_HEAD_RE = /^(?:429[ \t]+)?RESOURCE_EXHAUSTED\b/i;
 
 /** 是否在行首或受信任 Antigravity 包装头之后出现 gRPC `RESOURCE_EXHAUSTED`（排除 `GitHub API: RESOURCE_EXHAUSTED` 等第三方错误）。 */
@@ -394,10 +401,11 @@ function trimmedTextEndIndex(text: string): number {
 /** 仅按需从末尾向上校验 `QUOTA_NOTICE_FULL_RE`，避免每行预先构造全尾串导致的 O(N^2) 切片。 */
 function matchTrustedQuotaNotice(
   text: string,
-  options?: { rejectTrustedPrefix?: boolean },
+  options?: { rejectTrustedPrefix?: boolean; allowChainedGrpcTail?: boolean },
 ): { match: RegExpExecArray; noticeText: string } | undefined {
   const trimmedEnd = trimmedTextEndIndex(text);
   if (trimmedEnd === 0) return undefined;
+  const fullRe = options?.allowChainedGrpcTail ? QUOTA_NOTICE_WITH_CHAINED_GRPC_RE : QUOTA_NOTICE_FULL_RE;
   const lines = scanTrustedQuotaLines(text);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]!;
@@ -408,7 +416,7 @@ function matchTrustedQuotaNotice(
     }
     const remainder =
       line.lineEnd >= trimmedEnd ? line.candidate : line.candidate + text.slice(line.lineEnd, trimmedEnd);
-    const match = QUOTA_NOTICE_FULL_RE.exec(remainder);
+    const match = fullRe.exec(remainder);
     if (!match) continue;
     return {
       match,
@@ -420,7 +428,7 @@ function matchTrustedQuotaNotice(
 
 /** 从官方硬额度通知原文（含 `Resets in ...`）提取重置剩余毫秒数；非官方额度原文或尾部夹带正文时返回 undefined。 */
 export function parseAntigravityQuotaResetMs(text: string): number | undefined {
-  const matched = matchTrustedQuotaNotice(text);
+  const matched = matchTrustedQuotaNotice(text, { allowChainedGrpcTail: true });
   if (!matched) return undefined;
   const { match } = matched;
   const days = match[1] ? Number(match[1]) : 0;

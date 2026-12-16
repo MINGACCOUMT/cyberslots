@@ -1373,7 +1373,7 @@ export class AntigravityAdapter
         const detail = error instanceof Error ? error.message : String(error);
         this.turnError = this.classifyTurnError(detail);
         await this.process?.connection.cancel({ sessionId: this.sessionId }).catch(() => undefined);
-        this.finishTurn('error');
+        this.finishTurn('error', { skipProcessCancel: true });
         return;
       }
     }
@@ -1721,9 +1721,18 @@ export class AntigravityAdapter
     return this.transcriptWatcher.peekSpontaneousTurnTranscriptState();
   }
 
+  private isIdleSuppressedWithoutBg(): boolean {
+    return this.suppression.idleSuppressed && !this.background.hasPending() && !this.workflow.hasActiveRuns();
+  }
+
   private adoptSelfResumedTurn(reason: string): void {
-    if (this.suppression.adoptionBlocked()) {
-      this.suppression.noteSuppressedFrame(this.turnId, 'self-resume-guard', reason);
+    const adoptionBlocked = this.suppression.adoptionBlocked();
+    if (adoptionBlocked || this.isIdleSuppressedWithoutBg()) {
+      this.suppression.noteSuppressedFrame(
+        this.turnId,
+        adoptionBlocked ? 'self-resume-guard' : 'idle-replay',
+        reason,
+      );
       return;
     }
     if (this.disposed || this.turnActive || !this.started) return;
@@ -1810,7 +1819,10 @@ export class AntigravityAdapter
     );
   }
 
-  private finishTurn(stopReason: string, opts?: { emitIdle?: boolean; skipTranscriptSync?: boolean }): void {
+  private finishTurn(
+    stopReason: string,
+    opts?: { emitIdle?: boolean; skipTranscriptSync?: boolean; skipProcessCancel?: boolean },
+  ): void {
     if (stopReason === 'cancelled') {
       this.workflow.cancelAll('canceled', { broadcast: true });
       this.suppressPostCancel();
@@ -1819,7 +1831,13 @@ export class AntigravityAdapter
       this.transcriptWatcher.finishProjectedTurn();
       return;
     }
-    if (!opts?.skipTranscriptSync) {
+    const quotaExhausted = stopReason === 'error' && this.turnError?.quotaExhausted === true;
+    if (quotaExhausted) {
+      // 先停转录尾随器（递增 watchGen 立即跳出同批 pollOnce），防止紧随的 PLANNER_RESPONSE 抢跑 continuation 取消自动切号。
+      this.transcriptWatcher.stop();
+      this.needsTranscriptCursorSync = true;
+    }
+    if (!opts?.skipTranscriptSync && !quotaExhausted) {
       syncAntigravitySpontaneousTurnEnd({
         selfResumed: this.selfResumed,
         projectingTranscript: this.transcriptWatcher.isProjectingTurn,
@@ -1839,8 +1857,10 @@ export class AntigravityAdapter
     }
     // 崩溃/取消时 PromptResponse 可能未抵达：若途中已收到 _meta.antigravity.turnUsage，把最新在途快照落成终账。
     promoteAntigravityInFlightUsage(this.core, this.model);
-    if (stopReason === 'error' && this.turnError?.quotaExhausted === true) {
-      this.settleBackgroundWork('failed', this.turnError.message);
+    if (quotaExhausted) {
+      this.settleBackgroundWork('failed', this.turnError!.message);
+      // 硬额度收口后抑制旧进程空闲自起帧，阻止其在 /usage 切号探测窗口内发出幽灵 continuation（含旧工具回传）打断恢复。
+      this.suppression.setIdleSuppressed(true);
     }
     // 开放提问先按本次真实 stopReason 交 pipeline/K6 结清（正常 end_turn/background 只
     // 收口回合级前台卡；取消/错误全清），再由 driver 发唯一 turn.ended —— K6 自会把裸
@@ -1848,6 +1868,9 @@ export class AntigravityAdapter
     this.settleQuestionsForTurn(stopReason);
     this.turnDriver.finishTurn(stopReason, opts);
     this.subagents.onTurnFinished(false);
+    if (quotaExhausted && !opts?.skipProcessCancel) {
+      void this.process?.connection.cancel({ sessionId: this.sessionId }).catch(() => undefined);
+    }
     if (stopReason === 'error' || stopReason === 'cancelled') {
       this.resetFailureLogMark();
     }
@@ -2020,8 +2043,10 @@ export class AntigravityAdapter
       capturePlanDocument:
         this.core.planTextByTool !== undefined && !isUpdate,
     });
+    const suppressToolSideEffects =
+      this.suppression.postCancel || (!this.turnActive && this.isIdleSuppressedWithoutBg());
     const planText = decoded.built.planText;
-    if (!this.suppression.postCancel && planText !== undefined && this.core.capturePlanText(id, planText, isUpdate)) {
+    if (!suppressToolSideEffects && planText !== undefined && this.core.capturePlanText(id, planText, isUpdate)) {
       this.turnHasVisibleOutput = true;
       this.kernel.applyIntent({ kind: 'plan.document', turnId, text: planText });
     }
@@ -2030,8 +2055,10 @@ export class AntigravityAdapter
     const effectiveKind = decoded.toolFrame.toolKind;
     this.turnWatchdog.feed();
     if (!isTerminal(status)) {
-      this.turnWatchdog.holdTool(id);
-      if (this.selfResumed) this.liveToolIds.add(id);
+      if (!suppressToolSideEffects) {
+        this.turnWatchdog.holdTool(id);
+        if (this.selfResumed) this.liveToolIds.add(id);
+      }
     } else {
       this.turnWatchdog.releaseTool(id);
       this.liveToolIds.delete(id);
@@ -2045,7 +2072,7 @@ export class AntigravityAdapter
     );
     if (turnId === this.turnId && !this.seenToolCallIds.has(id)) this.turnHasVisibleOutput = true;
     this.seenToolCallIds.add(id);
-    if (!this.suppression.postCancel) {
+    if (!suppressToolSideEffects) {
       const outputText = acpToolOutputText(update);
       const killedTaskId = extractAntigravityManageTaskKill({
         toolName: decoded.toolFrame.toolName ?? existing?.toolName,
@@ -2064,10 +2091,10 @@ export class AntigravityAdapter
       }
       this.subagents.dispatch(update, rawInput, status, effectiveTitle, mergedExtra?.receipt === false);
     }
-    if (this.selfResumed || this.canWatchIdleTranscript(true)) {
+    if (!suppressToolSideEffects && (this.selfResumed || this.canWatchIdleTranscript(true))) {
       this.subagents.scheduleBinding();
     }
-    if (effectiveKind === 'execute' && mergedExtra?.background !== false) {
+    if (!suppressToolSideEffects && effectiveKind === 'execute' && mergedExtra?.background !== false) {
       this.bgCommands.track(update, status, effectiveTitle);
     }
     if (this.selfResumed && (status === 'in_progress' || status === 'pending') && this.subagents.isDetachedFromTurn(id)) {
@@ -2194,13 +2221,9 @@ export class AntigravityAdapter
     }
     this.backgroundFailureLatched = true;
     this.turnError = antigravityFailureError(detail);
-    const shouldCancelOldProcess = detail.kind === 'quota' || this.turnResponse !== undefined;
+    const shouldCancelNonQuotaTurn = detail.kind !== 'quota' && this.turnResponse !== undefined;
     this.finishTurn('error', { skipTranscriptSync: true });
-    if (detail.kind === 'quota') {
-      // 硬额度收口后抑制旧进程空闲自起帧，阻止其在 /usage 切号探测窗口内发出幽灵 continuation 打断恢复。
-      this.suppression.setIdleSuppressed(true);
-    }
-    if (shouldCancelOldProcess) {
+    if (shouldCancelNonQuotaTurn) {
       void this.process?.connection.cancel({ sessionId: this.sessionId }).catch(() => undefined);
     }
   }

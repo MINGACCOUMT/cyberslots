@@ -11,6 +11,7 @@ import {
   antigravityUsageModelsInclude,
   classifyAntigravityAccountError,
   extractAntigravityUsageGroupMeta,
+  hasAntigravityGrpcResourceExhaustedPrefix,
   hasAntigravityQuotaReachedHeader,
   hasAntigravityUnrecognizedQuotaHeader,
   isAntigravityQuotaNoticeText,
@@ -601,6 +602,53 @@ describe('antigravityQuota', () => {
     expect(
       parseAntigravityQuotaResetMs(`⚠${' '.repeat(2020)}agent executor error: 5-hour quota reached. Resets in 30m.`),
     ).toBe(30 * 60 * 1000);
+
+    // 真实 agy 传输包装 (ResourceExhausted, HTTP 429) 与 Go 串联 `: RESOURCE_EXHAUSTED (code 429): ...` 重复尾段（含 300 字截断态）
+    const expected90h = (90 * 3600 + 54 * 60 + 32) * 1000;
+    const realHttp429Wrapped =
+      'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.';
+    const realHttp429Truncated =
+      'Antigravity 当前账号或模型通道额度已耗尽：generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets';
+    expect(hasAntigravityQuotaReachedHeader(realHttp429Wrapped)).toBe(true);
+    expect(parseAntigravityQuotaResetMs(realHttp429Wrapped)).toBe(expected90h);
+    expect(parseAntigravityQuotaResetMs(realHttp429Truncated)).toBe(expected90h);
+    expect(
+      parseAntigravityQuotaResetMs(
+        'transport error (ResourceExhausted, HTTP/1.1 429): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    ).toBe(30 * 60 * 1000);
+    expect(
+      parseAntigravityQuotaResetMs(
+        'transport error (ResourceExhausted, HTTP/2 429 Too Many Requests): 5-hour quota reached. Resets in 45m.',
+      ),
+    ).toBe(45 * 60 * 1000);
+    expect(
+      hasAntigravityGrpcResourceExhaustedPrefix(
+        'generating and executing: transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429): quota exhausted',
+      ),
+    ).toBe(true);
+
+    // 助手纯文本通知绝不接受串联 `: RESOURCE_EXHAUSTED` 尾段；非法第三方后缀与跨行正文仍必须拒认
+    expect(
+      antigravityQuotaNotice(
+        'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached.',
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs(
+        'transport error (ResourceExhausted, HTTP 429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs(
+        'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30m.: GitHub API rate limit',
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAntigravityQuotaResetMs(
+        'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30m.: RESOURCE_EXHAUSTED (code 429): foo\nContinuing my analysis.',
+      ),
+    ).toBeUndefined();
   });
 
   it('仅保留 Gemini 与 Claude/GPT 两组（Gemini 5h 耗尽时复位时间只取 5h 绝不锁一周）', () => {

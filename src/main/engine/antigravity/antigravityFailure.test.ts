@@ -378,6 +378,7 @@ describe('pollAntigravityFailureLog', () => {
       'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
       'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted: GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
       'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted - upstream): 5-hour quota reached. Resets in 30m.',
+      'E1215 12:11:43.621451 794 errorreport.go:287] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429 GitHub API): Usage limit reached. Wait for your limit to reset. Resets in 30m.',
     ];
     for (const line of bogusQuotaLines) {
       const parsed = parseAntigravityFailureLog(line);
@@ -410,6 +411,29 @@ describe('pollAntigravityFailureLog', () => {
       transient: true,
     });
     expect(antigravityFailureError(http429GenericLog).quotaExhausted).toBeUndefined();
+
+    const resourceExhaustedHttp429GenericLog = parseAntigravityFailureLog(
+      'E1216 16:51:10.915640 17182 errorreport.go:287] generating and executing: transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).',
+    );
+    expect(resourceExhaustedHttp429GenericLog).toMatchObject({ kind: 'transient' });
+    expect(antigravityFailureError(resourceExhaustedHttp429GenericLog)).toMatchObject({
+      code: 'antigravity-transient',
+      transient: true,
+    });
+    expect(antigravityFailureError(resourceExhaustedHttp429GenericLog).quotaExhausted).toBeUndefined();
+
+    // 真实 agy 日志格式：transport error (ResourceExhausted, HTTP 429) + 重复串联 `: RESOURCE_EXHAUSTED (code 429): ...`
+    const realResourceExhaustedHttp429Log = parseAntigravityFailureLog(
+      'E1216 16:51:10.915640   17182 errorreport.go:287] generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h54m32s.',
+    );
+    expect(realResourceExhaustedHttp429Log).toMatchObject({ kind: 'quota' });
+    const realResourceExhaustedHttp429Err = antigravityFailureError(realResourceExhaustedHttp429Log);
+    expect(realResourceExhaustedHttp429Err).toMatchObject({
+      code: 'antigravity-quota-exhausted',
+      quotaExhausted: true,
+    });
+    const expected90hResetMs = (90 * 3600 + 54 * 60 + 32) * 1000;
+    expect(parseAntigravityQuotaResetMs(realResourceExhaustedHttp429Err.message)).toBe(expected90hResetMs);
 
     // 下游 AntigravityRecovery 接缝断言：第三方错误绝不触发 findFailover；真实 HTTP 429 官方通知准确传出 quotaResetMs
     const findFailover = vi.fn(async () => ({ kind: 'unconfirmed' as const }));
@@ -450,6 +474,28 @@ describe('pollAntigravityFailureLog', () => {
     expect(findFailover).toHaveBeenCalledWith(1, 'claude-opus-5-5', {
       sessionId: 's-real-http429',
       quotaResetMs: 30 * 60 * 1000,
+    });
+
+    recovery.notePrompt('s-real-resource-exhausted-http429', { text: 'task' });
+    recovery.observe('s-real-resource-exhausted-http429', { type: 'turn.started', turnId: 1 });
+    recovery.observe('s-real-resource-exhausted-http429', {
+      type: 'error',
+      turnId: 1,
+      source: 'provider',
+      ...realResourceExhaustedHttp429Err,
+    });
+    recovery.observe('s-real-resource-exhausted-http429', {
+      type: 'turn.ended',
+      turnId: 1,
+      stopReason: 'error',
+      quotaExhausted: true,
+      resolvedModel: 'gemini-4-hydrogen',
+    });
+    await recovery.pending('s-real-resource-exhausted-http429');
+    expect(findFailover).toHaveBeenCalledTimes(2);
+    expect(findFailover).toHaveBeenLastCalledWith(1, 'gemini-4-hydrogen', {
+      sessionId: 's-real-resource-exhausted-http429',
+      quotaResetMs: expected90hResetMs,
     });
   });
 });

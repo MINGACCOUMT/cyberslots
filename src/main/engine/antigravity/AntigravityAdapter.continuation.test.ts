@@ -7,6 +7,7 @@ import { foldMessages } from '@shared/messageFold';
 import { buildStream, foldFinishedTurns } from '@shared/turnFold';
 import type { EngineEvent, UnifiedMessage } from '@shared/types';
 
+import { AntigravityRecovery, type AntigravityRecoveryHost } from './antigravityRecovery';
 import { SessionUsageRuntimeCoordinator } from '../session/sessionUsageRuntimeCoordinator';
 import { createInvariantLedger, type TurnInvariantViolation } from '../turnInvariantLedger';
 import { antigravityAdapterSeam, makeUsageRuntimeHostStub } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
@@ -2632,6 +2633,74 @@ describe('AntigravityAdapter · 子代理完成接续', () => {
     expect(of(h.events, 'turn.ended')).toHaveLength(2);
     expect(of(h.events, 'text.delta').some((e) => e.text.includes('SHOULD_NOT_START_TURN_3'))).toBe(false);
     expect(of(h.events, 'text.delta').some((e) => e.text.includes('STRAY_ACP_CHUNK_AFTER_QUOTA'))).toBe(false);
+  });
+
+  it('普通回合配额耗尽进入异步 findFailover 期间，旧进程迟到 tool_call_update 不得触发幽灵 continuation 打断自动切号', async () => {
+    let resolveFailover!: (decision: { kind: 'switch'; slot: 6 }) => void;
+    const findFailover = vi.fn(
+      () =>
+        new Promise<{ kind: 'switch'; slot: 6 }>((resolve) => {
+          resolveFailover = resolve;
+        }),
+    );
+    const cancelProbe = vi.fn(async () => undefined);
+    const handover = vi.fn(async () => undefined);
+    const resume = vi.fn(async () => undefined);
+    const host: AntigravityRecoveryHost = {
+      session: vi.fn(() => ({ slot: 3 as const, modelId: 'gemini-4-hydrogen' })),
+      autoSwitchEnabled: vi.fn(() => true),
+      findFailover,
+      cancelProbe,
+      markRestricted: vi.fn(),
+      handover,
+      announce: vi.fn(async () => undefined),
+      resume,
+      resumeGoal: vi.fn(async () => undefined),
+    };
+    const recovery = new AntigravityRecovery(host);
+    const events: EngineEvent[] = [];
+    const h = createAntigravityHarness({
+      adapter: { modelId: 'gemini-4-hydrogen', selfResumedQuietMs: 30 },
+      eventSink: (event) => {
+        events.push(event);
+        recovery.observe('s-quota-race', event);
+      },
+      promptHandler: `
+        update({ sessionUpdate: 'tool_call', toolCallId: 'call-in-flight-1', kind: 'execute', title: 'npm test', status: 'in_progress', rawInput: { CommandLine: 'npm test' } });
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h55m4s.\\n' } });
+        result(message.id, { stopReason: 'end_turn' });
+        setTimeout(() => {
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-in-flight-1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'stale output' } }] });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STRAY_TEXT_DURING_FAILOVER' } });
+        }, 25);
+      `,
+    });
+    cleanups.push(() => h.cleanup());
+
+    await h.adapter.start();
+    recovery.notePrompt('s-quota-race', { text: 'continue loop' });
+    await h.adapter.prompt('continue loop');
+
+    expect(findFailover).toHaveBeenCalledTimes(1);
+    expect(findFailover).toHaveBeenCalledWith(3, 'gemini-4-hydrogen', {
+      sessionId: 's-quota-race',
+      quotaResetMs: (90 * 3600 + 55 * 60 + 4) * 1000,
+    });
+
+    // 等旧进程的迟到 tool_call_update 抵达后再让 findFailover 返回可用槽 6
+    await waitFor(() =>
+      of(events, 'tool.upsert').some((e) => e.toolCallId === 'call-in-flight-1' && e.status === 'completed'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    resolveFailover({ kind: 'switch', slot: 6 });
+    await recovery.pending('s-quota-race');
+
+    expect(cancelProbe).not.toHaveBeenCalled();
+    expect(handover).toHaveBeenCalledWith('s-quota-race', 6, false);
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(of(events, 'turn.started')).toHaveLength(1);
+    expect(of(events, 'text.delta').some((e) => e.text.includes('STRAY_TEXT_DURING_FAILOVER'))).toBe(false);
   });
 
   it('跨通道 Worker 硬额度在 ACP 日志（含 gRPC 前缀）与 SYSTEM_MESSAGE（无前缀）双到达时仍精确隔离不误杀父会话', async () => {
