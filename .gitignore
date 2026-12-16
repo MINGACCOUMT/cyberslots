@@ -28,6 +28,11 @@ probes/**/*.bundle.js
 probes/**/*.bundle.css
 probes/**/*.bundle.png
 .dev/
+# 本地隐私特殊词黑名单（严禁入库；同时由 repo-pii-guard / git 钩子 / verify-tracked-artifacts 强拦）
+.dev/pii-denylist*
+.pii-denylist*
+**/.pii-denylist*
+**/pii-denylist.local*
 .env
 .env.*
 *.local

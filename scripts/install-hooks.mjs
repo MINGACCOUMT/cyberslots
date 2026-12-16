@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * install-hooks.mjs — 安装本地 git 钩子（pre-commit / commit-msg）。
+ * install-hooks.mjs — 安装本地 git 钩子（pre-commit / commit-msg / pre-push）。
  *
  * 为什么需要安装器：`.git/hooks/` **不进版本库**，克隆下来是空的。若只把钩子脚本
  * 提交进 `scripts/`，新克隆的机器上它永远不会执行 —— 门禁就成了摆设。故这里把
@@ -9,20 +9,21 @@
  * 旧分支 worktree 也能跑通且不因缺文件阻断）。
  *
  * 钩子职责：
- *   - `pre-commit`（只做秒级检查）：对暂存文件跑 oxlint 最小规则集（由 precommit-guard.mjs 硬守卫）；
- *   - `commit-msg`：校验 fix 提交的 `Defect-Class` / `Found-By`、快照期望修改的 `Behavior-Change`。
+ *   - `pre-commit`（秒级）：1) 暂存区隐私/个人信息与本地黑名单强检（repo-pii-guard --staged 语义）；
+ *     2) 暂存源码 oxlint 最小规则集（lint-guard --staged）。由 precommit-guard.mjs 硬守卫；
+ *   - `commit-msg`：提交信息与作者/提交者隐私红线强检（禁旁路）+ fix 提交的 `Defect-Class` /
+ *     `Found-By`、快照期望修改的 `Behavior-Change`、基线防膨胀 `Baseline-Regression`；
+ *   - `pre-push`：本地推送前最终隐私防火墙，扫描待推送区间内每个提交的身份、信息、路径与对象
+ *     （即使曾用 `git commit --no-verify` 绕过本地提交钩子，推送前仍会被拦截）。
  *
- * 已下线：`reference-transaction`（main 合入回执闸）。它曾要求 `refs/heads/main` 只能前进到
- * 带 `scripts/land.mjs` 回执的 SHA，但钩子只在本机生效（CI 不装、`.git/hooks` 不入库）、
- * 且本仓从未真正走过该流程 —— 只剩「每次 main 提交必须填 CS_LAND_BYPASS_REASON」的摩擦。
- * 按用户决策下架：安装器会在 install/remove 时顺手清理旧版残留安装（只动带归属标记的）。
- * `scripts/land.mjs` 仍可手动跑（跑 ci-static + 相关测试后合入），回执降级为证据留痕。
+ * 已下线：`reference-transaction`（main 合入回执闸）。安装器会在 install/remove 时顺手清理
+ * 旧版残留安装（只动带归属标记的）。
  *
  * 命令：
  *   node scripts/install-hooks.mjs           # 安装（已存在则覆盖，先备份）
  *   node scripts/install-hooks.mjs --remove  # 卸载（仅当是本工具安装的钩子）
  *   node scripts/install-hooks.mjs --status  # 查看当前状态
- *   node scripts/install-hooks.mjs --selftest # 临时仓自检（含旧分支 worktree 兜底验证）
+ *   node scripts/install-hooks.mjs --selftest # 临时仓自检（含旧分支 worktree 兜底与三层隐私拦截验证）
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -38,17 +39,31 @@ const MARKER = '# installed-by: scripts/install-hooks.mjs';
 
 const HOOK_BODY = `#!/bin/sh
 ${MARKER}
-# 暂存文件 lint（oxlint 最小规则集）。秒级；全量门禁在 CI。
-# 跳过：git commit --no-verify（不推荐，会连同其它检查一起跳过）
-exec node scripts/lint-guard.mjs --staged
+# 本地秒级预提交门禁：暂存区隐私/本地黑名单强检 + 暂存源码 oxlint。重门禁一律留 CI。
+if [ -f "scripts/git-hooks/pre-commit.mjs" ]; then
+  exec node "scripts/git-hooks/pre-commit.mjs"
+fi
+COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)"
+case "$COMMON_DIR" in
+  /*|[A-Za-z]:/*|[A-Za-z]:\\\\*) ;;
+  "") ;;
+  *) COMMON_DIR="$PWD/$COMMON_DIR" ;;
+esac
+FALLBACK="$COMMON_DIR/cs-hooks/scripts/git-hooks/pre-commit.mjs"
+if [ -n "$COMMON_DIR" ] && [ -f "$FALLBACK" ]; then
+  exec node "$FALLBACK"
+fi
+echo "[git-hook] 找不到 scripts/git-hooks/pre-commit.mjs 且无 cs-hooks 兜底，fail-closed 拒绝" >&2
+exit 1
 `;
 
 function buildHookWrapper({ comment, relScript, passArgs }) {
+  const argSuffix = passArgs ? ` ${passArgs}` : '';
   return `#!/bin/sh
 ${MARKER}
 ${comment}
 if [ -f "${relScript}" ]; then
-  exec node "${relScript}" ${passArgs}
+  exec node "${relScript}"${argSuffix}
 fi
 COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)"
 case "$COMMON_DIR" in
@@ -58,7 +73,7 @@ case "$COMMON_DIR" in
 esac
 FALLBACK="$COMMON_DIR/cs-hooks/${relScript}"
 if [ -n "$COMMON_DIR" ] && [ -f "$FALLBACK" ]; then
-  exec node "$FALLBACK" ${passArgs}
+  exec node "$FALLBACK"${argSuffix}
 fi
 echo "[git-hook] 找不到 ${relScript} 且无 cs-hooks 兜底，fail-closed 拒绝" >&2
 exit 1
@@ -66,19 +81,38 @@ exit 1
 }
 
 const COMMIT_MSG_BODY = buildHookWrapper({
-  comment: '# P0 提交规范：校验 Defect-Class / Found-By 与 Behavior-Change trailer。',
+  comment: '# P0 提交规范与隐私红线：提交信息/作者隐私禁旁路 + Defect-Class / Found-By / Behavior-Change / Baseline-Regression。',
   relScript: 'scripts/git-hooks/commit-msg.mjs',
   passArgs: '"$1"',
 });
 
-const EXTRA_HOOKS = [{ name: 'commit-msg', body: COMMIT_MSG_BODY }];
+const PRE_PUSH_BODY = buildHookWrapper({
+  comment: '# 本地推送前最终隐私防火墙：扫描待推送区间内全部提交的身份、信息、路径与对象（含本地黑名单）。',
+  relScript: 'scripts/git-hooks/pre-push.mjs',
+  passArgs: '"$1" "$2"',
+});
+
+const EXTRA_HOOKS = [
+  { name: 'commit-msg', body: COMMIT_MSG_BODY },
+  { name: 'pre-push', body: PRE_PUSH_BODY },
+];
 
 /** 旧版会安装、现已下线的钩子：只清理带归属标记的残留（其它来源一律不动）。 */
 const LEGACY_HOOKS = [
   { name: 'reference-transaction', reason: 'main 合入回执闸已下线，本地 main 提交不再被回执拦截' },
 ];
 
-const SYNC_FILES = ['scripts/git-hooks/commit-msg.mjs', 'scripts/lib/gitTrailers.mjs', 'scripts/lib/gitBypass.mjs', 'scripts/lib/baselineDiff.mjs'];
+const SYNC_FILES = [
+  'scripts/git-hooks/pre-commit.mjs',
+  'scripts/git-hooks/commit-msg.mjs',
+  'scripts/git-hooks/pre-push.mjs',
+  'scripts/repo-pii-guard.mjs',
+  'scripts/engine-fixture-privacy-guard.mjs',
+  'scripts/lib/piiDenylist.mjs',
+  'scripts/lib/gitTrailers.mjs',
+  'scripts/lib/gitBypass.mjs',
+  'scripts/lib/baselineDiff.mjs',
+];
 
 /** 旧版同步过的镜像脚本（对应钩子已下线）：同步时顺手清掉，别留一个没人执行的死副本。 */
 const LEGACY_SYNC_FILES = ['scripts/git-hooks/reference-transaction.mjs'];
@@ -204,7 +238,7 @@ export function cmdInstall({ root = ROOT, scriptSourceRoot = root, quiet = false
   }
   removeLegacyHooks(root, quiet);
   if (!quiet) {
-    console.log('[hooks] 已启用 pre-commit（staged lint）、commit-msg（trailers）；main 合入回执闸已下线。');
+    console.log('[hooks] 已启用 pre-commit（暂存区隐私/本地黑名单 + staged lint）、commit-msg（隐私禁旁路 + trailers）、pre-push（推送前最终隐私防火墙）；main 合入回执闸已下线。');
   }
 }
 
@@ -238,11 +272,24 @@ function selftest() {
   const assert = (cond, msg) => {
     if (!cond) fails.push(msg);
   };
-  const git = (cwd, args) =>
-    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const gitTry = (cwd, args) => {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.CS_PII_DENYLIST;
+  delete cleanEnv.CS_PII_REQUIRE_DENYLIST;
+  delete cleanEnv.CS_COMMIT_BYPASS_REASON;
+  delete cleanEnv.GIT_AUTHOR_NAME;
+  delete cleanEnv.GIT_AUTHOR_EMAIL;
+  delete cleanEnv.GIT_COMMITTER_NAME;
+  delete cleanEnv.GIT_COMMITTER_EMAIL;
+  const emptyCfg = path.join(tmp, 'empty.gitconfig');
+  fs.writeFileSync(emptyCfg, '');
+  cleanEnv.GIT_CONFIG_GLOBAL = emptyCfg;
+  cleanEnv.GIT_CONFIG_NOSYSTEM = '1';
+
+  const git = (cwd, args, extraEnv = {}) =>
+    execFileSync('git', args, { cwd, env: { ...cleanEnv, ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const gitTry = (cwd, args, extraEnv = {}) => {
     try {
-      const out = git(cwd, args);
+      const out = git(cwd, args, extraEnv);
       return { ok: true, out };
     } catch (err) {
       return { ok: false, out: `${err.stdout ?? ''}\n${err.stderr ?? ''}` };
@@ -250,17 +297,29 @@ function selftest() {
   };
 
   try {
+    const remoteDir = path.join(tmp, 'remote.git');
     const mainDir = path.join(tmp, 'main-repo');
     const oldWtDir = path.join(tmp, 'old-wt');
+    fs.mkdirSync(remoteDir, { recursive: true });
     fs.mkdirSync(path.join(mainDir, 'scripts'), { recursive: true });
+    git(remoteDir, ['init', '--bare', '-b', 'main']);
     git(mainDir, ['init', '-b', 'main']);
     git(mainDir, ['config', 'user.email', 'selftest@example.com']);
     git(mainDir, ['config', 'user.name', 'Selftest']);
-    // 旧基线提交：没有 scripts/git-hooks/，只有秒级 pre-commit 目标
+    git(mainDir, ['config', 'commit.gpgsign', 'false']);
+    git(mainDir, ['remote', 'add', 'origin', remoteDir]);
+    // 旧基线提交：没有 scripts/git-hooks/，只有秒级 pre-commit 的 lint 目标
+    fs.writeFileSync(path.join(mainDir, '.gitignore'), '.dev/\n.dev/pii-denylist*\n');
     fs.writeFileSync(path.join(mainDir, 'scripts', 'lint-guard.mjs'), 'process.exit(0);\n');
     fs.writeFileSync(path.join(mainDir, 'README.md'), 'init\n');
     git(mainDir, ['add', '-A']);
     git(mainDir, ['commit', '-m', 'chore: init']);
+    git(mainDir, ['push', '-u', 'origin', 'main']);
+
+    // 在主仓放一份 gitignored 本地黑名单，验证主仓与旧分支 worktree 共享生效
+    const secretWord = 'mnp' + 'HookSecret';
+    fs.mkdirSync(path.join(mainDir, '.dev'), { recursive: true });
+    fs.writeFileSync(path.join(mainDir, '.dev', 'pii-denylist.local.txt'), `# selftest\n${secretWord}\n`);
 
     // 从未含 git-hooks 的基线分出旧工作树
     git(mainDir, ['worktree', 'add', oldWtDir, '-b', 'feat/old-branch']);
@@ -274,16 +333,27 @@ function selftest() {
     // 在 mainDir 安装钩子，但脚本源码取自真实 ROOT
     cmdInstall({ root: mainDir, scriptSourceRoot: ROOT, quiet: true });
     const status = cmdStatus({ root: mainDir, quiet: true });
-    assert(status.items.length === 2 && status.items.every((i) => i.exists && i.ours), '两个受管钩子必须全部安装且归属正确');
+    assert(status.items.length === 3 && status.items.every((i) => i.exists && i.ours), '三个受管钩子（pre-commit / commit-msg / pre-push）必须全部安装且归属正确');
     assert(!fs.existsSync(legacyHookPath), '旧版 reference-transaction 安装必须被 install 清理');
 
-    // 在不含 scripts/git-hooks/ 的旧分支 worktree 提交裸 fix → 必须被 commit-msg 兜底拦截
+    // 1. 旧分支 worktree 暂存含主仓黑名单词的文件 → 必须被 pre-commit 兜底拦截且零回显
+    fs.writeFileSync(path.join(oldWtDir, 'README.md'), `leak ${secretWord}\n`);
+    git(oldWtDir, ['add', 'README.md']);
+    const blockedPreCommit = gitTry(oldWtDir, ['commit', '-m', 'chore: leak in file']);
+    assert(!blockedPreCommit.ok, '旧分支 worktree 中含本地黑名单词的文件必须被 pre-commit 拒绝');
+    assert(!blockedPreCommit.out.includes(secretWord) && !blockedPreCommit.out.includes('mnp'), 'pre-commit 拒绝输出不得回显黑名单词');
+
+    // 2. 文件改干净，但提交信息含黑名单词（即便带 CS_COMMIT_BYPASS_REASON）→ 必须被 commit-msg 拒绝
     fs.writeFileSync(path.join(oldWtDir, 'README.md'), 'v2\n');
     git(oldWtDir, ['add', 'README.md']);
+    const blockedMsgPii = gitTry(oldWtDir, ['commit', '-m', `chore: msg ${secretWord}`], { CS_COMMIT_BYPASS_REASON: 'try bypass' });
+    assert(!blockedMsgPii.ok, '提交信息含黑名单词即使带旁路环境变量也必须被 commit-msg 拒绝');
+
+    // 3. 在不含 scripts/git-hooks/ 的旧分支 worktree 提交裸 fix → 必须被 commit-msg 兜底拦截
     const badCommit = gitTry(oldWtDir, ['commit', '-m', 'fix(engine): missing trailers']);
     assert(!badCommit.ok, '旧分支 worktree 中缺少 trailer 的 fix 提交必须被 commit-msg 拒绝');
 
-    // 补齐 trailers → 必须通过
+    // 4. 补齐 trailers → 必须通过
     const goodCommit = gitTry(oldWtDir, [
       'commit',
       '-m',
@@ -291,13 +361,25 @@ function selftest() {
     ]);
     assert(goodCommit.ok, `旧分支 worktree 合法提交应通过，实际：${goodCommit.out}`);
 
-    // 回执闸已下线：无回执直接前进 refs/heads/main 必须放行（这正是用户要的「不被拦」）
+    // 5. 合法分支 push 到裸远端 → pre-push 放行
+    const goodPush = gitTry(oldWtDir, ['push', 'origin', 'feat/old-branch']);
+    assert(goodPush.ok, `干净提交 push 应通过 pre-push，实际：${goodPush.out}`);
+
+    // 6. 模拟有人用 --no-verify 绕过 pre-commit 提交敏感词 → push 必须被 pre-push 拦住
+    fs.writeFileSync(path.join(oldWtDir, 'README.md'), `bypassed ${secretWord}\n`);
+    git(oldWtDir, ['add', 'README.md']);
+    git(oldWtDir, ['commit', '--no-verify', '-m', 'chore: bypassed local hooks']);
+    const blockedPush = gitTry(oldWtDir, ['push', 'origin', 'feat/old-branch']);
+    assert(!blockedPush.ok, '用 --no-verify 绕过提交的敏感词必须在 git push 时被 pre-push 拒绝');
+    assert(!blockedPush.out.includes(secretWord) && !blockedPush.out.includes('mnp'), 'pre-push 拒绝输出不得回显黑名单词');
+
+    // 7. 回执闸已下线：无回执直接前进 refs/heads/main 必须放行
     const mainHead = git(mainDir, ['rev-parse', 'main']).trim();
-    const wtHead = git(oldWtDir, ['rev-parse', 'HEAD']).trim();
-    const advance = gitTry(mainDir, ['update-ref', 'refs/heads/main', wtHead, mainHead]);
+    const wtCleanHead = git(oldWtDir, ['rev-parse', 'HEAD~1']).trim();
+    const advance = gitTry(mainDir, ['update-ref', 'refs/heads/main', wtCleanHead, mainHead]);
     assert(advance.ok, `无回执推进 refs/heads/main 应放行（回执闸已下线），实际：${advance.out}`);
 
-    // 卸载干净
+    // 8. 卸载干净
     cmdRemove({ root: mainDir, quiet: true });
     const statusAfter = cmdStatus({ root: mainDir, quiet: true });
     assert(statusAfter.items.every((i) => !i.exists), 'cmdRemove 必须卸载所有已安装钩子');
@@ -308,7 +390,7 @@ function selftest() {
     for (const f of fails) console.error(`[install-hooks selftest] FAIL: ${f}`);
     return 1;
   }
-  console.log('[install-hooks selftest] OK（两钩子安装 / 旧版 ref-tx 清理 / 旧分支 worktree 兜底执行 / commit-msg 拦截 / main 推进放行 / 卸载）');
+  console.log('[install-hooks selftest] OK（三钩子安装 / 旧版 ref-tx 清理 / 旧分支 worktree 兜底与黑名单共享 / pre-commit·commit-msg·pre-push 三层实测拦截 / main 推进放行 / 卸载）');
   return 0;
 }
 

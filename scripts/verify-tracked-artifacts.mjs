@@ -85,6 +85,14 @@ const RULES = [
     test: (file) => file === 'index.js',
     why: '仓库根的打包 bundle 残留（真实入口在 out/main/index.js），根目录不应有产物入口',
   },
+  {
+    id: 'local-privacy-denylist',
+    test: (file) =>
+      /(?:^|\/)\.dev\/pii-denylist/iu.test(file) ||
+      /(?:^|\/)\.pii-denylist/iu.test(file) ||
+      /(?:^|\/)pii-denylist\.local/iu.test(file),
+    why: '本地隐私特殊词黑名单（严禁入库；必须严格留在 .gitignore 中）',
+  },
 ];
 
 // ------------------------------------------------------------------ core
@@ -264,6 +272,9 @@ function cmdSelftest() {
     { rule: 'tmp-script', hit: 'scripts/tmp-screen.png', miss: 'scripts/ci-guard.mjs' },
     // 根目录打包 bundle 拦截；`out/main/index.js` 才是真实入口，必须放行（不能被 base 名误伤）。
     { rule: 'root-build-bundle', hit: 'index.js', miss: 'out/main/index.js' },
+    // 本地隐私特殊词黑名单严禁入库；`scripts/lib/piiDenylist.mjs` 是代码实现，必须放行。
+    { rule: 'local-privacy-denylist', hit: '.dev/pii-denylist.local.txt', miss: 'scripts/lib/piiDenylist.mjs' },
+    { rule: 'local-privacy-denylist', hit: 'sub/.pii-denylist.local', miss: 'scripts/repo-pii-guard.mjs' },
   ];
   for (const c of cases) {
     const got = classify(c.hit)?.id ?? null;
@@ -285,6 +296,7 @@ function cmdSelftest() {
       'scripts/probe-synthetic.mjs',
       'scripts/tmp-out.txt',
       'index.js',
+      '.dev/pii-denylist.local.txt',
     ];
     const legit = 'src/main/index.ts';
     for (const f of [...synthetic, legit]) {

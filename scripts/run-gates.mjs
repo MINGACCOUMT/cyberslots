@@ -377,12 +377,12 @@ const GATES = {
     args: ['scripts/engine-fixture-privacy-guard.mjs', '--selftest'],
   },
   'repo-pii:guard': {
-    label: '全仓个人信息红线（家目录路径/dash slug/个人邮箱/公网端点/凭证/手机号；基线只减不增）',
+    label: '全仓个人信息红线（家目录路径/dash slug/个人邮箱/公网端点/凭证/手机号/本地黑名单；基线只减不增）',
     cmd: process.execPath,
     args: ['scripts/repo-pii-guard.mjs'],
   },
   'repo-pii:selftest': {
-    label: '全仓个人信息门禁自检（六类规则正反例 / 计数增长即红 / 基线棘轮只减不增）',
+    label: '全仓与本地隐私门禁自检（内置规则 / 本地黑名单零回显 / 暂存与提交区间扫描 / 基线棘轮）',
     cmd: process.execPath,
     args: ['scripts/repo-pii-guard.mjs', '--selftest'],
   },
@@ -640,12 +640,12 @@ const GATES = {
   // scripts/install-hooks.mjs 的 HOOK_BODY。不守它的话，往钩子里塞 typecheck /
   // 全量测试只是一次「字符串编辑」，评审里看不出来，开发者随后就会永久 --no-verify。
   'precommit:guard': {
-    label: 'pre-commit 钩子正文守卫（唯一命令 = staged lint，禁用重门禁）',
+    label: 'pre-commit 钩子正文与执行体守卫（staged 隐私门禁 + staged lint，禁用重门禁）',
     cmd: process.execPath,
     args: ['scripts/precommit-guard.mjs'],
   },
   'precommit:selftest': {
-    label: 'pre-commit 钩子正文守卫自检（塞 typecheck / 塞 --init / 去 --staged / 去 exec / 去 MARKER）',
+    label: 'pre-commit 钩子正文守卫自检（9 个变异体：塞重门禁 / 摘隐私门禁 / 去 --staged / 去 exec / 去 MARKER）',
     cmd: process.execPath,
     args: ['scripts/precommit-guard.mjs', '--selftest'],
   },
@@ -730,13 +730,23 @@ const GATES = {
     cmd: process.execPath,
     args: ['scripts/land.mjs', '--selftest'],
   },
+  'pre-commit:selftest': {
+    label: '本地 pre-commit 钩子自检（暂存区隐私/本地黑名单/夹具/身份 + staged lint）',
+    cmd: process.execPath,
+    args: ['scripts/git-hooks/pre-commit.mjs', '--selftest'],
+  },
   'commit-msg:selftest': {
-    label: 'P0 提交规范钩子自检（commit-msg.mjs：fix trailers / Behavior-Change / P2 flip 禁 expected）',
+    label: 'P0 提交规范与隐私红线钩子自检（commit-msg.mjs：隐私禁旁路 / fix trailers / Behavior-Change / P2 flip）',
     cmd: process.execPath,
     args: ['scripts/git-hooks/commit-msg.mjs', '--selftest'],
   },
+  'pre-push:selftest': {
+    label: '本地 pre-push 最终隐私防火墙自检（待推送区间全提交身份/信息/路径/对象与本地黑名单拦截）',
+    cmd: process.execPath,
+    args: ['scripts/git-hooks/pre-push.mjs', '--selftest'],
+  },
   'install-hooks:selftest': {
-    label: 'P0 git 钩子安装器与旧分支 worktree 兜底自检（install-hooks.mjs）',
+    label: 'P0 git 钩子安装器与三层隐私钩子/旧分支 worktree 兜底自检（install-hooks.mjs）',
     cmd: process.execPath,
     args: ['scripts/install-hooks.mjs', '--selftest'],
   },
@@ -882,7 +892,9 @@ const AGGREGATES = {
     'wfcard:probe',
     // P0 止血闸与度量自检
     'land:selftest',
+    'pre-commit:selftest',
     'commit-msg:selftest',
+    'pre-push:selftest',
     'install-hooks:selftest',
     'health-report:selftest',
     'seam:validate',

@@ -80,8 +80,12 @@
     "dist:portable": "node scripts/dist.mjs --portable",
     "engine:fixture:privacy": "node scripts/engine-fixture-privacy-guard.mjs",
     "privacy:guard": "node scripts/repo-pii-guard.mjs",
+    "privacy:staged": "node scripts/repo-pii-guard.mjs --staged",
     "privacy:selftest": "node scripts/repo-pii-guard.mjs --selftest",
-    "privacy:baseline": "node scripts/repo-pii-guard.mjs --update-baseline"
+    "privacy:baseline": "node scripts/repo-pii-guard.mjs --update-baseline",
+    "privacy:denylist:init": "node scripts/repo-pii-guard.mjs --init-denylist",
+    "hooks:install": "node scripts/install-hooks.mjs",
+    "hooks:status": "node scripts/install-hooks.mjs --status"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "0.23.0",

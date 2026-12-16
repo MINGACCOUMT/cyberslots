@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * commit-msg git hook — P0 提交信息与行为变更校验：
+ * commit-msg git hook — P0 提交信息、行为变更与隐私红线校验：
+ *   0. 隐私红线（绝对硬阻断，不可用 CS_COMMIT_BYPASS_REASON 旁路）：提交信息与 git 作者/提交者身份
+ *      不得含内置 PII / 凭证 / Bearer token / 本地黑名单特殊词；
  *   1. fix 提交必须带 `Defect-Class:` 与 `Found-By:` trailers；
  *   2. 改动 `test/snapshots/.../expected.json` 必须带有效 `Behavior-Change:` trailer；
  *   3. P2 翻转/删除提交不得带 `expected.json` diff。
  *
- * 旁路：`CS_COMMIT_BYPASS_REASON="<理由>"`（追加记账到 `<git-common-dir>/cs-land-bypass.jsonl`）。
+ * 旁路：`CS_COMMIT_BYPASS_REASON="<理由>"`（仅限流程 trailer，追加记账到 `<git-common-dir>/cs-land-bypass.jsonl`；隐私红线禁旁路）。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveGitCommonDir, validateCommitPolicy } from '../lib/gitTrailers.mjs';
 import { appendBypassRecord, bypassLogPath } from '../lib/gitBypass.mjs';
 import { collectStagedBaselineRegressions } from '../lib/baselineDiff.mjs';
+import { loadLocalDenylist, scanCommitMessage, scanIdentity } from '../repo-pii-guard.mjs';
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const COMMIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
@@ -181,6 +184,29 @@ function stagedFiles(cwd) {
 
 export function checkCommitMessageFile(msgFile, cwd = process.cwd(), env = process.env) {
   const message = readFileSync(msgFile, 'utf8');
+
+  // 0. 隐私红线与本地黑名单（绝对硬阻断：禁止通过 CS_COMMIT_BYPASS_REASON 旁路）
+  const privacyErrors = [];
+  try {
+    const denylist = loadLocalDenylist({ root: cwd, env });
+    const msgRes = scanCommitMessage({ message, root: cwd, env, denylist });
+    for (const f of msgRes.findings) {
+      privacyErrors.push(`提交信息第 ${f.line} 行命中隐私红线（${f.rule}）：${f.masked}`);
+    }
+    const idHits = scanIdentity({ root: cwd, env, denylist });
+    for (const f of idHits) {
+      privacyErrors.push(`git 身份 ${f.field} 命中隐私红线（${f.rule}）：${f.masked}`);
+    }
+  } catch (err) {
+    privacyErrors.push(`隐私门禁执行失败（fail-closed）：${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (privacyErrors.length > 0) {
+    if (String(env.CS_COMMIT_BYPASS_REASON ?? '').trim()) {
+      privacyErrors.push('隐私红线禁止通过 CS_COMMIT_BYPASS_REASON 旁路，必须脱敏/清理后重新提交');
+    }
+    return { ok: false, errors: privacyErrors, privacyBlocked: true };
+  }
+
   const staged = stagedFiles(cwd);
   const errors = [];
   if (!staged.ok) {
@@ -521,6 +547,38 @@ function selftest() {
         `unrelated-histories 选 --theirs 覆盖 HEAD 既有 expected.json 必须被拒，实际：${unrelatedOverwrite.errors.join('；')}`,
       );
       execFileSync('git', ['merge', '--abort'], { cwd: mixDir, stdio: 'ignore' });
+
+      // 22–26. 提交信息隐私红线与本地黑名单（绝对硬阻断：不可经 CS_COMMIT_BYPASS_REASON 旁路，且零回显）
+      const secretTerm = 'jkl' + 'MsgSecret';
+      mkdirSync(path.join(tmp, '.dev'), { recursive: true });
+      writeFileSync(path.join(tmp, '.dev', 'pii-denylist.local.txt'), `# selftest\n${secretTerm}\n`);
+
+      writeFileSync(msgPath, `chore: note /home/${'acme' + '-user'}/project\n`);
+      const piiHomeRes = checkCommitMessageFile(msgPath, tmp, {});
+      assert(!piiHomeRes.ok && piiHomeRes.privacyBlocked === true, '提交信息含真实家目录路径必须被拒');
+
+      writeFileSync(msgPath, `chore: mention ${secretTerm}\n`);
+      const piiDlRes = checkCommitMessageFile(msgPath, tmp, {});
+      assert(!piiDlRes.ok && piiDlRes.privacyBlocked === true, '提交信息含本地黑名单词必须被拒');
+      assert(
+        piiDlRes.errors.every((e) => !e.includes(secretTerm) && !e.includes('jkl')),
+        `commit-msg 错误输出不得回显黑名单词，实际：${piiDlRes.errors.join('；')}`,
+      );
+
+      // 即使传 CS_COMMIT_BYPASS_REASON，隐私红线仍绝对禁止旁路
+      const piiNoBypass = checkCommitMessageFile(msgPath, tmp, { CS_COMMIT_BYPASS_REASON: 'emergency hotfix', USER: 'tester' });
+      assert(
+        !piiNoBypass.ok && piiNoBypass.privacyBlocked === true && piiNoBypass.errors.some((e) => e.includes('禁止通过 CS_COMMIT_BYPASS_REASON 旁路')),
+        '隐私红线必须拒绝 CS_COMMIT_BYPASS_REASON 旁路',
+      );
+
+      writeFileSync(msgPath, `chore: debug Bearer ${'liveBearerToken123456'}\n`);
+      const piiBearerRes = checkCommitMessageFile(msgPath, tmp, {});
+      assert(!piiBearerRes.ok && piiBearerRes.privacyBlocked === true, '提交信息含 Bearer token 必须被拒');
+
+      writeFileSync(msgPath, 'chore: clean message\n');
+      const piiEmailIdRes = checkCommitMessageFile(msgPath, tmp, { GIT_AUTHOR_EMAIL: `${'realuser' + '55'}@gmail.com` });
+      assert(!piiEmailIdRes.ok && piiEmailIdRes.privacyBlocked === true, 'git 作者个人邮箱在 commit-msg 阶段也必须被拒');
     } finally {
       rmSync(wtRoot, { recursive: true, force: true });
     }
@@ -531,7 +589,7 @@ function selftest() {
     for (const f of fails) console.error(`[commit-msg selftest] FAIL: ${f}`);
     return 1;
   }
-  console.log('[commit-msg selftest] OK（fix trailers / expected Behavior-Change / P2 flip 禁 expected / 旁路记账 / 基线收紧与膨胀 / 单边合并放行与双边冲突·criss-cross·evil merge·unrelated 覆盖拦截）');
+  console.log('[commit-msg selftest] OK（隐私红线与本地黑名单禁旁路 / fix trailers / expected Behavior-Change / P2 flip 禁 expected / 旁路记账 / 基线收紧与膨胀 / 单边合并放行与双边冲突·criss-cross·evil merge·unrelated 覆盖拦截）');
   return 0;
 }
 
