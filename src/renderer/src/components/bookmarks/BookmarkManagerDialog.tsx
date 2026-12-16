@@ -26,7 +26,7 @@ import {
 import { useT } from '../../i18n';
 import { LayerScopeProvider } from '../../layers/LayerScope';
 import { useChatStore } from '../../store/chatStore';
-import DialogFrame from '../DialogFrame';
+import DialogFrame, { DialogHeader } from '../DialogFrame';
 import { Tip } from '../Tip';
 import { bookmarkErrorKey, type BookmarkEditDialogState, type BookmarkFolderConfirmDelete } from './useWebBookmarks';
 
@@ -314,7 +314,7 @@ export default function BookmarkManagerDialog({
         className="flex h-[560px] max-h-[85vh] w-[780px] max-w-[94vw] flex-col overflow-hidden rounded-2xl border border-line/80 bg-bg-input shadow-2xl"
       >
         {/* 顶栏：标题 + 搜索 + 导入/导出/新增 */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-line/60 px-4 py-2.5">
+        <DialogHeader scrollDivider className="flex-wrap gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2 text-[14px] font-semibold text-ink">
             <Bookmark size={15} className="text-accent" />
             <span>{t('webBookmarkManagerTitle')}</span>
@@ -402,7 +402,7 @@ export default function BookmarkManagerDialog({
               </button>
             </Tip>
           </div>
-        </div>
+        </DialogHeader>
 
         {/* 导入/导出状态或文件夹删除确认条 */}
         {statusNotice && (

@@ -33,6 +33,32 @@ export function parseDevArgs(argv = []) {
   };
 }
 
+/**
+ * 解析开发态 opt-in CDP 端口（`CS_DEV_CDP_PORT=9222 npm run dev`）：
+ * 仅在环境变量显式给出合法数字端口（1024..65535）且命令行未自带 `--remoteDebuggingPort` 时生效，
+ * 供 `scripts/layout-scan-live.mjs` 直连真实 Electron 开发主窗；默认不开启。
+ */
+export function resolveDevCdpPort(env = {}, passThrough = []) {
+  const raw = env?.CS_DEV_CDP_PORT;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  if (
+    passThrough.some(
+      (arg) =>
+        arg === '--remoteDebuggingPort' ||
+        arg.startsWith('--remoteDebuggingPort=') ||
+        arg === '--remote-debugging-port' ||
+        arg.startsWith('--remote-debugging-port='),
+    )
+  ) {
+    return null;
+  }
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const port = Number(trimmed);
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) return null;
+  return port;
+}
+
 /** spawnSync 结果 → 统一的 `{ code, signal, error }`；spawn 失败与信号终止分开表达。 */
 export function outcomeOf(result) {
   if (result?.error) return { code: null, signal: null, error: result.error };
@@ -73,10 +99,24 @@ export function runDev({
   }
 
   const childEnv = frozen ? { ...env, HMR_OFF: '1' } : env;
+  const rawCdp = env?.CS_DEV_CDP_PORT;
+  const cdpPort = resolveDevCdpPort(env, passThrough);
+  if (
+    rawCdp !== undefined &&
+    rawCdp !== null &&
+    String(rawCdp).trim() !== '' &&
+    cdpPort === null &&
+    !passThrough.some((arg) => /^--remote(?:-debugging-port|DebuggingPort)(?:=|$)/.test(arg))
+  ) {
+    error(`[dev] 忽略无效 CS_DEV_CDP_PORT="${String(rawCdp).trim()}"（需 1024..65535 整数）`);
+  }
+  const viteArgs = [join(root, ELECTRON_VITE_ENTRY), 'dev', ...passThrough];
+  if (cdpPort !== null) viteArgs.push('--remoteDebuggingPort', String(cdpPort));
   const suffix = passThrough.length > 0 ? ` ${passThrough.join(' ')}` : '';
-  log(`[dev] electron-vite dev${frozen ? '（HMR_OFF=1）' : ''}${suffix}`);
+  const cdpHint = cdpPort !== null ? `（CDP 127.0.0.1:${cdpPort}）` : '';
+  log(`[dev] electron-vite dev${frozen ? '（HMR_OFF=1）' : ''}${cdpHint}${suffix}`);
   const result = outcomeOf(
-    spawn(process.execPath, [join(root, ELECTRON_VITE_ENTRY), 'dev', ...passThrough], {
+    spawn(process.execPath, viteArgs, {
       ...spawnOptions,
       env: childEnv,
     }),

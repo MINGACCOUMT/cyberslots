@@ -97,7 +97,7 @@ export function PushDeviceManager({ onChanged }: { onChanged?: () => void }): JS
           {t('pushDeviceNoDevices')}
         </div>
       ) : (
-        <ul className="mt-2 divide-y" style={{ borderColor: 'var(--line)' }}>
+        <ul className="mt-2 divide-y divide-line">
           {devices.map((d) => (
             <li key={d.deviceId} className="flex items-center gap-2.5 py-2.5">
               <span

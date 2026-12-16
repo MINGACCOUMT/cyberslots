@@ -40,7 +40,7 @@ import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
 import { showToast } from '../store/toastStore';
 import { BrandSpinner } from './brand';
-import DialogFrame, { COLUMN_DIALOG_WIDTH } from './DialogFrame';
+import DialogFrame, { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from './DialogFrame';
 import { MdRender } from './MdRender';
 import { Tip } from './Tip';
 
@@ -383,7 +383,7 @@ export function SkillProposalCard({ msg, sessionId }: { msg: ToolMsg; sessionId:
       >
         {detailProposal && shownIndex !== null && (
           <>
-            <div className="mb-3 flex items-start gap-2">
+            <DialogHeader className="items-start gap-2 pb-3">
               <Lightbulb size={16} className="mt-0.5 shrink-0 text-accent" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -404,7 +404,7 @@ export function SkillProposalCard({ msg, sessionId }: { msg: ToolMsg; sessionId:
               >
                 <X size={14} />
               </button>
-            </div>
+            </DialogHeader>
 
             <div className="mb-2 flex items-center gap-1.5">
               {(['preview', 'source'] as const).map((k) => (
@@ -450,7 +450,7 @@ export function SkillProposalCard({ msg, sessionId }: { msg: ToolMsg; sessionId:
             {/* 页脚分两层：目标 chips 独占一行，动作按钮始终收在右下角。
                 单行 flex-wrap 会让 chips 把「关闭/保存」挤到下一行左缘（保存成功后的
                 「已保存」尤其像一条错位提示），所以动作行单独 justify-end。 */}
-            <div className="mt-4 border-t border-line/60 pt-3">
+            <DialogFooter className="flex-col items-stretch pt-4">
               {raceLane ? (
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <span className="min-w-0 flex-1 text-[10.5px] leading-4 text-ink-faint">{t('skillProposalReadOnly')}</span>
@@ -528,7 +528,7 @@ export function SkillProposalCard({ msg, sessionId }: { msg: ToolMsg; sessionId:
                   </div>
                 </>
               )}
-            </div>
+            </DialogFooter>
             {error && <div className="mt-2 whitespace-pre-wrap break-words text-[11px] leading-4 text-err">{error}</div>}
           </>
         )}

@@ -118,6 +118,14 @@ describe('UndoConfirmDialog 非阻塞执行', () => {
     );
 
     expect(container.textContent).toContain('确认回退');
+    const dialog = container.querySelector<HTMLElement>('[data-surface-role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const hdr = dialog?.querySelector<HTMLElement>('[data-dialog-header]');
+    const ftr = dialog?.querySelector<HTMLElement>('[data-dialog-footer]');
+    expect(hdr).not.toBeNull();
+    expect(hdr?.className).not.toContain('border-b');
+    expect(ftr).not.toBeNull();
+    expect(ftr?.className).not.toContain('border-t');
     act(() => {
       button(container, '取消').click();
     });

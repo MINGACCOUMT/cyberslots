@@ -628,8 +628,8 @@ function ModelBreakdown({ rows, lang }: { rows: ModelUsageRow[]; lang: 'zh' | 'e
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line">
-      <div className={`${grid} border-b border-line px-4 py-2 text-[11px]`}>
+    <div className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+      <div className={`${grid} px-4 py-2 text-[11px]`}>
         {head(t('usageColModel'), 'model', false)}
         {head(t('usageColRequests'), 'requests')}
         {head(t('usageColInput'), 'input')}
@@ -642,7 +642,7 @@ function ModelBreakdown({ rows, lang }: { rows: ModelUsageRow[]; lang: 'zh' | 'e
         const fresh = computeFreshInputTokens(mb.inputTokens, mb.cachedTokens);
         const pct = computeCacheHitPercent(mb.inputTokens, mb.cachedTokens);
         return (
-          <div key={mb.model || '__default__'} className={`${grid} border-b border-line px-4 py-2.5 last:border-b-0`}>
+          <div key={mb.model || '__default__'} className={`${grid} px-4 py-2.5`}>
             <span className="flex min-w-0 items-center gap-2">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
               <span className="truncate font-medium text-ink">{mb.model || t('usageDefaultModel')}</span>

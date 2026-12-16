@@ -94,10 +94,12 @@ describe('ChatView 右侧快捷 rail 展开按钮与分割线对齐契约', () =
     expect(divider?.className).toContain('h-px');
     expect(divider?.className).toContain('w-5');
 
-    // 4. 下方快捷按钮列表容器：必须为 py-2，首个按钮距分割线保持 8px 间距
+    // 4. 下方快捷按钮列表容器：必须为 py-2，首个按钮距分割线保持 8px 间距，并声明跨栏顶栏对齐锚点
     const listContainer = railContainer?.children[1] as HTMLElement | null;
     expect(listContainer).not.toBeNull();
     expect(listContainer?.className).toContain('py-2');
     expect(listContainer?.className).toContain('gap-1');
+    const firstRailBtn = listContainer?.querySelector('button');
+    expect(firstRailBtn?.getAttribute('data-topbar-group')).toBe('workspace-row');
   });
 });

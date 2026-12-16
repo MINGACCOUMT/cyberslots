@@ -652,24 +652,25 @@ describe('手机端动态工作流卡接线', () => {
   });
 
   it('★ 有读数时统计行仍在（分隔线 + 底衬），读数在左、触发器不在其中（与桌面对偶）', async () => {
-    // 与桌面同一条对偶：读数行只在**有读数**时出现，说明触发器不再挂在行内（已上提卡头）。
-    // 「能红」自检：`hasMetaRow` 改恒 `false` 必红。
+    // 与桌面同一条对偶（已终态卡保留分隔线；运行态 card-sweep 下方首层不叠 border-t，公理 D4）。
     root = createRoot(host);
-    const msg: ToolCallMsg = {
+    const settledMsg: ToolCallMsg = {
       ...WF,
       id: 'm-wf-stats',
+      status: 'completed',
       workflow: {
         ...WF.workflow!,
+        status: 'completed',
         description: 'WF_DESC_TEXT 一句话说明',
         usage: { totalTokens: 1234, toolUses: 0, durationMs: 0 },
       },
     };
     await act(async () => {
-      root.render(<ToolStandalone msg={msg} />);
+      root.render(<ToolStandalone msg={settledMsg} />);
     });
     const row = host.querySelector<HTMLElement>('[data-meta-row]');
     expect(row, '有读数 ⇒ 统计行必须在场').toBeTruthy();
-    expect(row!.className, '统计行必须保留分隔线').toContain('border-t');
+    expect(row!.className, '终态统计行必须保留分隔线').toContain('border-t');
     expect(row!.className, '统计行必须保留底衬').toContain('bg-bg-canvas');
     expect(row!.className, '统计行必须保留换行能力（窄屏读数折行）').toContain('flex-wrap');
     expect(row!.textContent, '读数必须在行内渲染').toContain('1.2k');
@@ -677,6 +678,24 @@ describe('手机端动态工作流卡接线', () => {
       host.querySelector('[aria-label="工作流说明"]')?.closest('[data-meta-row]'),
       '说明触发器已上提卡头，不得再混进读数行',
     ).toBeNull();
+
+    // 运行态（showSweep === true）：card-sweep 下方紧邻行（统计行）不得再挂 border-t 叠线
+    const runningMsg: ToolCallMsg = {
+      ...WF,
+      id: 'm-wf-stats-running',
+      workflow: {
+        ...WF.workflow!,
+        usage: { totalTokens: 1234, toolUses: 0, durationMs: 0 },
+      },
+    };
+    await act(async () => {
+      root.render(<ToolStandalone msg={runningMsg} />);
+    });
+    const sweep = host.querySelector<HTMLElement>('.card-sweep');
+    expect(sweep).toBeTruthy();
+    const runningNext = sweep!.nextElementSibling as HTMLElement | null;
+    expect(runningNext?.hasAttribute('data-meta-row')).toBe(true);
+    expect(runningNext!.className, '运行态紧邻 card-sweep 的首块不得叠 border-t').not.toContain('border-t');
   });
 
   it('无 description 的卡不渲染 ⓘ 触发器（不空占位）', async () => {

@@ -16,6 +16,7 @@ import {
   RAIL_TOP_LINE,
   RailChevron,
   RailHeaderRow,
+  RailHint,
   RailIconSlot,
   RailOrbitIcon,
   RailRow,
@@ -301,5 +302,15 @@ describe('mobile RailRow 行条壳', () => {
     expect(slots.length).toBe(2);
     expect(slots[slots.length - 1]?.getAttribute('aria-hidden')).toBe('true');
     expect(tokens(slots[slots.length - 1] ?? null)).toContain('ml-auto');
+  });
+
+  it('RailHint 锁定 38px 首字同轴缩进（12px px-3 + 20px RailIconSlot + 6px gap-1.5）', async () => {
+    const host = await mount(<RailHint className="extra-cls">说明文案</RailHint>);
+    const hint = host.firstElementChild as HTMLDivElement;
+
+    expect(tokens(hint)).toEqual(
+      expect.arrayContaining(['pl-[38px]', 'pr-3', 'pb-1.5', 'text-[11px]', 'leading-5', 'extra-cls']),
+    );
+    expect(hint.textContent).toBe('说明文案');
   });
 });

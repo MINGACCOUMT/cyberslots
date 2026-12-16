@@ -37,7 +37,7 @@ import { haptics } from '../services/haptics';
 import { getJumpTargetForSession, subscribeJumpTarget, type JumpTarget } from '../services/jumpLockSignal';
 import { useSessionId } from './sessionScope';
 import { BrandSpinner } from './BrandSpinner';
-import { RowIconSlot } from './RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, ACTIVITY_TEXT_AXIS_PL, RowIconSlot } from './RowIconSlot';
 import { ThinkingRevealWindow } from './ThinkingRevealWindow';
 import { ActivitySummaryDetails } from './ActivitySummaryDetails';
 import { ShowEarlierButton, useTailWindow } from './TailWindow';
@@ -72,7 +72,7 @@ function SnapshotRun({ row, jumpTarget }: { row: CollapsedRow<GroupEntry>; jumpT
   return (
     <div ref={wrapRef} data-snapshot-run>
       <ToolLine msg={head} repeat={row.repeat}>
-        <div className="ml-[6px] mt-1 flex flex-col gap-1.5 border-l-2 pl-3.5" style={{ borderColor: 'var(--line)' }}>
+        <div className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 flex flex-col gap-1.5`} style={{ borderColor: 'var(--line)' }}>
           {tools.map((m, i) => (
             <div key={m.id} data-msg-id={m.id} className="flex items-start gap-2">
               <span className="w-4 shrink-0 pt-[3px] text-right font-mono text-[10px] tabular-nums" style={{ color: 'var(--ink-faint)' }}>
@@ -332,7 +332,7 @@ function ActivityWindow({
       </div>
       {/* 引擎摘要（第二行，与标题左缘同轴）：一行、可截断；不参与点击。 */}
       {groupSummary && (
-        <div className="truncate pl-[22px] text-[11.5px] leading-[16px]" style={{ color: 'color-mix(in srgb, var(--ink-soft) 90%, transparent)' }} data-tool-group-summary>
+        <div className={`truncate ${ACTIVITY_TEXT_AXIS_PL} text-[11.5px] leading-[16px]`} style={{ color: 'color-mix(in srgb, var(--ink-soft) 90%, transparent)' }} data-tool-group-summary>
           {groupSummary}
         </div>
       )}
@@ -499,7 +499,7 @@ function ToolSummary({
         </span>
       </button>
       <ActivitySummaryDetails open={open} breakdown={breakdown} groupSummary={groupSummary} collapsible={(body) => <Collapsible open={open}>{body}</Collapsible>}>
-        <div className="ml-[6px] mt-1.5 flex flex-col gap-1.5 border-l-2 pl-3.5" style={{ borderColor: 'var(--line)' }}>
+        <div className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1.5 flex flex-col gap-1.5`} style={{ borderColor: 'var(--line)' }}>
           <ShowEarlierButton start={start} onClick={showEarlier} testId="subagent-show-earlier-tools" />
           {rows.slice(start).map((row) => {
             const first = row.entries[0]!;

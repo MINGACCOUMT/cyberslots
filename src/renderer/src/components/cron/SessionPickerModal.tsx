@@ -19,6 +19,7 @@ import { useLayerTransition } from '../../layers/useLayerTransition';
 import { MOTION_MODAL } from '../../lib/motionTokens';
 import { Tip } from '../Tip';
 import OverlaySurface from '../OverlaySurface';
+import { DialogFooter, DialogHeader } from '../DialogFrame';
 import { SlideTabs } from '../SlideTabs';
 import { formatSidebarSessionTitle } from '../Sidebar';
 import {
@@ -137,9 +138,10 @@ export function SessionPickerModal({
       className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
     >
       <div
+        data-surface-role="dialog"
         className={`flex max-h-[80vh] w-[520px] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
       >
-        <div className="flex items-center justify-between border-b border-line px-5 py-3">
+        <DialogHeader className="justify-between px-5 pb-1 pt-4">
           <span className="text-sm font-semibold">{t('cronPickerTitle')}</span>
           <button
             onClick={onClose}
@@ -148,7 +150,7 @@ export function SessionPickerModal({
           >
             <X size={16} />
           </button>
-        </div>
+        </DialogHeader>
 
         <div className="px-5 pt-3">
           <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-input px-2.5 py-1.5">
@@ -319,7 +321,7 @@ export function SessionPickerModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+        <DialogFooter scrollDivider dividerClassName="border-line" className="justify-end gap-2 px-5 py-3">
           <button
             onClick={onClose}
             className="rounded-lg border border-line px-4 py-1.5 text-ui text-ink-soft hover:bg-bg-hover"
@@ -339,7 +341,7 @@ export function SessionPickerModal({
                   ? t('cronPickerConfirm', { n: added.length })
                   : t('cronPickerConfirmDone')}
           </button>
-        </div>
+        </DialogFooter>
       </div>
     </OverlaySurface>
   );

@@ -46,7 +46,7 @@ import { haptics } from '../services/haptics';
 import { useRemoteStore } from '../store/remoteStore';
 import { BrandSpinner } from './BrandSpinner';
 import { Md } from './MdBody';
-import { RailHeaderRow } from './RailRow';
+import { RailHeaderRow, RailHint } from './RailRow';
 import { SessionIdContext } from './sessionScope';
 import { Sheet } from './Sheet';
 import { SubagentTranscriptSheet } from './SubagentTranscript';
@@ -340,7 +340,7 @@ export function SwarmPill({
 
           <div className={`collapsible ${open ? 'open' : ''}`}>
             <div>
-              <div className="px-3 pb-1.5 pl-[38px] text-[11px] leading-5">
+              <RailHint>
                 <div className="max-h-[min(46dvh,400px)] overflow-y-auto overscroll-contain no-scrollbar">
                   {degrade ? (
                     <div>{t(swarmDegradeKey(degrade))}</div>
@@ -506,7 +506,7 @@ export function SwarmPill({
                     </button>
                   )}
                 </div>
-              </div>
+              </RailHint>
             </div>
           </div>
         </div>

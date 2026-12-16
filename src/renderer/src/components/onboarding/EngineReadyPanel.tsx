@@ -122,7 +122,7 @@ export default function EngineReadyPanel({
     const loginCopyKey = `${id}:login`;
 
     return (
-      <div key={id} data-testid={`engine-row-${id}`} className="border-b border-line last:border-b-0">
+      <div key={id} data-testid={`engine-row-${id}`}>
         <button
           type="button"
           onClick={() => toggleExpand(id)}
@@ -255,7 +255,7 @@ export default function EngineReadyPanel({
       )}
 
       {orderedEntries.length > 0 && (
-        <div className="overflow-hidden rounded-xl border border-line bg-bg-panel">
+        <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-bg-panel">
           {orderedEntries.map((entry) => renderAccordionRow(entry))}
         </div>
       )}

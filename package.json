@@ -66,6 +66,8 @@
     "check:seam": "node scripts/run-seam-tests.mjs",
     "check:staged": "node scripts/staged-typecheck.mjs",
     "check:deps": "node scripts/check-deps.mjs",
+    "layout:lint": "node node_modules/electron/cli.js scripts/layout-lint.cjs --selftest",
+    "layout:scan": "node scripts/layout-scan-live.mjs",
     "gates:list": "node scripts/run-gates.mjs --list",
     "notes:guard": "node scripts/notes-guard.mjs",
     "phase0": "node scripts/phase0-verify.mjs",

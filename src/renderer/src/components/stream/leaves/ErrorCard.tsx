@@ -11,7 +11,7 @@ import type { UnifiedMessage } from '@shared/types';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useT } from '../../../i18n';
 import { useChatStore } from '../../../store/chatStore';
-import { RowIconSlot } from '../../RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from '../../RowIconSlot';
 import { Tip } from '../../Tip';
 import { Collapsible } from './Collapsible';
 
@@ -190,7 +190,7 @@ export function ErrorCard({
           )}
         </button>
         <Collapsible open={historicalOpen}>
-          <div className="ml-[6px] mt-1.5 border-l-2 border-line pl-3.5 text-[12px] leading-relaxed text-ink-soft">
+          <div className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1.5 border-line text-[12px] leading-relaxed text-ink-soft`}>
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resolvedMessage}</span>
             <ErrorMetaAndRaw
               view={view}

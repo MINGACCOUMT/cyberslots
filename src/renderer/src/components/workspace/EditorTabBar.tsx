@@ -181,7 +181,7 @@ export default function EditorTabBar({
       className="flex h-10 min-w-0 shrink-0 items-end bg-bg px-2"
     >
       {showExpandTree && (
-        <div data-tab-bar-leading="" className="mr-0.5 flex h-8 shrink-0 items-center">
+        <div data-tab-bar-leading="" data-topbar-group="workspace-row" className="mr-0.5 flex h-8 shrink-0 items-center">
           <Tip content={treeCollapsed ? formatShortcutText(t('wsExpandFileTree')) : t('wsShowFileTree')}>
             <button
               type="button"
@@ -234,7 +234,7 @@ export default function EditorTabBar({
       </div>
 
       {/* 全部已开文件下拉 */}
-      <div data-tab-bar-trailing="" className="ml-0.5 flex h-8 shrink-0 items-center">
+      <div data-tab-bar-trailing="" data-topbar-group="workspace-row" className="ml-0.5 flex h-8 shrink-0 items-center">
         <Tip content={t('wsAllOpenFiles', { n: tabs.length })}>
           <button
             ref={allBtnRef}

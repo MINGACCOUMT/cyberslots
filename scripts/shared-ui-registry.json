@@ -80,7 +80,8 @@
       "desktop": "src/renderer/src/components/RowIconSlot.tsx",
       "mobile": "mobile/src/components/RowIconSlot.tsx",
       "exports": ["RowIconSlot"],
-      "wrapperBudget": { "lines": 4, "statements": 1, "tokens": 30 },
+      "extraExports": ["ACTIVITY_RAIL_AXIS_CLASS", "ACTIVITY_TEXT_AXIS_PL", "ACTIVITY_TEXT_AXIS_ML"],
+      "wrapperBudget": { "lines": 8, "statements": 1, "tokens": 60 },
       "copyRunTokens": 40
     },
     {

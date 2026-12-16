@@ -49,6 +49,7 @@ import { ToolLine } from './stream/leaves/ToolLine';
 import { UserBubble } from './stream/leaves/UserBubble';
 import { type TranscriptLeaves } from './stream/TranscriptItem';
 import { TranscriptPane, type TranscriptPaneProps } from './stream/TranscriptPane';
+import { ACTIVITY_RAIL_AXIS_CLASS } from './RowIconSlot';
 import { useT } from '../i18n';
 import { useLayerTransition } from '../layers/useLayerTransition';
 import { MOTION_MODAL } from '../lib/motionTokens';
@@ -121,7 +122,7 @@ export function SubagentSection({
       renderMarkdown={(body) => (
         <MdRender
           text={body}
-          className="md-body max-h-60 overflow-auto ml-[6px] border-l-2 border-accent/40 pl-3.5"
+          className={`md-body max-h-60 overflow-auto ${ACTIVITY_RAIL_AXIS_CLASS} border-accent/40`}
           sessionId={sessionId}
           code={(props) => <MdCode {...props} sessionId={sessionId} />}
           a={(props) => <MdLink {...props} sessionId={sessionId} />}

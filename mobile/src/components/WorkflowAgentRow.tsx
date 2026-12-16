@@ -5,6 +5,7 @@ import { fmtDurationShort, fmtTokens } from '@shared/format';
 import type { RemoteWorkflowAgentView } from '../rpc/protocol';
 import { useT } from '../i18n';
 import { BrandSpinner } from './BrandSpinner';
+import { ACTIVITY_TEXT_AXIS_PL } from './RowIconSlot';
 
 export type WorkflowAgentRowProps = {
   agent: RemoteWorkflowAgentView;
@@ -73,7 +74,7 @@ export const WorkflowAgentRow = memo(function WorkflowAgentRow({
           </div>
 
           {/* 次行对齐文字首列；身份在左弹性截断，Tokens 与耗时在右恒对齐。 */}
-          <div className="mt-1 flex items-center justify-between gap-1.5 pl-[22px] font-mono text-[9.5px] text-ink-faint">
+          <div className={`mt-1 flex items-center justify-between gap-1.5 ${ACTIVITY_TEXT_AXIS_PL} font-mono text-[9.5px] text-ink-faint`}>
             <div className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
               {agent.agentType && (
                 <span className="shrink-0 rounded bg-bg-active/80 px-1 py-px text-[9px] text-ink-soft font-mono -ml-1">

@@ -67,7 +67,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useT } from '../i18n';
 import { openExecTranscript } from '../store/execTranscriptStore';
 import { AgentOrbitRing } from './AgentOrbitRing';
-import { RowIconSlot } from './RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from './RowIconSlot';
 import { Collapsible } from './stream/leaves/Collapsible';
 import { Tip } from './Tip';
 import { BrandSpinner } from './brand';
@@ -365,7 +365,7 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
       {hasMetaRow && (
         <div
           data-meta-row
-          className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line/60 bg-bg-canvas/30 px-3.5 py-1.5 font-mono text-[11px] text-ink-faint"
+          className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${showSweep ? '' : 'border-t border-line/60 '}bg-bg-canvas/30 px-3.5 py-1.5 font-mono text-[11px] text-ink-faint`}
         >
           {usage && usage.totalTokens > 0 && (
             <span className="flex items-center gap-1.5">
@@ -395,7 +395,7 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
       {descText && descOpen && (
         <div
           id={wfDescId}
-          className="border-t border-line/60 bg-bg-canvas/20 px-3.5 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap"
+          className={`${showSweep && !hasMetaRow ? '' : 'border-t border-line/60 '}bg-bg-canvas/20 px-3.5 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap`}
         >
           {descText}
         </div>
@@ -408,7 +408,7 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
           内容区滚动条走 `.scroll-quiet`。挂载 `scrollbarGutter: 'stable'` 常驻预留滚动条槽位，
           杜绝展开子代理列表生成垂直滚动条时可用宽度突变导致右侧指标横向左移抖动。 */}
       <div
-        className="max-h-[440px] overflow-y-auto border-t border-line/60 bg-bg-panel/40 pl-3.5 pr-2.5 py-2.5 space-y-3 scroll-quiet [scrollbar-gutter:stable]"
+        className={`max-h-[440px] overflow-y-auto ${showSweep && !hasMetaRow && !(descText && descOpen) ? '' : 'border-t border-line/60 '}bg-bg-panel/40 pl-3.5 pr-2.5 py-2.5 space-y-3 scroll-quiet [scrollbar-gutter:stable]`}
         style={{ scrollbarGutter: 'stable' }}
       >
         {/* 空态按生命周期分流（`workflowEmptyStateKey`）：终态零成员不再显示「等待子代理…」；
@@ -486,7 +486,7 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
 
               {/* 子代理列表：嵌套导轨与刚性列对齐 */}
               <Collapsible open={phaseVisible}>
-                <div className="ml-[6px] border-l-2 border-line/60 pl-3.5 space-y-1 pt-1 pb-1">
+                <div className={`${ACTIVITY_RAIL_AXIS_CLASS} border-line/60 space-y-1 pt-1 pb-1`}>
                 {phase.agents.map((agent) => {
                   const durText =
                     agent.state === 'running' && agent.startedAt != null && agent.lastProgressAt != null

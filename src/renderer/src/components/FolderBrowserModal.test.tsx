@@ -91,8 +91,10 @@ describe('FolderBrowserModal 起始位置（缺省起点 / 显式回根层）', 
     localStorage.setItem('cyberslots:folder-browser:view', 'grid');
     await mount();
 
-    const dialog = document.body.querySelector<HTMLElement>('.rounded-2xl.border.border-line.bg-bg.shadow-2xl');
-    expect(dialog, '应渲染弹窗主容器').toBeTruthy();
+    const dialog = document.body.querySelector<HTMLElement>('[data-surface-role="dialog"].rounded-2xl.border.border-line.bg-bg.shadow-2xl');
+    expect(dialog, '应渲染带 data-surface-role="dialog" 的弹窗主容器').toBeTruthy();
+    expect(dialog!.querySelector('[data-dialog-header]')?.className).not.toContain('border-b');
+    expect(dialog!.querySelector('[data-dialog-footer]')?.hasAttribute('data-scroll-divider')).toBe(true);
     const tokens = dialog!.className.split(/\s+/);
     expect(tokens).toContain('w-[860px]');
     expect(tokens).toContain('h-[740px]');

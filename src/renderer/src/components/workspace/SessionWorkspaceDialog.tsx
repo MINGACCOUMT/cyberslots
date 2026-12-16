@@ -11,7 +11,7 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import { useEscClose } from '../../hooks/useEscClose';
 import ColumnOverlay from '../ColumnOverlay';
-import { COLUMN_DIALOG_WIDTH } from '../DialogFrame';
+import { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from '../DialogFrame';
 import { Check, ChevronLeft, Folder, FolderPlus, Layers, Search, X } from 'lucide-react';
 import { FolderBrowserModal } from '../FolderBrowserModal';
 import { baseName } from '@shared/format';
@@ -274,11 +274,12 @@ export default function SessionWorkspaceDialog({
     <>
       <ColumnOverlay z="z-40" className={`flex items-center justify-center bg-transparent ${backdropCls}`}>
       <div
+        data-surface-role="dialog"
         className={`flex ${COLUMN_DIALOG_WIDTH} flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${modalCls}`}
         style={{ height: 'min(78vh, 720px)' }}
       >
-        {/* header */}
-        <div className="flex items-center gap-2 border-b border-line px-5 py-3.5">
+        {/* header：下方紧邻静态提示/搜索输入框，去顶栏硬线（公理 D3） */}
+        <DialogHeader className="gap-2 px-5 pb-1.5 pt-4">
           {view === 'manage' && roots.length > 1 ? <Layers size={15} className="shrink-0 text-accent" /> : <FolderPlus size={15} className="shrink-0 text-accent" />}
           <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">
             {ambiguous ? t('slotAmbiguousTitle') : view === 'manage' ? t('slotManageTitle') : t('slotAddTitle')}
@@ -286,7 +287,7 @@ export default function SessionWorkspaceDialog({
           <button onClick={onClose} aria-label={t('close')} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink active:scale-95">
             <X size={16} />
           </button>
-        </div>
+        </DialogHeader>
 
         {(error || (dirty && externallyChanged)) && (
           <div className="mx-4 mt-2 rounded-lg bg-err/10 px-3 py-1.5 text-[11.5px] text-err">
@@ -313,7 +314,7 @@ export default function SessionWorkspaceDialog({
                 </button>
               ))}
             </div>
-            <div className="flex items-center justify-between border-t border-line px-4 py-2.5">
+            <DialogFooter scrollDivider dividerClassName="border-line" className="justify-between px-4 py-2.5">
               <button
                 onClick={() => {
                   setAmbiguous(null);
@@ -325,7 +326,7 @@ export default function SessionWorkspaceDialog({
                 {t('back')}
               </button>
               <span className="text-[10.5px] text-ink-faint">{t('slotAmbiguousKeep')}</span>
-            </div>
+            </DialogFooter>
           </>
         ) : view === 'add' ? (
           <>
@@ -399,7 +400,7 @@ export default function SessionWorkspaceDialog({
               )}
             </div>
 
-            <div className="flex items-center gap-2 border-t border-line px-4 py-2.5">
+            <DialogFooter scrollDivider dividerClassName="border-line" className="gap-2 px-4 py-2.5">
               <button
                 onClick={() => void browse()}
                 className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
@@ -426,7 +427,7 @@ export default function SessionWorkspaceDialog({
                   ? t('slotAddSelected', { n: selected.length })
                   : t('slotStageSelected', { n: selected.length })}
               </button>
-            </div>
+            </DialogFooter>
           </>
         ) : (
           <>
@@ -485,7 +486,7 @@ export default function SessionWorkspaceDialog({
               })}
             </div>
 
-            <div className="flex items-center gap-2 border-t border-line px-4 py-2.5">
+            <DialogFooter scrollDivider dividerClassName="border-line" className="gap-2 px-4 py-2.5">
               <button
                 disabled={busy || acting}
                 onClick={() => setView('add')}
@@ -510,7 +511,7 @@ export default function SessionWorkspaceDialog({
                 {acting && <BrandSpinner size={11} color="var(--bg)" />}
                 {t('slotApplyChanges')}
               </button>
-            </div>
+            </DialogFooter>
           </>
         )}
 

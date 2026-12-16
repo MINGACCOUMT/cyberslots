@@ -54,6 +54,7 @@ import { RaceHorse } from '../RaceHorse';
 import { fmtEta, nextRunAtAny } from './cronNext';
 import { useEscClose } from '../../hooks/useEscClose';
 import { Tip } from '../Tip';
+import { ACTIVITY_TEXT_AXIS_PL } from '../RowIconSlot';
 import { applySessionLinkZoomHandover, type ZoomHandoverDraftStore } from '../../utils/sessionDrag';
 
 /** 键盘流游标项：会话卡或赛马决策卡。 */
@@ -786,7 +787,7 @@ export default function MissionControl(): JSX.Element {
       <div data-mc-board className="flex min-h-0 flex-1 gap-4 px-6 pb-5">
         {/* 左区：活跃工作台（In-Action Zone） */}
         <div className={`mc-pane-container flex min-h-0 min-w-0 ${ratioClasses.left} flex-col rounded-2xl bg-bg-canvas/60 pt-2 pb-1.5 overflow-hidden`}>
-          <div className="flex shrink-0 items-center gap-2 pl-[22px] pr-3.5 py-1">
+          <div className={`flex shrink-0 items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL} pr-3.5 py-1`}>
             <Zap size={13} className="text-accent" />
             <span className="text-[12px] font-semibold text-ink-soft">{t('mcColActive')}</span>
             <span className="rounded-full bg-bg-hover px-1.5 text-[11px] tabular-nums text-ink-faint">
@@ -866,7 +867,7 @@ export default function MissionControl(): JSX.Element {
 
         {/* 右区：成果流水线（Completed Zone） */}
         <div className={`mc-pane-container flex min-h-0 min-w-0 ${ratioClasses.right} flex-col rounded-2xl bg-bg-canvas/60 pt-2 pb-1.5 overflow-hidden`}>
-          <div className="flex shrink-0 items-center gap-2 pl-[22px] pr-3.5 py-1">
+          <div className={`flex shrink-0 items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL} pr-3.5 py-1`}>
             <CircleCheck size={13} className="text-ok" />
             <span className="text-[12px] font-semibold text-ink-soft">{t('mcColDone')}</span>
             <span className="rounded-full bg-bg-hover px-1.5 text-[11px] tabular-nums text-ink-faint">

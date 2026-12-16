@@ -13,7 +13,7 @@ import { SessionLinkModeIcon } from './SessionLinkModeIcon';
 import { BrandSpinner } from './BrandSpinner';
 import { Lightbox } from './Lightbox';
 import { PromptActionMenu } from './PromptActionMenu';
-import { RowIconSlot } from './RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from './RowIconSlot';
 import { Collapsible, ThinkingBlock } from './activityLeaves';
 import { useLongPress } from '../hooks/useLongPress';
 import { useI18nStore, useT, type MobileMsgKey } from '../i18n';
@@ -423,7 +423,7 @@ function ErrorBubble({
           </button>
           <Collapsible open={historicalOpen}>
             <div
-              className="ml-[6px] mt-1.5 border-l-2 pl-3.5 text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+              className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1.5 text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words`}
               style={{
                 borderColor: 'var(--line)',
                 color: 'var(--ink-soft)',

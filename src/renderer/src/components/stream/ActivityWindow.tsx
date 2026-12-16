@@ -29,7 +29,7 @@ import {
 } from '@shared/toolPresentation';
 import { toolLabel, type CollapsedRow, type StreamMsg, type ToolCallView } from '@shared/turnFold';
 
-import { RowIconSlot } from '../RowIconSlot';
+import { ACTIVITY_TEXT_AXIS_PL, RowIconSlot } from '../RowIconSlot';
 import { BrandSpinner } from '../brand';
 import { useT } from '../../i18n';
 import { ThinkingRevealWindow } from '../ThinkingRevealWindow';
@@ -346,7 +346,7 @@ export function ActivityWindow<T extends StreamMsg>({
       </div>
       {/* 引擎摘要（第二行，与标题左缘同轴）：一行、可截断；不参与点击（细节看展开）。 */}
       {groupSummary && (
-        <div className="truncate pl-[22px] text-[11.5px] leading-[16px] text-ink-soft/90" data-tool-group-summary>
+        <div className={`truncate ${ACTIVITY_TEXT_AXIS_PL} text-[11.5px] leading-[16px] text-ink-soft/90`} data-tool-group-summary>
           {groupSummary}
         </div>
       )}

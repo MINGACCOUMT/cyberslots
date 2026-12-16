@@ -65,8 +65,8 @@ function normalizedCss(css: string): string {
   return css.replace('to bottom, ', '').replaceAll('#000', 'rgb(0, 0, 0)');
 }
 
-/** 旧实现逐字一致的外层类名（顺序即契约）。 */
-const OUTER_CLASSES = ['ml-[6px]', 'mt-1.5', 'border-l-2', 'border-line', 'pl-3.5'];
+/** 外层导轨类名（前缀复用 ACTIVITY_RAIL_AXIS_CLASS 单一真源，再追加 mt-1.5 border-line）。 */
+const OUTER_CLASSES = ['ml-[6px]', 'border-l-2', 'pl-3.5', 'mt-1.5', 'border-line'];
 
 /** 旧实现逐字一致的正文基础类名（顺序即契约；其后接墨色 / 限高 / 端内字号）。 */
 const BODY_BASE_CLASSES = ['no-scrollbar', 'h-auto', 'whitespace-pre-wrap', 'leading-6', '[overflow-wrap:anywhere]'];

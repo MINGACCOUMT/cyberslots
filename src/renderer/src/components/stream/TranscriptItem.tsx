@@ -17,6 +17,7 @@ import { formatActivitySummary, summarizeActivity, toolPresentationOf } from '@s
 import type { UnifiedMessage } from '@shared/types';
 
 import { MdRender } from '../MdRender';
+import { ACTIVITY_RAIL_AXIS_CLASS } from '../RowIconSlot';
 import { ActivityGroupSummary } from './ActivityGroupSummary';
 import { ActivityWindow } from './ActivityWindow';
 import { ToolRow } from './ToolRow';
@@ -143,7 +144,7 @@ export function TranscriptItem({ it, sessionId, leaves, live = false }: { it: Tx
         summary={summary}
         breakdown={breakdown}
         summaryClassName="text-[12px] leading-[20px] text-ink-soft"
-        railClassName="ml-[6px] mt-1 flex flex-col gap-0.5 border-l-2 border-line pb-0.5 pl-3.5"
+        railClassName={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 flex flex-col gap-0.5 border-line pb-0.5`}
         windowed
         rows={rows}
         open={open}

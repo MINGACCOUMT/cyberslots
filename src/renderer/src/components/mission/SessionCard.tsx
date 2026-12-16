@@ -30,7 +30,7 @@ import { useT } from '../../i18n';
 import { worktreeDisplayRoot } from '../../workspaceContext';
 import { BrandSpinner } from '../brand';
 import { EngineIcon } from '../EngineIcon';
-import { RowIconSlot } from '../RowIconSlot';
+import { ACTIVITY_TEXT_AXIS_PL, RowIconSlot } from '../RowIconSlot';
 import { fmtShort, splitPrefixEmoji, timeAgo } from '@shared/format';
 import { Tip } from '../Tip';
 import { SessionDragHandle } from '../sessionLink/SessionDragHandle';
@@ -508,7 +508,7 @@ function SessionCard({
             </Tip>
           </div>
           {goal.tokenBudget != null && goal.tokenBudget > 0 && (
-            <div className="flex items-center gap-2 pl-[22px]">
+            <div className={`flex items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL}`}>
               <span className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-line">
                 <span
                   className="block h-full rounded-full bg-accent transition-[width] duration-500"

@@ -38,6 +38,65 @@ const FOCUSABLE =
  */
 export const COLUMN_DIALOG_WIDTH = 'w-[780px] max-w-full';
 
+const EXPLICIT_ALIGN_RE = /\bitems-(?:start|end|center|baseline|stretch)\b/;
+
+/**
+ * 桌面模态弹窗顶栏原语（契约 491 / 公理 D3）：
+ * 默认零边框线（靠留白与正文衔接）；仅当下方紧邻可滚动正文/画布，或属于全局搜索等显式分区头栏时
+ * 显式传 `scrollDivider`，输出 `data-scroll-divider` 锚点供 `ui-guard` U13' 与几何 lint 识别。
+ */
+export function DialogHeader({
+  scrollDivider = false,
+  dividerClassName = 'border-line/60',
+  className = '',
+  children,
+}: {
+  scrollDivider?: boolean;
+  /** 可选自定义线条透明度（遵守多档 `border-line/NN` 不强收原则）。 */
+  dividerClassName?: string;
+  className?: string;
+  children: ReactNode;
+}): JSX.Element {
+  const alignCls = EXPLICIT_ALIGN_RE.test(className) ? '' : 'items-center ';
+  return (
+    <div
+      data-dialog-header=""
+      data-scroll-divider={scrollDivider ? '' : undefined}
+      className={`flex shrink-0 ${alignCls}${scrollDivider ? `border-b ${dividerClassName} ` : ''}${className}`.trim()}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * 桌面模态弹窗底部操作/状态栏原语（契约 491 / 公理 D3）：
+ * 默认零边框线；仅当上方紧邻可滚动正文/列表时显式传 `scrollDivider`。
+ */
+export function DialogFooter({
+  scrollDivider = false,
+  dividerClassName = 'border-line/60',
+  className = '',
+  children,
+}: {
+  scrollDivider?: boolean;
+  /** 可选自定义线条透明度（遵守多档 `border-line/NN` 不强收原则）。 */
+  dividerClassName?: string;
+  className?: string;
+  children: ReactNode;
+}): JSX.Element {
+  const alignCls = EXPLICIT_ALIGN_RE.test(className) ? '' : 'items-center ';
+  return (
+    <div
+      data-dialog-footer=""
+      data-scroll-divider={scrollDivider ? '' : undefined}
+      className={`flex shrink-0 ${alignCls}${scrollDivider ? `border-t ${dividerClassName} ` : ''}${className}`.trim()}
+    >
+      {children}
+    </div>
+  );
+}
+
 function isEditableTarget(el: EventTarget | null): boolean {
   return (
     el instanceof HTMLElement &&
@@ -188,6 +247,7 @@ export default function DialogFrame({
         aria-modal="true"
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
+        data-surface-role="dialog"
         tabIndex={-1}
         onKeyDown={handleKeyDown}
         onClick={(e) => e.stopPropagation()}

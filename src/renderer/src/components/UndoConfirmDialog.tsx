@@ -19,7 +19,7 @@ import { useT } from '../i18n';
 import type { MsgKey } from '../i18n';
 import { BrandSpinner } from './brand';
 import ColumnOverlay from './ColumnOverlay';
-import { COLUMN_DIALOG_WIDTH } from './DialogFrame';
+import { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from './DialogFrame';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { IconButton } from './IconButton';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
@@ -112,7 +112,7 @@ export default function UndoConfirmDialog({
           className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none pop-in"
         >
           <div className="pointer-events-auto w-full max-w-[560px] rounded-2xl border border-line bg-bg-panel shadow-2xl">
-            <div className="flex items-center gap-1.5 border-b border-line/50 px-3 py-2">
+            <div className="flex items-center gap-1.5 px-4 pb-1 pt-3">
               <BrandSpinner size={14} className="shrink-0 self-center text-accent" />
               <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-[22px] text-ink">
                 {error ? t('undoFailed') : t('undoRunning')}
@@ -127,7 +127,7 @@ export default function UndoConfirmDialog({
               </IconButton>
             </div>
             {/* line-clamp 自带 overflow: hidden → 安全行高 + 底部缓冲（契约 270，见 ui-guard U4）。 */}
-            <p className="line-clamp-2 px-4 py-3 text-[12.5px] leading-normal text-ink-soft">
+            <p className="line-clamp-2 px-4 pb-3 pt-1 text-[12.5px] leading-normal text-ink-soft">
               {error ?? t('undoRunningHint')}
             </p>
           </div>
@@ -142,8 +142,8 @@ export default function UndoConfirmDialog({
   const skippedEntries = preview?.skipped ? Object.entries(preview.skipped) : [];
   return (
     <ColumnOverlay z="z-40" className="flex items-center justify-center bg-transparent" onClick={close}>
-      <div onClick={(e) => e.stopPropagation()} className={`flex max-h-[70vh] ${COLUMN_DIALOG_WIDTH} flex-col rounded-modal border border-line bg-bg p-5 shadow-2xl modal-scale-in`}>
-        <div className="mb-3 flex shrink-0 items-center justify-between">
+      <div data-surface-role="dialog" onClick={(e) => e.stopPropagation()} className={`flex max-h-[70vh] ${COLUMN_DIALOG_WIDTH} flex-col rounded-modal border border-line bg-bg p-5 shadow-2xl modal-scale-in`}>
+        <DialogHeader className="justify-between pb-3">
           <span className="text-sm font-semibold">{t('undoConfirmTitle')}</span>
           <button
             onClick={close}
@@ -152,7 +152,7 @@ export default function UndoConfirmDialog({
           >
             <X size={16} />
           </button>
-        </div>
+        </DialogHeader>
 
         {/* 单一滚动容器：清单再长也不会把底部按钮顶出视口。 */}
         <div data-testid="undo-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto">
@@ -260,7 +260,7 @@ export default function UndoConfirmDialog({
           )}
         </div>
 
-        <div className="mt-4 flex shrink-0 justify-end gap-2">
+        <DialogFooter className="justify-end gap-2 pt-4">
           <button
             onClick={close}
             className="rounded-lg border border-line px-4 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover"
@@ -274,7 +274,7 @@ export default function UndoConfirmDialog({
           >
             {t('undoConfirmBtn')}
           </button>
-        </div>
+        </DialogFooter>
       </div>
     </ColumnOverlay>
   );

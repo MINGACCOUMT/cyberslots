@@ -23,7 +23,7 @@ import { useT } from '../i18n';
 import { haptics } from '../services/haptics';
 import { AgentOrbitRing } from './AgentOrbitRing';
 import { BrandSpinner } from './BrandSpinner';
-import { RowIconSlot } from './RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from './RowIconSlot';
 import { ThinkingRevealWindow } from './ThinkingRevealWindow';
 import { hasBody, useMessageBody } from './useToolBody';
 import { useDeferredBodyAutoFetch } from './deferredBodyAutoFetch';
@@ -478,7 +478,7 @@ export function ToolLine({ msg, repeat, children }: { msg: ToolCallMsg; repeat?:
       <Collapsible open={open && (hasCustomBody || !!effDetail || msg.bgFallbackSettled === true)}>
         {msg.bgFallbackSettled && (
           <p
-            className="ml-[6px] mt-1 border-l-2 pl-3.5 text-[11px] leading-5"
+            className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 text-[11px] leading-5`}
             style={{ borderColor: 'var(--line)', color: 'var(--ink-faint)' }}
           >
             {t('subagentFallbackSettled')}
@@ -488,7 +488,7 @@ export function ToolLine({ msg, repeat, children }: { msg: ToolCallMsg; repeat?:
           children
         ) : (
           <pre
-            className="ml-[6px] mt-1 max-h-56 overflow-auto whitespace-pre-wrap border-l-2 pl-3.5 font-mono text-[11.5px] leading-5"
+            className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11.5px] leading-5`}
             style={{ borderColor: 'var(--line)', color: 'var(--ink-faint)', overflowWrap: 'anywhere' }}
           >
             {effDetail}

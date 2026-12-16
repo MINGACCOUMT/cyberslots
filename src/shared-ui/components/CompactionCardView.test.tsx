@@ -126,7 +126,7 @@ describe('CompactionCardView (shared-ui)', () => {
         rows.find(
           (el) =>
             el.className.includes('font-mono') &&
-            el.className.includes('pl-[21px]') &&
+            el.className.includes('pl-[22px]') &&
             el.className.includes('tabular-nums'),
         ) ?? null
       );

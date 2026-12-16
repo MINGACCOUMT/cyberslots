@@ -54,6 +54,7 @@ import TowerGlyph from './TowerGlyph';
 import { CollapsibleGroup } from './CollapsibleGroup';
 import DialogFrame, { COLUMN_DIALOG_WIDTH } from './DialogFrame';
 import { RailHeaderRow } from './railRow';
+import { ACTIVITY_TEXT_AXIS_PL } from './RowIconSlot';
 import { Tip } from './Tip';
 
 const SUMMARY_TONE_CLASS: Record<TowerRailSummaryTone, string> = {
@@ -242,7 +243,7 @@ export default function TowerRail({ sessionId }: { sessionId: string }): JSX.Ele
                         必须显示 —— 只显「🔴 blocked」而不说卡在哪，看板就答不了
                         「我该做什么」。多条时按 blockerCount 标 +N。 */}
                     {m.blocker && (
-                      <div className="flex items-start gap-2 pb-0.5 pl-[22px]">
+                      <div className={`flex items-start gap-2 pb-0.5 ${ACTIVITY_TEXT_AXIS_PL}`}>
                         <span className="shrink-0 text-[10.5px] leading-[16px] text-warn">
                           {m.blockerCount > 1 ? t('towerBlockerMore', { n: m.blockerCount }) : t('towerBlocker')}
                         </span>

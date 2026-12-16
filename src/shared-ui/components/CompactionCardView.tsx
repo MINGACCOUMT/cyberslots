@@ -19,6 +19,7 @@ import { CircleAlert, FoldVertical } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { parseCompaction, isBareCompactionMarker, isGenericCompactionLabel } from '@shared/compaction';
+import { ACTIVITY_TEXT_AXIS_PL, RowIconSlot } from './RowIconSlot';
 
 export interface CompactionCardViewLabels {
   failed: string;
@@ -89,17 +90,19 @@ export function CompactionCardView({
         className={`w-full rounded-2xl border bg-bg-panel/60 px-3.5 py-2.5 my-2 text-[12px] select-none ${failed ? 'border-err/35' : 'border-line/35'} ${className}`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          {failed ? (
-            <CircleAlert size={13} className="shrink-0 text-err" />
-          ) : (
-            <FoldVertical size={13} className="shrink-0 text-ink-faint" />
-          )}
+          <RowIconSlot>
+            {failed ? (
+              <CircleAlert size={13} className="text-err" />
+            ) : (
+              <FoldVertical size={13} className="text-ink-faint" />
+            )}
+          </RowIconSlot>
           <span className={`font-medium truncate ${failed ? 'text-err' : 'text-ink-soft'}`}>
             {label}
           </span>
         </div>
         {detail && (
-          <div className="mt-1.5 w-full min-w-0 max-h-40 overflow-y-auto overscroll-contain scroll-quiet whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-faint pl-[21px]">
+          <div className={`mt-1.5 w-full min-w-0 max-h-40 overflow-y-auto overscroll-contain scroll-quiet whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-faint ${ACTIVITY_TEXT_AXIS_PL}`}>
             {detail}
           </div>
         )}
@@ -113,7 +116,9 @@ export function CompactionCardView({
   if (fallbackSettled) {
     return (
       <div className={`flex w-full items-center gap-2 rounded-2xl border border-line/35 bg-bg-panel/60 px-3.5 py-2.5 my-2 text-[12px] select-none ${className}`}>
-        <FoldVertical size={13} className="shrink-0 text-ink-faint" />
+        <RowIconSlot>
+          <FoldVertical size={13} className="text-ink-faint" />
+        </RowIconSlot>
         <span className="font-medium text-ink-faint">{labels.unknown ?? labels.notCompacted}</span>
       </div>
     );
@@ -125,7 +130,7 @@ export function CompactionCardView({
         className={`flex w-full items-center justify-between gap-2 rounded-2xl border border-accent/25 bg-bg-panel/60 px-3.5 py-2.5 my-2 text-[12px] select-none shadow-[0_2px_12px_rgba(212,168,83,0.06)] ${className}`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          {spinner}
+          <RowIconSlot>{spinner}</RowIconSlot>
           <span className="activity-text font-medium leading-none" data-text={labels.compacting}>
             {labels.compacting}
           </span>
@@ -150,7 +155,11 @@ export function CompactionCardView({
         className={`w-full rounded-2xl border border-line/35 bg-bg-panel/60 px-3.5 py-2.5 my-2 text-[12px] select-none ${className}`}
       >
         <div className="flex items-start gap-2 min-w-0">
-          <FoldVertical size={13} className="mt-0.5 shrink-0 text-ink-faint" />
+          <span className="mt-0.5 shrink-0">
+            <RowIconSlot>
+              <FoldVertical size={13} className="text-ink-faint" />
+            </RowIconSlot>
+          </span>
           <div className="w-full min-w-0 max-h-40 overflow-y-auto overscroll-contain scroll-quiet whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-soft">
             {trimmedRaw}
           </div>
@@ -166,7 +175,9 @@ export function CompactionCardView({
       {/* 首行：状态与核心收益，两端对齐，0 嵌套盒 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <FoldVertical size={13} className="shrink-0 text-ink-faint" />
+          <RowIconSlot>
+            <FoldVertical size={13} className="text-ink-faint" />
+          </RowIconSlot>
           <span className="font-medium text-ink-soft truncate">{titleLabel}</span>
         </div>
         {parsed?.savedTokens && (
@@ -178,12 +189,12 @@ export function CompactionCardView({
         )}
       </div>
 
-      {/* 次行：占用变化细节（前后对比），纯文本无嵌套小方盒，pl-[21px] 与首行文字贯通 */}
+      {/* 次行：占用变化细节（前后对比），纯文本无嵌套小方盒，与 14px RowIconSlot + 8px gap = 22px 纵轴贯通 */}
       {hasMetrics ? (
         <div
           className={`${
             wrapMetrics ? 'flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5' : 'flex items-baseline gap-1.5'
-          } font-mono tabular-nums text-[11.5px] text-ink-faint pl-[21px]`}
+          } font-mono tabular-nums text-[11.5px] text-ink-faint ${ACTIVITY_TEXT_AXIS_PL}`}
         >
           <span>{parsed.beforeTokens}</span>
           {parsed.beforePct && <span className="text-[10px] text-ink-faint/80 font-sans">({parsed.beforePct})</span>}
@@ -192,7 +203,7 @@ export function CompactionCardView({
           {parsed.afterPct && <span className="text-[10px] text-ink-faint/80 font-sans">({parsed.afterPct})</span>}
         </div>
       ) : fallback ? (
-        <div className="w-full min-w-0 max-h-40 overflow-y-auto overscroll-contain scroll-quiet whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-faint pl-[21px]">
+        <div className={`w-full min-w-0 max-h-40 overflow-y-auto overscroll-contain scroll-quiet whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-faint ${ACTIVITY_TEXT_AXIS_PL}`}>
           {fallback}
         </div>
       ) : null}

@@ -11,7 +11,12 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 
-import { RowIconSlot } from './RowIconSlot';
+import {
+  ACTIVITY_RAIL_AXIS_CLASS,
+  ACTIVITY_TEXT_AXIS_ML,
+  ACTIVITY_TEXT_AXIS_PL,
+  RowIconSlot,
+} from './RowIconSlot';
 
 interface Mounted {
   host: HTMLDivElement;
@@ -105,5 +110,11 @@ describe('shared-ui RowIconSlot DOM 契约', () => {
     expect(slot.querySelector('[data-testid="second"]')).toBeTruthy();
 
     await unmount(mounted);
+  });
+
+  it('导出活动流纵轴单一真源常量（导轨中心 x=7px、正文左缘 x=22px）', () => {
+    expect(ACTIVITY_RAIL_AXIS_CLASS).toBe('ml-[6px] border-l-2 pl-3.5');
+    expect(ACTIVITY_TEXT_AXIS_PL).toBe('pl-[22px]');
+    expect(ACTIVITY_TEXT_AXIS_ML).toBe('ml-[22px]');
   });
 });

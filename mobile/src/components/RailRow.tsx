@@ -314,6 +314,23 @@ export function RailHeaderRow({
   );
 }
 
+/** 行条展开提示/说明区：与主行首字同轴（12px px-3 + 20px RailIconSlot + 6px gap-1.5 = 38px，公理 A4）。 */
+export function RailHint({
+  className = '',
+  style,
+  children,
+}: {
+  className?: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}): JSX.Element {
+  return (
+    <div className={`pl-[38px] pr-3 pb-1.5 text-[11px] leading-5 ${className}`.trim()} style={style}>
+      {children}
+    </div>
+  );
+}
+
 /**
  * 行条左缘类别图标插槽。
  *

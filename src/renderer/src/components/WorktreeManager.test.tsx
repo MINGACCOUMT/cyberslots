@@ -471,6 +471,9 @@ describe('WorktreeManager 遗留任务分支区', () => {
 
     const rows = [...document.querySelectorAll('[data-testid="wt-manage-branch"]')];
     const rowOf = (name: string): Element => rows.find((r) => r.textContent?.includes(name))!;
+    // 分支行与检出卡共用 14px RowIconSlot（与 22px 次行纵轴严格同轴，公理 A4/A5）
+    const branchIconSlot = rowOf('cs/attached').firstElementChild as HTMLElement | null;
+    expect(branchIconSlot?.className.split(/\s+/)).toContain('w-3.5');
     // 挂检出的分支：删除禁用
     expect(cardButton(rowOf('cs/attached'), '删除任务分支').disabled).toBe(true);
 

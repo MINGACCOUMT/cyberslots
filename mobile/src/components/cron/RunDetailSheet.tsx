@@ -15,6 +15,7 @@ import { useBackIntercept } from '../../hooks/useBackIntercept';
 import { haptics } from '../../services/haptics';
 import { Sheet } from '../Sheet';
 import { BrandSpinner } from '../BrandSpinner';
+import { ACTIVITY_TEXT_AXIS_ML } from '../RowIconSlot';
 import { fmtDurationCron, fmtInt, fmtTokens } from '@shared/format';
 
 const STATUS_KEY: Record<CronRunItemStatus, MobileMsgKey> = {
@@ -260,7 +261,7 @@ export function RunDetailSheet({
                         原生档（native）**不报 token**（种子字符数含 base64 图片，换算会夸大
                         数个数量级），改披露交接了什么（件数缺省按 0，不渲染 undefined）。 */}
                     {item.handover && (
-                      <div className="ml-[22px] mt-1 text-[10.5px] leading-relaxed" style={{ color: 'var(--ink-faint)' }}>
+                      <div className={`${ACTIVITY_TEXT_AXIS_ML} mt-1 text-[10.5px] leading-relaxed`} style={{ color: 'var(--ink-faint)' }}>
                         {/* 与桌面同口径：逐档枚举（`EngineSwitchHandoverMode` 全值域）。
                             **else 是「旧档」** —— 历史台账里仍有已下线的 `mode:'recent'` 记录，
                             落进 else 被报成 keep-prose 就是账目撒谎。 */}
@@ -289,7 +290,7 @@ export function RunDetailSheet({
                       </div>
                     )}
                     {hasErr && isOpen && (
-                      <div className="ml-[22px] mt-1 whitespace-pre-wrap break-words rounded-xl bg-err/5 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-err">
+                      <div className={`${ACTIVITY_TEXT_AXIS_ML} mt-1 whitespace-pre-wrap break-words rounded-xl bg-err/5 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-err`}>
                         {item.error}
                       </div>
                     )}

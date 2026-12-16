@@ -56,6 +56,7 @@ import {
 import { useT } from '../i18n';
 import { IconButton } from './IconButton';
 import OverlaySurface from './OverlaySurface';
+import { DialogFooter, DialogHeader } from './DialogFrame';
 
 export interface HtmlPreviewZoomProps {
   /** 打开瞬间的快照 URL（后续 revision 不再跟随）。 */
@@ -393,13 +394,14 @@ export default function HtmlPreviewZoom({
 
   const overlay = (
       <div
+        data-surface-role="dialog"
         className="md-html-preview-zoom-dialog modal-scale-in flex h-[86%] w-[calc(100%-24px)] flex-col overflow-hidden rounded-[18px] border border-line bg-bg shadow-2xl"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
-        <div className="flex shrink-0 items-center gap-1 border-b border-line/60 bg-bg-panel px-3 py-1.5">
+        <DialogHeader scrollDivider className="gap-1 bg-bg-panel px-3 py-1.5">
           <span className="min-w-0 flex-1 truncate text-[12px] leading-5 text-ink">{title}</span>
           <IconButton
             className={iconBtn}
@@ -474,7 +476,7 @@ export default function HtmlPreviewZoom({
           >
             <X size={14} />
           </IconButton>
-        </div>
+        </DialogHeader>
 
         <div
           ref={stageRef}
@@ -518,14 +520,14 @@ export default function HtmlPreviewZoom({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 border-t border-line/60 bg-bg-panel px-3 py-1">
+        <DialogFooter scrollDivider className="gap-2 bg-bg-panel px-3 py-1">
           <span className="min-w-0 flex-1 truncate text-[10.5px] leading-4 text-ink-faint">
             {t('htmlPreviewGestureHint')}
           </span>
           {actionError && (
             <span className="shrink-0 text-[10.5px] leading-4 text-danger">{actionError}</span>
           )}
-        </div>
+        </DialogFooter>
       </div>
   );
 

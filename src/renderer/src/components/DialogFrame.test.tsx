@@ -13,7 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import DialogFrame from './DialogFrame';
+import DialogFrame, { DialogFooter, DialogHeader } from './DialogFrame';
 import { reset } from '../layers/layerStore';
 import { expectRootPath, mountWithLayerRoot } from '../layers/testUtils';
 
@@ -150,5 +150,67 @@ describe('DialogFrame contract', () => {
       String(40 * 100000 + Number(surface.dataset.layerSeq)),
     );
     await h.unmount();
+  });
+
+  it('DialogHeader / DialogFooter 默认零边框线，scrollDivider 显式挂出分割线与语义锚点（公理 D3）', async () => {
+    await mount(
+      <DialogFrame open onClose={() => undefined} ariaLabel="slots-test">
+        <DialogHeader className="px-5 pt-4 pb-2">
+          <span>静态顶栏</span>
+        </DialogHeader>
+        <DialogFooter className="px-5 py-3">
+          <button data-autofocus>确认</button>
+        </DialogFooter>
+      </DialogFrame>,
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.dataset.surfaceRole).toBe('dialog');
+    const hdr = dialog.querySelector<HTMLElement>('[data-dialog-header]')!;
+    const ftr = dialog.querySelector<HTMLElement>('[data-dialog-footer]')!;
+    expect(hdr.className).not.toContain('border-b');
+    expect(hdr.hasAttribute('data-scroll-divider')).toBe(false);
+    expect(ftr.className).not.toContain('border-t');
+    expect(ftr.hasAttribute('data-scroll-divider')).toBe(false);
+
+    await mount(
+      <DialogFrame open onClose={() => undefined} ariaLabel="scroll-slots-test">
+        <DialogHeader scrollDivider dividerClassName="border-line/50" className="px-4 py-3">
+          <span>滚动顶栏</span>
+        </DialogHeader>
+        <DialogFooter scrollDivider dividerClassName="border-line/40" className="px-4 py-2.5">
+          <span>状态条</span>
+        </DialogFooter>
+      </DialogFrame>,
+    );
+    const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"]');
+    const scrollDialog = dialogs[dialogs.length - 1]!;
+    const sHdr = scrollDialog.querySelector<HTMLElement>('[data-dialog-header]')!;
+    const sFtr = scrollDialog.querySelector<HTMLElement>('[data-dialog-footer]')!;
+    expect(sHdr.className).toContain('border-b');
+    expect(sHdr.className).toContain('border-line/50');
+    expect(sHdr.hasAttribute('data-scroll-divider')).toBe(true);
+    expect(sFtr.className).toContain('border-t');
+    expect(sFtr.className).toContain('border-line/40');
+    expect(sFtr.hasAttribute('data-scroll-divider')).toBe(true);
+  });
+
+  it('DialogHeader / DialogFooter 传入 items-start / items-stretch 时不被默认 items-center 覆盖', async () => {
+    await mount(
+      <DialogFrame open onClose={() => undefined} ariaLabel="align-slots-test">
+        <DialogHeader className="items-start px-5 pt-4">
+          <span>左顶对齐</span>
+        </DialogHeader>
+        <DialogFooter className="items-end px-5 pb-3">
+          <button data-autofocus>底齐</button>
+        </DialogFooter>
+      </DialogFrame>,
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const hdr = dialog.querySelector<HTMLElement>('[data-dialog-header]')!;
+    const ftr = dialog.querySelector<HTMLElement>('[data-dialog-footer]')!;
+    expect(hdr.className.split(/\s+/)).toContain('items-start');
+    expect(hdr.className.split(/\s+/)).not.toContain('items-center');
+    expect(ftr.className.split(/\s+/)).toContain('items-end');
+    expect(ftr.className.split(/\s+/)).not.toContain('items-center');
   });
 });

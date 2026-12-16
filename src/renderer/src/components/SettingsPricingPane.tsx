@@ -515,13 +515,14 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
         ) : sorted.length === 0 ? (
           <div className="px-4 py-4 text-ui text-ink-faint">—</div>
         ) : (
-          sorted.map((e) =>
-            editing === e.model && draft ? (
-              <div key={e.model} className="border-b border-line px-4 py-2.5 last:border-b-0">
-                <PricingEditRow draft={draft} setDraft={setDraft} err={err} isNew={false} onSave={saveDraft} onCancel={cancelEdit} inputCls={inputCls} calendarDegraded={calendarDegraded} />
-              </div>
-            ) : (
-              <div key={e.model} className={`${grid} group border-b border-line px-4 py-2 last:border-b-0 hover:bg-bg-hover/50`}>
+          <div className="divide-y divide-line">
+            {sorted.map((e) =>
+              editing === e.model && draft ? (
+                <div key={e.model} className="px-4 py-2.5">
+                  <PricingEditRow draft={draft} setDraft={setDraft} err={err} isNew={false} onSave={saveDraft} onCancel={cancelEdit} inputCls={inputCls} calendarDegraded={calendarDegraded} />
+                </div>
+              ) : (
+                <div key={e.model} className={`${grid} group px-4 py-2 hover:bg-bg-hover/50`}>
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate font-mono text-ui text-ink">{e.model}</span>
                   {e.contextTiers && e.contextTiers.length > 0 && (
@@ -602,7 +603,8 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
                 </span>
               </div>
             ),
-          )
+            )}
+          </div>
         )}
       </div>
 

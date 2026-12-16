@@ -33,6 +33,7 @@ import { showToast } from '../store/toastStore';
 import { BrandSpinner } from './brand';
 import DialogFrame from './DialogFrame';
 import { IconButton } from './IconButton';
+import { ACTIVITY_TEXT_AXIS_PL, RowIconSlot } from './RowIconSlot';
 import { Section, Segmented } from './SettingsPrimitives';
 import { Tip } from './Tip';
 
@@ -318,7 +319,9 @@ export function WorktreeManager(): JSX.Element {
     return (
       <div key={c.path} data-testid="wt-manage-checkout" className="rounded-xl border border-line bg-bg-panel px-3 py-2.5">
         <div className="flex items-center gap-2">
-          <GitBranch size={13} className="shrink-0 text-ink-faint" />
+          <RowIconSlot>
+            <GitBranch size={13} className="text-ink-faint" />
+          </RowIconSlot>
           <span className="truncate font-mono text-[12px] leading-[1.35] text-ink">{c.branch || '—'}</span>
           <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.35]">{renderOwner(c)}</span>
           <span className="flex shrink-0 items-center gap-1">
@@ -358,10 +361,10 @@ export function WorktreeManager(): JSX.Element {
             </Tip>
           </span>
         </div>
-        <div className="mt-1 flex items-center gap-2 pl-[21px]">
+        <div className={`mt-1 flex items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL}`}>
           {renderBadges(c)}
         </div>
-        <div className="mt-1 flex items-center gap-2 pl-[21px] text-[10.5px] leading-[1.35] text-ink-faint">
+        <div className={`mt-1 flex items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL} text-[10.5px] leading-[1.35] text-ink-faint`}>
           {c.createdAt !== null && <span className="shrink-0 tabular-nums">{fmtTime(c.createdAt)}</span>}
           <Tip content={c.path}>
             <span className="min-w-0 flex-1 cursor-default truncate font-mono">{c.path}</span>
@@ -377,7 +380,9 @@ export function WorktreeManager(): JSX.Element {
     const cls = 'rounded-md px-1.5 py-0.5 text-[10.5px] leading-[1.35]';
     return (
       <div key={key} data-testid="wt-manage-branch" className="flex items-center gap-2 rounded-xl border border-line bg-bg-panel px-3 py-2">
-        <GitBranch size={13} className="shrink-0 text-ink-faint" />
+        <RowIconSlot>
+          <GitBranch size={13} className="text-ink-faint" />
+        </RowIconSlot>
         <span className="truncate font-mono text-[12px] leading-[1.35] text-ink">{b.branch}</span>
         <span className="shrink-0 text-[10.5px] leading-[1.35] text-ink-faint">→ {b.base ?? '—'}</span>
         {b.merged ? (

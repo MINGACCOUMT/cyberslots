@@ -13,7 +13,7 @@ import type { UnifiedMessage } from '@shared/types';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useT } from '../../../i18n';
 import { BrandSpinner } from '../../brand';
-import { RowIconSlot } from '../../RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from '../../RowIconSlot';
 import { Collapsible } from './Collapsible';
 import { ToolLine } from './ToolLine';
 
@@ -80,7 +80,7 @@ export function MonitorCard({ msg }: { msg: Extract<UnifiedMessage, { kind: 'too
         )}
       </button>
       <Collapsible open={open}>
-        <div className="ml-[6px] mt-1 border-l-2 border-line pl-3.5">
+        <div className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 border-line`}>
           <div className="group flex items-center gap-2 font-mono text-[11.5px] leading-5 text-ink-faint">
             <span className="shrink-0">{m.kind === 'ws' ? 'WS' : '$'}</span>
             <span className="min-w-0 flex-1 truncate">{m.target}</span>

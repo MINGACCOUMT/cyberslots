@@ -23,6 +23,7 @@
  */
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const { app, BrowserWindow } = require('electron');
 
@@ -30,7 +31,7 @@ app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setPath('userData', path.join(app.getPath('temp'), 'cs-wfcard-row-probe'));
 
 const ROOT = path.join(__dirname, '..');
-const NODE = process.env.CS_PROBE_NODE || 'node';
+const CUSTOM_NODE = process.env.CS_PROBE_NODE;
 const REVERT = process.argv.slice(2).includes('--revert');
 /** 生成的 CSS/bundle/截图落 `.dev/`（仓库内唯一 gitignore 的脚本工作目录）。 */
 const WORK = path.join(ROOT, '.dev', 'wfcard-row-probe');
@@ -43,15 +44,17 @@ function check(name, ok, detail) {
 /** 真实构建 CSS（mobile tailwind 配置 + 真实源）—— 与组件源码同一份口径。 */
 function buildCss() {
   const out = path.join(WORK, 'index.css');
+  const execBin = CUSTOM_NODE || process.execPath;
+  const execEnv = CUSTOM_NODE ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   execFileSync(
-    NODE,
+    execBin,
     [
       path.join(ROOT, 'node_modules', 'tailwindcss', 'lib', 'cli.js'),
       '-c', path.join(ROOT, 'mobile', 'tailwind.config.ts'),
       '-i', path.join(ROOT, 'mobile', 'src', 'styles', 'index.css'),
       '-o', out,
     ],
-    { cwd: path.join(ROOT, 'mobile'), stdio: 'inherit' },
+    { cwd: path.join(ROOT, 'mobile'), env: execEnv, stdio: 'inherit' },
   );
   return out;
 }
@@ -72,6 +75,7 @@ function buildBundle() {
     // 'react' 会解析到它；探针统一指到 mobile 副本（与组件真实运行路径一致）。
     alias: {
       '@shared': path.join(ROOT, 'src', 'shared'),
+      '@shared-ui': path.join(ROOT, 'src', 'shared-ui'),
       react: path.join(ROOT, 'mobile', 'node_modules', 'react'),
       'react-dom': path.join(ROOT, 'mobile', 'node_modules', 'react-dom'),
     },
@@ -359,45 +363,74 @@ const REVERT_DOM = `(() => {
   return { ok: true };
 })()`;
 
-app.whenReady().then(async () => {
-  fs.mkdirSync(WORK, { recursive: true });
-  buildCss();
-  buildBundle();
+void app.whenReady().then(async () => {
+  const watchdog = setTimeout(() => {
+    console.error('[wfcard-row-probe] 执行超时 (30s)，强制退出');
+    app.exit(1);
+  }, 30_000);
+  watchdog.unref();
+  let win = null;
+  try {
+    fs.mkdirSync(WORK, { recursive: true });
+    buildCss();
+    buildBundle();
 
-  const html = fs
-    .readFileSync(path.join(__dirname, '_wfcard-row-probe.html'), 'utf8')
-    .replace('__LATEST_CSS__', 'file:///' + path.join(WORK, 'index.css').replace(/\\/g, '/'))
-    .replace('_wfcard-row-probe.bundle.js', 'probe.bundle.js');
-  const page = path.join(WORK, 'index.html');
-  fs.writeFileSync(page, html);
-
-  const win = new BrowserWindow({ width: 720, height: 1100, show: false, webPreferences: { offscreen: true } });
-  const pageErrors = [];
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) pageErrors.push(String(message).slice(0, 300));
-  });
-  await win.loadFile(page);
-  await win.webContents.executeJavaScript(`(() => {
+    // 内联 HTML 宿主模板（不再依赖已删除的外部 scripts/_wfcard-row-probe.html，消除 ENOENT）。
+    const cssUrl = pathToFileURL(path.join(WORK, 'index.css')).href;
+    const html = `<!doctype html>
+<html lang="zh-CN" data-mode="dark">
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="${cssUrl}" />
+  <style>
+    body { margin: 0; padding: 16px; background: var(--bg-canvas, #121212); color: var(--ink, #eee); }
+    .col { width: 358px; display: flex; flex-direction: column; gap: 16px; }
+  </style>
+  <script>
     window.__probeErrors = [];
-    window.addEventListener('error', (e) => window.__probeErrors.push('error: ' + (e.error && e.error.stack || e.message)));
-    return 1;
-  })()`);
-  await win.webContents.executeJavaScript('document.fonts.ready.then(() => 1)');
-  await new Promise((r) => setTimeout(r, 400));
+    window.addEventListener('error', function (e) {
+      window.__probeErrors.push('error: ' + ((e.error && e.error.stack) || e.message));
+    });
+  </script>
+</head>
+<body>
+  <div class="col">
+    <div id="root"></div>
+    <div id="task-root"></div>
+    <div id="task2-root"></div>
+  </div>
+  <script src="probe.bundle.js"></script>
+</body>
+</html>`;
+    const page = path.join(WORK, 'index.html');
+    fs.writeFileSync(page, html);
 
-  const located = await win.webContents.executeJavaScript(LOCATE);
-  if (located.error) {
-    check('探针定位到阶段行与子代理行', false, JSON.stringify(located));
-    app.exit(1);
-    return;
-  }
+    win = new BrowserWindow({ width: 720, height: 1100, show: false, webPreferences: { offscreen: true } });
+    const pageErrors = [];
+    win.webContents.on('console-message', (ev) => {
+      if (ev.level === 'error') pageErrors.push(String(ev.message).slice(0, 300));
+    });
+    win.webContents.on('did-fail-load', (_ev, code, desc) => {
+      pageErrors.push(`did-fail-load(${code}): ${desc}`);
+    });
+    win.webContents.on('render-process-gone', (_ev, details) => {
+      pageErrors.push(`render-process-gone: ${details.reason}`);
+    });
+    await win.loadFile(page);
+    await win.webContents.executeJavaScript('document.fonts.ready.then(() => 1)');
+    await new Promise((r) => setTimeout(r, 400));
 
-  const after = await win.webContents.executeJavaScript(MEASURE);
-  if (after.__throw) {
-    check('MEASURE 脚本执行成功', false, after.__throw);
-    app.exit(1);
-    return;
-  }
+    const located = await win.webContents.executeJavaScript(LOCATE);
+    if (located.error) {
+      check('探针定位到阶段行与子代理行', false, JSON.stringify(located));
+      return;
+    }
+
+    const after = await win.webContents.executeJavaScript(MEASURE);
+    if (after.__throw) {
+      check('MEASURE 脚本执行成功', false, after.__throw);
+      return;
+    }
   const shotAfter = path.join(WORK, 'after.png');
   fs.writeFileSync(shotAfter, (await win.webContents.capturePage()).toPNG());
 
@@ -604,10 +637,14 @@ app.whenReady().then(async () => {
   );
   check('渲染层无未捕获异常', realErrs.length === 0, JSON.stringify(realErrs));
 
-  console.log(`\nscreenshots: ${shotAfter}${before ? ` / ${path.join(WORK, 'before.png')}` : ''}`);
-  console.log(`\n${failures === 0 ? 'ALL PASS' : failures + ' FAILED'}`);
-  app.exit(failures === 0 ? 0 : 1);
-}).catch((e) => {
-  console.error(e);
-  app.exit(1);
+    console.log(`\nscreenshots: ${shotAfter}${before ? ` / ${path.join(WORK, 'before.png')}` : ''}`);
+    console.log(`\n${failures === 0 ? 'ALL PASS' : failures + ' FAILED'}`);
+  } catch (e) {
+    failures += 1;
+    console.error(e);
+  } finally {
+    clearTimeout(watchdog);
+    if (win && !win.isDestroyed()) win.destroy();
+    app.exit(failures === 0 ? 0 : 1);
+  }
 });

@@ -414,7 +414,7 @@ export function WorkflowCard({
       {hasMetaRow && (
         <div
           data-meta-row
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 bg-bg-canvas/30 px-3 py-1.5 font-mono text-[10px] text-ink-faint"
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${showSweep ? '' : 'border-t border-line/60 '}bg-bg-canvas/30 px-3 py-1.5 font-mono text-[10px] text-ink-faint`}
         >
           {usage && usage.totalTokens > 0 && (
             <span className="flex items-center gap-1">
@@ -444,7 +444,7 @@ export function WorkflowCard({
       {descText && descOpen && (
         <div
           id={wfDescId}
-          className="border-t border-line/60 bg-bg-canvas/20 px-3 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap"
+          className={`${showSweep && !hasMetaRow ? '' : 'border-t border-line/60 '}bg-bg-canvas/20 px-3 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap`}
         >
           {descText}
         </div>
@@ -462,7 +462,7 @@ export function WorkflowCard({
           collapsible
             ? 'max-h-[380px] overflow-y-auto scroll-quiet scrollbar-stable [scrollbar-gutter:stable]'
             : ''
-        } border-t border-line/60 bg-bg-panel/40 pl-3 pr-2 py-2 space-y-2`}
+        } ${showSweep && !hasMetaRow && !(descText && descOpen) ? '' : 'border-t border-line/60 '}bg-bg-panel/40 pl-3 pr-2 py-2 space-y-2`}
         style={collapsible ? { scrollbarGutter: 'stable' } : undefined}
       >
         {memberCount === 0 && <div className="py-1 text-[11.5px] text-ink-faint">{t(workflowEmptyStateKey(wfStatus))}</div>}
@@ -1039,7 +1039,7 @@ function TaskCard({ msg }: { msg: ToolCallMsg }): JSX.Element {
       )}
 
       {bodyError && !bodyLoading && (
-        <div className="flex items-center justify-between gap-2 border-t border-line/60 bg-bg-canvas/30 px-3 py-1.5 text-[11px] text-err">
+        <div className={`flex items-center justify-between gap-2 ${showSweep && !(progressLine || activity) ? '' : 'border-t border-line/60 '}bg-bg-canvas/30 px-3 py-1.5 text-[11px] text-err`}>
           <span>{t('toolBodyUnavailable')}</span>
           <button
             type="button"

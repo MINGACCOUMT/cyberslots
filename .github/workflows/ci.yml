@@ -82,6 +82,11 @@ jobs:
       - name: Install deps (mobile PWA)
         run: npm ci --prefix mobile ${{ env.NPM_CI_FLAGS }}
 
+      # 离屏几何探针（wfcard:probe / layout:lint）依赖 Electron 二进制；与 test/coverage job 对齐补装一次。
+      - name: Ensure electron binary
+        shell: bash
+        run: node -e "require('electron')" || node node_modules/electron/install.js
+
       # 聚合 ci-static：typecheck(3) + lint + 各门禁自检 + 仓库卫生 + 决策记录。
       # 调度器按 DAG 分层并发，并在门禁失败时跳过其下游（不再跑无意义的检查）。
       - name: Static gates (ci-static)

@@ -321,9 +321,9 @@ export default function WebRecordingReview({ sessionId, tabId: propTabId, steps,
         </Tip>
       </div>
 
-      <div ref={stepsScrollRef} onScroll={() => stepsScroll.onScroll()} className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={stepsScrollRef} onScroll={() => stepsScroll.onScroll()} className="min-h-0 flex-1 divide-y divide-line/40 overflow-y-auto">
         {steps.map((s, i) => (
-          <div key={s.id} className="group/step flex items-start gap-2 border-b border-line/40 px-3 py-1.5 last:border-b-0">
+          <div key={s.id} className="group/step flex items-start gap-2 px-3 py-1.5">
             <span className="mt-0.5 shrink-0 rounded bg-accent/15 px-1 text-[10px] font-medium text-accent">{i + 1}</span>
             {s.thumbDataUrl && (
               <img src={s.thumbDataUrl} alt="" className="mt-0.5 h-10 w-14 shrink-0 rounded border border-line object-cover" />

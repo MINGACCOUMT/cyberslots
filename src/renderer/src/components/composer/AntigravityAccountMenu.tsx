@@ -316,19 +316,19 @@ export function AntigravityAccountSubmenu({
 
   return (
     <div className="w-[360px] max-w-[calc(100vw-32px)] py-0.5">
-      {/* 头行：对称三列（左右 1fr 等宽槽位）→ 标题真正落在浮层水平中线上，返回/刷新两侧镜像。
+      {/* 头行：对称三列（左右 minmax(0,1fr) 等宽槽位）→ 标题真正落在浮层水平中线上，返回/刷新两侧镜像。
           行内所有项锁 24px 行盒（h-6 + leading-6），返回图标再补 1px 光学下移，
           使「‹」与「返回/Back」墨迹中线、标题、刷新图标共用同一条水平中线。 */}
-      <div className="grid grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-2 px-2 pb-1">
+      <div data-symmetric-header="" className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-2 px-2 pb-1">
         <button
           type="button"
           onClick={onBack}
           className="flex h-6 min-w-0 items-center justify-self-start gap-0.5 rounded-lg px-1.5 text-[11px] font-medium leading-6 text-ink-soft transition hover:bg-bg-hover hover:text-ink"
         >
-          <ChevronLeft size={13} className="relative top-px shrink-0" />
+          <ChevronLeft size={13} data-optical-offset="y:+1px:chevron-glyph" className="relative top-px shrink-0" />
           <span className="truncate">{t('antigravitySessionSwitchBack')}</span>
         </button>
-        <span className="min-w-0 truncate text-center text-[12px] font-semibold leading-6 text-ink">
+        <span data-center-title="" className="min-w-0 truncate text-center text-[12px] font-semibold leading-6 text-ink">
           {t(multiAccount ? 'antigravitySessionSwitchTitle' : 'antigravitySingleAccountTitle')}
         </span>
         <Tip content={t('antigravityRefreshQuotas')} side="bottom">

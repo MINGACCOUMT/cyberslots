@@ -23,6 +23,7 @@ import { summarizeTurnMetrics, type TurnMetrics } from '@shared/usageSummary';
 import { useChatStore } from '../store/chatStore';
 import { useLatchedNearViewport } from '../hooks/useLatchedNearViewport';
 import MessageItem, { Collapsible, RowIconSlot, ShellCard, SnapshotRun, ThinkingBlock, ToolLine } from './MessageItem';
+import { ACTIVITY_RAIL_AXIS_CLASS } from './RowIconSlot';
 import ExecTranscriptModalHost from './ExecTranscriptModalHost';
 import { ActivityGroupSummary } from './stream/ActivityGroupSummary';
 import { ActivityPreview, ActivityWindow } from './stream/ActivityWindow';
@@ -772,7 +773,7 @@ function ToolSummary({
       summaryClassName="text-ink-faint transition group-hover:text-ink-soft"
       failed={failed}
       groupSummary={groupSummary}
-      railClassName="ml-[6px] mt-1.5 flex flex-col gap-1.5 border-l-2 border-line pl-3.5"
+      railClassName={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1.5 flex flex-col gap-1.5 border-line`}
       rows={rows}
       open={open}
       onOpenChange={onOpenChange}

@@ -20,6 +20,7 @@ import { SubagentResultSectionView } from './SubagentResultSection';
 import { BrandSpinner } from './BrandSpinner';
 import { buildRenderItems, type StreamRenderContext } from './streamContext';
 import { StreamPane } from './StreamPane';
+import { ACTIVITY_RAIL_AXIS_CLASS } from './RowIconSlot';
 import { ShowEarlierButton, useTailWindow } from './TailWindow';
 import { copyText } from '../services/clipboard';
 
@@ -114,7 +115,7 @@ export function SubagentResultSummary({
       chromeClassName={bare ? undefined : 'border-t border-line/60 bg-bg-canvas/40 px-3 py-2.5'}
       labelClassName="text-[9.5px]"
       renderMarkdown={(body) => (
-        <div className="max-h-60 overflow-auto scroll-quiet ml-[6px] border-l-2 border-accent/40 pl-3.5">
+        <div className={`max-h-60 overflow-auto scroll-quiet ${ACTIVITY_RAIL_AXIS_CLASS} border-accent/40`}>
           <Md text={body} />
         </div>
       )}

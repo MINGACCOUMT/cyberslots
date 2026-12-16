@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { ELECTRON_VITE_ENTRY, ENSURE_ELECTRON_ENTRY, parseDevArgs, runDev } from '../scripts/dev.mjs';
+import { ELECTRON_VITE_ENTRY, ENSURE_ELECTRON_ENTRY, parseDevArgs, resolveDevCdpPort, runDev } from '../scripts/dev.mjs';
 import { isDirectExecution } from '../scripts/module-main.mjs';
 
 /**
@@ -91,6 +91,31 @@ describe('dev 启动器：真实入口与参数', () => {
 
     expect(calls[1].options.env).toBe(env);
     expect(calls[1].options.env?.HMR_OFF).toBeUndefined();
+  });
+
+  it('CS_DEV_CDP_PORT 合法端口时仅向 electron-vite dev 透传 --remoteDebuggingPort，非法/已手传则跳过并提示无效端口', () => {
+    expect(resolveDevCdpPort({ CS_DEV_CDP_PORT: '9222' }, ['--watch'])).toBe(9222);
+    expect(resolveDevCdpPort({ CS_DEV_CDP_PORT: '80' }, [])).toBeNull();
+    expect(resolveDevCdpPort({ CS_DEV_CDP_PORT: 'abc' }, [])).toBeNull();
+    expect(resolveDevCdpPort({ CS_DEV_CDP_PORT: '9222' }, ['--remoteDebuggingPort=9333'])).toBeNull();
+    expect(resolveDevCdpPort({ CS_DEV_CDP_PORT: '9222' }, ['--remote-debugging-port=9333'])).toBeNull();
+
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin', CS_DEV_CDP_PORT: '9222' };
+    const { spawn, calls } = fakeSpawn([{ status: 0 }, { status: 0 }]);
+    runDev({ root: ROOT, argv: ['--watch'], env, spawn, ...quiet });
+    expect(calls[1].args).toEqual([join(ROOT, ELECTRON_VITE_ENTRY), 'dev', '--watch', '--remoteDebuggingPort', '9222']);
+
+    const errors: string[] = [];
+    const bad = fakeSpawn([{ status: 0 }, { status: 0 }]);
+    runDev({
+      root: ROOT,
+      argv: ['--watch'],
+      env: { PATH: '/usr/bin', CS_DEV_CDP_PORT: '80' },
+      spawn: bad.spawn,
+      log: () => {},
+      error: (msg) => errors.push(String(msg)),
+    });
+    expect(errors.some((m) => m.includes('CS_DEV_CDP_PORT="80"'))).toBe(true);
   });
 });
 

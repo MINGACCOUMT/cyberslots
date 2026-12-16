@@ -61,7 +61,7 @@ import { useT } from '../i18n';
 import { useRemoteStore } from '../store/remoteStore';
 import { useRailDismiss } from '../hooks/useRailDismiss';
 import { useRailExpanded } from '../hooks/useRailExpanded';
-import { RailHeaderRow } from './RailRow';
+import { RailHeaderRow, RailHint } from './RailRow';
 import { SwipeRail } from './SwipeRail';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Sheet } from './Sheet';
@@ -225,7 +225,7 @@ export function TowerPill({
         />
         <div className={`collapsible ${open ? 'open' : ''}`}>
           <div>
-            <div className="px-3 pb-1.5 pl-[38px] text-[11px] leading-5">
+            <RailHint>
               {/* 看板**限高滚动**（底栏刻意留在滚动区之外，恒可达）。
                   塔的看板是不设上限的列表（任务/成员/评审闸门都不截断，契约 346），
                   旧实现跟着内容无限长高 —— 行条贴在输入框上方，长高就是**一路顶到
@@ -457,7 +457,7 @@ export function TowerPill({
                   </button>
                 )}
               </div>
-            </div>
+            </RailHint>
           </div>
         </div>
       </div>

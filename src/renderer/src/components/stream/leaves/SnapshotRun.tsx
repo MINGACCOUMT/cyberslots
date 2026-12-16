@@ -14,7 +14,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { toolLabel } from '@shared/turnFold';
 import type { UnifiedMessage } from '@shared/types';
 
-import { RowIconSlot } from '../../RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from '../../RowIconSlot';
 import { Collapsible } from './Collapsible';
 import { ToolLine } from './ToolLine';
 
@@ -64,7 +64,7 @@ export function SnapshotRun({
         )}
       </button>
       <Collapsible open={open}>
-        <div className="ml-[6px] mt-1 flex flex-col gap-0.5 border-l-2 border-line pl-3.5">
+        <div className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 flex flex-col gap-0.5 border-line`}>
           {entries.map((m, i) => (
             <div key={m.id} data-msg-id={m.id} className="flex items-baseline gap-1.5">
               <span className="w-4 shrink-0 text-right font-mono text-[10px] leading-[20px] tabular-nums text-ink-faint/70">

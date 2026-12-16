@@ -19,7 +19,7 @@ import { useT } from '../i18n';
 import { useRemoteStore } from '../store/remoteStore';
 import { useRailDismiss } from '../hooks/useRailDismiss';
 import { useRailExpanded } from '../hooks/useRailExpanded';
-import { RailHeaderRow } from './RailRow';
+import { RailHeaderRow, RailHint } from './RailRow';
 import { SwipeRail } from './SwipeRail';
 import { haptics } from '../services/haptics';
 
@@ -74,7 +74,7 @@ export function ShadowGitPill({
         />
         <div className={`collapsible ${open ? 'open' : ''}`}>
           <div>
-            <div className="px-3 pb-1.5 pl-[38px] text-[11px] leading-5">{t(hintKey)}</div>
+            <RailHint>{t(hintKey)}</RailHint>
           </div>
         </div>
       </div>

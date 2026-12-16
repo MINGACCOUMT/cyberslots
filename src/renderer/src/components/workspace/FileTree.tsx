@@ -1066,6 +1066,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
       >
         <div
           data-file-tree-header-row=""
+          data-topbar-group="workspace-row"
           className="flex h-8 w-full min-w-0 items-center gap-1"
         >
         {canCollapseList && onCollapseList && (

@@ -18,6 +18,8 @@ import { useLayerTransition } from '../../layers/useLayerTransition';
 import { MOTION_MODAL } from '../../lib/motionTokens';
 import { Tip } from '../Tip';
 import OverlaySurface from '../OverlaySurface';
+import { DialogFooter, DialogHeader } from '../DialogFrame';
+import { ACTIVITY_TEXT_AXIS_ML } from '../RowIconSlot';
 import { fmtDurationCron, fmtInt, fmtTokens } from '@shared/format';
 
 const STATUS_KEY: Record<CronRunItemStatus, MsgKey> = {
@@ -134,10 +136,11 @@ export function RunDetailModal({
     >
       <div
         ref={dialogRef}
+        data-surface-role="dialog"
         className={`flex max-h-[82vh] w-[560px] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
       >
         {/* 一体化顶栏：标题 + 翻页/关闭，自然衔接汇总与取消操作，全区仅底边单线 */}
-        <div className="border-b border-line/60 px-5 pb-2.5 pt-3.5">
+        <DialogHeader scrollDivider className="flex-col items-stretch px-5 pb-2.5 pt-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
               {task.name}
@@ -207,7 +210,7 @@ export function RunDetailModal({
               )}
             </div>
           )}
-        </div>
+        </DialogHeader>
 
         {!run ? (
           <div className="py-12 text-center text-ui text-ink-faint">{t('cronRunEmpty')}</div>
@@ -252,7 +255,7 @@ export function RunDetailModal({
                         </Tip>
                       </div>
                       {hasErr && isOpen && (
-                        <div className="ml-[22px] mt-1.5 whitespace-pre-wrap break-words rounded-xl border border-err/15 bg-err/5 px-3 py-2 text-[11.5px] leading-relaxed text-err">
+                        <div className={`${ACTIVITY_TEXT_AXIS_ML} mt-1.5 whitespace-pre-wrap break-words rounded-xl border border-err/15 bg-err/5 px-3 py-2 text-[11.5px] leading-relaxed text-err`}>
                           {item.error}
                         </div>
                       )}
@@ -261,7 +264,7 @@ export function RunDetailModal({
                           原生档（native）**不报 token**（其种子字符数含 base64 图片，
                           换算会夸大数个数量级），改披露交接了什么（件数缺省按 0）。 */}
                       {item.handover && (
-                        <div className="ml-[22px] mt-0.5 text-[11px] leading-relaxed tabular-nums text-ink-faint">
+                        <div className={`${ACTIVITY_TEXT_AXIS_ML} mt-0.5 text-[11px] leading-relaxed tabular-nums text-ink-faint`}>
                           {/* 逐档枚举（`EngineSwitchHandoverMode` 全值域）。**else 是「旧档」**：
                               历史 cron-runs.json 里仍有已下线的 `mode:'recent'` 记录，落进 else
                               被报成 keep-prose 就是账目撒谎 —— 故 else 文案专指「已下线的旧档」。
@@ -298,7 +301,7 @@ export function RunDetailModal({
             </div>
 
             {run.status !== 'running' && failedIds.length > 0 && (
-              <div className="flex items-center justify-end border-t border-line/50 px-5 py-3">
+              <DialogFooter scrollDivider dividerClassName="border-line/50" className="justify-end px-5 py-3">
                 <button
                   onClick={() => {
                     onClose();
@@ -310,7 +313,7 @@ export function RunDetailModal({
                 >
                   {t('cronRunRetryFailed', { n: failedIds.length })}
                 </button>
-              </div>
+              </DialogFooter>
             )}
           </>
         )}

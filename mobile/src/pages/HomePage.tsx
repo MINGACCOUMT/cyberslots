@@ -823,10 +823,9 @@ export default function HomePage(): JSX.Element {
         )}
       </div>
       <div
-        className="overflow-hidden rounded-2xl divide-y"
+        className="overflow-hidden rounded-2xl divide-y divide-line/35"
         style={{
           background: 'var(--bg-panel)',
-          borderColor: 'color-mix(in srgb, var(--line) 35%, transparent)',
         }}
       >
         {wsDisplayFolders.length > 0 ? (

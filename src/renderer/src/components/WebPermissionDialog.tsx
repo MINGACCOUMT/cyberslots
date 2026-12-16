@@ -20,6 +20,7 @@ import { useWebPermissionStore } from '../store/webPermissionStore';
 import { Tip } from './Tip';
 import { IconButton } from './IconButton';
 import OverlaySurface from './OverlaySurface';
+import { DialogFooter, DialogHeader } from './DialogFrame';
 
 type PermIcon = ComponentType<{ size?: number | string; className?: string }>;
 
@@ -64,11 +65,12 @@ export default function WebPermissionDialog(): JSX.Element | null {
       onClick={close}
     >
       <div
+        data-surface-role="dialog"
         onClick={(e) => e.stopPropagation()}
         className={`w-[440px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
       >
-        {/* 标题行：权限类型图标 + 类型化标题 + 右上角关闭（=拒绝本次） */}
-        <div className="flex items-center gap-2 border-b border-line/50 px-3.5 py-2.5">
+        {/* 标题行：权限类型图标 + 类型化标题 + 右上角关闭（=拒绝本次）；静态确认弹窗去硬线（公理 D3） */}
+        <DialogHeader className="gap-2 px-4 pb-1 pt-3.5">
           <Icon size={16} className="shrink-0 text-accent" />
           <span className="text-sm font-semibold text-ink">{title}</span>
           <IconButton
@@ -79,7 +81,7 @@ export default function WebPermissionDialog(): JSX.Element | null {
           >
             <X size={14} />
           </IconButton>
-        </div>
+        </DialogHeader>
 
         {/* 主体：external 展示应用/链接；全类型展示来源页面；未知类型附权限原始名 */}
         <div className="flex flex-col gap-1.5 px-4 py-3 text-ui leading-6 text-ink-soft">
@@ -117,8 +119,8 @@ export default function WebPermissionDialog(): JSX.Element | null {
           </div>
         </div>
 
-        {/* 操作行：本对话一律拒绝 / 拒绝 / 本对话一律允许 / 允许（主钮；external 为「打开」） */}
-        <div className="flex items-center justify-end gap-2 border-t border-line/50 px-3.5 py-2.5">
+        {/* 操作行：本对话一律拒绝 / 拒绝 / 本对话一律允许 / 允许（主钮；external 为「打开」）；静态确认弹窗去硬线（公理 D3） */}
+        <DialogFooter className="justify-end gap-2 px-4 pb-3.5 pt-1">
           <button
             onClick={() => answer('always-deny')}
             className="mr-auto rounded-lg px-2.5 py-1.5 text-ui text-ink-faint transition hover:bg-bg-hover hover:text-ink"
@@ -143,7 +145,7 @@ export default function WebPermissionDialog(): JSX.Element | null {
           >
             {isExternal ? t('webExtOpen') : t('webPermAllow')}
           </button>
-        </div>
+        </DialogFooter>
       </div>
     </OverlaySurface>
   );

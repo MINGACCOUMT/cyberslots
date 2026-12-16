@@ -31,7 +31,7 @@ import { pathBaseName, worktreeDisplayRoot } from '../workspaceContext';
 import { useT } from '../i18n';
 import { EngineIcon } from './EngineIcon';
 import { BrandSpinner } from './brand';
-import DialogFrame, { COLUMN_DIALOG_WIDTH } from './DialogFrame';
+import DialogFrame, { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from './DialogFrame';
 import { SearchFilterTabs } from './SearchFilterTabs';
 import { SearchHitList } from './SearchHitList';
 import { SearchSessionCard } from './SearchSessionCard';
@@ -309,7 +309,7 @@ export default function GlobalSearchDialog({
       ariaLabel={t('search')}
     >
       {/* ── 顶部大号搜索区 ── */}
-      <div className="flex shrink-0 items-center gap-3 border-b border-line/50 px-4 py-3.5">
+      <DialogHeader scrollDivider dividerClassName="border-line/50" className="gap-3 px-4 py-3.5">
         <Search size={18} className="shrink-0 self-center text-accent" />
         <input
           ref={inputRef}
@@ -336,7 +336,7 @@ export default function GlobalSearchDialog({
             <X size={16} />
           </button>
         </Tip>
-      </div>
+      </DialogHeader>
 
       {/* ── 次顶部分类切换 Tab ── */}
       <SearchFilterTabs
@@ -532,7 +532,7 @@ export default function GlobalSearchDialog({
       </div>
 
       {/* ── 底部精致状态行 ── */}
-      <div className="flex shrink-0 items-center justify-between border-t border-line/40 bg-bg-panel/40 px-4 py-2.5 text-xs text-ink-faint">
+      <DialogFooter scrollDivider dividerClassName="border-line/40" className="justify-between bg-bg-panel/40 px-4 py-2.5 text-xs text-ink-faint">
         <div>
           {committedQuery && phase !== 'loading' ? (
             <span>
@@ -568,7 +568,7 @@ export default function GlobalSearchDialog({
             <span>{t('searchClose')}</span>
           </span>
         </div>
-      </div>
+      </DialogFooter>
     </DialogFrame>
   );
 }

@@ -1021,6 +1021,25 @@ describe('桌面端动态工作流卡接线', () => {
         host.querySelector('[aria-label="工作流说明"]')?.closest('[data-meta-row]'),
         '说明触发器已上提卡头，不得再混进读数行',
       ).toBeNull();
+
+      // 运行态（showSweep === true）：紧邻 .card-sweep 的统计行 / 阶段区不得再挂 border-t 叠线（公理 D4）
+      const runningMsg: UnifiedMessage = {
+        ...msg,
+        id: 'm-wf-stats-running',
+        status: 'in_progress',
+        content: {
+          workflow: {
+            ...msg.content!.workflow!,
+            status: 'in_progress',
+            phases: [{ title: 'P1', agents: [{ id: 'a1', label: 'A1', state: 'running', toolCalls: 0 }] }],
+            agentsTotal: 1,
+          },
+        },
+      };
+      await act(async () => root.render(<MessageItem msg={runningMsg} sessionId="s-stats-run" />));
+      const sweep = host.querySelector<HTMLElement>('.card-sweep');
+      expect(sweep).toBeTruthy();
+      expect(sweep!.nextElementSibling?.className).not.toContain('border-t');
     } finally {
       await act(async () => root.unmount());
       host.remove();

@@ -216,6 +216,10 @@ describe('AddMenu · Antigravity 按对话手动切号', () => {
     expect(singleContainer.textContent ?? '').not.toContain('切换本对话账号');
     expect(singleContainer.textContent ?? '').not.toContain('当前回合进行中，请等待结束或停止后再切换账号');
     expect(singleContainer.textContent ?? '').toContain('current-free@example.com');
+    const symHdr = singleContainer.querySelector('[data-symmetric-header]');
+    expect(symHdr?.className).toContain('grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)]');
+    expect(symHdr?.querySelector('[data-center-title]')).not.toBeNull();
+    expect(symHdr?.querySelector('[data-optical-offset="y:+1px:chevron-glyph"]')).not.toBeNull();
 
     const slotRefresh = singleContainer.querySelector<HTMLButtonElement>('button[aria-label="刷新此账号额度"]')!;
     await act(async () => {

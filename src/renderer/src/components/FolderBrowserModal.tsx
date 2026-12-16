@@ -7,6 +7,7 @@ import { formatMtime } from '@shared/format';
 import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
 import OverlaySurface from './OverlaySurface';
+import { DialogFooter, DialogHeader } from './DialogFrame';
 import { useLayerEscape } from '../layers/useLayerEscape';
 import { useLayerTransition } from '../layers/useLayerTransition';
 import { MODAL_DURATION } from '../hooks/useOverlayTransition';
@@ -207,11 +208,12 @@ export function FolderBrowserModal({
       className={`flex items-center justify-center modal-backdrop ${backdropCls}`}
     >
       <div
+        data-surface-role="dialog"
         onClick={(e) => e.stopPropagation()}
         className={`flex h-[740px] max-h-[88vh] w-[860px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${modalCls}`}
       >
         {/* 顶部标题栏 */}
-        <div className="flex items-center justify-between px-5 pb-2 pt-4">
+        <DialogHeader className="justify-between px-5 pb-2 pt-4">
           <div className="flex items-center gap-2">
             <FolderPlus size={16} className="shrink-0 text-accent" />
             <span className="text-[14px] font-semibold text-ink">
@@ -227,7 +229,7 @@ export function FolderBrowserModal({
               <X size={16} />
             </button>
           </Tip>
-        </div>
+        </DialogHeader>
 
         {/* 导航面包屑 */}
         <div className="flex items-center gap-2 px-5 pb-3 pt-1">
@@ -550,7 +552,7 @@ export function FolderBrowserModal({
         )}
 
         {/* 底部操作条 */}
-        <div className="flex items-center justify-between border-t border-line px-5 py-3.5">
+        <DialogFooter scrollDivider dividerClassName="border-line" className="justify-between px-5 py-3.5">
           {multi && cart.size > 0 ? (
             <>
               <button
@@ -617,7 +619,7 @@ export function FolderBrowserModal({
               </div>
             </>
           )}
-        </div>
+        </DialogFooter>
 
         {/* 排序方式下拉菜单（Portal 到 body，避免弹窗内部裁剪） */}
         {sortMenuOpen &&

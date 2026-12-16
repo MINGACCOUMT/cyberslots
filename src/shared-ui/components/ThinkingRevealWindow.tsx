@@ -28,6 +28,7 @@ import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 
 import { BODY_TOP_FADE_MASK } from '@shared/fadeMasks';
 import { stripThinkTagResidue } from '@shared/thinkTagResidue';
+import { ACTIVITY_RAIL_AXIS_CLASS } from './RowIconSlot';
 
 /** 正文墨色：思考块正文 `ink-soft`；活动窗/组内展开的推理正文 `ink-faint`。 */
 export type ThinkingRevealTone = 'ink-soft' | 'ink-faint';
@@ -83,7 +84,7 @@ export function ThinkingRevealWindow({
   };
 
   return (
-    <div data-thinking-body className={`ml-[6px] mt-1.5 border-l-2 border-line pl-3.5 ${className}`.trim()}>
+    <div data-thinking-body className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1.5 border-line ${className}`.trim()}>
       {/* 滚动视窗：向上卷入顶部时以柔和文字渐隐遮罩柔化，避免半截字硬切
           （低浓度 + 宽羽化带，不产生生硬暗带）；不加块状阴影层。 */}
       <div

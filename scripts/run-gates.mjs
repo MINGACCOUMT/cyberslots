@@ -724,6 +724,19 @@ const GATES = {
     args: ['node_modules/electron/cli.js', 'scripts/_wfcard-row-probe.cjs', '--revert'],
     allowFailure: true,
   },
+  // 桌面 PoC-A/B 离屏几何 Lint（公理 D3/D4/A3/A4/A6 · 0.5px DOM 盒容差 + 6 类活 DOM 变异反例自检）。
+  // 先按 allowFailure 灰度观察 CI 稳定性（与 wfcard:probe 同口径），连续绿灯后再转硬阻断。
+  'layout:lint': {
+    label: '离屏几何 Lint（PoC-A/B · 0.5px 盒容差 + 6 类变异反例自检）',
+    cmd: process.execPath,
+    args: ['node_modules/electron/cli.js', 'scripts/layout-lint.cjs', '--selftest'],
+    allowFailure: true,
+  },
+  'layout:scan:selftest': {
+    label: '活体 CDP 几何扫描器自检（参数/注入脚本/公理分组）',
+    cmd: process.execPath,
+    args: ['scripts/layout-scan-live.mjs', '--selftest'],
+  },
   // P0 止血闸与度量自检（合入闸 / 钩子 / 诊断周报）
   'land:selftest': {
     label: 'P0 合入闸自检（land.mjs：主树拒 / 接缝包 / trailers / 拆分提交 / 隔离报告）',
@@ -900,6 +913,8 @@ const AGGREGATES = {
     // 契约 200：矩阵/denylist 漂移在静态 lane 就红，不再等到发布前的全量测试。
     'engine-parity:guard',
     'wfcard:probe',
+    'layout:lint',
+    'layout:scan:selftest',
     // P0 止血闸与度量自检
     'land:selftest',
     'pre-commit:selftest',
@@ -931,6 +946,8 @@ const AGGREGATES = {
   'perf:budget': ['perf:budget'],
   // 单跑一条：`node scripts/run-gates.mjs wfcard-probe`（改手机端卡片几何时按需跑，不必等 ci-static 全量）。
   'wfcard-probe': ['wfcard:probe'],
+  // 单跑一条：`node scripts/run-gates.mjs layout-lint`（改桌面顶栏/弹窗/活动流几何时按需跑）。
+  'layout-lint': ['layout:lint', 'layout:scan:selftest'],
   // 单跑一条（spec §3.1 W1.6 的验收命令）：`node scripts/run-gates.mjs rpc-parity`
   // / `node scripts/run-gates.mjs rpc-parity:selftest`。沿用 wfcard-probe 的「单门禁聚合」
   // 形态，门禁声明仍只有 GATES 一份（契约 344）。
@@ -1645,7 +1662,7 @@ async function cmdSelftest() {
     for (const [name, gate] of Object.entries(GATES)) {
       const args = gate.args ?? [];
       if (!args.includes('--selftest')) continue;
-      const script = args.find((a) => String(a).endsWith('.mjs'));
+      const script = args.find((a) => String(a).endsWith('.mjs') || /^scripts\/.+\.cjs$/.test(String(a)));
       if (!script || !existsSync(join(ROOT, script))) {
         problems.push(`[selftest] 门禁 ${name} 的 --selftest 指向的脚本不存在：${script}`);
       }

@@ -95,6 +95,7 @@
     "conformance/usageTiming.conformance.test.ts",
     "../scripts/engine-wire-recorder.test.ts",
     "../scripts/engine-compatibility-guard.test.ts",
+    "../scripts/lib/layoutLintCore.test.ts",
     "composerMultilineCopyPaste.chromium.test.ts",
     // 桌面宿主全局（window.cyberslots）：守卫会经 renderer 组件间接引用它。
     "../src/preload/index.d.ts",

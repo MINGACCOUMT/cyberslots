@@ -11,6 +11,7 @@ import { MODAL_DURATION, useOverlayTransition } from '../hooks/useOverlayTransit
 import { Tip } from './Tip';
 import { BrandHero } from './brand';
 import OverlaySurface from './OverlaySurface';
+import { DialogFooter, DialogHeader } from './DialogFrame';
 
 export interface SelectionViewerModalProps {
   open: boolean;
@@ -166,11 +167,12 @@ export default function SelectionViewerModal({
       className={`flex items-center justify-center modal-backdrop ${backdropCls}`}
     >
       <div
+        data-surface-role="dialog"
         onClick={(e) => e.stopPropagation()}
         className={`flex h-[640px] max-h-[85vh] w-[780px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${modalCls}`}
       >
         {/* 顶部标题栏 */}
-        <div className="flex items-center justify-between border-b border-line bg-bg px-5 py-3">
+        <DialogHeader scrollDivider dividerClassName="border-line" className="justify-between bg-bg px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent">
               {isAnn ? <span className="text-[14px] leading-none">🔖</span> : isRace ? <span className="text-[14px] leading-none">🏇</span> : isTerm ? <Terminal size={16} /> : <FileCode2 size={16} />}
@@ -289,7 +291,7 @@ export default function SelectionViewerModal({
               </button>
             </Tip>
           </div>
-        </div>
+        </DialogHeader>
 
         {/* 内容主体查看区 */}
         <div className="min-h-0 flex-1 overflow-auto bg-bg-input p-2 scroll-quiet">
@@ -327,7 +329,7 @@ export default function SelectionViewerModal({
         </div>
 
         {/* 底部信息状态条 */}
-        <div className="flex select-none items-center justify-between border-t border-line bg-bg px-4 py-2 text-[11px] text-ink-faint">
+        <DialogFooter scrollDivider dividerClassName="border-line" className="select-none justify-between bg-bg px-4 py-2 text-[11px] text-ink-faint">
           <div className="flex items-center gap-2">
             <span>{ann ? t('annSnapshotTip') : t('selSnapshotTip')}</span>
             <span className="opacity-40">·</span>
@@ -346,7 +348,7 @@ export default function SelectionViewerModal({
           <div className="flex items-center gap-3">
             <span>{t('escClose')}</span>
           </div>
-        </div>
+        </DialogFooter>
       </div>
     </OverlaySurface>
   );

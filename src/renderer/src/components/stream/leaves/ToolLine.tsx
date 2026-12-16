@@ -24,7 +24,7 @@ import type { UnifiedMessage } from '@shared/types';
 
 import { BrandSpinner } from '../../brand';
 import { useT } from '../../../i18n';
-import { RowIconSlot } from '../../RowIconSlot';
+import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from '../../RowIconSlot';
 import { Collapsible } from './Collapsible';
 import { ToolImages } from './ToolImages';
 
@@ -104,12 +104,12 @@ export function ToolLine({ msg, repeat }: { msg: Extract<UnifiedMessage, { kind:
       </button>
       <Collapsible open={open && expandable}>
         {msg.content?.bgFallbackSettled && (
-          <p className="ml-[6px] mt-1 border-l-2 border-line pl-3.5 text-[11px] leading-5 text-ink-faint">
+          <p className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 border-line text-[11px] leading-5 text-ink-faint`}>
             {t('subagentFallbackSettled')}
           </p>
         )}
         {detail && (
-          <pre className="ml-[6px] mt-1 max-h-56 overflow-auto whitespace-pre-wrap border-l-2 border-line pl-3.5 font-mono text-[11.5px] leading-5 text-ink-faint">
+          <pre className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 max-h-56 overflow-auto whitespace-pre-wrap border-line font-mono text-[11.5px] leading-5 text-ink-faint`}>
             {detail}
           </pre>
         )}

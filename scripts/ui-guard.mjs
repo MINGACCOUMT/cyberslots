@@ -890,6 +890,434 @@ export function loadRailDismissSources() {
   return { sources, missing };
 }
 
+/**
+ * 规则 U10'（反模式分隔线守卫，公理 D4）：
+ * 只拦截零歧义的叠线/失效线反模式（不泛拦合法单边线，不收线条透明度）：
+ *  - U10a `divide-y-inline-border-color`：`divide-y` 容器挂内联 `style={{ borderColor }}`
+ *    （CSS border-color 不被子项继承，导致线色失效，如 PushDeviceManager 历史事故）；
+ *  - U10b `divide-y-child-border`：`divide-y` 容器的直属列表项又挂 `border-t`/`border-b`（叠双线）；
+ *  - U10c `last-border-b-0`：子项手写 `last:border-b-0`（改用父容器 `divide-y`）；
+ *    存量按文件记基线（仅 WebBrowserPanel.tsx 2 处，并行会话文件待清零），其余全仓 0 容忍；
+ *  - U10d `card-sweep-adjacent-border-t`：`.card-sweep` 紧邻下方非 `!active`/`!showSweep` 兄弟又挂 `border-t`（与 1px 金线同位叠线）。
+ */
+const U10_LAST_BORDER_B_0_FILE_BASELINE = Object.freeze({
+  'src/renderer/src/components/WebBrowserPanel.tsx': 2,
+});
+
+const HAS_DIVIDE_Y_RE = /(?:^|\s)divide-y(?:-(?!0(?=\s|$)|reverse(?=\s|$))[\w[\]./%-]+)?(?=\s|$)/;
+const HAS_EDGE_BORDER_RE = /(?:^|\s)border-[tb](?:-(?!0(?=\s|$)|\[0px\](?=\s|$)|transparent(?=\s|$))[\w[\]./%-]+)?(?=\s|$)/;
+const HAS_BORDER_T_RE = /(?:^|\s)border-t(?:-(?!0(?=\s|$)|\[0px\](?=\s|$)|transparent(?=\s|$))[\w[\]./%-]+)?(?=\s|$)/;
+const HAS_BORDER_B_RE = /(?:^|\s)border-b(?:-(?!0(?=\s|$)|\[0px\](?=\s|$)|transparent(?=\s|$))[\w[\]./%-]+)?(?=\s|$)/;
+const HAS_LAST_BORDER_B_0_RE = /(?:^|\s)last:border-b-0(?=\s|$)/;
+const HAS_CARD_SWEEP_RE = /(?:^|\s)card-sweep(?=\s|$)/;
+const INACTIVE_GUARD_RE = /!\s*\(?\s*(?:active|showSweep|running|inProgress)\b|\bfailure\.show\b/;
+
+/** 提取 JSX 子列表中的直接子元素（穿透 Fragment、`.map(...)` 回调与 `cond && <El>`，保留守卫与可选性）。 */
+function collectDirectChildOpenings(children, sf) {
+  const out = [];
+  const collectBlockReturns = (stmt, acc) => {
+    if (!stmt) return;
+    if (ts.isReturnStatement(stmt)) {
+      if (stmt.expression) acc.push(stmt.expression);
+      return;
+    }
+    // 浅层遍历控制流语句（不跨越嵌套函数）
+    if (ts.isFunctionLike(stmt)) return;
+    ts.forEachChild(stmt, (ch) => collectBlockReturns(ch, acc));
+  };
+  const isEmptyBranch = (expr) => {
+    if (!expr) return true;
+    if (ts.isParenthesizedExpression(expr)) return isEmptyBranch(expr.expression);
+    return (
+      expr.kind === ts.SyntaxKind.NullKeyword ||
+      expr.kind === ts.SyntaxKind.FalseKeyword ||
+      (ts.isIdentifier(expr) && expr.text === 'undefined')
+    );
+  };
+  const unwrap = (expr, guardText = '', optional = false) => {
+    if (!expr || isEmptyBranch(expr)) return false;
+    if (ts.isParenthesizedExpression(expr)) {
+      return unwrap(expr.expression, guardText, optional);
+    }
+    if (ts.isJsxElement(expr)) {
+      out.push({ opening: expr.openingElement, guardText, optional });
+      return true;
+    }
+    if (ts.isJsxSelfClosingElement(expr)) {
+      out.push({ opening: expr, guardText, optional });
+      return true;
+    }
+    if (ts.isJsxFragment(expr)) {
+      let any = false;
+      for (const ch of expr.children) {
+        if (ts.isJsxElement(ch)) {
+          out.push({ opening: ch.openingElement, guardText, optional });
+          any = true;
+        } else if (ts.isJsxSelfClosingElement(ch)) {
+          out.push({ opening: ch, guardText, optional });
+          any = true;
+        } else if (ts.isJsxFragment(ch)) {
+          if (unwrap(ch, guardText, optional)) any = true;
+        } else if (ts.isJsxExpression(ch) && ch.expression) {
+          if (unwrap(ch.expression, guardText, optional)) any = true;
+        }
+      }
+      return any;
+    }
+    if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return unwrap(expr.right, `${guardText} ${expr.left.getText(sf)}`.trim(), true);
+    }
+    if (ts.isConditionalExpression(expr)) {
+      const cond = expr.condition.getText(sf);
+      const startLen = out.length;
+      const hasTrue = unwrap(expr.whenTrue, `${guardText} ${cond}`.trim(), true);
+      const hasFalse = unwrap(expr.whenFalse, `${guardText} !(${cond})`.trim(), true);
+      // 双支均有实质 JSX 且外层非可选时，三元整体必定占位（仅末项终止相邻扫描，不跳过中间分支）
+      if (!optional && hasTrue && hasFalse && out.length > startLen) {
+        out[out.length - 1].optional = false;
+      }
+      return hasTrue || hasFalse;
+    }
+    if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === 'map') {
+      const cb = expr.arguments[0];
+      if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
+        let any = false;
+        if (ts.isBlock(cb.body)) {
+          const rets = [];
+          collectBlockReturns(cb.body, rets);
+          for (const r of rets) {
+            if (unwrap(r, guardText, true)) any = true;
+          }
+        } else {
+          any = unwrap(cb.body, guardText, true);
+        }
+        return any;
+      }
+    }
+    return false;
+  };
+
+  for (const child of children) {
+    if (ts.isJsxElement(child)) out.push({ opening: child.openingElement, guardText: '', optional: false });
+    else if (ts.isJsxSelfClosingElement(child)) out.push({ opening: child, guardText: '', optional: false });
+    else if (ts.isJsxFragment(child)) unwrap(child, '', false);
+    else if (ts.isJsxExpression(child) && child.expression) unwrap(child.expression, '', false);
+  }
+  return out;
+}
+
+/** 收集 JSX 元素 className/class 内带 `border-t` 的字面量片段及其类名条件守卫（供 U10d 精确识别）。 */
+function collectClassBorderTGuards(sf, node) {
+  const hits = [];
+  for (const attr of node.attributes.properties) {
+    if (!ts.isJsxAttribute(attr)) continue;
+    const name = attr.name.getText(sf);
+    if (name !== 'className' && name !== 'class') continue;
+    const init = attr.initializer;
+    if (!init) continue;
+    const visitClassExpr = (n, classGuard = '') => {
+      if (!n) return;
+      if (ts.isParenthesizedExpression(n)) {
+        visitClassExpr(n.expression, classGuard);
+        return;
+      }
+      if (
+        ts.isStringLiteral(n) ||
+        ts.isNoSubstitutionTemplateLiteral(n) ||
+        ts.isTemplateHead(n) ||
+        ts.isTemplateMiddle(n) ||
+        ts.isTemplateTail(n)
+      ) {
+        if (HAS_BORDER_T_RE.test(n.text)) {
+          hits.push({ text: n.text, classGuard });
+        }
+        return;
+      }
+      if (ts.isTemplateExpression(n)) {
+        if (HAS_BORDER_T_RE.test(n.head.text)) {
+          hits.push({ text: n.head.text, classGuard });
+        }
+        for (const span of n.templateSpans) {
+          visitClassExpr(span.expression, classGuard);
+          if (HAS_BORDER_T_RE.test(span.literal.text)) {
+            hits.push({ text: span.literal.text, classGuard });
+          }
+        }
+        return;
+      }
+      if (ts.isConditionalExpression(n)) {
+        const cond = n.condition.getText(sf);
+        visitClassExpr(n.whenTrue, `${classGuard} ${cond}`.trim());
+        visitClassExpr(n.whenFalse, `${classGuard} !(${cond})`.trim());
+        return;
+      }
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        visitClassExpr(n.right, `${classGuard} ${n.left.getText(sf)}`.trim());
+        return;
+      }
+      ts.forEachChild(n, (ch) => visitClassExpr(ch, classGuard));
+    };
+    if (ts.isStringLiteral(init)) {
+      if (HAS_BORDER_T_RE.test(init.text)) hits.push({ text: init.text, classGuard: '' });
+    } else if (ts.isJsxExpression(init) && init.expression) {
+      visitClassExpr(init.expression, '');
+    }
+  }
+  return hits;
+}
+
+export function findDividerAntiPatterns(sources) {
+  const hits = [];
+  for (const { path: relPath, text } of sources) {
+    const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node) => {
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const raw = classStringsOf(sf, node).join(' ').trim();
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        if (HAS_DIVIDE_Y_RE.test(raw) && hasInlineStyleProp(sf, node, ['borderColor'])) {
+          hits.push({ file: relPath, line, kind: 'divide-y-inline-border-color', raw });
+        }
+        if (HAS_LAST_BORDER_B_0_RE.test(raw)) {
+          hits.push({ file: relPath, line, kind: 'last-border-b-0', raw });
+        }
+      }
+      if (ts.isJsxElement(node)) {
+        const parentRaw = classStringsOf(sf, node.openingElement).join(' ').trim();
+        const directChildren = collectDirectChildOpenings(node.children, sf);
+        if (HAS_DIVIDE_Y_RE.test(parentRaw)) {
+          for (const { opening } of directChildren) {
+            const childRaw = classStringsOf(sf, opening).join(' ').trim();
+            if (HAS_EDGE_BORDER_RE.test(childRaw)) {
+              const line = sf.getLineAndCharacterOfPosition(opening.getStart(sf)).line + 1;
+              hits.push({ file: relPath, line, kind: 'divide-y-child-border', raw: childRaw });
+            }
+          }
+        }
+        // U10d：card-sweep 元素紧邻（含中间全为可选节点穿透后的首个必现兄弟）若未受 !active/!showSweep 保护且挂 border-t → 同位叠线
+        for (let i = 0; i < directChildren.length - 1; i++) {
+          const curRaw = classStringsOf(sf, directChildren[i].opening).join(' ').trim();
+          if (!HAS_CARD_SWEEP_RE.test(curRaw)) continue;
+          for (let j = i + 1; j < directChildren.length; j++) {
+            const next = directChildren[j];
+            const borderChunks = collectClassBorderTGuards(sf, next.opening);
+            const unguarded = borderChunks.find((c) => !INACTIVE_GUARD_RE.test(`${next.guardText} ${c.classGuard}`.trim()));
+            if (unguarded) {
+              const nextRaw = classStringsOf(sf, next.opening).join(' ').trim();
+              const line = sf.getLineAndCharacterOfPosition(next.opening.getStart(sf)).line + 1;
+              hits.push({ file: relPath, line, kind: 'card-sweep-adjacent-border-t', raw: nextRaw });
+            }
+            if (!next.optional) break;
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return hits;
+}
+
+/**
+ * 规则 U12'（已收口命名纵轴禁裸写魔法 px + data-optical-offset 语法校验，公理 A4/A5）：
+ * - 活动流导轨与 22px 正文纵轴唯一真源在 `src/shared-ui/components/RowIconSlot.tsx`；
+ *   禁止在其它文件裸写 `ml-[6px]` / `pl-[22px]` / `ml-[22px]` / `pl-[21px]`；
+ * - 移动端行条展开提示 38px 纵轴唯一真源在 `mobile/src/components/RailRow.tsx`（`<RailHint>`）；
+ *   禁止在其它 `mobile/src` 文件裸写 `pl-[38px]`；
+ * - 任何元素声明 `data-optical-offset` 必须满足 `(x|y):[+-]<num>px:<short-reason>` 规范格式。
+ */
+const U12_ACTIVITY_AXIS_RE = /(?:^|\s)(ml-\[6px\]|pl-\[22px\]|ml-\[22px\]|pl-\[21px\])(?=\s|$)/g;
+const U12_MOBILE_RAIL_HINT_RE = /(?:^|\s)(pl-\[38px\])(?=\s|$)/g;
+const U12_OPTICAL_OFFSET_RE = /^[xy]:[+-]\d+(?:\.\d+)?px:[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+export function findBareAxisMagicPx(sources) {
+  const hits = [];
+  for (const { path: relPath, text } of sources) {
+    const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const allowActivityAxis = relPath === 'src/shared-ui/components/RowIconSlot.tsx';
+    const allowMobileHint = relPath === 'mobile/src/components/RailRow.tsx';
+    const isMobile = relPath.startsWith('mobile/src/');
+    const visit = (node) => {
+      // 校验 JSX className 与模块内顶层字符串常量里的裸魔法 px
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        for (const attr of node.attributes.properties) {
+          if (!ts.isJsxAttribute(attr)) continue;
+          const attrName = attr.name.getText(sf);
+          if (attrName === 'data-optical-offset') {
+            const checkOpticalExpr = (expr) => {
+              if (!expr) return;
+              if (ts.isParenthesizedExpression(expr)) {
+                checkOpticalExpr(expr.expression);
+                return;
+              }
+              if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+                if (!U12_OPTICAL_OFFSET_RE.test(expr.text)) {
+                  hits.push({ file: relPath, line, kind: 'invalid-optical-offset', token: expr.text || '<empty>' });
+                }
+                return;
+              }
+              if (ts.isConditionalExpression(expr)) {
+                checkOpticalExpr(expr.whenTrue);
+                checkOpticalExpr(expr.whenFalse);
+                return;
+              }
+              if (
+                expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+                expr.kind === ts.SyntaxKind.NullKeyword ||
+                (ts.isIdentifier(expr) && expr.text === 'undefined')
+              ) {
+                return;
+              }
+              hits.push({ file: relPath, line, kind: 'invalid-optical-offset', token: '<non-literal>' });
+            };
+            if (attr.initializer && ts.isStringLiteral(attr.initializer)) {
+              if (!U12_OPTICAL_OFFSET_RE.test(attr.initializer.text)) {
+                hits.push({ file: relPath, line, kind: 'invalid-optical-offset', token: attr.initializer.text || '<empty>' });
+              }
+            } else if (attr.initializer && ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+              checkOpticalExpr(attr.initializer.expression);
+            } else {
+              hits.push({ file: relPath, line, kind: 'invalid-optical-offset', token: '<non-literal>' });
+            }
+          }
+        }
+      }
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        const str = node.text;
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        if (!allowActivityAxis) {
+          U12_ACTIVITY_AXIS_RE.lastIndex = 0;
+          for (let m = U12_ACTIVITY_AXIS_RE.exec(str); m !== null; m = U12_ACTIVITY_AXIS_RE.exec(str)) {
+            hits.push({ file: relPath, line, kind: 'bare-activity-axis', token: m[1] });
+          }
+        }
+        if (isMobile && !allowMobileHint) {
+          U12_MOBILE_RAIL_HINT_RE.lastIndex = 0;
+          for (let m = U12_MOBILE_RAIL_HINT_RE.exec(str); m !== null; m = U12_MOBILE_RAIL_HINT_RE.exec(str)) {
+            hits.push({ file: relPath, line, kind: 'bare-mobile-rail-hint', token: m[1] });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return hits;
+}
+
+/**
+ * 规则 U13'（桌面模态弹窗顶栏/底栏无硬线守卫，公理 D3）：
+ * 仅扫描桌面渲染层（`src/renderer/src`）：
+ *  - U13a `dialog-slot-raw-border`：`<DialogHeader>` / `<DialogFooter>` 禁止在 `className` 透传 `border-b`/`border-t`
+ *    （滚动区隔离必须显式走 `scrollDivider` prop）；带 `data-dialog-header`/`data-dialog-footer` 裸节点无 `data-scroll-divider` 时同理；
+ *  - U13b `dialog-frame-edge-border`：`<DialogFrame>` 的首个直接子元素带 `border-b` 或末个直接子元素带 `border-t`，
+ *    且未声明 `scrollDivider` / `data-scroll-divider` → 硬零容忍。
+ */
+function hasJsxAttr(sf, opening, name) {
+  return opening.attributes.properties.some((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === name);
+}
+
+function hasTruthyScrollDivider(sf, opening) {
+  for (const attr of opening.attributes.properties) {
+    if (!ts.isJsxAttribute(attr) || attr.name.getText(sf) !== 'data-scroll-divider') continue;
+    if (!attr.initializer) return true;
+    if (ts.isStringLiteral(attr.initializer)) return true;
+    if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+      let expr = attr.initializer.expression;
+      while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+      if (
+        expr.kind === ts.SyntaxKind.FalseKeyword ||
+        expr.kind === ts.SyntaxKind.NullKeyword ||
+        expr.kind === ts.SyntaxKind.UndefinedKeyword ||
+        (ts.isIdentifier(expr) && expr.text === 'undefined')
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+export function findDesktopDialogBorderViolations(sources) {
+  const hits = [];
+  for (const { path: relPath, text } of sources) {
+    if (!relPath.startsWith('src/renderer/src/')) continue;
+    if (relPath === 'src/renderer/src/components/DialogFrame.tsx') continue;
+    const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node) => {
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const tag = node.tagName.getText(sf);
+        const raw = classStringsOf(sf, node).join(' ').trim();
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        if (tag === 'DialogHeader' && HAS_BORDER_B_RE.test(raw)) {
+          hits.push({ file: relPath, line, kind: 'dialog-slot-raw-border', tag, raw });
+        }
+        if (tag === 'DialogFooter' && HAS_BORDER_T_RE.test(raw)) {
+          hits.push({ file: relPath, line, kind: 'dialog-slot-raw-border', tag, raw });
+        }
+        if (
+          hasJsxAttr(sf, node, 'data-dialog-header') &&
+          !hasTruthyScrollDivider(sf, node) &&
+          HAS_BORDER_B_RE.test(raw)
+        ) {
+          hits.push({ file: relPath, line, kind: 'dialog-slot-raw-border', tag, raw });
+        }
+        if (
+          hasJsxAttr(sf, node, 'data-dialog-footer') &&
+          !hasTruthyScrollDivider(sf, node) &&
+          HAS_BORDER_T_RE.test(raw)
+        ) {
+          hits.push({ file: relPath, line, kind: 'dialog-slot-raw-border', tag, raw });
+        }
+      }
+      if (ts.isJsxElement(node) && node.openingElement.tagName.getText(sf) === 'DialogFrame') {
+        const jsxChildren = collectDirectChildOpenings(node.children, sf);
+        if (jsxChildren.length > 0) {
+          for (let i = 0; i < jsxChildren.length; i++) {
+            const { opening: first, optional } = jsxChildren[i];
+            const firstTag = first.tagName.getText(sf);
+            const firstRaw = classStringsOf(sf, first).join(' ').trim();
+            if (
+              firstTag !== 'DialogHeader' &&
+              !hasTruthyScrollDivider(sf, first) &&
+              HAS_BORDER_B_RE.test(firstRaw)
+            ) {
+              const line = sf.getLineAndCharacterOfPosition(first.getStart(sf)).line + 1;
+              hits.push({ file: relPath, line, kind: 'dialog-frame-edge-border', tag: firstTag, raw: firstRaw });
+            }
+            if (!optional) break;
+          }
+          for (let i = jsxChildren.length - 1; i >= 0; i--) {
+            const { opening: last, optional } = jsxChildren[i];
+            const lastTag = last.tagName.getText(sf);
+            const lastRaw = classStringsOf(sf, last).join(' ').trim();
+            if (
+              lastTag !== 'DialogFooter' &&
+              !hasTruthyScrollDivider(sf, last) &&
+              HAS_BORDER_T_RE.test(lastRaw)
+            ) {
+              const line = sf.getLineAndCharacterOfPosition(last.getStart(sf)).line + 1;
+              hits.push({ file: relPath, line, kind: 'dialog-frame-edge-border', tag: lastTag, raw: lastRaw });
+            }
+            if (!optional) break;
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return hits;
+}
+
 function selftest() {
   const bad = [
     { path: 'src/renderer/src/components/A.tsx', text: 'export const A = () => <button title="x" />;\n' },
@@ -1103,12 +1531,104 @@ function selftest() {
   if (u9BadHits.length !== 4) failures.push(`U9 合成违例应命中 4 处，实际 ${u9BadHits.length}`);
   if (u9GoodHits.length !== 0) failures.push(`U9 合成正例不应命中，实际 ${u9GoodHits.map((h) => `${h.file}:${h.line}`).join(', ')}`);
 
+  // U10' 反例自检：divide-y+borderColor、divide-y 子项再挂 border-b、last:border-b-0、card-sweep 紧邻 border-t 必须全命中；
+  // 合法 divide-y divide-line、card-sweep 后 !active 态 border-t 不得误报。
+  const u10Bad = [
+    {
+      path: 'mobile/src/components/BadDivideColor.tsx',
+      text: "export const A = () => <ul className=\"divide-y\" style={{ borderColor: 'var(--line)' }}><li /></ul>;\n",
+    },
+    {
+      path: 'src/renderer/src/components/BadDivideChild.tsx',
+      text: 'export const B = () => <div className="divide-y divide-line"><div className="border-b border-line">x</div></div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/BadLastBorder.tsx',
+      text: 'export const C = () => <div className="border-b border-line last:border-b-0">x</div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/BadSweepOverlap.tsx',
+      text: 'export const D = ({ active }: { active: boolean }) => <div><div className="card-sweep">h</div>{active && <div className="border-t border-line">p</div>}</div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/BadSweepAfterOpt.tsx',
+      text: 'export const E = ({ opt }: { opt: boolean }) => <div><div className="card-sweep">h</div>{opt && <div />}<div className="border-t border-line">p</div></div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/BadSweepClassBranch.tsx',
+      text: "export const F = ({ active }: { active: boolean }) => <div><div className=\"card-sweep\">h</div><div className={active ? 'border-t border-line' : ''}>p</div></div>;\n",
+    },
+  ];
+  const u10Good = [
+    {
+      path: 'mobile/src/components/GoodDivide.tsx',
+      text: 'export const A = () => <ul className="divide-y divide-line"><li>x</li></ul>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/GoodSweepInactive.tsx',
+      text: 'export const B = ({ active }: { active: boolean }) => <div><div className="card-sweep">h</div>{active && <div className="bg-bg-panel">p</div>}{!active && <div className="border-t border-line">s</div>}</div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/GoodSweepTernary.tsx',
+      text: 'export const C = ({ active }: { active: boolean }) => <div><div className="card-sweep">h</div>{active ? <div className="bg-bg-panel">p</div> : <div className="border-t border-line">s</div>}</div>;\n',
+    },
+    {
+      path: 'src/renderer/src/components/GoodSweepClassGuard.tsx',
+      text: "export const D = ({ showSweep }: { showSweep: boolean }) => <div><div className=\"card-sweep\">h</div><div className={showSweep ? '' : 'border-t border-line'}>p</div></div>;\n",
+    },
+    {
+      path: 'src/renderer/src/components/GoodZeroDivide.tsx',
+      text: 'export const E = () => <ul className="divide-y-0"><li className="border-b-0 border-t-transparent">x</li></ul>;\n',
+    },
+  ];
+  const u10BadHits = findDividerAntiPatterns(u10Bad);
+  const u10GoodHits = findDividerAntiPatterns(u10Good);
+  if (u10BadHits.length !== 6) failures.push(`U10' 合成违例应命中 6 处，实际 ${u10BadHits.length}`);
+  if (u10GoodHits.length !== 0) failures.push(`U10' 合成正例不应命中，实际 ${u10GoodHits.map((h) => `${h.file}:${h.line}`).join(', ')}`);
+
+  // U12' 反例自检：已收口纵轴裸写魔法 px 与非法 data-optical-offset 格式必须命中；真源文件和规范格式放行。
+  const u12Bad = [
+    { path: 'src/renderer/src/components/BadRailAxis.tsx', text: 'export const A = () => <div className="ml-[6px] border-l-2 pl-3.5" />;\n' },
+    { path: 'src/renderer/src/components/BadTextAxis.tsx', text: 'export const B = () => <div className="pl-[22px]" />;\n' },
+    { path: 'src/renderer/src/components/BadDrift21.tsx', text: 'export const C = () => <div className="pl-[21px]" />;\n' },
+    { path: 'mobile/src/components/BadMobileHint.tsx', text: 'export const D = () => <div className="pl-[38px]" />;\n' },
+    { path: 'src/renderer/src/components/BadOptical.tsx', text: 'export const E = () => <span data-optical-offset="top:1px" />;\n' },
+  ];
+  const u12Good = [
+    { path: 'src/shared-ui/components/RowIconSlot.tsx', text: "export const ACTIVITY_RAIL_AXIS_CLASS = 'ml-[6px] border-l-2 pl-3.5';\nexport const ACTIVITY_TEXT_AXIS_PL = 'pl-[22px]';\n" },
+    { path: 'mobile/src/components/RailRow.tsx', text: 'export const RailHint = () => <div className="pl-[38px]" />;\n' },
+    { path: 'src/renderer/src/components/GoodOptical.tsx', text: 'export const F = () => <span data-optical-offset="y:+1px:chevron-glyph" />;\n' },
+    { path: 'src/renderer/src/components/GoodOpticalExpr.tsx', text: "export const G = ({ o }: { o: boolean }) => <span data-optical-offset={o ? 'y:+1px:chevron-glyph' : undefined} />;\n" },
+  ];
+  const u12BadHits = findBareAxisMagicPx(u12Bad);
+  const u12GoodHits = findBareAxisMagicPx(u12Good);
+  if (u12BadHits.length !== 5) failures.push(`U12' 合成违例应命中 5 处，实际 ${u12BadHits.length}`);
+  if (u12GoodHits.length !== 0) failures.push(`U12' 合成正例不应命中，实际 ${u12GoodHits.map((h) => `${h.file}:${h.line}`).join(', ')}`);
+
+  // U13' 反例自检：桌面弹窗 DialogHeader/Footer 裸传 border-b/t 或 DialogFrame 首末子块裸挂 border-b/t 必须命中；
+  // scrollDivider / 无硬线 / 移动端 Sheet 放行。
+  const u13Bad = [
+    { path: 'src/renderer/src/components/BadDlgSlot.tsx', text: 'export const A = () => <DialogHeader className="border-b border-line">h</DialogHeader>;\n' },
+    { path: 'src/renderer/src/components/BadDlgFoot.tsx', text: 'export const B = () => <DialogFooter className="border-t border-line">f</DialogFooter>;\n' },
+    { path: 'src/renderer/src/components/BadDlgFrame.tsx', text: 'export const C = () => <DialogFrame open onClose={() => {}}><div className="border-b border-line">h</div><div>body</div><div className="border-t border-line">f</div></DialogFrame>;\n' },
+    { path: 'src/renderer/src/components/BadDlgFalseScroll.tsx', text: 'export const D = ({ s }: { s: boolean }) => <DialogFrame open onClose={() => {}}>{s && <div data-scroll-divider={false} className="border-b border-line">h</div>}</DialogFrame>;\n' },
+  ];
+  const u13Good = [
+    { path: 'src/renderer/src/components/GoodDlgStatic.tsx', text: 'export const A = () => <DialogFrame open onClose={() => {}}><DialogHeader className="px-5">h</DialogHeader><DialogFooter className="px-5">f</DialogFooter></DialogFrame>;\n' },
+    { path: 'src/renderer/src/components/GoodDlgScroll.tsx', text: 'export const B = () => <DialogFrame open onClose={() => {}}><DialogHeader scrollDivider className="px-5">h</DialogHeader><DialogFooter scrollDivider className="px-5">f</DialogFooter></DialogFrame>;\n' },
+    { path: 'mobile/src/components/MobileSheet.tsx', text: 'export const C = () => <DialogFrame open onClose={() => {}}><div className="border-b">h</div></DialogFrame>;\n' },
+  ];
+  const u13BadHits = findDesktopDialogBorderViolations(u13Bad);
+  const u13GoodHits = findDesktopDialogBorderViolations(u13Good);
+  if (u13BadHits.length !== 5) failures.push(`U13' 合成违例应命中 5 处，实际 ${u13BadHits.length}`);
+  if (u13GoodHits.length !== 0) failures.push(`U13' 合成正例不应命中，实际 ${u13GoodHits.map((h) => `${h.file}:${h.line}`).join(', ')}`);
+
   if (failures.length) {
     console.error('ui-guard --selftest: FAIL');
     for (const f of failures) console.error(`  ${f}`);
     process.exit(1);
   }
-  console.log(`ui-guard --selftest: OK（U1 ${badHits.length} / U2 ${u2BadHits.length} / U3 ${u3BadHits.length} / U4 ${u4BadHits.length} / U6 ${u6BadHits.length} / U7 ${u7BadHits.length} / U8 ${u8BadHits.length} / U9 ${u9BadHits.length} 处违例命中；U5 8 形态 + U8c 4 形态反例命中；${good.length + u2Good.length + u3Good.length + u4Good.length + u6Good.length + u7Good.length + u8Good.length + u9Good.length} 条正例无误报）`);
+  console.log(`ui-guard --selftest: OK（U1 ${badHits.length} / U2 ${u2BadHits.length} / U3 ${u3BadHits.length} / U4 ${u4BadHits.length} / U6 ${u6BadHits.length} / U7 ${u7BadHits.length} / U8 ${u8BadHits.length} / U9 ${u9BadHits.length} / U10' ${u10BadHits.length} / U12' ${u12BadHits.length} / U13' ${u13BadHits.length} 处违例命中；U5 8 形态 + U8c 4 形态反例命中；${good.length + u2Good.length + u3Good.length + u4Good.length + u6Good.length + u7Good.length + u8Good.length + u9Good.length + u10Good.length + u12Good.length + u13Good.length} 条正例无误报）`);
 }
 
 const isMain = process.argv[1] && process.argv[1].endsWith('ui-guard.mjs');
@@ -1125,7 +1645,9 @@ if (isMain) {
       console.log(`  ${String(n).padStart(3)}×  ${file}`);
     }
   } else {
-    const hits = findNativeTitles(loadSources());
+    const desktopSources = loadSources();
+    const allUiSources = loadU4Sources();
+    const hits = findNativeTitles(desktopSources);
     const byTag = {};
     for (const h of hits) byTag[h.tag] = (byTag[h.tag] ?? 0) + 1;
     const summary = Object.entries(byTag).map(([t, n]) => `${t} ${n}`).join(' / ') || '无';
@@ -1160,7 +1682,7 @@ if (isMain) {
     console.log('ui-guard: OK（U3 原生 confirm/alert/prompt 0 处）');
 
     // U4：line-clamp（多行截断）降部安全（契约 270）—— 单行 truncate 已由 U5 机制层根治。
-    const u4Hits = findDescenderClips(loadU4Sources());
+    const u4Hits = findDescenderClips(allUiSources);
     if (u4Hits.length > 0) {
       console.error('ui-guard: 出现 line-clamp 过窄行高且无底部缓冲（U4：-webkit-line-clamp 的 overflow: hidden 仍会切平 g/j/p/q/y）：');
       for (const h of u4Hits) console.error(`  ${h.file}:${h.line}: class="${h.raw}"`);
@@ -1182,7 +1704,7 @@ if (isMain) {
     console.log('ui-guard: OK（U5 .truncate 轴向解耦双端在位）');
 
     // U6：truncate 与显式 overflow-* 同元素混用 → 与轴向解耦互相覆盖，裁剪意图不明。
-    const u6Hits = findTruncateOverflowConflicts(loadU4Sources());
+    const u6Hits = findTruncateOverflowConflicts(allUiSources);
     if (u6Hits.length > 0) {
       console.error('ui-guard: truncate 与 overflow-* 同元素混用（U6：轴向解耦被静默覆盖，裁剪意图不明）：');
       for (const h of u6Hits) console.error(`  ${h.file}:${h.line}: class="${h.raw}"`);
@@ -1192,7 +1714,7 @@ if (isMain) {
     console.log('ui-guard: OK（U6 truncate+overflow-* 冲突 0 处）');
 
     // U7：限高 grid 必须显式行轨道（契约 377）。
-    const u7Hits = findSquashedGridTracks(loadU4Sources());
+    const u7Hits = findSquashedGridTracks(allUiSources);
     if (u7Hits.length > 0) {
       console.error('ui-guard: 发现限高 grid 缺 auto-rows-max（U7：容器挤压隐式行轨道导致胶囊/卡片下边距消失、g/y 降部裁切）：');
       for (const h of u7Hits) console.error(`  ${h.file}:${h.line}`);
@@ -1202,7 +1724,7 @@ if (isMain) {
     console.log('ui-guard: OK（U7 限高 grid 轨道压缩 0 处）');
 
     // U8：桌面端模态与浮层遮罩守卫（契约 289：禁 bg-black/* 水泥灰硬编码、column 禁 modal-backdrop、CSS 真源完好）。
-    const u8Hits = findHardcodedModalBackdrops(loadSources());
+    const u8Hits = findHardcodedModalBackdrops(desktopSources);
     const u8Css = checkModalBackdropCss();
     if (u8Hits.length > 0 || u8Css.length > 0) {
       console.error('ui-guard: 发现桌面端违规弹窗遮罩或 .modal-backdrop 真源损坏（U8 / 契约 289）：');
@@ -1241,6 +1763,52 @@ if (isMain) {
       process.exit(1);
     }
     console.log(`ui-guard: OK（U9 Rail 隐藏动作 EyeOff 唯一，扫描 ${u9.sources.length} 个行条文件）`);
+
+    // U10'：反模式分隔线守卫（公理 D4：divide-y 失效色 / 子项叠线 / last:border-b-0 / card-sweep 叠 border-t）。
+    const u10Hits = findDividerAntiPatterns(allUiSources);
+    const u10LastByFile = new Map();
+    const u10Fatal = [];
+    for (const h of u10Hits) {
+      if (h.kind === 'last-border-b-0') {
+        u10LastByFile.set(h.file, (u10LastByFile.get(h.file) ?? 0) + 1);
+      } else {
+        u10Fatal.push(h);
+      }
+    }
+    for (const [file, count] of u10LastByFile) {
+      const cap = U10_LAST_BORDER_B_0_FILE_BASELINE[file] ?? 0;
+      if (count > cap) {
+        u10Fatal.push({ file, line: 0, kind: 'last-border-b-0', raw: `${count} 处 > 文件基线 ${cap}` });
+      }
+    }
+    if (u10Fatal.length > 0) {
+      console.error("ui-guard: 发现反模式分隔线（U10' / 公理 D4）：");
+      for (const h of u10Fatal) console.error(`  ${h.file}:${h.line} [${h.kind}]: ${h.raw}`);
+      console.error('\n改法：静态列表用父容器 divide-y divide-line[/NN]（勿在容器写 style.borderColor、勿在子项挂 border-t/b 或 last:border-b-0）；card-sweep 下方进行态行勿挂 border-t。');
+      process.exit(1);
+    }
+    const u10BaselineCount = [...u10LastByFile.values()].reduce((a, b) => a + b, 0);
+    console.log(`ui-guard: OK（U10' 反模式分隔线 0 新增，card-sweep 叠线 0 处，last:border-b-0 存量 ${u10BaselineCount} 处 ≤ 分文件基线）`);
+
+    // U12'：已收口命名纵轴禁裸写魔法 px + data-optical-offset 语法校验（公理 A4/A5）。
+    const u12Hits = findBareAxisMagicPx(allUiSources);
+    if (u12Hits.length > 0) {
+      console.error("ui-guard: 发现已收口纵轴的裸写魔法 px 或非法 data-optical-offset（U12' / 公理 A4/A5）：");
+      for (const h of u12Hits) console.error(`  ${h.file}:${h.line} [${h.kind}]: ${h.token}`);
+      console.error('\n改法：活动流导轨/22px 纵轴改用 RowIconSlot 导出的 ACTIVITY_RAIL_AXIS_CLASS / ACTIVITY_TEXT_AXIS_PL / ACTIVITY_TEXT_AXIS_ML；移动端行条 38px 改用 <RailHint>；data-optical-offset 格式为 "(x|y):[+-]<num>px:<reason>"。');
+      process.exit(1);
+    }
+    console.log("ui-guard: OK（U12' 已收口纵轴魔法 px 与光学偏移标注 0 违例）");
+
+    // U13'：桌面模态弹窗顶栏/底栏无硬线守卫（公理 D3）。
+    const u13Hits = findDesktopDialogBorderViolations(desktopSources);
+    if (u13Hits.length > 0) {
+      console.error("ui-guard: 发现桌面弹窗顶栏/底栏硬线违例（U13' / 公理 D3）：");
+      for (const h of u13Hits) console.error(`  ${h.file}:${h.line} [${h.kind}] <${h.tag}>: class="${h.raw}"`);
+      console.error('\n改法：静态桌面弹窗顶底栏使用 <DialogHeader> / <DialogFooter> 且不挂 border-b/t；紧邻可滚动正文时显式传 scrollDivider。');
+      process.exit(1);
+    }
+    console.log("ui-guard: OK（U13' 桌面弹窗顶底栏无硬线 0 违例）");
   }
 }
 

@@ -652,6 +652,7 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
           <RailButton
             title={t('railFiles')}
             active={panelOpen && activeTab === 'files'}
+            topbarGroup="workspace-row"
             onClick={() => openTab('files')}
           >
             <FolderTree size={16} />
@@ -1263,6 +1264,7 @@ export function RailButton({
   badge,
   orbit,
   glow,
+  topbarGroup,
   children,
 }: {
   title: React.ReactNode;
@@ -1283,6 +1285,8 @@ export function RailButton({
    *  只把图标点亮成 accent 色，不给背景色（背景色是「面板已展开且当前 tab 就是它」的 active 专属）；
    *  与 orbit / badge 互不压制：不管页面进行状态，图标恒亮。 */
   glow?: boolean;
+  /** 可选顶栏内容轴同组锚点（公理 A3 / 几何 lint）。 */
+  topbarGroup?: string;
   children: React.ReactNode;
 }): JSX.Element {
   // 视觉权重：active（展开且选中）> glow（后台有货）> 默认。
@@ -1306,6 +1310,7 @@ export function RailButton({
     <Tip content={title} side="left">
       <button
         aria-label={accessibleName}
+        data-topbar-group={topbarGroup}
         disabled={disabled}
         onClick={onClick}
         onPointerEnter={onHover}

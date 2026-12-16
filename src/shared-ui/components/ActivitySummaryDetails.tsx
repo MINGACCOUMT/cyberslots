@@ -9,12 +9,13 @@
  * `groupSummaryClassName` 保留桌面既有注入面（当前双端默认同色），缺省即共享默认类名。
  */
 import type { ReactNode } from 'react';
+import { ACTIVITY_TEXT_AXIS_PL } from './RowIconSlot';
 
 /** 引擎摘要行默认类名（当前双端同色）。 */
-const GROUP_SUMMARY_CLASS = 'truncate pl-[22px] text-[11.5px] leading-[16px] text-ink-faint';
+const GROUP_SUMMARY_CLASS = `truncate ${ACTIVITY_TEXT_AXIS_PL} text-[11.5px] leading-[16px] text-ink-faint`;
 
 /** 展开态分类明细：与摘要文字左缘同轴，窄容器自然换行（不 truncate）。 */
-const BREAKDOWN_CLASS = 'whitespace-normal pl-[22px] text-[12px] leading-[18px] text-ink-faint';
+const BREAKDOWN_CLASS = `whitespace-normal ${ACTIVITY_TEXT_AXIS_PL} text-[12px] leading-[18px] text-ink-faint`;
 
 export function ActivitySummaryDetails({
   open,

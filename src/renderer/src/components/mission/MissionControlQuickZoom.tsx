@@ -19,7 +19,7 @@ import { worktreeDisplayRoot } from '../../workspaceContext';
 import { BrandSpinner } from '../brand';
 import { ChatStreamEmptyState } from '../ChatStreamEmptyState';
 import Composer, { type ComposerHandoverState } from '../Composer';
-import DialogFrame from '../DialogFrame';
+import DialogFrame, { DialogHeader } from '../DialogFrame';
 import { EngineIcon } from '../EngineIcon';
 import { IconButton } from '../IconButton';
 import { RowIconSlot } from '../RowIconSlot';
@@ -71,7 +71,7 @@ function QuickZoomContent({
   return (
     <ConversationColumnShell surface="mission-zoom">
       <>
-      <div className="flex shrink-0 items-center gap-3 border-b border-line/60 px-5 pb-3 pt-4">
+      <DialogHeader scrollDivider className="gap-3 px-5 pb-3 pt-4">
         <RowIconSlot>
           <EngineIcon engine={meta.engine} size={15} className="shrink-0 text-ink-soft" />
         </RowIconSlot>
@@ -186,7 +186,7 @@ function QuickZoomContent({
             </button>
           </Tip>
         </div>
-      </div>
+      </DialogHeader>
 
       <SessionStreamBody
         sessionId={meta.id}
