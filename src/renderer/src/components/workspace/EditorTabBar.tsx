@@ -178,7 +178,7 @@ export default function EditorTabBar({
   return (
     <div
       data-editor-tab-bar=""
-      className="flex h-10 min-w-0 shrink-0 items-end border-b border-line bg-bg-panel/60 px-1"
+      className="flex h-10 min-w-0 shrink-0 items-end bg-bg px-2"
     >
       {showExpandTree && (
         <div data-tab-bar-leading="" className="mr-0.5 flex h-8 shrink-0 items-center">
@@ -201,7 +201,7 @@ export default function EditorTabBar({
           ref={stripRef}
           role="tablist"
           aria-label={t('tabFiles')}
-          className="no-scrollbar flex h-full min-w-0 flex-1 items-end gap-0.5 overflow-x-auto pt-1.5"
+          className="no-scrollbar flex h-full min-w-0 flex-1 items-end gap-1 overflow-x-auto pt-1.5"
         >
           {tabs.map((tab, idx) => {
             const active = activePath !== null && panelPathEq(tab.path, activePath, pathOptsOf(tab.path));
@@ -230,7 +230,7 @@ export default function EditorTabBar({
             );
           })}
         </div>
-        <EdgeFade axis="x" from="panel" start={stripFade.start} end={stripFade.end} />
+        <EdgeFade axis="x" from="main" start={stripFade.start} end={stripFade.end} />
       </div>
 
       {/* 全部已开文件下拉 */}
@@ -539,9 +539,9 @@ function EditorTabItem({
           }
         }}
         onContextMenu={onContextMenu}
-        className={`group relative flex h-8 max-w-[220px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-t-md px-2 text-[12px] transition-colors ${
+        className={`group relative flex h-8 max-w-[220px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-colors ${
           active
-            ? 'bg-bg font-medium text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-accent'
+            ? 'bg-bg-active font-medium text-ink'
             : 'text-ink-soft hover:bg-bg-hover/70 hover:text-ink'
         }`}
       >

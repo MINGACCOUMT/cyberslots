@@ -113,7 +113,7 @@ export function FilePreviewHeader({
       ref={headerRef}
       data-file-preview-header=""
       className={`flex min-w-0 shrink-0 items-center gap-1.5 overflow-clip ${
-        hideClose ? 'h-8 border-b border-line/60 px-2.5' : 'px-3 pb-1 pt-2'
+        hideClose ? 'h-8 px-3' : 'px-3 pb-1 pt-2'
       }`}
     >
       {showListToggle && onShowList && (
@@ -131,7 +131,7 @@ export function FilePreviewHeader({
       )}
       {/* 截断只发生在弱化目录前缀，文件名不足时再省略（与 ChangesList 同组件同口径）。
           orphan（磁盘已删）→ 划线 + 降透明（VS Code strikethrough 同款语义）。 */}
-      <span className={`min-w-0 flex-1 font-mono text-[12px] text-ink${deleted ? ' line-through opacity-60' : ''}`}>
+      <span className={`min-w-0 flex-1 font-mono text-[12px] text-ink-soft${deleted ? ' line-through opacity-60' : ''}`}>
         <FileLabel path={path} name={fileName} root={root} showRootName={showRootName} />
       </span>
       {compact ? (
@@ -184,7 +184,7 @@ export function FilePreviewHeader({
           {isTextPreviewable && !readOnly && (
             <div
               data-md-switch=""
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-line bg-bg-panel p-[1px]"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-bg-hover/75 p-0.5"
             >
               <button
                 type="button"
@@ -193,7 +193,7 @@ export function FilePreviewHeader({
                 onClick={() => onSwitchCanPreview('preview')}
                 className={`shrink-0 rounded px-2 py-[1px] text-[11px] transition ${
                   mode === 'preview'
-                    ? 'bg-bg-input font-medium text-ink shadow-sm'
+                    ? 'bg-bg font-medium text-ink shadow-sm'
                     : 'text-ink-soft hover:text-ink'
                 }`}
               >
@@ -206,7 +206,7 @@ export function FilePreviewHeader({
                 onClick={() => onSwitchCanPreview('edit')}
                 className={`inline-flex shrink-0 items-center gap-1 rounded px-2 py-[1px] text-[11px] transition ${
                   mode === 'edit'
-                    ? 'bg-bg-input font-medium text-ink shadow-sm'
+                    ? 'bg-bg font-medium text-ink shadow-sm'
                     : 'text-ink-soft hover:text-ink'
                 }`}
               >
@@ -306,7 +306,7 @@ export function FilePreviewBanners({
       {showDraftPreviewBanner && (
         <div
           data-md-draft-banner=""
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-accent/20 bg-accent-soft px-3 py-1 text-[11px] text-accent"
+          className="flex shrink-0 items-center justify-between gap-2 bg-accent-soft px-3 py-1 text-[11px] text-accent"
         >
           <span>{t('fpDraftPreviewBanner')}</span>
           <button

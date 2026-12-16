@@ -1791,7 +1791,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
                   extensions={editExtensions}
                   height="100%"
                   theme="none"
-                  className="h-full bg-bg-input"
+                  className="h-full bg-bg"
                   onCreateEditor={handleCreate}
                   onUpdate={handleUpdate}
                   basicSetup={CM_BASIC_SETUP}
@@ -1799,7 +1799,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
                 {/* Sticky scroll：缩进父链吸附在顶部（VS Code 同款语义），点击行跳转；
                     横向 transform 与编辑器 scrollLeft 同步，paddingLeft 对齐代码区左缘。 */}
                 {sticky.length > 0 && (
-                  <div data-sticky-bar="" className="absolute left-0 right-0 top-0 z-10 overflow-hidden border-b border-line/70 bg-bg-input">
+                  <div data-sticky-bar="" className="absolute left-0 right-0 top-0 z-10 overflow-hidden border-b border-line/45 bg-bg">
                     {sticky.map((s) => (
                       <Tip content={`L${s.ln}`}>
                         <button

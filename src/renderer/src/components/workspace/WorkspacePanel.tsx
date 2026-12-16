@@ -711,6 +711,12 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
   const activeFileReadOnly = openFile
     ? !isPathSameOrUnder(openFile.path, activeFileOwnerRoot, { root: activeFileOwnerRoot, sessionId })
     : false;
+  // 可见详情栏使用 flex-auto 吸收分栏分割条显隐（±4px）与双栏过渡期间的亚像素舍入误差，
+  // 锁死右侧贴边操作按钮零水平抖动；窄态让位隐藏（width: 0）时保持 shrink-0。
+  const detailPaneClass = (active: boolean): string =>
+    `${active ? 'flex' : 'hidden'} min-h-0 min-w-0 ${
+      previewPaneHidden ? 'shrink-0 pointer-events-none' : 'flex-auto'
+    } overflow-clip sheet-in flex-col bg-bg${detailWidthTransition ? ` ${detailWidthTransition}` : ''}`;
 
   return (
     <>
@@ -734,7 +740,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
           key={tab}
           data-workspace-list-inner=""
           className={`panel-in flex h-full min-h-0 shrink-0 flex-col${
-            hasPreview && mode !== 'single' ? ' border-r border-line' : ''
+            hasPreview && mode !== 'single' ? ' border-r border-line/45' : ''
           }`}
           style={hasPreview && expandedListWidth > 0 ? { width: expandedListWidth } : undefined}
         >
@@ -847,7 +853,7 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
               writeUiPreference('changesWidthPreview', CHANGES_MINI_DEF);
             }
           }}
-          className="w-1 shrink-0 cursor-col-resize touch-none transition-colors duration-150 hover:bg-accent/40 active:bg-accent/60"
+          className="relative w-1 shrink-0 cursor-col-resize touch-none bg-bg transition-colors duration-150 before:absolute before:inset-y-0 before:-left-0.5 before:right-0 before:content-[''] hover:bg-accent/40 active:bg-accent/60"
         />
       )}
 
@@ -861,13 +867,11 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
           data-workspace-pane="preview"
           data-pane-mode={mode}
           aria-hidden={tab !== 'files' || previewPaneHidden || undefined}
-          className={`${tab === 'files' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${
-            previewPaneHidden ? ' pointer-events-none' : ''
-          }${detailWidthTransition ? ` ${detailWidthTransition}` : ''}`}
+          className={detailPaneClass(tab === 'files')}
           style={tab === 'files' ? { width: previewPaneHidden ? 0 : effectivePreviewWidth } : undefined}
         >
           <div
-            className="flex h-full min-h-0 flex-col"
+            className="flex h-full min-h-0 min-w-0 flex-col"
             style={mode === 'single' && treeWidth > 0 ? { width: treeWidth } : undefined}
           >
             <EditorTabBar
@@ -921,13 +925,11 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
             data-workspace-pane="diff"
             data-pane-mode={mode}
             aria-hidden={tab !== 'changes' || previewPaneHidden || undefined}
-            className={`${tab === 'changes' ? 'flex' : 'hidden'} min-h-0 min-w-0 shrink-0 overflow-clip sheet-in flex-col bg-bg${
-              previewPaneHidden ? ' pointer-events-none' : ''
-            }${detailWidthTransition ? ` ${detailWidthTransition}` : ''}`}
+            className={detailPaneClass(tab === 'changes')}
             style={tab === 'changes' ? { width: previewPaneHidden ? 0 : effectivePreviewWidth } : undefined}
           >
             <div
-              className="flex h-full min-h-0 flex-col"
+              className="flex h-full min-h-0 min-w-0 flex-col"
               style={mode === 'single' && treeWidth > 0 ? { width: treeWidth } : undefined}
             >
               <DiffView
@@ -1429,7 +1431,7 @@ function ChangesList({
     <div className="flex h-full flex-col">
       <div
         data-changes-header=""
-        className="flex min-h-[39px] min-w-0 shrink-0 items-center gap-2 overflow-clip border-b border-line px-3 py-2 text-ui"
+        className="flex min-h-[39px] min-w-0 shrink-0 items-center gap-2 overflow-clip border-b border-line/45 px-3 py-2 text-ui"
       >
         {canCollapseList && onCollapseList && (
           <Tip content={formatShortcutText(t('wsCollapseChangesList'))}>
@@ -1522,7 +1524,7 @@ function ChangesList({
         )}
       </div>
       {conflicts.length > 0 && (
-        <div className="flex shrink-0 items-baseline gap-2 border-b border-line bg-warn/10 px-3 py-2 text-[11.5px] text-warn">
+        <div className="flex shrink-0 items-baseline gap-2 border-b border-line/45 bg-warn/10 px-3 py-2 text-[11.5px] text-warn">
           <Tip content={conflicts.join('\n')}>
             <span className="min-w-0 flex-1">
               {t('wsRevertConflicts', { n: conflicts.length })}
@@ -1536,7 +1538,7 @@ function ChangesList({
       {/* 撤销回退横幅：纵向叠放不占头部操作组宽度——diff 明细展开、清单被压缩
           时依然可用（头部批量按钮此时是隐藏的）。 */}
       {!readOnly && revertSafety && safetyDismissedTs !== revertSafety.ts && (
-        <div className="flex shrink-0 items-baseline gap-2 border-b border-line bg-accent/10 px-3 py-2 text-[11.5px] text-ink-soft">
+        <div className="flex shrink-0 items-baseline gap-2 border-b border-line/45 bg-accent/10 px-3 py-2 text-[11.5px] text-ink-soft">
           <Tip content={revertSafety.files.join('\n')}>
             <span className="min-w-0 flex-1">{t('wsUndoRevertHint', { n: revertSafety.files.length })}</span>
           </Tip>

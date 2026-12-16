@@ -124,7 +124,7 @@ describe('WorkspacePanel 文件变更 Tab 提交态展示与交互', () => {
     expect(host.textContent).toContain('2 个待提交');
     expect(host.textContent).toContain('1 已提交');
     // 头部统计只汇总未提交（5+7=+12, 1+2=−3），不混入 done.ts 的 +100/−50
-    const header = host.querySelector('.border-b.border-line')!;
+    const header = host.querySelector('[data-changes-header]')!;
     expect(header.textContent).toContain('+12');
     expect(header.textContent).toContain('\u22123');
     expect(header.textContent).not.toContain('+112');

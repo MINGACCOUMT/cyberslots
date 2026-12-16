@@ -56,8 +56,8 @@ export const CM_THEME = EditorView.theme({
   '.cm-content': { padding: '8px 0', caretColor: 'var(--ink)' },
   '.cm-line': { padding: '0 12px' },
   // gutter 底色必须不透明：横向滚动时 .cm-gutters 是 sticky 钉在左侧（zIndex 200），
-  // 透明背景会让代码内容滑到行号列底下透出来（行号与代码重叠）。用 bg-input 与容器同色。
-  '.cm-gutters': { backgroundColor: 'var(--bg-input)', borderRight: 'none', color: 'var(--ink-faint)' },
+  // 透明背景会让代码内容滑到行号列底下透出来（行号与代码重叠）。用 bg 与容器同色。
+  '.cm-gutters': { backgroundColor: 'var(--bg)', borderRight: 'none', color: 'var(--ink-faint)' },
   // 行号列：每行由 LineGutterMarker 渲染「行号 + 14px 图标槽」，flex 居右，
   // padding/gap 与预览态 NumberedSource 的 px-2（左右 8px）+ w-3.5 图标槽完全一致，
   // 切换编辑/预览模式行号列宽度恒定不跳动。minWidth 兜底 1-2 位数。

@@ -386,7 +386,7 @@ export default function DiffView({
       <>
         {(orphanComments.length > 0 || commentLine === 0) && (
           <div
-            className={`border-b border-line/60 px-2 py-1.5 ${decorative ? 'invisible' : ''}`}
+            className={`border-b border-line/45 px-2 py-1.5 ${decorative ? 'invisible' : ''}`}
             aria-hidden={decorative || undefined}
           >
             {paneCommentNodes(orphanComments, 0, decorative, true)}
@@ -534,7 +534,7 @@ export default function DiffView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div ref={headerRef} data-diff-header="" className="flex min-w-0 shrink-0 items-center gap-2 overflow-clip border-b border-line px-3 py-2">
+      <div ref={headerRef} data-diff-header="" className="flex min-w-0 shrink-0 items-center gap-2 overflow-clip border-b border-line/45 px-3 py-2">
         {showListToggle && onShowList && (
           <Tip content={listCollapsed ? formatShortcutText(t('wsExpandChangesList')) : t('wsShowChangesList')}>
             <button
@@ -617,7 +617,7 @@ export default function DiffView({
             <span className="shrink-0 font-mono text-[11px] text-ok">+{adds}</span>
             <span className="shrink-0 font-mono text-[11px] text-err">−{dels}</span>
             {/* 布局切换（对标 VS Code diff 的 Inline / Side by Side）：选择跨会话记忆 */}
-            <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-line p-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-bg-hover/75 p-0.5">
               <Tip content={t('diffLayoutInline')}>
                 <button data-diff-layout="inline" aria-pressed={layout === 'inline'} onClick={() => chooseLayout('inline')} className={layoutButtonClass('inline')}>
                   <AlignJustify size={12} />
@@ -693,12 +693,12 @@ export default function DiffView({
         )}
       </div>
       {gitState === 'partial' && (
-        <div className="shrink-0 border-b border-line/60 bg-bg-panel/60 px-3 py-1.5 text-[11px] text-ink-soft">
+        <div className="shrink-0 border-b border-line/45 bg-bg-panel/60 px-3 py-1.5 text-[11px] text-ink-soft">
           {t('changesPartialTip')}
         </div>
       )}
       {gitState === 'ignored' && (
-        <div className="shrink-0 border-b border-line/60 bg-bg-panel/60 px-3 py-1.5 text-[11px] text-ink-soft">
+        <div className="shrink-0 border-b border-line/45 bg-bg-panel/60 px-3 py-1.5 text-[11px] text-ink-soft">
           {t('changesIgnoredTip')}
         </div>
       )}
@@ -708,7 +708,7 @@ export default function DiffView({
             <>
               {/* 文件级批注 + 锚定行已消失的批注（不丢数据） */}
               {(orphanComments.length > 0 || commentLine === 0) && (
-                <div className="border-b border-line/60 px-2 py-1.5">
+                <div className="border-b border-line/45 px-2 py-1.5">
                   {orphanComments.map((c) => (
                     <CommentCard
                       key={c.id}
@@ -761,7 +761,7 @@ export default function DiffView({
             <>
               <div ref={paneBeforeRef} onScroll={() => beforeScroll.onScroll()} className={PANE_SCROLL_CLASS} data-diff-pane="before">{renderPaneBody('before')}</div>
               {/* 中缝：左右模式竖线 / 上下模式横线 */}
-              <div className={layout === 'side' ? 'w-px shrink-0 bg-line' : 'h-px shrink-0 bg-line'} />
+              <div className={layout === 'side' ? 'w-px shrink-0 bg-line/45' : 'h-px shrink-0 bg-line/45'} />
               <div ref={paneAfterRef} onScroll={() => afterScroll.onScroll()} className={PANE_SCROLL_CLASS} data-diff-pane="after">{renderPaneBody('after')}</div>
             </>
           )}
