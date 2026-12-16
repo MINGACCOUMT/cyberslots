@@ -1371,4 +1371,26 @@ describe('KapTranscriptIngress error ordering and notice deduplication', () => {
     expect(scheduled[0]?.payload).toMatchObject({ turnId: 1, message: quotaMsg });
     expect(h.events.filter((e) => e.type === 'notice')).toHaveLength(0);
   });
+
+  it('只读锁定登记 profile_revision 后忽略更低版本的滞后 yolo/plan 回声，且不遮蔽更高版本的真实漂移', () => {
+    const h = makeHarness();
+    h.ingress.noteReadOnlyProfileLocked('main', 200);
+    expect(h.ingress.agentFeedOf('main')).toBeUndefined();
+
+    // 迟到的锁定前快照（revision 100 < 200）：不能把本地快照覆写成 yolo/plan，也不得向外发 permission/planMode 变更
+    h.ingress.onAgentFeedFrame(
+      agentFeed({ status: 'idle', permission_mode: 'yolo', plan_mode: true, profile_revision: 100 }),
+    );
+    expect(h.ingress.agentFeedOf('main')).toMatchObject({ permission_mode: 'manual', plan_mode: false, profile_revision: 200 });
+    const statusAfterStale = h.events.filter((e) => e.type === 'agent.status.updated');
+    expect(statusAfterStale.some((e) => e.payload.permission === 'yolo' || e.payload.planMode === true)).toBe(false);
+
+    // 更高版本（revision 300 >= 200）的真实运行期漂移必须完整透传，并携带 profileRevision 供上层判真
+    h.ingress.onAgentFeedFrame(
+      agentFeed({ status: 'idle', permission_mode: 'auto', plan_mode: false, profile_revision: 300 }),
+    );
+    const latest = h.events.filter((e) => e.type === 'agent.status.updated').at(-1);
+    expect(latest?.payload).toEqual({ agentId: 'main', permission: 'auto', profileRevision: 300 });
+    expect(h.ingress.agentFeedOf('main')).toMatchObject({ permission_mode: 'auto', plan_mode: false, profile_revision: 300 });
+  });
 });

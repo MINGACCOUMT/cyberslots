@@ -1,6 +1,7 @@
 /**
  * SessionManager 只读 sidechat 主进程总闸 / MCP 单点切断 / 共享 worktree / 瞬态约束 / 漂移守卫回归。
  */
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,8 @@ import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import type { BuiltinMcpProvider } from './builtinMcp';
 import { asReadOnlyAttestable } from './EngineAdapter';
 import { READONLY_SYSTEM_INSTRUCTION } from './readOnlyPolicy';
+import { KimiKapAdapter, type KapServerHostLike } from './kimi/KimiKapAdapter';
+import type { KimiWireSocket } from './kimi/wireSocket';
 import { SessionManager } from './SessionManager';
 import { worktreeService } from '../worktree/WorktreeService';
 import {
@@ -453,6 +456,176 @@ describe('只读 sidechat 生命周期矩阵（首启/原生 fork 接管/懒唤�
     expect(assertions.length).toBe(2);
     expect(live.readOnlyAttested).toBe(true);
     expect(live.readOnlyToolMode).toBe('read-only-tools');
+  });
+
+  it('Kimi 原生 fork yolo 父会话开 sidechat：断言后滞后低版本回声不阻断 prompt；真漂移仍 sidechat-guard 阻断', async () => {
+    const sm = makeSM();
+    const seam = sessionManagerSeam(sm);
+    const parentMeta = metaOf('p-kimi', 'kimi', {
+      permissionMode: 'yolo',
+      planMode: false,
+      engineSessionId: 'parent-kimi-1',
+      modelId: 'kimi-k2',
+    });
+    seam.sessions.set(
+      'p-kimi',
+      createTestLiveSession(parentMeta, {
+        adapter: makeFakeEngineAdapter({
+          fork: async () => ({ engineSessionId: 'forked-kimi-1' }),
+        }),
+      }),
+    );
+    seam.messageStore.append('p-kimi', { kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 1 });
+    seam.messageStore.append('p-kimi', { kind: 'text', id: 'a1', turnId: 1, text: 'hi', streaming: false, createdAt: 1 });
+
+    const branch = await sm.fork('p-kimi', { sidechat: true });
+    expect(branch.sidechat).toBe(true);
+    expect(branch.permissionMode).toBe('default');
+    expect(branch.planMode).toBe(false);
+    expect(branch.engineSessionId).toBe('forked-kimi-1');
+
+    type Json = Record<string, unknown>;
+    class LocalKimiSocket extends EventEmitter implements KimiWireSocket {
+      readyState = 1;
+      send(data: string): void {
+        const parsed = JSON.parse(data) as Json;
+        if (parsed.type === 'subscribe') {
+          queueMicrotask(() => {
+            this.push({ type: 'response', request_id: String(parsed.request_id ?? ''), code: 0, msg: 'ok' });
+            // 启动期间 subscribe 后也推一条更早的 yolo 快照（profile_revision: 90 < 200）
+            this.pushAgent({ permission_mode: 'yolo', plan_mode: true, profile_revision: 90 });
+          });
+        }
+      }
+      close(): void {
+        this.readyState = 3;
+        this.emit('close');
+      }
+      push(frame: unknown): void {
+        this.emit('message', JSON.stringify(frame));
+      }
+      pushAgent(over: Json): void {
+        this.push({
+          type: 'agent',
+          session_id: 'forked-kimi-1',
+          agent_id: 'main',
+          event_created_at: new Date().toISOString(),
+          status: 'idle',
+          compacting: false,
+          swarm_mode: false,
+          tower_mode: false,
+          permission_mode: 'manual',
+          plan_mode: false,
+          ...over,
+        });
+      }
+    }
+
+    let socket: LocalKimiSocket | undefined;
+    let profileRev = 199;
+    const host: KapServerHostLike = {
+      ensure: async () => ({ origin: 'http://127.0.0.1:1', token: 'fake-token', gen: 1 }),
+      fetchServerMeta: async () => ({ serverVersion: '2.7.2', capabilities: {}, fetchedAt: Date.now() }),
+      fetchModelCatalog: async () => [{ model: 'kimi-k2', provider: 'fake', displayName: 'Kimi K2', maxContextSize: 200_000 }],
+      stop: () => undefined,
+    };
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(rawUrl).pathname.replace(/^\/api\/v1/, '');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Json) : undefined;
+      let data: unknown = {};
+      if (method === 'GET' && path === '/sessions/forked-kimi-1') {
+        data = { id: 'forked-kimi-1', agent_config: { model: 'kimi-old', permission_mode: 'yolo', plan_mode: true } };
+      } else if (method === 'POST' && path === '/sessions/forked-kimi-1/profile') {
+        profileRev += 1;
+        const cfg = (body?.agent_config as Json | undefined) ?? {};
+        data = {
+          session: { id: 'forked-kimi-1' },
+          agent: {
+            ...(cfg.permission_mode === 'manual' ? { permission_mode: 'manual', plan_mode: false } : {}),
+            profile_revision: profileRev,
+          },
+        };
+      } else if (method === 'GET' && path === '/sessions/forked-kimi-1/skills') {
+        data = { skills: [] };
+      } else if (method === 'GET' && path.endsWith('/turns')) {
+        data = { turns: [], has_more: false };
+      } else if (method === 'GET' && path === '/sessions/forked-kimi-1/goal') {
+        data = null;
+      } else if (method === 'POST' && path === '/sessions/forked-kimi-1/prompts') {
+        data = { prompt_id: 'prompt-1' };
+        // ready/readOnlyAttested=true 之后迟到到达的锁定前旧档回声（revision 100 < 200）
+        setImmediate(() => {
+          socket?.pushAgent({ permission_mode: 'yolo', plan_mode: true, profile_revision: 100 });
+          setImmediate(() => {
+            const now = new Date().toISOString();
+            socket?.push({
+              type: 'turn.started',
+              session_id: 'forked-kimi-1',
+              agent_id: 'main',
+              event_created_at: now,
+              turn: { turn_id: 't1', ordinal: 1, kind: 'agent', status: 'running', started_at: now, steps: [] },
+            });
+            socket?.push({
+              type: 'turn.ended',
+              session_id: 'forked-kimi-1',
+              agent_id: 'main',
+              event_created_at: now,
+              turn: {
+                turn_id: 't1',
+                ordinal: 1,
+                kind: 'agent',
+                status: 'ended',
+                outcome: 'completed',
+                started_at: now,
+                ended_at: now,
+                steps: [],
+              },
+            });
+          });
+        });
+      }
+      return new Response(JSON.stringify({ code: 0, msg: 'ok', data }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    seam.setBuildAdapter(async (meta, resumeSessionId, _startupFacts, adapterEpoch) =>
+      new KimiKapAdapter(
+        {
+          host,
+          cwd: meta.cwd,
+          turnTimeoutMin: 0,
+          readOnly: true,
+          resumeSessionId,
+          modelId: meta.modelId,
+          fetchImpl,
+          createWebSocket: () => {
+            const ws = new LocalKimiSocket();
+            socket = ws;
+            queueMicrotask(() => ws.emit('open'));
+            return ws;
+          },
+        },
+        seam.adapterEventSink(meta.id, adapterEpoch ?? 0),
+      ),
+    );
+
+    const firstPrompt = await sm.prompt(branch.id, '帮我总结这里发生了什么');
+    expect(firstPrompt.delivered).toBe(true);
+    const branchLive = seam.sessions.get(branch.id)!;
+    expect(branchLive.readOnlyAttested).toBe(true);
+    expect(branchLive.readOnlyDrift).toBeUndefined();
+
+    // 真实运行期再次切回 yolo（profile_revision: 300 >= 200）：主进程总闸 fail-closed 永久阻断
+    socket?.pushAgent({ permission_mode: 'yolo', plan_mode: false, profile_revision: 300 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(branchLive.readOnlyDrift).toContain('modes:yolo');
+    expect(branchLive.readOnlyAttested).toBe(false);
+    await expect(sm.prompt(branch.id, '真漂移后再提问')).rejects.toMatchObject({ code: 'sidechat-guard' });
   });
 });
 

@@ -102,6 +102,7 @@ export type KapDecodedEvent =
       readonly plan?: boolean;
       readonly swarmMode?: boolean;
       readonly towerMode?: boolean;
+      readonly profileRevision?: number;
       readonly awaitingApproval: boolean;
     }
   | { readonly kind: 'event.session.work_changed'; readonly agentId?: string; readonly hasPendingInteraction: boolean }
@@ -256,6 +257,10 @@ export function decodeKapInboundEvent(
       }
       case 'agent.status.updated': {
         const phase = asRecord(p.phase);
+        const profileRevision =
+          typeof p.profileRevision === 'number' && Number.isFinite(p.profileRevision)
+            ? p.profileRevision
+            : undefined;
         event = {
           kind: 'agent.status.updated',
           agentId,
@@ -266,6 +271,7 @@ export function decodeKapInboundEvent(
           plan: p.planMode != null ? p.planMode === true : undefined,
           swarmMode: p.swarmMode != null ? p.swarmMode === true : undefined,
           towerMode: p.towerMode != null ? p.towerMode === true : undefined,
+          ...(profileRevision !== undefined ? { profileRevision } : {}),
           awaitingApproval: phase?.kind === 'awaiting_approval',
         };
         break;

@@ -10,6 +10,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
 
 import {
@@ -31,6 +32,7 @@ import { KapTranscriptStore } from './kapTranscriptStore';
 import { KapSubagentHistory } from './kapSubagentHistory';
 import { KapTranscriptCatchup } from './kapCommon';
 import type { QuestionFlowController } from '../lifecycle/questionFlowController';
+import type { KimiWireSocket } from './wireSocket';
 
 type Json = Record<string, unknown>;
 
@@ -38,7 +40,17 @@ type Json = Record<string, unknown>;
 type AdapterInternals = {
   sessionId: string;
   api(method: string, path: string, body?: Json): Promise<unknown>;
-  syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean }): boolean;
+  syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean; profileRevision?: number }): boolean;
+  readOnlyProfileApplied?: boolean;
+  readOnlyDriftSeen?: boolean;
+  readOnlyLockedRevision?: number;
+  readOnlyRelockPromise?: Promise<void>;
+  enforceAndRecordReadOnlyProfile?(): Promise<void>;
+  scheduleReadOnlyRelock?(): void;
+  transcriptIngress?: {
+    onAgentFeedFrame(frame: Json): void;
+    agentFeedOf(agentId: string): Json | undefined;
+  };
   surfaceApproval(item: Json): void;
   terminatedByEngine?: boolean;
   bgTurn?: { localTurn: number; startedAt: number };
@@ -67,7 +79,12 @@ type AdapterInternals = {
 
 type ApiCall = { method: string; path: string; body?: Json };
 
-function makeAdapter(opts?: { unattended?: boolean; planMode?: boolean; permissionMode?: PermissionMode }): {
+function makeAdapter(opts?: {
+  unattended?: boolean;
+  planMode?: boolean;
+  permissionMode?: PermissionMode;
+  readOnly?: boolean;
+}): {
   adapter: KimiKapAdapter;
   as: AdapterInternals;
   events: EngineEvent[];
@@ -82,6 +99,7 @@ function makeAdapter(opts?: { unattended?: boolean; planMode?: boolean; permissi
       unattended: opts?.unattended,
       planMode: opts?.planMode,
       permissionMode: opts?.permissionMode,
+      readOnly: opts?.readOnly,
     },
     (e) => events.push(e),
   );
@@ -198,6 +216,188 @@ describe('KimiKapAdapter 模式两轴正交', () => {
     as.syncModeFromEngine({ perm: 'default', plan: false });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.body).toEqual({ agent_config: { permission_mode: 'yolo', plan_mode: false } });
+    await adapter.dispose();
+  });
+});
+
+describe('KimiKapAdapter 只读分支启动锁序与 profile_revision 滞后回声', () => {
+  it('start() 在 connectWs/subscribe 与 setModel 之前先锁定只读 profile 并记录 profile_revision', async () => {
+    const trace: string[] = [];
+    let profileRev = 199;
+    const events: EngineEvent[] = [];
+
+    class TraceSocket extends EventEmitter implements KimiWireSocket {
+      readyState = 1;
+      send(data: string): void {
+        const parsed = JSON.parse(data) as Json;
+        if (parsed.type === 'subscribe') {
+          trace.push('ws.subscribe');
+          queueMicrotask(() => {
+            this.emit('message', JSON.stringify({ type: 'response', request_id: String(parsed.request_id ?? ''), code: 0, msg: 'ok' }));
+          });
+        }
+      }
+      close(): void {
+        this.readyState = 3;
+        this.emit('close');
+      }
+    }
+
+    const host: KapServerHostLike = {
+      ensure: async () => ({ origin: 'http://127.0.0.1:1', token: 'fake-token', gen: 1 }),
+      fetchServerMeta: async () => ({ serverVersion: '2.7.2', capabilities: {}, fetchedAt: Date.now() }),
+      fetchModelCatalog: async () => [{ model: 'kimi-k2', provider: 'fake', displayName: 'Kimi K2', maxContextSize: 200_000 }],
+      stop: () => undefined,
+    };
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(rawUrl).pathname.replace(/^\/api\/v1/, '');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Json) : undefined;
+      if (method === 'POST' && path === '/sessions/forked-yolo/profile') {
+        const cfg = (body?.agent_config as Json | undefined) ?? {};
+        profileRev += 1;
+        if (cfg.permission_mode === 'manual' && cfg.plan_mode === false) {
+          trace.push(`post.lock:${profileRev}`);
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              msg: 'ok',
+              data: { session: { id: 'forked-yolo' }, agent: { permission_mode: 'manual', plan_mode: false, profile_revision: profileRev } },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if ('model' in cfg) {
+          trace.push(`post.model:${String(cfg.model)}:${profileRev}`);
+        }
+      } else if (method === 'GET' && path === '/sessions/forked-yolo') {
+        return new Response(
+          JSON.stringify({ code: 0, msg: 'ok', data: { id: 'forked-yolo', agent_config: { model: 'kimi-old', permission_mode: 'yolo', plan_mode: true } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      } else if (method === 'GET' && path === '/sessions/forked-yolo/skills') {
+        return new Response(JSON.stringify({ code: 0, msg: 'ok', data: { skills: [] } }), { status: 200 });
+      } else if (method === 'GET' && path.endsWith('/turns')) {
+        return new Response(JSON.stringify({ code: 0, msg: 'ok', data: { turns: [], has_more: false } }), { status: 200 });
+      } else if (method === 'GET' && path === '/sessions/forked-yolo/goal') {
+        return new Response(JSON.stringify({ code: 0, msg: 'ok', data: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 0, msg: 'ok', data: {} }), { status: 200 });
+    };
+
+    const adapter = new KimiKapAdapter(
+      {
+        host,
+        cwd: '.',
+        turnTimeoutMin: 0,
+        readOnly: true,
+        resumeSessionId: 'forked-yolo',
+        modelId: 'kimi-k2',
+        fetchImpl,
+        createWebSocket: () => {
+          const ws = new TraceSocket();
+          queueMicrotask(() => ws.emit('open'));
+          return ws;
+        },
+      },
+      (e) => events.push(e),
+    );
+    await adapter.start();
+
+    const firstLockIdx = trace.findIndex((t) => t.startsWith('post.lock:'));
+    const subIdx = trace.indexOf('ws.subscribe');
+    const modelIdx = trace.findIndex((t) => t.startsWith('post.model:kimi-k2:'));
+    expect(firstLockIdx).toBeGreaterThanOrEqual(0);
+    expect(subIdx).toBeGreaterThan(firstLockIdx);
+    expect(modelIdx).toBeGreaterThan(subIdx);
+    const internals = adapter as unknown as AdapterInternals;
+    expect(internals.readOnlyLockedRevision).toBeGreaterThanOrEqual(200);
+    expect(events.some((e) => e.type === 'modes.update' && (e.current !== 'default' || e.planMode))).toBe(false);
+    await adapter.dispose();
+  });
+
+  it('只读校验后收到更低 profile_revision 的 yolo/plan 回声不误判漂移；更高版本真漂移立即拉黑', async () => {
+    const { adapter, as, events, calls } = makeAdapter({ readOnly: true });
+    let nextRev = 200;
+    as.api = async (method, path, body) => {
+      calls.push({ method, path, body });
+      if (method === 'POST' && path === '/sessions/sess-1/profile') {
+        const rev = nextRev++;
+        return { session: { id: 'sess-1' }, agent: { permission_mode: 'manual', plan_mode: false, profile_revision: rev } };
+      }
+      if (method === 'GET' && path === '/sessions/sess-1') {
+        return { id: 'sess-1' };
+      }
+      return {};
+    };
+
+    await as.enforceAndRecordReadOnlyProfile!();
+    as.readOnlyProfileApplied = true;
+    events.length = 0;
+    calls.length = 0;
+
+    // 迟到的锁定前帧（profile_revision 100 < 200）无论是直调还是走 ingress + refreshStatus 均不触发漂移
+    expect(as.syncModeFromEngine({ perm: 'yolo', plan: true, profileRevision: 100 })).toBe(false);
+    as.transcriptIngress!.onAgentFeedFrame({
+      type: 'agent',
+      session_id: 'sess-1',
+      agent_id: 'main',
+      event_created_at: new Date().toISOString(),
+      status: 'idle',
+      compacting: false,
+      permission_mode: 'yolo',
+      plan_mode: true,
+      swarm_mode: false,
+      tower_mode: false,
+      profile_revision: 150,
+    });
+    await as.refreshStatus!();
+    expect(as.readOnlyDriftSeen).toBe(false);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    expect(events.some((e) => e.type === 'modes.update' && (e.current !== 'default' || e.planMode))).toBe(false);
+    expect((await adapter.assertReadOnlyEnforced()).active).toBe(true);
+
+    // 真实运行期切回 yolo（profile_revision 250 >= 200）：fail-closed 记漂移并重锁
+    expect(as.syncModeFromEngine({ perm: 'yolo', plan: false, profileRevision: 250 })).toBe(true);
+    await as.readOnlyRelockPromise;
+    expect(as.readOnlyDriftSeen).toBe(true);
+    expect(events.some((e) => e.type === 'modes.update' && e.current === 'yolo')).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/sessions/sess-1/profile')).toBe(true);
+    expect((await adapter.assertReadOnlyEnforced()).active).toBe(false);
+    await adapter.dispose();
+  });
+
+  it('scheduleReadOnlyRelock 并发触发只发单次 POST 且 assertReadOnlyEnforced 会等待重锁落地', async () => {
+    const { adapter, as, calls } = makeAdapter({ readOnly: true });
+    let resolvePost!: (value: unknown) => void;
+    as.api = async (method, path, body) => {
+      calls.push({ method, path, body });
+      return new Promise((resolve) => {
+        resolvePost = resolve;
+      });
+    };
+
+    as.scheduleReadOnlyRelock!();
+    const pendingRelock = as.readOnlyRelockPromise;
+    expect(pendingRelock).toBeDefined();
+    as.scheduleReadOnlyRelock!();
+    expect(as.readOnlyRelockPromise).toBe(pendingRelock);
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/sessions/sess-1/profile')).toHaveLength(1);
+
+    let attestSettled = false;
+    const attestPromise = adapter.assertReadOnlyEnforced().then((res) => {
+      attestSettled = true;
+      return res;
+    });
+    await Promise.resolve();
+    expect(attestSettled).toBe(false);
+
+    resolvePost({ session: { id: 'sess-1' }, agent: { permission_mode: 'manual', plan_mode: false, profile_revision: 310 } });
+    const attest = await attestPromise;
+    expect(attest.active).toBe(true);
+    expect(as.readOnlyLockedRevision).toBe(310);
     await adapter.dispose();
   });
 });

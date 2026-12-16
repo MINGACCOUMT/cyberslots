@@ -383,6 +383,7 @@ export interface AgentProjection {
   modes?: { plan: boolean; swarm: boolean; tower: boolean };
   model?: string;
   permission?: string;
+  lockedModeRevision?: number;
   retryKernel: RetryKernelController;
   turnErrors: Set<string>;
   recentErrors: Set<string>;

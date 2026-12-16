@@ -325,6 +325,32 @@ export abstract class KapTranscriptIngressBase {
     return this.deps.store.stateOf(agentId)?.agentFeed;
   }
 
+  /** 只读锁定成功后同步主 agent 投影与缓存快照的权威基线，屏蔽锁定前旧档位回声。 */
+  noteReadOnlyProfileLocked(agentId = MAIN_AGENT_ID, profileRevision?: number): void {
+    if (this.disposed) return;
+    const proj = this.projection(agentId);
+    const rev = typeof profileRevision === 'number' && Number.isFinite(profileRevision) ? profileRevision : undefined;
+    if (rev !== undefined) {
+      proj.lockedModeRevision =
+        proj.lockedModeRevision === undefined ? rev : Math.max(proj.lockedModeRevision, rev);
+    }
+    const effectiveRev = proj.lockedModeRevision;
+    const currentFeed = this.deps.store.stateOf(agentId)?.agentFeed;
+    const currentRev =
+      typeof currentFeed?.profile_revision === 'number' && Number.isFinite(currentFeed.profile_revision)
+        ? currentFeed.profile_revision
+        : undefined;
+    if (effectiveRev === undefined || currentRev === undefined || currentRev <= effectiveRev) {
+      proj.permission = 'manual';
+      proj.modes = {
+        plan: false,
+        swarm: proj.modes?.swarm ?? false,
+        tower: proj.modes?.tower ?? false,
+      };
+      this.deps.store.reconcileLockedAgentFeed?.(agentId, effectiveRev);
+    }
+  }
+
   knownAgents(): string[] {
     return [...new Set([...this.deps.store.allAgents(), ...this.agents.keys()])];
   }

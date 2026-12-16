@@ -78,6 +78,7 @@ export interface KapTranscriptStoreLike {
   applyItemRemoved(agentId: string, turnId: string, itemId: string): boolean;
   applyTurnsRemoved(agentId: string, turnIds: readonly string[]): KapStoredTurn[];
   applyAgentFeed(agentId: string, frame: KapAgentFeedFrame): { prev?: KapAgentFeedFrame; next: KapAgentFeedFrame };
+  reconcileLockedAgentFeed?(agentId: string, profileRevision?: number): void;
   localTurn(agentId: string, wireTurnId: string): number | undefined;
   setLocalTurn(agentId: string, wireTurnId: string, localTurn: number): void;
 }
@@ -348,6 +349,25 @@ export class KapTranscriptStore implements KapTranscriptStoreLike {
     const prev = state.agentFeed;
     state.agentFeed = frame;
     return { prev, next: frame };
+  }
+
+  reconcileLockedAgentFeed(agentId: string, profileRevision?: number): void {
+    const state = this.agents.get(agentId);
+    const feed = state?.agentFeed;
+    if (!feed) return;
+    const feedRev =
+      typeof feed.profile_revision === 'number' && Number.isFinite(feed.profile_revision)
+        ? feed.profile_revision
+        : undefined;
+    if (profileRevision !== undefined && feedRev !== undefined && feedRev >= profileRevision) {
+      return;
+    }
+    state.agentFeed = {
+      ...feed,
+      permission_mode: 'manual',
+      plan_mode: false,
+      ...(profileRevision !== undefined ? { profile_revision: profileRevision } : {}),
+    };
   }
 
   setTasks(agentId: string, tasks: TranscriptTask[]): void {

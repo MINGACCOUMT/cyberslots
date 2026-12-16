@@ -6,11 +6,41 @@ import type { PermissionMode } from '@shared/types';
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import { compatAudit } from '../compatAudit';
-import { isKapApiError, mapModeToKap } from './kapCommon';
+import { isKapApiError, mapKapPerm, mapModeToKap } from './kapCommon';
 import { decideReadOnlyPermissionRequest } from '../readOnlyPolicy';
 
 export function kimiInitialMode(readOnly: boolean, mode: PermissionMode | undefined): PermissionMode {
   return readOnly ? 'default' : (mode ?? 'default');
+}
+
+export function mergeKimiLockedRevision(prev: number | undefined, rev: number | undefined): number | undefined {
+  if (rev === undefined || !Number.isFinite(rev)) return prev;
+  return prev === undefined ? rev : Math.max(prev, rev);
+}
+
+export function reportedModesFromKapFeed(feed: {
+  permission_mode?: unknown;
+  plan_mode?: unknown;
+  profile_revision?: unknown;
+} | undefined): { perm?: PermissionMode; plan?: boolean; profileRevision?: number } {
+  if (!feed) return {};
+  const rev = feed.profile_revision;
+  return {
+    perm: feed.permission_mode != null ? mapKapPerm(String(feed.permission_mode)) : undefined,
+    plan: typeof feed.plan_mode === 'boolean' ? feed.plan_mode : undefined,
+    ...(typeof rev === 'number' && Number.isFinite(rev) ? { profileRevision: rev } : {}),
+  };
+}
+
+export function scheduleKimiRelock(input: {
+  active: boolean;
+  pending: Promise<boolean> | undefined;
+  relock: () => Promise<boolean>;
+  clearIfSame: (p: Promise<boolean>) => void;
+}): Promise<boolean> | undefined {
+  if (!input.active || input.pending) return input.pending;
+  const p = input.relock().finally(() => input.clearIfSame(p));
+  return p;
 }
 
 export function kimiInitialPlan(readOnly: boolean, plan: boolean | undefined): boolean {
@@ -41,7 +71,7 @@ export function assertKimiReadOnlyModeMutable(readOnly: boolean, op: string): vo
   }
 }
 
-function readProfileReceipt(value: unknown): { permissionMode?: string; planMode?: boolean } | undefined {
+function readProfileReceipt(value: unknown): { permissionMode?: string; planMode?: boolean; profileRevision?: number } | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const rec = value as Record<string, unknown>;
   const agent =
@@ -51,16 +81,21 @@ function readProfileReceipt(value: unknown): { permissionMode?: string; planMode
         ? (rec.agent_config as Record<string, unknown>)
         : undefined;
   if (!agent) return undefined;
+  const profileRevision =
+    typeof agent.profile_revision === 'number' && Number.isFinite(agent.profile_revision)
+      ? agent.profile_revision
+      : undefined;
   return {
     ...(typeof agent.permission_mode === 'string' ? { permissionMode: agent.permission_mode } : {}),
     ...(typeof agent.plan_mode === 'boolean' ? { planMode: agent.plan_mode } : {}),
+    ...(profileRevision !== undefined ? { profileRevision } : {}),
   };
 }
 
 export async function enforceKimiReadOnlyProfile(
   api: (method: string, path: string, body?: Record<string, unknown>) => Promise<Record<string, unknown>>,
   sessionId: string,
-): Promise<void> {
+): Promise<{ profileRevision?: number }> {
   if (!sessionId) throw new Error(L('Kimi 只读会话尚未建立', 'Kimi read-only session is not established'));
   let response: Record<string, unknown>;
   try {
@@ -84,6 +119,9 @@ export async function enforceKimiReadOnlyProfile(
     compatAudit.record('kimi', 'rejected-method', 'kap read-only profile lock', 'receipt-mismatch');
     throw new Error(L('Kimi 只读 profile 锁定失败（回执不符）', 'Failed to lock Kimi read-only profile (receipt mismatch)'));
   }
+  return {
+    ...(receipt.profileRevision !== undefined ? { profileRevision: receipt.profileRevision } : {}),
+  };
 }
 
 export function reassertKimiReadOnlyProfile(
@@ -103,6 +141,7 @@ export function reassertKimiReadOnlyProfile(
 export interface KimiReadOnlySyncHost {
   sessionId?: string;
   readOnlyProfileApplied: boolean;
+  lockedProfileRevision?: number;
   setDriftSeen(value: boolean): void;
   emitDriftModes(current: PermissionMode, planMode: boolean): void;
   reassert(): void;
@@ -110,10 +149,17 @@ export interface KimiReadOnlySyncHost {
 
 export function handleKimiReadOnlyModeEcho(
   host: KimiReadOnlySyncHost,
-  reported: { perm?: PermissionMode; plan?: boolean },
+  reported: { perm?: PermissionMode; plan?: boolean; profileRevision?: number },
 ): boolean {
   const drift = (reported.perm !== undefined && reported.perm !== 'default') || reported.plan === true;
   if (!drift) return false;
+  if (
+    reported.profileRevision !== undefined &&
+    host.lockedProfileRevision !== undefined &&
+    reported.profileRevision < host.lockedProfileRevision
+  ) {
+    return false;
+  }
   if (host.readOnlyProfileApplied) {
     host.setDriftSeen(true);
     log.warn('session', 'kimi read-only mode drift detected', {
@@ -192,14 +238,14 @@ export async function relockKimiReadOnlyProfile(input: {
   disposed: boolean;
   armed: boolean;
   api: (method: string, path: string, body?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  onVerified: (generation: number) => void;
+  onVerified: (generation: number, profileRevision?: number) => void;
   onFailed: () => void;
   onArmedFailure: () => void;
 }): Promise<boolean> {
   if (!input.sessionId || input.disposed) return false;
   try {
-    await enforceKimiReadOnlyProfile(input.api, input.sessionId);
-    input.onVerified(input.generation);
+    const receipt = await enforceKimiReadOnlyProfile(input.api, input.sessionId);
+    input.onVerified(input.generation, receipt.profileRevision);
     return true;
   } catch {
     input.onFailed();
@@ -266,9 +312,7 @@ export async function attestKimiReadOnly(input: {
   sessionId: string;
   settlementFailed: boolean;
   driftSeen: boolean;
-  verified: boolean;
-  verifiedGeneration: number;
-  generation: number;
+  isVerified: () => boolean;
   relockPending?: Promise<boolean> | undefined;
   relock: () => Promise<boolean>;
   onActive: () => void;
@@ -277,7 +321,7 @@ export async function attestKimiReadOnly(input: {
   if (input.disposed || !input.sessionId) return { enforcement: 'approval-veto', active: false, detail: 'not-live' };
   if (input.settlementFailed) return { enforcement: 'approval-veto', active: false, detail: 'interaction-settlement-failed' };
   if (input.relockPending) await input.relockPending.catch(() => false);
-  if (!input.verified || input.verifiedGeneration !== input.generation) {
+  if (!input.isVerified()) {
     const ok = await input.relock();
     if (!ok) return { enforcement: 'approval-veto', active: false, detail: 'profile-not-verified' };
   }

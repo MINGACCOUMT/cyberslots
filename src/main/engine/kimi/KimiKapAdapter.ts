@@ -67,7 +67,7 @@ export { DEFAULT_KIMI_FALLBACK_PROFILE } from '../plugins/kimi.plugin';
 import { QuestionFlowController, questionAnswerInputFrom, questionResolvedEventFromState, type QuestionState } from '../lifecycle/questionFlowController';
 import { L } from '../../i18n';
 import { readOnlyToolCategory } from '../readOnlyPolicy';
-import { applyKimiStartupModes, assertKimiReadOnlyModeMutable, attestKimiReadOnly, enforceKimiReadOnlyProfile, failKimiReadOnlySettlement, handleKimiReadOnlyModeEcho, kimiInitialMode, kimiInitialPlan, kimiOpenAgentConfig, kimiReadOnlyApprovalDecision, relockKimiReadOnlyProfile, settleKimiReadOnlyApproval } from './kimiReadOnly';
+import { applyKimiStartupModes, assertKimiReadOnlyModeMutable, attestKimiReadOnly, enforceKimiReadOnlyProfile, failKimiReadOnlySettlement, handleKimiReadOnlyModeEcho, kimiInitialMode, kimiInitialPlan, kimiOpenAgentConfig, kimiReadOnlyApprovalDecision, mergeKimiLockedRevision, relockKimiReadOnlyProfile, reportedModesFromKapFeed, scheduleKimiRelock, settleKimiReadOnlyApproval } from './kimiReadOnly';
 import { compatAudit } from '../compatAudit';
 import { log } from '../../log/logger';
 import type { KapServerHost, KapServerInfo } from './KapServerHost';
@@ -88,7 +88,6 @@ import {
   KapSubscriptionCoordinator,
   KapTranscriptCatchup,
   classifyError,
-  mapKapPerm,
   mapModeToKap,
   mapStopReason,
   type KapAuditSummary,
@@ -260,6 +259,7 @@ export class KimiKapAdapter
   private readOnlyProfileApplied = false;
   private readOnlyProfileVerified = false;
   private readOnlyVerifiedGeneration = -1;
+  private readOnlyLockedRevision: number | undefined;
   private readOnlyDriftSeen = false;
   private readOnlyRelockPromise: Promise<boolean> | undefined;
   private readonly readOnlyAutoSettling = new Set<string>();
@@ -632,15 +632,16 @@ export class KimiKapAdapter
         onContextFrame: (frame) => this.syncUsageContext({ source: 'context-frame', frame }),
         onSessionTerminated: (archived) => this.onSessionTerminatedByEngine(archived),
         onGenerationChanged: () => {
+          this.cancelAllPendingSteers();
+          this.transcriptIngress.resetAll();
           if (this.readOnly) {
             this.readOnlyProfileVerified = false;
             this.readOnlyVerifiedGeneration = -1;
+            this.readOnlyLockedRevision = undefined;
             this.readOnlyProfileApplied = false;
             this.readOnlyDriftSeen = false;
             this.scheduleReadOnlyRelock();
           }
-          this.cancelAllPendingSteers();
-          this.transcriptIngress.resetAll();
           this.interactionIngress.resetAll();
           this.questions.clear();
           this.reconcileTriggered.clear();
@@ -681,6 +682,7 @@ export class KimiKapAdapter
     this.readOnlyProfileApplied = false;
     this.readOnlyProfileVerified = false;
     this.readOnlyVerifiedGeneration = -1;
+    this.readOnlyLockedRevision = undefined;
     this.readOnlyDriftSeen = false;
     this.readOnlySettlementFailed = false;
     this.readOnlyAutoSettling.clear();
@@ -705,6 +707,8 @@ export class KimiKapAdapter
       this.opts.resumeSessionId ?? this.opts.towerRetainFromSessionId,
       await this.openSession(),
     );
+    // 分支/恢复先于 WS 订阅和 startup setModel 锁定只读档位，避免 subscribe 首帧或 setModel 广播带出父会话旧权限。
+    await this.enforceAndRecordReadOnlyProfile();
     await this.connectWs();
 
     // 模型目录 + 会话状态 + skill 目录（best effort，不阻断启动）。
@@ -762,7 +766,7 @@ export class KimiKapAdapter
       readOnly: this.readOnly,
       desiredMode: this.opts.permissionMode,
       plan: this.plan,
-      enforceReadOnly: () => enforceKimiReadOnlyProfile((m, path, body) => this.api(m, path, body), this.sessionId),
+      enforceReadOnly: () => this.enforceAndRecordReadOnlyProfile(),
       setMode: (mode) => this.setMode(mode),
       setPlanMode: (active) => this.setPlanMode(active),
       notice: (text) => this.kernel.applyIntent({ kind: 'system.notice', turnId: -1, text }),
@@ -1223,7 +1227,7 @@ export class KimiKapAdapter
 
   /** 引擎回声同步权限/plan；plan 仅在开启未确认时重断言，
    *  planActiveAck 只认引擎 true 回声，其后的退出是权威事实。 */
-  private syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean }): boolean {
+  private syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean; profileRevision?: number }): boolean {
     if (this.readOnly) {
       this.mode = 'default';
       this.plan = false;
@@ -1233,13 +1237,14 @@ export class KimiKapAdapter
         {
           sessionId: this.sessionId || 'kimi',
           readOnlyProfileApplied: this.readOnlyProfileApplied,
+          lockedProfileRevision: this.readOnlyLockedRevision,
           setDriftSeen: (v) => {
             this.readOnlyDriftSeen = v;
           },
           emitDriftModes: (current, planMode) =>
             this.kernel.applyIntent({ kind: 'modes.update', current, available: ['default', 'auto', 'yolo'], planMode }),
           reassert: () => {
-            void this.relockReadOnlyProfile();
+            this.scheduleReadOnlyRelock();
           },
         },
         reported,
@@ -1292,11 +1297,25 @@ export class KimiKapAdapter
   }
 
   private scheduleReadOnlyRelock(): void {
-    if (!this.readOnly || this.disposed || this.readOnlyRelockPromise) return;
-    const p = this.relockReadOnlyProfile().finally(() => {
-      if (this.readOnlyRelockPromise === p) this.readOnlyRelockPromise = undefined;
+    this.readOnlyRelockPromise = scheduleKimiRelock({
+      active: this.readOnly && !this.disposed,
+      pending: this.readOnlyRelockPromise,
+      relock: () => this.relockReadOnlyProfile(),
+      clearIfSame: (p) => {
+        if (this.readOnlyRelockPromise === p) this.readOnlyRelockPromise = undefined;
+      },
     });
-    this.readOnlyRelockPromise = p;
+  }
+
+  private async enforceAndRecordReadOnlyProfile(): Promise<void> {
+    if (!this.readOnly || this.disposed) return;
+    const receipt = await enforceKimiReadOnlyProfile((m, path, body) => this.api(m, path, body), this.sessionId);
+    this.recordReadOnlyProfileLock(receipt.profileRevision);
+  }
+
+  private recordReadOnlyProfileLock(profileRevision?: number): void {
+    this.readOnlyLockedRevision = mergeKimiLockedRevision(this.readOnlyLockedRevision, profileRevision);
+    this.transcriptIngress.noteReadOnlyProfileLocked('main', this.readOnlyLockedRevision);
   }
 
   private relockReadOnlyProfile(): Promise<boolean> {
@@ -1306,9 +1325,10 @@ export class KimiKapAdapter
       disposed: this.disposed,
       armed: this.readOnlyProfileApplied,
       api: (m, path, body) => this.api(m, path, body),
-      onVerified: (generation) => {
+      onVerified: (generation, profileRevision) => {
         this.readOnlyProfileVerified = true;
         this.readOnlyVerifiedGeneration = generation;
+        this.recordReadOnlyProfileLock(profileRevision);
       },
       onFailed: () => {
         this.readOnlyProfileVerified = false;
@@ -1346,9 +1366,7 @@ export class KimiKapAdapter
       sessionId: this.sessionId,
       settlementFailed: this.readOnlySettlementFailed,
       driftSeen: this.readOnlyDriftSeen,
-      verified: this.readOnlyProfileVerified,
-      verifiedGeneration: this.readOnlyVerifiedGeneration,
-      generation: this.wireGen,
+      isVerified: () => this.readOnlyProfileVerified && this.readOnlyVerifiedGeneration === this.wireGen,
       relockPending: this.readOnlyRelockPromise,
       relock: () => this.relockReadOnlyProfile(),
       onActive: () => {
@@ -2538,12 +2556,7 @@ export class KimiKapAdapter
       this.curModel = String(model);
     }
     this.emitModels(this.curModel);
-    const rawPerm = feed?.permission_mode;
-    const rawPlan = feed?.plan_mode;
-    const reported = {
-      perm: rawPerm != null ? mapKapPerm(String(rawPerm)) : undefined,
-      plan: typeof rawPlan === 'boolean' ? rawPlan : undefined,
-    };
+    const reported = reportedModesFromKapFeed(feed);
     // 初次水合无条件广播一次锚定 UI（值 = 防降级后的权威档）。
     if (!this.syncModeFromEngine(reported)) {
       this.kernel.applyIntent({ kind: 'modes.update', current: this.mode, available: ['default', 'auto', 'yolo'], planMode: this.plan });

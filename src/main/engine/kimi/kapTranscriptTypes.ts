@@ -308,6 +308,7 @@ export interface KapAgentFeedFrame extends ConversationFrameCommon {
   plan_mode: boolean;
   swarm_mode: boolean;
   tower_mode: boolean;
+  profile_revision?: number;
 }
 
 /** WS `context` 帧（KAP 1.0 用它替代 2.5/2.6 的扁平 `usage` 帧）。 */

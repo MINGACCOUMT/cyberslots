@@ -441,14 +441,22 @@ export function projectAgentFeed(
     return;
   }
   const proj = ctx.projection(agentId);
+  const rev =
+    typeof next.profile_revision === 'number' && Number.isFinite(next.profile_revision)
+      ? next.profile_revision
+      : undefined;
+  const staleModeFrame = proj.lockedModeRevision !== undefined && rev !== undefined && rev < proj.lockedModeRevision;
+  if (staleModeFrame) {
+    ctx.deps.store.reconcileLockedAgentFeed?.(agentId, proj.lockedModeRevision);
+  }
+  const prevModes = proj.modes ?? { plan: false, swarm: false, tower: false };
   const nextModes = {
-    plan: next.plan_mode === true,
+    plan: staleModeFrame ? prevModes.plan : next.plan_mode === true,
     swarm: next.swarm_mode === true,
     tower: next.tower_mode === true,
   };
-  const prevModes = proj.modes ?? { plan: false, swarm: false, tower: false };
   const status: Json = { agentId };
-  if (nextModes.plan !== prevModes.plan) status.planMode = nextModes.plan;
+  if (!staleModeFrame && nextModes.plan !== prevModes.plan) status.planMode = nextModes.plan;
   if (nextModes.swarm !== prevModes.swarm) status.swarmMode = nextModes.swarm;
   if (nextModes.tower !== prevModes.tower) status.towerMode = nextModes.tower;
   proj.modes = nextModes;
@@ -456,11 +464,14 @@ export function projectAgentFeed(
     proj.model = next.model;
     status.model = next.model;
   }
-  if (next.permission_mode && next.permission_mode !== proj.permission) {
+  if (!staleModeFrame && next.permission_mode && next.permission_mode !== proj.permission) {
     proj.permission = next.permission_mode;
     status.permission = next.permission_mode;
   }
-  if (Object.keys(status).length > 1) ctx.emit('agent.status.updated', status);
+  if (Object.keys(status).length > 1) {
+    if (rev !== undefined) status.profileRevision = rev;
+    ctx.emit('agent.status.updated', status);
+  }
 
   if (next.compacting && !proj.compactionActive) {
     if (!ctx.hasLiveTurn(agentId)) {

@@ -98,7 +98,7 @@ export interface KapEventStreamHost {
   /** 自发/后台回合的显式 K6 收口（handled 帧 result 为空时不能只靠 applyDecodeResult）。 */
   settleQuestionsOnTurnEnd(opts: SettleQuestionsOnTurnEndOptions): void;
   emitModels(current: string): void;
-  syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean }): boolean;
+  syncModeFromEngine(reported: { perm?: PermissionMode; plan?: boolean; profileRevision?: number }): boolean;
   requestPendingInteractions(): void;
   displayView(display: Json | undefined): KapToolView;
   getCatalogEntries(): KimiCatalogModel[];
@@ -827,6 +827,7 @@ export class KapEventStream {
       this.host.syncModeFromEngine({
         perm: e.perm,
         plan: e.plan,
+        ...(e.profileRevision !== undefined ? { profileRevision: e.profileRevision } : {}),
       });
     }
     if (e.swarmMode !== undefined && e.swarmMode !== this.host.getCurSwarm()) {

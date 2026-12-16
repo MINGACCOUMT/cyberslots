@@ -500,6 +500,71 @@ describe('8 引擎只读 Canary（L1/L2 独立于提示词；无审批卡/无 aw
     expect(after).toBeGreaterThan(before);
   });
 
+  it('Kimi：原生 fork yolo 会话在断言生效后收到滞后低版本 yolo/plan 回声不漂移；高版本真漂移仍阻断', async () => {
+    let rev = 199;
+    const session = createFakeKimiSession({
+      readOnly: true,
+      sessionId: 'forked-yolo',
+      resumeSessionId: 'forked-yolo',
+      modelId: 'kimi-k2',
+      onRest: (method, path, body) => {
+        if (method === 'GET' && path === '/sessions/forked-yolo') {
+          return {
+            id: 'forked-yolo',
+            agent_config: { model: 'kimi-old', permission_mode: 'yolo', plan_mode: true },
+          };
+        }
+        if (method === 'POST' && path === '/sessions/forked-yolo/profile') {
+          rev += 1;
+          const cfg = (body?.agent_config as Record<string, unknown> | undefined) ?? {};
+          return {
+            session: { id: 'forked-yolo' },
+            agent: {
+              ...(cfg.permission_mode === 'manual' ? { permission_mode: 'manual', plan_mode: false } : {}),
+              profile_revision: rev,
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    cleanups.push(() => session.dispose());
+    await session.start();
+
+    const firstLockIdx = session.calls.findIndex(
+      (c) =>
+        c.method === 'POST' &&
+        c.path === '/sessions/forked-yolo/profile' &&
+        (c.body?.agent_config as Record<string, unknown> | undefined)?.permission_mode === 'manual',
+    );
+    const modelIdx = session.calls.findIndex(
+      (c) =>
+        c.method === 'POST' &&
+        c.path === '/sessions/forked-yolo/profile' &&
+        (c.body?.agent_config as Record<string, unknown> | undefined)?.model === 'kimi-k2',
+    );
+    expect(firstLockIdx).toBeGreaterThanOrEqual(0);
+    expect(modelIdx).toBeGreaterThan(firstLockIdx);
+
+    // 模拟 ready 阶段完成只读断言（readOnlyProfileApplied = true, readOnlyLockedRevision >= 200）
+    expect((await session.adapter.assertReadOnlyEnforced()).active).toBe(true);
+
+    // 断言生效 8ms 后迟到的锁定前 yolo/plan 回声（profile_revision < locked）及随后 refreshStatus：不触发漂移
+    await session.pushAgentFeed({ permission_mode: 'yolo', plan_mode: true, profile_revision: 100 });
+    await (session.adapter as unknown as { refreshStatus(): Promise<void> }).refreshStatus();
+    await wait(30);
+    expect(of(session.events, 'modes.update').some((e) => e.current !== 'default' || e.planMode === true)).toBe(false);
+    expect((await session.adapter.assertReadOnlyEnforced()).active).toBe(true);
+
+    // 真实运行期再次切到 yolo（profile_revision >= locked）：fail-closed 阻断
+    await session.pushAgentFeed({ permission_mode: 'yolo', plan_mode: false, profile_revision: 300 });
+    await wait(30);
+    expect(of(session.events, 'modes.update').some((e) => e.current === 'yolo')).toBe(true);
+    const afterDrift = await session.adapter.assertReadOnlyEnforced();
+    expect(afterDrift.active).toBe(false);
+    expect(afterDrift.detail).toBe('profile-drift');
+  });
+
   it('Kimi：只读自动应答 POST 失败 → 清挂起、取消回合并 fail-closed', async () => {
     const session = createFakeKimiSession({
       readOnly: true,
