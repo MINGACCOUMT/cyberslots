@@ -107,6 +107,17 @@ export function MessageBubble({
   const effectiveImplementInWorktree = onImplementPlanInWorktree ?? streamCtx?.onImplementPlanInWorktree;
   const effectiveWorktreeBusy = planWorktreeBusy ?? Boolean(streamCtx?.planWorktreeBusy);
   const effectivePlanActionBusy = planActionBusy ?? streamCtx?.planActionBusy ?? busy;
+  const streamOpenLightbox = streamCtx?.onOpenLightbox;
+  const openSingleImage = useCallback(
+    (src: string) => {
+      if (streamOpenLightbox) streamOpenLightbox([src], 0);
+      else setZoom(src);
+    },
+    [streamOpenLightbox],
+  );
+  const localSingleLightbox = streamOpenLightbox ? null : (
+    <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
+  );
   switch (msg.kind) {
     case 'user': {
       if (msg.raceResult || isRaceResultText(msg.text)) {
@@ -131,13 +142,13 @@ export function MessageBubble({
                   ...(isFallback ? { summaryTruncated: true } : {}),
                 }}
                 fallbackText={item.body}
-                onImage={setZoom}
+                onImage={openSingleImage}
                 onOpenSession={(targetId) => {
                   openMobileLinkedSession(targetId);
                 }}
               />
             ))}
-            <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
+            {localSingleLightbox}
           </>
         );
       }
@@ -152,6 +163,7 @@ export function MessageBubble({
           onBusyClick={onBusyUndoClick}
           onOpenFileRef={onOpenFileRef}
           onOpenSelection={onOpenSelection}
+          onOpenLightbox={streamOpenLightbox}
         />
       );
     }
@@ -161,7 +173,7 @@ export function MessageBubble({
           <>
             <PlanDocCard
               msg={msg}
-              onImage={setZoom}
+              onImage={openSingleImage}
               onImplement={onImplementPlan}
               onImplementInWorktree={effectiveImplementInWorktree}
               canReview={canReviewPlan}
@@ -169,7 +181,7 @@ export function MessageBubble({
               worktreeBusy={effectiveWorktreeBusy}
               planActionBusy={effectivePlanActionBusy}
             />
-            <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
+            {localSingleLightbox}
           </>
         );
       }
@@ -178,8 +190,8 @@ export function MessageBubble({
       }
       return (
         <>
-          <Md text={msg.text} onImage={setZoom} streaming={msg.streaming} onOpenFileRef={onOpenFileRef} />
-          <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
+          <Md text={msg.text} onImage={openSingleImage} streaming={msg.streaming} onOpenFileRef={onOpenFileRef} />
+          {localSingleLightbox}
         </>
       );
     case 'thinking':
@@ -215,12 +227,12 @@ export function MessageBubble({
             <SessionLinkAuditBubble
               notice={msg.notice}
               fallbackText={msg.text}
-              onImage={setZoom}
+              onImage={openSingleImage}
               onOpenSession={(targetId) => {
                 openMobileLinkedSession(targetId);
               }}
             />
-            <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
+            {localSingleLightbox}
           </>
         );
       }
@@ -1092,6 +1104,7 @@ function UserMessageBubble({
   onBusyClick,
   onOpenFileRef,
   onOpenSelection,
+  onOpenLightbox,
 }: {
   msg: Extract<RemoteMessage, { kind: 'user' }>;
   previews?: string[];
@@ -1104,6 +1117,8 @@ function UserMessageBubble({
   onOpenFileRef?: (path: string) => void;
   /** 选区/批注魔法贴点击打开快照查看（缺省 = 胶囊纯展示）。 */
   onOpenSelection?: (messageId: string, ref: RemoteSelectionRef) => void;
+  /** 提升至会话流外层的灯箱打开回调（缺省时回落气泡内置 Lightbox）。 */
+  onOpenLightbox?: (srcs: readonly string[], index: number) => void;
 }): JSX.Element {
   const t = useT();
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
@@ -1216,7 +1231,11 @@ function UserMessageBubble({
                 alt=""
                 onClick={(e) => {
                   e.stopPropagation();
-                  setZoomIndex(i);
+                  if (onOpenLightbox && previews) {
+                    onOpenLightbox(previews, i);
+                  } else {
+                    setZoomIndex(i);
+                  }
                 }}
                 className="h-16 w-16 cursor-zoom-in rounded-xl object-cover active:opacity-70"
               />
@@ -1320,12 +1339,14 @@ function UserMessageBubble({
         </div>
       </div>
       <UserMessageFlagBadge sentAsGoal={msg.sentAsGoal} xagentDispatch={msg.xagentDispatch} sessionLink={msg.sessionLink} />
-      <Lightbox
-        srcs={previews ?? []}
-        index={zoomIndex}
-        onIndexChange={setZoomIndex}
-        onClose={() => setZoomIndex(null)}
-      />
+      {!onOpenLightbox && (
+        <Lightbox
+          srcs={previews ?? []}
+          index={zoomIndex}
+          onIndexChange={setZoomIndex}
+          onClose={() => setZoomIndex(null)}
+        />
+      )}
       <PromptActionMenu
         open={menuOpen}
         targetRect={targetRect}

@@ -49,6 +49,7 @@ import { useForeground } from '../hooks/useForeground';
 import { useSessionApproval } from '../hooks/useSessionApproval';
 import { useVoiceInput } from '../hooks/useVoiceInput';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { reconcilePendingUserItems, useMessageLightbox, useStableMessageKeys } from '../hooks/useMessageLightbox';
 import { useLiveStreamMessages } from '../hooks/useLiveStream';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useTurnCosts } from '../hooks/useTurnCosts';
@@ -217,6 +218,10 @@ export default function SideChatOverlay({
   );
   /** 乐观回显：发送成功即上屏，refetch 拉到同 id / 同文本后撤下。 */
   const [pending, setPending] = useState<RemoteMessage[]>([]);
+  const pendingRef = useRef<RemoteMessage[]>([]);
+  useEffect(() => {
+    pendingRef.current = pending;
+  }, [pending]);
   const [sending, setSending] = useState(false);
   /** 分支回合在跑：发送成功置位，session.turnEnded 复位；打开即进行中的回合
    *  取 sidechat.open 返回的 meta 状态兜底（乐观挂载时初始为 null，结果到达
@@ -396,6 +401,10 @@ export default function SideChatOverlay({
   const userImageMissedRef = useRef<Set<string>>(new Set());
   /** 输入框缩略图点击后的全屏预览索引（多图共用灯箱可左右滑动切换；index=null 即关闭）。 */
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const { openLightbox, closeLightbox, lightboxProps } = useMessageLightbox(
+    open && branch ? sessionId : null,
+  );
+  const { noteIdAlias, resolveReactKey } = useStableMessageKeys(sessionId);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const busy = sending || running || dispatching;
@@ -435,6 +444,7 @@ export default function SideChatOverlay({
     });
     setStopping(false);
     setPreviewIndex(null);
+    closeLightbox();
     if (!sessionId) {
       refs.sessionGenRef.current += 1;
       refs.cancelJumpRef.current('session-switch');
@@ -544,19 +554,14 @@ export default function SideChatOverlay({
           setPending((p) => p.filter((x) => x.id !== expectId));
           return true;
         }
-        // 兜底：按文本+时间窗对账，防止双气泡。
-        setPending((p) =>
-          p.filter((x) => {
-            if (x.kind !== 'user') return true;
-            return !r.items.some((m) => m.kind === 'user' && m.text === x.text && m.createdAt >= x.createdAt - 60_000);
-          }),
-        );
+        // 兜底：按文本+时间窗对账，防止双气泡；同步迁移 previews 与 React key 别名。
+        reconcilePendingUserItems(pendingRef.current, r.items, setPending, setPreviews, noteIdAlias);
         return expectId == null;
       } catch {
         return false;
       }
     },
-    [sessionId, enqueueWindowUpdate, refs, isOpAlive],
+    [sessionId, enqueueWindowUpdate, refs, isOpAlive, noteIdAlias],
   );
   refs.refetchRef.current = refetch;
 
@@ -890,6 +895,7 @@ export default function SideChatOverlay({
       if (!isOpAlive(targetSessionId, opGen)) return;
       const expectId = r.messageId ?? localId;
       if (expectId !== localId) {
+        noteIdAlias(localId, expectId);
         setPending((p) => p.map((x) => (x.id === localId ? { ...x, id: expectId } : x)));
         setPreviews((pv) => {
           if (!(localId in pv)) return pv;
@@ -1187,12 +1193,13 @@ export default function SideChatOverlay({
       awaiting,
       bgActive,
       userPreviews,
+      onOpenLightbox: openLightbox,
       renderToolCall: renderToolStandalone,
       preSwitchErrorIds,
       // 折叠默认值：分支会话自己的引擎 × 手机端独立开关。
       fold: foldDefaults(resolveFoldProfile(settings?.mobileVerboseTranscript, branch?.engine), 'mobile'),
     }),
-    [branch?.engine, branch?.modelId, branch?.readOnlyPolicy?.allowWriteControlOps, turnTexts, turnConclusions, turnMetrics, turnCosts, preSwitchErrorIds, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, settings?.mobileVerboseTranscript],
+    [branch?.engine, branch?.modelId, branch?.readOnlyPolicy?.allowWriteControlOps, turnTexts, turnConclusions, turnMetrics, turnCosts, preSwitchErrorIds, toast, handleCopy, openApprovalFor, busy, awaiting, bgActive, userPreviews, openLightbox, settings?.mobileVerboseTranscript],
   );
   // 键盘避让：整屏浮层根节点按系统输入法占高让出底部空间（resizes-content 生效时恒 0，零介入），
   // 让列尾 shrink-0 的 composer 抬到键盘上方；不依赖内核是否自动平移可视视口。
@@ -1320,6 +1327,8 @@ export default function SideChatOverlay({
       </span>
     </div>
   );
+
+  const usedReactKeys = new Set<string>();
 
   return (
     <div
@@ -1464,10 +1473,11 @@ export default function SideChatOverlay({
               <div className="view-enter space-y-2">
                 {visibleItems.map((it) => {
                   const key = renderItemKey(it);
+                  const reactKey = resolveReactKey(key, usedReactKeys);
                   const headId = renderItemHeadId(it);
                   return (
                     <div
-                      key={key}
+                      key={reactKey}
                       data-item-key={key}
                       data-msg-id={headId ?? key}
                       data-message-ids={renderItemMessageIds(it).join(' ')}
@@ -1512,6 +1522,7 @@ export default function SideChatOverlay({
       {/* 迷你 composer（无斜线/排队）：与 SessionPage 输入区同构 ——
           一张圆角卡片，无边框输入框 + 底部控件行融为一体；图片附件条同 SessionPage。 */}
       <div className="shrink-0 px-3.5 pb-3 pt-1">
+        <Lightbox {...lightboxProps} />
         <Lightbox
           srcs={images.map((im) => im.previewUrl)}
           index={previewIndex}

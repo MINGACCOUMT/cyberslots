@@ -23,6 +23,7 @@ import {
 import { getRuntimePushGen } from '../../store/remoteRuntimePush';
 import { useSessionReadLedger, visitSessionMarkRead } from '../../store/interruptedTasks';
 import { hasVisibleActivity } from '../../components/activityTail';
+import { reconcilePendingUserItems } from '../../hooks/useMessageLightbox';
 import { getCachedUserImages, cacheUserImages } from '../../services/images';
 import {
   FULL_LOAD_MAX_TOTAL,
@@ -72,6 +73,7 @@ export interface UseSessionMessagesParams {
   isZh: boolean;
   refs: SessionSharedRefs;
   onSessionSwitchUIReset: () => void;
+  noteIdAlias?: (fromId: string, toId: string) => void;
 }
 
 export interface UseSessionMessagesResult {
@@ -108,6 +110,7 @@ export function useSessionMessages({
   isZh,
   refs,
   onSessionSwitchUIReset,
+  noteIdAlias,
 }: UseSessionMessagesParams): UseSessionMessagesResult {
   const {
     listRef,
@@ -536,13 +539,8 @@ export function useSessionMessages({
           setPending((p) => p.filter((x) => x.id !== expectId));
           return true;
         }
-        // 兜底：按文本+时间窗对账，防止双气泡。
-        setPending((p) =>
-          p.filter((x) => {
-            if (x.kind !== 'user') return true;
-            return !r.items.some((m) => m.kind === 'user' && m.text === x.text && m.createdAt >= x.createdAt - 60_000);
-          }),
-        );
+        // 兜底：按文本+时间窗对账，防止双气泡；同步迁移 previews 与 React key 别名。
+        reconcilePendingUserItems(pendingRef.current, r.items, setPending, setPreviews, noteIdAlias);
         // 已委托桌面的排队镜像：历史里出现即撤（桌面已派发，无需再镜像）。
         // 超时兜底项（retryNonce）：历史里出现同文本且时间窗吻合，说明当时
         // 桌面其实已接单，同样撤掉本机项，避免派发成功后等待队列残留重复行。

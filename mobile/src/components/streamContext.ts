@@ -61,6 +61,8 @@ export interface StreamRenderContext {
   bgActive?: boolean;
   /** user 消息本机预览图/缓存图（同 MessageBubble.previews 口径）。 */
   userPreviews?: (msgId: string) => string[] | undefined;
+  /** 提升至流外层的图片灯箱打开回调（防乐观 ID 替换导致气泡重挂关图）。 */
+  onOpenLightbox?: (srcs: readonly string[], index: number) => void;
   /** 仅允许流尾驻留的活动组（`holdOpen`）以活动窗展开；非流尾历史组强制折为摘要
    *  （子代理转录专用，与桌面 `TranscriptPane.liveToolsKey` 同口径：防止历史组内
    *  因单条未收口 tool_call 残留多个 Exploring 活动窗）。主对话缺省 false。 */

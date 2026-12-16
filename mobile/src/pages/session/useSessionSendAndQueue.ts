@@ -104,6 +104,7 @@ export interface UseSessionSendAndQueueParams {
   completeVoiceFinish: (fallbackText?: string) => string;
   setPending: Dispatch<SetStateAction<RemoteMessage[]>>;
   setPreviews: Dispatch<SetStateAction<Record<string, string[]>>>;
+  noteIdAlias?: (fromId: string, toId: string) => void;
   refetch: (expectId?: string) => Promise<boolean>;
   refetchLadder: (expectId: string) => Promise<void>;
   setQueueExpanded: Dispatch<SetStateAction<boolean>>;
@@ -181,6 +182,7 @@ export function useSessionSendAndQueue({
   completeVoiceFinish,
   setPending,
   setPreviews,
+  noteIdAlias,
   refetch,
   refetchLadder,
   steeringId,
@@ -262,6 +264,28 @@ export function useSessionSendAndQueue({
   };
   const lang: 'zh' | 'en' = isZh ? 'zh' : 'en';
   const selLabelT = selectionChipLabeler(lang);
+
+  const migrateOptimisticPreviews = (localId: string, expectId: string, previewsList: string[], keepLocalCheck: boolean): void => {
+    setPreviews((pv) => {
+      const next = { ...pv };
+      if (keepLocalCheck && localId in next) {
+        next[expectId] = next[localId];
+        delete next[localId];
+      } else {
+        next[expectId] = previewsList;
+      }
+      return next;
+    });
+  };
+
+  const dropOptimisticPreviews = (localId: string): void => {
+    setPreviews((pv) => {
+      if (!(localId in pv)) return pv;
+      const next = { ...pv };
+      delete next[localId];
+      return next;
+    });
+  };
 
   const stripSelMarkers = (msgText: string, sels?: readonly RaceArtifactSelection[]): string =>
     sels?.length ? extractSelections(msgText, sels, selLabelT).text : msgText;
@@ -514,6 +538,7 @@ export function useSessionSendAndQueue({
       );
       expectId = r.messageId ?? localId;
       if (activeSessionIdRef.current === reqSessionId) {
+        if (optimistic && expectId !== localId) noteIdAlias?.(localId, expectId);
         setPending((p) => {
           const hasLocal = optimistic && p.some((x) => x.id === localId);
           if (hasLocal) return p.map((x) => (x.id === localId ? { ...x, id: expectId } : x));
@@ -536,16 +561,7 @@ export function useSessionSendAndQueue({
           ];
         });
         if (previewsList?.length) {
-          setPreviews((pv) => {
-            const next = { ...pv };
-            if (optimistic && localId in next) {
-              next[expectId] = next[localId];
-              delete next[localId];
-            } else {
-              next[expectId] = previewsList;
-            }
-            return next;
-          });
+          migrateOptimisticPreviews(localId, expectId, previewsList, optimistic);
         }
         void refetchLadder(expectId);
       }
@@ -553,12 +569,7 @@ export function useSessionSendAndQueue({
     } catch (err) {
       if (activeSessionIdRef.current === reqSessionId) {
         setPending((p) => p.filter((x) => x.id !== localId)); // 失败撤下气泡
-        setPreviews((pv) => {
-          if (!(localId in pv)) return pv;
-          const next = { ...pv };
-          delete next[localId];
-          return next;
-        });
+        dropOptimisticPreviews(localId);
       }
       const code = err instanceof RpcError ? err.code : undefined;
       if (!silentError) {
@@ -645,6 +656,7 @@ export function useSessionSendAndQueue({
     const attachments = mergeAttachmentPayload(imgs, docsSnap);
     const fileAtts: string[] | undefined = files.length ? files.map((f) => f.path) : undefined;
     const localId = `pending-${nonce}`;
+    const previewsList = imgs.length ? imgs.map((im) => im.previewUrl) : undefined;
     cancelSkipRef.current.delete(reqSessionId);
     setSendingFor(reqSessionId, true);
     if (activeSessionIdRef.current === reqSessionId) {
@@ -664,6 +676,7 @@ export function useSessionSendAndQueue({
           sentAsGoal: true,
         },
       ]);
+      if (previewsList?.length) setPreviews((pv) => ({ ...pv, [localId]: previewsList }));
     }
     try {
       const r = await client.call<{ accepted: true; messageId?: string }>(
@@ -680,6 +693,7 @@ export function useSessionSendAndQueue({
       );
       const expectId = r.messageId ?? localId;
       if (activeSessionIdRef.current === reqSessionId) {
+        if (expectId !== localId) noteIdAlias?.(localId, expectId);
         setPending((p) => {
           if (p.some((x) => x.id === localId)) return p.map((x) => (x.id === localId ? { ...x, id: expectId } : x));
           return [
@@ -699,11 +713,15 @@ export function useSessionSendAndQueue({
             },
           ];
         });
+        if (previewsList?.length) {
+          migrateOptimisticPreviews(localId, expectId, previewsList, true);
+        }
         void refetchLadder(expectId);
       }
     } catch (err) {
       if (activeSessionIdRef.current === reqSessionId) {
         setPending((p) => p.filter((x) => x.id !== localId)); // 失败撤下乐观气泡
+        dropOptimisticPreviews(localId);
       }
       const code = err instanceof RpcError ? err.code : undefined;
       if (code === 4009) {

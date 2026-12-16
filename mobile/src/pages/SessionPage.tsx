@@ -93,6 +93,7 @@ import CronRail, { useCronRailView } from '../components/CronRail';
 import GoalStatusPill from '../components/GoalStatusPill';
 import { InterruptedResumePill, useInterruptedResumeView } from '../components/InterruptedResumePill';
 import { KeyboardInsetSpacer } from '../components/KeyboardInsetSpacer';
+import { Lightbox } from '../components/Lightbox';
 import { LiveScreenPill } from '../components/LiveScreenPill';
 import { OverlayScrollThumb } from '../components/OverlayScrollThumb';
 import PlanWidget from '../components/PlanWidget';
@@ -116,6 +117,7 @@ import { useLiveStreamMessages } from '../hooks/useLiveStream';
 import { translate, useI18nStore, useT } from '../i18n';
 import { findGapAnchorKey, hasOlderMessages, renderItemHeadId, renderItemKey, renderItemMessageIds, type MessageWindow } from './messageWindow';
 import { useBackIntercept, useSessionSearchReturn } from './sessionSearchReturn';
+import { useMessageLightbox, useStableMessageKeys } from '../hooks/useMessageLightbox';
 import { SessionComposerFooter } from './session/SessionComposerFooter';
 import { SessionHeader } from './session/SessionHeader';
 import { SessionOverlays } from './session/SessionOverlays';
@@ -446,6 +448,8 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   }, [canXAgent, onXAgentSpecChange, session, settings, xagentSessionCapable]);
 
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const { openLightbox, closeLightbox, lightboxProps } = useMessageLightbox(sessionId);
+  const { noteIdAlias, resolveReactKey } = useStableMessageKeys(sessionId);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
   const { engines, enginesLoading, retryEngines } = useSessionEngines({
     sessionId,
@@ -502,6 +506,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     isZh,
     refs,
     onSessionSwitchUIReset,
+    noteIdAlias,
   });
 
   const sessionLoadStartedAtRef = useRef(perfNow());
@@ -631,6 +636,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     completeVoiceFinish,
     setPending,
     setPreviews,
+    noteIdAlias,
     refetch,
     refetchLadder,
     setQueueExpanded,
@@ -1005,6 +1011,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     const nextQueue = useRemoteStore.getState().queues[sessionId] ?? [];
     lastQueueRef.current = nextQueue;
     prevQueueLenRef.current = nextQueue.length;
+    closeLightbox();
     resetApprovalUI();
     resetSidechatOnSwitch();
   };
@@ -1488,6 +1495,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       awaiting,
       bgActive,
       userPreviews,
+      onOpenLightbox: openLightbox,
       renderToolCall: renderToolStandalone,
       // 折叠默认值：本会话当前引擎 × 手机端独立开关（桌面 verboseTranscript 不参与）。
       fold: foldDefaults(resolveFoldProfile(mobileVerboseTranscript, session?.engine), 'mobile'),
@@ -1525,6 +1533,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       awaiting,
       bgActive,
       userPreviews,
+      openLightbox,
       mobileVerboseTranscript,
       activeRetry,
       activeRetryCardId,
@@ -1802,6 +1811,8 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     </div>
   ) : null;
 
+  const usedReactKeys = new Set<string>();
+
   return (
     <div className="flex h-full flex-col">
       <SessionHeader
@@ -1935,11 +1946,12 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
                   <div key={`${sessionId}-${tailLoaded}`} className="view-enter space-y-2">
                     {items.map((it) => {
                       const key = renderItemKey(it);
+                      const reactKey = resolveReactKey(key, usedReactKeys);
                       const headId = renderItemHeadId(it);
                       const fresh = headId != null && prependFreshIds.has(headId);
                       return (
                         <div
-                          key={key}
+                          key={reactKey}
                           data-item-key={key}
                           data-msg-id={headId ?? key}
                           data-message-ids={renderItemMessageIds(it).join(' ')}
@@ -2193,6 +2205,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
         onClearLinks={() => useMobileSessionLinkStore.getState().clearDraftLinks(sessionId)}
       />
 
+      <Lightbox {...lightboxProps} />
       <SessionOverlays
         sessionId={sessionId}
         session={session}
