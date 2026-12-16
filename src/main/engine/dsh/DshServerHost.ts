@@ -244,7 +244,9 @@ export class DshServerHost {
     return () => this.exitListeners.delete(fn);
   }
 
-  /** 确保 server 可用（幂等；并发汇合）。解析输入变化时换代重启。 */
+  /** 确保 server 可用（幂等；并发汇合）。解析输入变化时换代重启。
+   *  调用方传入的 DshResolveInput 必须完整且同源（见 resolveDsh.dshResolveInput），
+   *  否则 keyOf 抖动会在启动窗口内重启宿主并清空刚就绪的连接。 */
   ensure(input?: DshResolveInput): Promise<DshServerInfo> {
     if (input) {
       this.input = input;

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,7 @@ import { MemoryChildProcess } from '../../../../test/helpers/engineCompatibility
 import { EngineStartError, attributeStartupError } from '../engineError';
 import { DshCatalogService } from './DshCatalog';
 import { DshServerHost, formatDshStderrTail, type DshServerInfo } from './DshServerHost';
+import { dshResolveInput } from './resolveDsh';
 
 describe('DSH stderr 首尾保留', () => {
   it('长 Node stack 必须保留根因首行，而不是只剩栈尾', () => {
@@ -179,6 +181,24 @@ describe('DSH 宿主换代', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('同一份 dshResolveInput 重复 ensure 不触发换代；漏 presetPatchDir 的漂移输入才会 stop', async () => {
+    const input = dshResolveInput({ dshCliPath: '/opt/dsh', dshSourceDir: '/src/dsh' }, '/data/user');
+    expect(input.presetPatchDir).toBe(join('/data/user', 'dsh'));
+
+    const host = new DshServerHost(input, undefined, { warmProbe: false });
+    const info: DshServerInfo = { origin: 'http://127.0.0.1:1', gen: 1 };
+    const stop = vi.fn();
+    Object.assign(host, { info, child: {} as ChildProcess, stop });
+
+    await expect(
+      host.ensure(dshResolveInput({ dshCliPath: '/opt/dsh', dshSourceDir: '/src/dsh' }, '/data/user')),
+    ).resolves.toBe(info);
+    expect(stop).not.toHaveBeenCalled();
+
+    await host.ensure({ cliPath: '/opt/dsh', sourceDir: '/src/dsh' });
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 });
 

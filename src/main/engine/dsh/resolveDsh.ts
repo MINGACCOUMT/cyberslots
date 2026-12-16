@@ -42,7 +42,7 @@ import {
 import { resolveSystemNode as sharedResolveSystemNode } from '../systemNode';
 import { classifyEntry, type CliInstallType } from '../cliInstallType';
 
-import type { DshConfigSnapshot } from '@shared/types';
+import type { AppSettings, DshConfigSnapshot } from '@shared/types';
 import { L } from '../../i18n';
 import { binaryStatFingerprint, createCliVersionProbe, parseCliSemverToken, statFileIdentity } from '../cliVersionProbe';
 import { compareSemver } from '../semver';
@@ -57,6 +57,23 @@ export interface DshResolveInput {
   sourceDir?: string;
   /** 只读预设 overlay 目录（userData/dsh）：存在时写 cs-presets.patch.yml 并作为 --patch 下发。 */
   presetPatchDir?: string;
+}
+
+/**
+ * 共享宿主解析输入的唯一构造入口：settings 提供 cliPath/sourceDir，presetPatchDir
+ * 固定为 <userData>/dsh。index.ts 的 host 构造 / DshCatalogService 输入 getter 与
+ * dsh.plugin createAdapter 必须全走这里 —— 任何一处漏字段都会让 DshServerHost 的
+ * keyOf 抖动，在会话启动窗口内触发换代重启并清空刚就绪的连接。
+ */
+export function dshResolveInput(
+  settings: Pick<AppSettings, 'dshCliPath' | 'dshSourceDir'>,
+  userDataDir: string,
+): DshResolveInput {
+  return {
+    cliPath: settings.dshCliPath,
+    sourceDir: settings.dshSourceDir,
+    presetPatchDir: join(userDataDir, 'dsh'),
+  };
 }
 
 /** 托管 spawn 的启动规格。 */

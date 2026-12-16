@@ -37,7 +37,7 @@ import { KapServerHost } from './engine/kimi/KapServerHost';
 import { DshServerHost } from './engine/dsh/DshServerHost';
 import { DshHostRegistry } from './engine/dsh/dshHostRegistry';
 import { DshCatalogService } from './engine/dsh/DshCatalog';
-import { isDshLaunchAvailable } from './engine/dsh/resolveDsh';
+import { dshResolveInput, isDshLaunchAvailable } from './engine/dsh/resolveDsh';
 import { TerminalService } from './terminal/TerminalService';
 import { BrowserService } from './browser/BrowserService';
 import { ComputerService } from './computer/ComputerService';
@@ -1097,11 +1097,13 @@ function startApp(): void {
     const opencodeHub = new OpencodeEventHub(opencodeHost);
     kapHost = new KapServerHost();
     // dsh 共享 server 宿主（懒启动 ensure 驱动；解析输入变化下次 ensure 自动换代）。
+    // host / catalog / plugin 必须共用 dshResolveInput（含 presetPatchDir），否则 keyOf 抖动会重启宿主。
+    const currentDshInput = () => dshResolveInput(settings.get(), app.getPath('userData'));
     dshHost = new DshServerHost(
-      { cliPath: settings.get().dshCliPath, sourceDir: settings.get().dshSourceDir },
+      currentDshInput(),
       new DshHostRegistry(join(app.getPath('userData'), 'dsh-hosts')),
     );
-    const dshCatalog = new DshCatalogService(dshHost, () => ({ cliPath: settings.get().dshCliPath, sourceDir: settings.get().dshSourceDir }));
+    const dshCatalog = new DshCatalogService(dshHost, currentDshInput);
     // 目录失效信号重拉成功后推全量给渲染层（设置页下拉 / 模型选择器自动补全）。
     dshCatalog.onUpdated((catalog) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.dshCatalogUpdated, catalog);
@@ -1111,8 +1113,7 @@ function startApp(): void {
     void loginEnvReady.then((loginEnv) => {
       void kapHost?.detectAtStartup().catch(() => undefined);
       if (loginEnv.applied) {
-        const dshInput = { cliPath: settings.get().dshCliPath, sourceDir: settings.get().dshSourceDir };
-        void isDshLaunchAvailable(dshInput)
+        void isDshLaunchAvailable(currentDshInput())
           .then((available) => (available ? dshCatalog.get(true) : undefined))
           .catch(() => undefined);
       }

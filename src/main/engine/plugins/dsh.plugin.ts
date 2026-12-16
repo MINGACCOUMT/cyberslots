@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engineCapabilities';
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
 import { ENGINE_TIER } from '@shared/engineTiers';
@@ -6,7 +5,7 @@ import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { dshNativeCodec } from '../codec/dshCodec';
 import { readDshCompaction } from '../compactionReaders';
 import { buildDshTranscript } from '../dsh/dshTranscript';
-import { resolveDshCliForUpdate } from '../dsh/resolveDsh';
+import { dshResolveInput, resolveDshCliForUpdate } from '../dsh/resolveDsh';
 import { defineProtocolProfile, resolveProtocolProfile, type ProtocolProfile } from '../ir';
 import { catalogEntryBySlug } from '../modelContextWindow';
 import { DSH_TRANSCRIPT_MAX_MESSAGES, DSH_TRANSCRIPT_TAIL_ENTRIES } from '../session/sessionTypes';
@@ -120,11 +119,7 @@ export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
     const { meta, settings, userDataDir, sink, hosts, effectiveResumeSessionId, quietResumeFallback, builtinMcp, readOnly } = ctx;
     const { DshAdapter } = await import('../dsh/DshAdapter');
     if (!readOnly) builtinMcp.logDegraded('dsh');
-    await hosts.dshHost.ensure({
-      cliPath: settings.dshCliPath,
-      sourceDir: settings.dshSourceDir,
-      presetPatchDir: join(userDataDir, 'dsh'),
-    });
+    await hosts.dshHost.ensure(dshResolveInput(settings, userDataDir));
     return new DshAdapter({
       cwd: meta.cwd,
       sessionId: meta.id,

@@ -70,8 +70,9 @@ export class DshCatalogService {
 
   constructor(
     private readonly host: DshCatalogHostLike,
-    /** 最新启动解析输入（settings 热读）：设置页改了 cliPath/sourceDir 后，
-     *  目录拉取也要走新配置换代，不能停在 host 构造时的旧输入。 */
+    /** 最新完整启动解析输入（settings 热读，必须经 dshResolveInput 构造以带上
+     *  presetPatchDir）：设置页改了 cliPath/sourceDir 后，目录拉取也要走新配置换代，
+     *  不能停在 host 构造时的旧输入。 */
     private readonly input?: () => DshResolveInput,
   ) {
     // 目录失效信号订阅随服务生命周期（应用级单例，不退订）；host 侧按订阅
