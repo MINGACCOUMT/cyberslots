@@ -16,18 +16,23 @@
  *
  * 不经真实子进程：直调私有 onNotification / onServerRequest / openResume 驱动。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const audit = vi.hoisted(() => ({ record: vi.fn() }));
 vi.mock('../compatAudit', () => ({
   compatAudit: { record: audit.record, snapshot: () => ({ engines: {}, logFile: '' }) },
 }));
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 import type { EngineEvent } from '@shared/types';
-import { createFakeCodexSession, type FakeCodexSession } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
-import { NdjsonRpc } from './rpc';
+import { createFakeCodexSession, MemoryChildProcess, type FakeCodexSession } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { CodexAdapter, isEmptyModelProviderNotConfigured } from './CodexAdapter';
+import { NdjsonRpc, RpcError } from './rpc';
 
 beforeEach(() => audit.record.mockClear());
 
@@ -397,5 +402,211 @@ describe('P0-3 RPC 层：server request id 必须透传到上层', () => {
     expect(out.join('')).toContain('"id":42');
     expect(out.join('')).toContain('"decision":"accept"');
     rpc.close('test');
+  });
+
+  it('NdjsonRpc 在 RpcError 上保留结构化 error.data，供 modelProviderNotConfigured 精确识别空串', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const rpc = new NdjsonRpc(stdin, stdout, () => undefined, async () => ({}));
+    const req = rpc.request('thread/resume', { threadId: 't-1' });
+    stdout.write(
+      JSON.stringify({
+        id: 1,
+        error: {
+          code: -32600,
+          message: 'This chat uses model provider “”, which is no longer configured.',
+          data: { type: 'modelProviderNotConfigured', modelProvider: '' },
+        },
+      }) + '\n',
+    );
+    let caught: unknown;
+    try {
+      await req;
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RpcError);
+    expect((caught as RpcError).code).toBe(-32600);
+    expect((caught as RpcError).data).toEqual({ type: 'modelProviderNotConfigured', modelProvider: '' });
+    expect(isEmptyModelProviderNotConfigured(caught)).toBe(true);
+    expect(
+      isEmptyModelProviderNotConfigured(
+        new RpcError('This chat uses model provider “custom”, which is no longer configured.', -32600, {
+          type: 'modelProviderNotConfigured',
+          modelProvider: 'custom',
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isEmptyModelProviderNotConfigured(
+        new RpcError('some other error', -32600, { type: 'other', modelProvider: '' }),
+      ),
+    ).toBe(false);
+    rpc.close('test');
+  });
+});
+
+describe('P1-4 空 model_provider 历史行 resume 自愈', () => {
+  const tempHomes: string[] = [];
+  let prevCodexHome: string | undefined;
+
+  beforeEach(() => {
+    prevCodexHome = process.env.CODEX_HOME;
+  });
+
+  afterEach(() => {
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevCodexHome;
+    for (const dir of tempHomes.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function useTempCodexHome(configToml?: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-resume-provider-'));
+    tempHomes.push(dir);
+    process.env.CODEX_HOME = dir;
+    if (configToml !== undefined) writeFileSync(join(dir, 'config.toml'), configToml, 'utf8');
+    return dir;
+  }
+
+  it('★ thread/resume 命中空 model_provider 报错 → 带 config.model_provider 重试恢复（含 legacy 补趟，不降级不弹红框）', async () => {
+    useTempCodexHome('model_provider = "custom"\n');
+    let first = true;
+    const { session, calls, events } = await makeAdapter({
+      resumeThreadId: 'thread-legacy-empty',
+      onRpcRequest: (method, params) => {
+        if (method !== 'thread/resume') return undefined;
+        if (first && !(params?.config as Json | undefined)?.model_provider) {
+          first = false;
+          throw new Error(
+            'This chat uses model provider “”, which is no longer configured. Restore this provider’s configuration to continue.',
+          );
+        }
+        return { thread: { id: 'thread-legacy-empty', historyMode: 'legacy' } };
+      },
+    });
+
+    const resumes = calls.filter(([m]) => m === 'thread/resume');
+    const starts = calls.filter(([m]) => m === 'thread/start');
+    expect(starts).toHaveLength(0);
+    expect(resumes).toHaveLength(3); // 首趟失败 + 带 override 重试 + legacy 全量补趟
+    expect(resumes[0]![1].config).toBeUndefined();
+    expect(resumes[1]![1]).toMatchObject({
+      threadId: 'thread-legacy-empty',
+      excludeTurns: true,
+      config: { model_provider: 'custom' },
+    });
+    expect(resumes[2]![1]).toMatchObject({
+      threadId: 'thread-legacy-empty',
+      config: { model_provider: 'custom' },
+    });
+    expect(resumes[2]![1].excludeTurns).toBeUndefined();
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    await session.dispose();
+  });
+
+  it('★ 结构化 data.type=modelProviderNotConfigured + modelProvider="" 即使文案非典型也触发一次重试', async () => {
+    useTempCodexHome(); // 无 config.toml → 回落 'openai'
+    const events: EngineEvent[] = [];
+    const seenResumes: Json[] = [];
+    let resumeCalls = 0;
+
+    const adapter = new CodexAdapter(
+      {
+        cwd: '.',
+        cliEntry: fileURLToPath(import.meta.url),
+        turnTimeoutMin: 0,
+        resumeThreadId: 'thread-structured-empty',
+        createProcess: (opts) => {
+          const proc = new MemoryChildProcess(opts.command, opts.args);
+          let buf = '';
+          proc.stdin.on('data', (chunk: string) => {
+            buf += chunk;
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() ?? '';
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              const msg = JSON.parse(line) as { id?: number; method?: string; params?: Json };
+              if (!msg.method || msg.id === undefined) continue;
+              if (msg.method === 'initialize') {
+                proc.pushStdoutJson({ id: msg.id, result: { userAgent: 'fake-codex' } });
+              } else if (msg.method === 'thread/resume') {
+                resumeCalls += 1;
+                seenResumes.push(msg.params ?? {});
+                if (resumeCalls === 1) {
+                  proc.pushStdoutJson({
+                    id: msg.id,
+                    error: {
+                      code: -32600,
+                      message: 'opaque localized provider error',
+                      data: { type: 'modelProviderNotConfigured', modelProvider: '' },
+                    },
+                  });
+                } else {
+                  proc.pushStdoutJson({
+                    id: msg.id,
+                    result: { thread: { id: 'thread-structured-empty', historyMode: 'paginated' } },
+                  });
+                }
+              }
+            }
+          });
+          return proc;
+        },
+      },
+      (e) => events.push(e),
+    );
+
+    const started = await adapter.start();
+    expect(started.engineSessionId).toBe('thread-structured-empty');
+    expect(seenResumes).toHaveLength(2);
+    expect(seenResumes[1]!.config).toEqual({ model_provider: 'openai' });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    await adapter.dispose();
+  });
+
+  it('非空 model_provider 未配置（如 “anthropic”）绝不代为覆盖，直接降级并如实报错', async () => {
+    useTempCodexHome('model_provider = "custom"\n');
+    const { session, calls, events } = await makeAdapter({
+      resumeThreadId: 'thread-named-provider',
+      onRpcRequest: (method) => {
+        if (method === 'thread/resume') {
+          throw new Error('This chat uses model provider “anthropic”, which is no longer configured.');
+        }
+        if (method === 'thread/start') {
+          return { thread: { id: 'thread-fresh' } };
+        }
+        return undefined;
+      },
+    });
+
+    expect(calls.filter(([m]) => m === 'thread/resume')).toHaveLength(1);
+    expect(calls.filter(([m]) => m === 'thread/start')).toHaveLength(1);
+    const err = events.find((e): e is Extract<EngineEvent, { type: 'error' }> => e.type === 'error');
+    expect(err?.message).toContain('anthropic');
+    await session.dispose();
+  });
+
+  it('带 config.model_provider 重试仍失败 → 只重试一次后干净回落 thread/start（不把 config 泄漏给新线程）', async () => {
+    useTempCodexHome('model_provider = "custom"\n');
+    const { session, calls, events } = await makeAdapter({
+      resumeThreadId: 'thread-still-broken',
+      onRpcRequest: (method) => {
+        if (method === 'thread/resume') {
+          throw new Error('This chat uses model provider “”, which is no longer configured.');
+        }
+        if (method === 'thread/start') {
+          return { thread: { id: 'thread-fresh-fallback' } };
+        }
+        return undefined;
+      },
+    });
+
+    const resumes = calls.filter(([m]) => m === 'thread/resume');
+    const starts = calls.filter(([m]) => m === 'thread/start');
+    expect(resumes).toHaveLength(2);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]![1].config).toBeUndefined();
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+    await session.dispose();
   });
 });

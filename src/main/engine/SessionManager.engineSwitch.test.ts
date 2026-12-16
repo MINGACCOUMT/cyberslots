@@ -894,6 +894,7 @@ describe('原生交接（codex 目标 + 全量档）', () => {
     expect(lines[0]!.payload.id).toBe(created.engineSessionId);
     expect(lines[0]!.payload.session_id).toBe(created.engineSessionId);
     expect(lines[0]!.payload.cwd).toBe('D:/repo');
+    expect(lines[0]!.payload.model_provider).toBe('openai');
     // ★ 真 function_call/function_call_output 配对落地，且工具输出**全文**（25k 不截断）
     const call = lines.find((l) => l.payload?.type === 'function_call')!;
     const out = lines.find((l) => l.payload?.type === 'function_call_output')!;
@@ -912,6 +913,21 @@ describe('原生交接（codex 目标 + 全量档）', () => {
     expect(sm.handoverReceipt(created.id)!.seedChars).toBeGreaterThan(25_000); // = 落盘产物字符数
     // 不做索引（codex 自己扫描 sessions 目录）：假 home 里不该冒出任何 state 库
     expect(rolloutFiles(fakeCodexHome)).toHaveLength(1);
+  });
+
+  it('codex 目标 + config.toml 指定 model_provider → rollout session_meta 同步写入该 provider', async () => {
+    writeFileSync(join(fakeCodexHome, 'config.toml'), 'model_provider = "custom"\n', 'utf8');
+    const sm = makeSM({ codex: { modelId: 'gpt-5' } });
+    injectSession(sm, metaOf('s1', 'claude'));
+    seedMessages(sm, 's1', nativeHistory());
+    state.window = 10_000_000;
+
+    const created = await sm.forkToEngine('s1', 'codex');
+    const files = rolloutFiles(fakeCodexHome);
+    expect(files).toHaveLength(1);
+    const first = JSON.parse(readFileSync(files[0]!, 'utf8').split('\n')[0]!) as Record<string, any>;
+    expect(first.payload.model_provider).toBe('custom');
+    expect(created.engineSessionId).toBe(first.payload.id);
   });
 
   it('codex 目标 + keep-prose 档：仍走文本种子（有损档没有「保真结构」的诉求）', async () => {

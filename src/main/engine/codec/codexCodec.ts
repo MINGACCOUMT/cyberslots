@@ -39,6 +39,7 @@ import { join } from 'node:path';
 
 import type { UnifiedMessage } from '@shared/types';
 
+import { readCodexModelProvider } from '../../config/codexModelProvider';
 import { codexHomeDir } from '../codex/codexHome';
 import { newestNpmPackage } from '../npmGlobal';
 import { DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGES, inlineImages } from './inlineImages';
@@ -365,6 +366,7 @@ export function encodeCodexRollout(
   // ── 第 1 行：session_meta（最小可加载集的必需项，实测 2 行 / 861B 即可加载）
   //    `session_id` 与 `id` **同值**（实测：两者都等于会话 id，也是文件名里那个）。
   const version = cliVersion(ctx);
+  const modelProvider = readCodexModelProvider(home);
   emit('session_meta', {
     session_id: ctx.sessionId,
     id: ctx.sessionId,
@@ -376,11 +378,13 @@ export function encodeCodexRollout(
     source: 'vscode',
     thread_source: 'user',
     ...(version ? { cli_version: version } : {}),
+    model_provider: modelProvider,
     base_instructions: { text: BASE_INSTRUCTIONS },
-    // **刻意不写** model_provider / history_mode：前者本应用自己的会话写的是用户
-    // config.toml 的当前值（我们在同一个 home、同一份 config 下被 resume，引擎会
-    // 自己解析当前 provider，抄一份快照反而制造漂移面）；后者缺省即 legacy ——
-    // 详见文件头第 5 条（paginated 会把历史另存 sqlite，只写文件读不到）。
+    // 写入当前 config.toml 的 model_provider（缺省 'openai'）以对齐真实 rollout：
+    // codex 0.171.0+ 的 thread/resume 不再回落 config，若缺该字段导致索引行落成 ''，
+    // resume 会报 modelProviderNotConfigured("") 并永久降级。
+    // 仍刻意不写 history_mode（缺省即 legacy）—— 详见文件头第 5 条
+    //（paginated 会把历史另存 sqlite，只写文件读不到）。
   });
 
   /** 用户消息的正文与图片块（与 claudeCodec 同口径：附件路径附在正文里，
@@ -581,14 +585,14 @@ export function materializeCodexRollout(artifact: string, ctx: NativeCodecContex
  *（**真实样本实证存在**，故 images: true）；子代理卡写 collab `spawn_agent` 的
  * **目标**（`taskPrompt` → `arguments.message`）与**结果**（`content.text` →
  * function_call_output 全文），子代理的内部过程不带；reasoning/turn_end/system
- * 不写；不写 model_provider / history_mode（见文件头）。
+ * 不写；写 model_provider（读 config.toml 缺省 openai），不写 history_mode（见文件头）。
  */
 export const codexNativeCodec: NativeCodec = {
   engine: 'codex',
   capability: {
     images: true,
     toolTurns: true,
-    note: '文件级（sessions/<Y>/<M>/<D>/rollout-*.jsonl）；真 function_call/function_call_output 配对；图片 data URL 内联 input_image；子代理目标+结果随行（spawn_agent 的 arguments.message 与 function_call_output 全文），内部过程不带；reasoning/turn_end/system 不写；不写 model_provider 与 history_mode(legacy)',
+    note: '文件级（sessions/<Y>/<M>/<D>/rollout-*.jsonl）；真 function_call/function_call_output 配对；图片 data URL 内联 input_image；子代理目标+结果随行（spawn_agent 的 arguments.message 与 function_call_output 全文），内部过程不带；reasoning/turn_end/system 不写；写 model_provider（读 config.toml 缺省 openai），不写 history_mode(legacy)',
   },
   available: () => true,
   newSessionId: (ctx) => freshCodexSessionId(codexHomeDir()).id,

@@ -28,9 +28,9 @@ export type ServerRequestHandler = (method: string, params: Json, requestId?: nu
 /** stdout 行缓冲硬上限（沿用原 8MiB 阈值；帧器按 UTF-8 字节计量）：畸形/洪水输出的堆保护闸。 */
 const MAX_STDOUT_BUFFER_CHARS = 8 * 1024 * 1024;
 
-/** 带错误码的 RPC 错误 — 上层可精确判 -32601（Method not found）降级。 */
+/** 带错误码的 RPC 错误 — 上层可精确判 -32601（Method not found）或 structured `data` 降级。 */
 export class RpcError extends Error {
-  constructor(message: string, readonly code?: number) {
+  constructor(message: string, readonly code?: number, readonly data?: unknown) {
     super(message);
     this.name = 'RpcError';
   }
@@ -146,13 +146,13 @@ export class NdjsonRpc {
       if (!p) return;
       this.pending.delete(Number(id));
       if (msg.error) {
-        const e = msg.error as { code?: number; message?: string };
+        const e = msg.error as { code?: number; message?: string; data?: unknown };
         // Method not found 集中入账：引擎升级砍方法时各 catch 降级点无需各自重复记录；
         // 预期探测性方法（如 codexCatalogProbe 的 DEPRECATED `getAuthStatus`）允许按需豁免。
         if (e.code === -32601 && !this.opts?.skipRejectedMethodAudit?.has(p.method)) {
           compatAudit.record('codex', 'rejected-method', p.method, e.message);
         }
-        p.reject(new RpcError(e.message ?? `rpc error ${e.code}`, e.code));
+        p.reject(new RpcError(e.message ?? `rpc error ${e.code}`, e.code, e.data));
       } else {
         p.resolve(msg.result);
       }

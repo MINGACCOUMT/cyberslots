@@ -162,7 +162,29 @@ describe('session_meta：最小可加载集的必需字段', () => {
     expect(p.base_instructions.text.length).toBeGreaterThan(0);
     // 索引是派生物：我们不写任何索引/水位字段
     expect(p.history_mode).toBeUndefined();
-    expect(p.model_provider).toBeUndefined();
+    // 缺省无 config.toml 时写入 codex 内置默认 provider 'openai'
+    expect(p.model_provider).toBe('openai');
+  });
+
+  it('★ config.toml 配置了 model_provider（含 UTF-8 字节序标记）→ 原样写入 session_meta.model_provider', () => {
+    writeFileSync(
+      join(tmp, 'config.toml'),
+      '\uFEFFmodel_provider = "custom"\nmodel = "gpt-5"\n',
+      'utf8',
+    );
+    const { artifact } = encodeCodexRollout([userMsg('hi')], opts());
+    expect(metaOf(artifact).payload.model_provider).toBe('custom');
+  });
+
+  it('config.toml 缺省/空串/非法 TOML → model_provider 均安全回落 openai', () => {
+    writeFileSync(join(tmp, 'config.toml'), 'model = "gpt-5"\n', 'utf8');
+    expect(metaOf(encodeCodexRollout([userMsg('hi')], opts()).artifact).payload.model_provider).toBe('openai');
+
+    writeFileSync(join(tmp, 'config.toml'), 'model_provider = "  "\n', 'utf8');
+    expect(metaOf(encodeCodexRollout([userMsg('hi')], opts()).artifact).payload.model_provider).toBe('openai');
+
+    writeFileSync(join(tmp, 'config.toml'), 'model_provider = "未闭合\n[broken', 'utf8');
+    expect(metaOf(encodeCodexRollout([userMsg('hi')], opts()).artifact).payload.model_provider).toBe('openai');
   });
 
   it('拿不到 CLI 版本时不写 cli_version（不编造版本号）', () => {

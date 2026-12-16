@@ -52,6 +52,8 @@ import { DEFAULT_TURN_WATCHDOG_MIN, TurnWatchdog } from '../turnWatchdog';
 import { compatAudit } from '../compatAudit';
 import { log } from '../../log/logger';
 import { withTimeout } from '../../util/async';
+import { readCodexModelProviderAsync } from '../../config/codexModelProvider';
+import { codexHomeDir } from './codexHome';
 import { errorMessage, forkThreadWithRecovery, NdjsonRpc, RpcError, timeoutMsg } from './rpc';
 import { codexSpawnEnv, resolveCodexCli } from './resolveCodex';
 import {
@@ -123,6 +125,19 @@ const SANDBOX_POLICY_TAG: Record<string, string> = {
   'read-only': 'readOnly',
   'danger-full-access': 'dangerFullAccess',
 };
+
+/** 判定 `thread/resume` 失败是否源于旧索引行 `model_provider = ""`（空串 Sentinel）：
+ *  codex 0.171.0+ 对空串也报 `modelProviderNotConfigured`（文案 `uses model provider “”`）。
+ *  非空 provider（用户切走或删掉某配置）绝不吞掉、交由用户按原报错处理。 */
+export function isEmptyModelProviderNotConfigured(err: unknown): boolean {
+  if (err instanceof RpcError && err.data && typeof err.data === 'object' && !Array.isArray(err.data)) {
+    const data = err.data as Record<string, unknown>;
+    if (data.type === 'modelProviderNotConfigured') {
+      return typeof data.modelProvider === 'string' && data.modelProvider.trim() === '';
+    }
+  }
+  return /uses model provider\s*(?:“”|""|'')/i.test(errorMessage(err));
+}
 
 /** Codex 协议档单源在 `plugins/codex.plugin.ts`（适配器直跑与真实插件路径共用）。 */
 export { DEFAULT_CODEX_FALLBACK_PROFILE } from '../plugins/codex.plugin';
@@ -609,14 +624,28 @@ export class CodexAdapter
     }
   }
 
+  private withModelProviderOverride(params: Json, provider: string): Json {
+    const existingConfig =
+      params.config && typeof params.config === 'object' && !Array.isArray(params.config)
+        ? (params.config as Json)
+        : undefined;
+    return {
+      ...params,
+      config: { ...(existingConfig ?? {}), model_provider: provider },
+    };
+  }
+
   private async openResume(threadId: string, threadParams: Json): Promise<string> {
-    const capture: { thread?: Json } = {};
+    const capture: { thread?: Json; providerOverride?: string } = {};
     const id = await this.openThread('thread/resume', { threadId, excludeTurns: true, ...threadParams }, capture);
     const historyMode = capture.thread?.historyMode == null ? '' : String(capture.thread.historyMode);
     if (historyMode !== 'legacy' || id !== threadId) return id;
     try {
+      const replayParams: Json = capture.providerOverride
+        ? this.withModelProviderOverride({ threadId: id, ...threadParams }, capture.providerOverride)
+        : { threadId: id, ...threadParams };
       const full = await withTimeout(
-        this.requireRpc().request<Json>('thread/resume', { threadId: id, ...threadParams }),
+        this.requireRpc().request<Json>('thread/resume', replayParams),
         INIT_TIMEOUT_MS,
         timeoutMsg('thread/resume', INIT_TIMEOUT_MS),
       );
@@ -628,7 +657,12 @@ export class CodexAdapter
     return id;
   }
 
-  private async openThread(method: string, params: Json, capture?: { thread?: Json }): Promise<string> {
+  private async openThread(
+    method: string,
+    params: Json,
+    capture?: { thread?: Json; providerOverride?: string },
+    allowEmptyProviderRetry = true,
+  ): Promise<string> {
     try {
       const res = await withTimeout(this.rpc!.request<Json>(method, params), INIT_TIMEOUT_MS, timeoutMsg(method, INIT_TIMEOUT_MS));
       const thread = res.thread as Json | undefined;
@@ -640,6 +674,25 @@ export class CodexAdapter
       return id;
     } catch (err) {
       if (method === 'thread/resume') {
+        if (allowEmptyProviderRetry && isEmptyModelProviderNotConfigured(err)) {
+          const provider = await readCodexModelProviderAsync(codexHomeDir());
+          log.info('engine.codex', 'thread/resume hit empty modelProviderNotConfigured; retrying with config override', {
+            resumeThreadId: params.threadId as string | undefined,
+            provider,
+          });
+          if (capture) capture.providerOverride = provider;
+          try {
+            return await this.openThread(
+              method,
+              this.withModelProviderOverride(params, provider),
+              capture,
+              false,
+            );
+          } catch (retryErr) {
+            if (capture) capture.providerOverride = undefined;
+            throw retryErr;
+          }
+        }
         const noRollout = /no rollout found/i.test(errorMessage(err));
         if (noRollout) {
           log.info('engine.codex', 'thread/resume: no rollout (zero-turn thread), starting fresh', {
@@ -653,7 +706,8 @@ export class CodexAdapter
             message: `${L('线程恢复失败，已新建线程继续', 'Thread resume failed — started a new thread to continue')}: ${errorMessage(err)}`,
           });
         }
-        const { threadId: _drop, excludeTurns: _dropExclude, ...rest } = params;
+        if (capture) capture.providerOverride = undefined;
+        const { threadId: _drop, excludeTurns: _dropExclude, config: _dropConfig, ...rest } = params;
         return this.openThread('thread/start', rest);
       }
       if (method === 'thread/start' && /No models are available/i.test(errorMessage(err))) {
