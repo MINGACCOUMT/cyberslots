@@ -10,11 +10,67 @@ import {
   type FilePreviewMemory,
 } from '../../store/rightPanelMemoryStore';
 import type { vsFindSearch } from './cmFindPanel';
+import {
+  isHtmlDocExt,
+  isPreviewableDocExt,
+  resolveInitialFileMode,
+  resolveLoadedFileMode,
+  type FilePreviewMode,
+} from './filePreviewHelpers';
 
 interface PreviewFindFields {
   findOpen: boolean;
   findQuery: string;
   findMatchIdx: number;
+}
+
+export function getPreviewFindBucket(
+  mem: FilePreviewMemory | null,
+  usePreviewBucket: boolean,
+): PreviewFindFields | undefined {
+  return usePreviewBucket ? mem?.previewView : mem?.sourceView;
+}
+
+/** 记录或清除可编辑 HTML 文件的显式 Preview 偏好（关闭重开后保留，Switch to edit 后清除）。 */
+export function recordEditableHtmlPreference(
+  sessionId: string,
+  path: string,
+  pathOpts: CanonicalPathOptions,
+  ext: string,
+  readOnly: boolean,
+  targetMode: 'preview' | 'edit',
+): void {
+  if (readOnly || !isHtmlDocExt(ext)) return;
+  if (targetMode === 'preview') {
+    const mem = getOrCreateFilePreviewMemory(sessionId, path, pathOpts);
+    if (mem) mem.htmlView.explicitMode = 'preview';
+    return;
+  }
+  const mem = peekFilePreviewMemory(sessionId, path, pathOpts);
+  if (mem) mem.htmlView.explicitMode = undefined;
+}
+
+/** 从暂态二进制恢复为文本后的模式判定（统一消费 htmlView 偏好与静态分析）。 */
+export function resolveBinaryRecoveryMode(
+  f: { text: string; truncated: boolean; ext: string },
+  readOnly: boolean,
+  fullLoaded: boolean,
+  mem: FilePreviewMemory | null,
+): FilePreviewMode {
+  const isCanPreview = isPreviewableDocExt(f.ext);
+  const isHtml = isHtmlDocExt(f.ext);
+  const htmlPrefCode = isHtml && mem?.htmlView.mode === 'code';
+  const htmlExplicitMode = isHtml && !readOnly ? mem?.htmlView.explicitMode : undefined;
+  return resolveLoadedFileMode({
+    nextMode: resolveInitialFileMode({ ext: f.ext, readOnly, htmlPrefCode, htmlExplicitMode }),
+    truncated: f.truncated,
+    fullLoaded,
+    readOnly,
+    isCanPreview,
+    ext: f.ext,
+    text: f.text,
+    htmlExplicitMode,
+  });
 }
 
 export function syncPreviewFindField<K extends keyof PreviewFindFields>(

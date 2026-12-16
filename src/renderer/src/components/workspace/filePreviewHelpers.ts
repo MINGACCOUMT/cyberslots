@@ -5,14 +5,22 @@
  */
 
 import { computeLineDiff, EMPTY_LINE_DIFF, type LineDiff } from '@shared/diffRows';
-import type { HtmlStaticPreviewAnalysis } from '@shared/htmlPreview';
+import { analyzeHtmlStaticPreview, type HtmlStaticPreviewAnalysis } from '@shared/htmlPreview';
 
 export type FilePreviewMode = 'preview' | 'source' | 'edit';
 
 const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg']);
 
+export function isHtmlDocExt(ext: string): boolean {
+  return ext === 'html' || ext === 'htm';
+}
+
+export function isMdDocExt(ext: string): boolean {
+  return ext === 'md' || ext === 'markdown';
+}
+
 export function isPreviewableDocExt(ext: string): boolean {
-  return ext === 'md' || ext === 'markdown' || ext === 'html' || ext === 'htm';
+  return isMdDocExt(ext) || isHtmlDocExt(ext);
 }
 
 export function isImageDocExt(ext: string): boolean {
@@ -43,10 +51,20 @@ export function resolveInitialFileMode(params: {
   ext: string;
   readOnly: boolean;
   persistedMode?: FilePreviewMode;
+  persistedExplicit?: boolean;
   htmlPrefCode?: boolean;
+  htmlExplicitMode?: 'preview' | 'edit';
 }): FilePreviewMode {
-  const { ext, readOnly, persistedMode, htmlPrefCode = false } = params;
+  const {
+    ext,
+    readOnly,
+    persistedMode,
+    persistedExplicit = false,
+    htmlPrefCode = false,
+    htmlExplicitMode,
+  } = params;
   const isCanPreview = isPreviewableDocExt(ext);
+  const isHtml = isHtmlDocExt(ext);
   const fallback: FilePreviewMode = isImageDocExt(ext)
     ? 'preview'
     : isCanPreview
@@ -56,23 +74,62 @@ export function resolveInitialFileMode(params: {
       : !readOnly
         ? 'edit'
         : 'source';
-  if (!persistedMode) return fallback;
+  if (!persistedMode) {
+    if (!readOnly && isHtml && htmlExplicitMode) return htmlExplicitMode;
+    return fallback;
+  }
   if (readOnly && persistedMode === 'edit') return fallback;
-  if (!readOnly && isCanPreview && persistedMode === 'source') return 'preview';
+  if (!readOnly && isCanPreview && persistedMode === 'source') {
+    return isHtml && htmlExplicitMode ? htmlExplicitMode : 'preview';
+  }
+  if (!readOnly && isHtml && persistedMode === 'preview' && !persistedExplicit && htmlExplicitMode) {
+    return htmlExplicitMode;
+  }
   return persistedMode;
 }
 
-/** `fsRead` 文本成功落地后的模式收敛：大文件截断降级只读源码，非截断可编辑代码收敛直编。 */
+/**
+ * 文本落地后的模式收敛：
+ *  1) 大文件截断降级只读源码，非截断可编辑代码收敛直编；
+ *  2) 可编辑、未截断且无用户显式偏好的 HTML 若 `likelyEmptyWithoutScripts` 为真，直接进 edit（旧非显式 preview 快照不抵消新默认）。
+ */
 export function resolveLoadedFileMode(params: {
   nextMode: FilePreviewMode;
   truncated: boolean;
   fullLoaded: boolean;
   readOnly: boolean;
   isCanPreview: boolean;
+  ext?: string;
+  text?: string;
+  persistedMode?: FilePreviewMode;
+  persistedExplicit?: boolean;
+  htmlExplicitMode?: 'preview' | 'edit';
+  userChosenMode?: FilePreviewMode;
 }): FilePreviewMode {
-  const { nextMode, truncated, fullLoaded, readOnly, isCanPreview } = params;
-  if (truncated && !fullLoaded && nextMode === 'edit') return 'source';
+  const {
+    nextMode,
+    truncated,
+    fullLoaded,
+    readOnly,
+    isCanPreview,
+    ext = '',
+    text,
+    persistedMode,
+    persistedExplicit = false,
+    htmlExplicitMode,
+    userChosenMode,
+  } = params;
+  if (truncated && !fullLoaded && (nextMode === 'edit' || userChosenMode === 'edit')) return 'source';
+  if (userChosenMode && !(readOnly && userChosenMode === 'edit')) return userChosenMode;
   if (!truncated && !readOnly && !isCanPreview && nextMode === 'source') return 'edit';
+  if (!truncated && !readOnly && isHtmlDocExt(ext) && text !== undefined) {
+    const hasExplicitPreview =
+      htmlExplicitMode === 'preview' || (persistedMode === 'preview' && persistedExplicit);
+    const keptOpenEdit = persistedMode === 'edit';
+    if (!hasExplicitPreview && !keptOpenEdit && analyzeHtmlStaticPreview(text).likelyEmptyWithoutScripts) {
+      return 'edit';
+    }
+  }
   return nextMode;
 }
 
@@ -95,6 +152,7 @@ export interface InitialFileHydration {
   truncated: boolean;
   ext: string;
   mode: FilePreviewMode;
+  modeExplicit: boolean;
   binary: boolean;
   diskBinary: boolean;
   imageUrl: string | null;
@@ -109,14 +167,27 @@ export interface InitialFileHydration {
 export function resolveInitialFileHydration(params: {
   path: string;
   readOnly: boolean;
-  persisted?: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean };
+  persisted?: { mode: FilePreviewMode; modeExplicit?: boolean; draft?: string; baseline?: string; full?: boolean };
+  htmlView?: { mode: 'code' | 'preview'; explicitMode?: 'preview' | 'edit' };
   htmlPrefCode?: boolean;
   cached?: CachedFilePreviewHydrationInput;
 }): InitialFileHydration {
-  const { path, readOnly, persisted, htmlPrefCode = false, cached } = params;
+  const { path, readOnly, persisted, htmlView, htmlPrefCode, cached } = params;
   const ext = path.split(/[.]/).pop()?.toLowerCase() ?? '';
   const isCanPreview = isPreviewableDocExt(ext);
-  const nextMode = resolveInitialFileMode({ ext, readOnly, persistedMode: persisted?.mode, htmlPrefCode });
+  const isHtml = isHtmlDocExt(ext);
+  const resolvedHtmlPrefCode = htmlPrefCode ?? (isHtml && htmlView?.mode === 'code');
+  const htmlExplicitMode = isHtml && !readOnly ? htmlView?.explicitMode : undefined;
+  const persistedExplicit = !readOnly && Boolean(persisted?.modeExplicit);
+  const effectiveExplicit = persistedExplicit || Boolean(htmlExplicitMode);
+  const nextMode = resolveInitialFileMode({
+    ext,
+    readOnly,
+    persistedMode: persisted?.mode,
+    persistedExplicit,
+    htmlPrefCode: resolvedHtmlPrefCode,
+    htmlExplicitMode,
+  });
   const cachedGitBase = readOnly ? null : (cached?.gitBase ?? null);
 
   if (isImageDocExt(ext)) {
@@ -130,6 +201,7 @@ export function resolveInitialFileHydration(params: {
       truncated: false,
       ext,
       mode: 'preview',
+      modeExplicit: false,
       binary: false,
       diskBinary: false,
       imageUrl: imgUrl,
@@ -153,6 +225,7 @@ export function resolveInitialFileHydration(params: {
       truncated: false,
       ext,
       mode: isCanPreview && persisted.mode === 'preview' ? 'preview' : 'edit',
+      modeExplicit: persistedExplicit,
       binary: false,
       diskBinary: false,
       imageUrl: null,
@@ -171,6 +244,7 @@ export function resolveInitialFileHydration(params: {
       truncated: Boolean(cached.truncated),
       ext: cached.ext || ext,
       mode: 'source',
+      modeExplicit: false,
       binary: true,
       diskBinary: true,
       imageUrl: null,
@@ -186,12 +260,18 @@ export function resolveInitialFileHydration(params: {
   ) {
     const fullLoaded = !readOnly && (persisted?.full === true || (cached.full === true && !cached.truncated));
     const truncated = Boolean(cached.truncated);
+    const resolvedExt = cached.ext || ext;
     const resolvedMode = resolveLoadedFileMode({
       nextMode,
       truncated,
       fullLoaded,
       readOnly,
       isCanPreview,
+      ext: resolvedExt,
+      text: cached.text,
+      persistedMode: persisted?.mode,
+      persistedExplicit,
+      htmlExplicitMode,
     });
     return {
       hydrated: true,
@@ -200,8 +280,9 @@ export function resolveInitialFileHydration(params: {
       text: cached.text,
       draft: cached.text,
       truncated,
-      ext: cached.ext || ext,
+      ext: resolvedExt,
       mode: resolvedMode,
+      modeExplicit: effectiveExplicit,
       binary: false,
       diskBinary: false,
       imageUrl: null,
@@ -219,6 +300,7 @@ export function resolveInitialFileHydration(params: {
     truncated: false,
     ext,
     mode: nextMode,
+    modeExplicit: effectiveExplicit,
     binary: false,
     diskBinary: false,
     imageUrl: null,
@@ -287,25 +369,31 @@ export function isSameGitBase(
 /** 构造待写入 chatStore 的文件视图快照，并判定是否与既有快照完全等价。 */
 export function buildNextFilePreviewSnap(params: {
   mode: FilePreviewMode;
+  modeExplicit?: boolean;
   text: string;
   draft: string;
   full: boolean;
-}): { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean } {
-  const { mode, text, draft, full } = params;
+}): { mode: FilePreviewMode; modeExplicit?: boolean; draft?: string; baseline?: string; full?: boolean } {
+  const { mode, modeExplicit = false, text, draft, full } = params;
+  const explicit = modeExplicit ? { modeExplicit: true } : {};
   return draft !== text
-    ? { mode, draft, baseline: text, ...(full ? { full: true } : {}) }
-    : { mode, ...(full ? { full: true } : {}) };
+    ? { mode, ...explicit, draft, baseline: text, ...(full ? { full: true } : {}) }
+    : { mode, ...explicit, ...(full ? { full: true } : {}) };
 }
 
 export function isSameFilePreviewSnap(
-  found: { key: string; snap: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean } } | null | undefined,
+  found:
+    | { key: string; snap: { mode: FilePreviewMode; modeExplicit?: boolean; draft?: string; baseline?: string; full?: boolean } }
+    | null
+    | undefined,
   path: string,
-  next: { mode: FilePreviewMode; draft?: string; baseline?: string; full?: boolean },
+  next: { mode: FilePreviewMode; modeExplicit?: boolean; draft?: string; baseline?: string; full?: boolean },
 ): boolean {
   return Boolean(
     found &&
       found.key === path &&
       found.snap.mode === next.mode &&
+      Boolean(found.snap.modeExplicit) === Boolean(next.modeExplicit) &&
       found.snap.draft === next.draft &&
       found.snap.baseline === next.baseline &&
       Boolean(found.snap.full) === Boolean(next.full),

@@ -14,8 +14,11 @@ import {
   markSessionMemoryLive,
 } from '../../store/rightPanelMemoryStore';
 import {
+  buildNextFilePreviewSnap,
   classifyReloadedDiskContent,
   evaluatePreviewSaveShortcut,
+  isSameFilePreviewSnap,
+  resolveInitialFileHydration,
   resolveInitialFileMode,
   resolveLoadedFileMode,
 } from './filePreviewHelpers';
@@ -245,6 +248,97 @@ describe('filePreviewHelpers · 模式收敛、改盘裁决与 Ctrl+S 仲裁', (
     expect(
       resolveLoadedFileMode({ nextMode: 'edit', truncated: true, fullLoaded: false, readOnly: false, isCanPreview: false }),
     ).toBe('source');
+  });
+
+  it('HTML 默认进 edit 与显式偏好区分：空脚本 SPA 默认 edit、旧非显式 preview 快照不抵消、显式 preview 优先级最高', () => {
+    const viteIndex =
+      '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
+    const staticHtml = '<!doctype html><html><body><h1>Hello</h1></body></html>';
+
+    // 首次打开可编辑、未截断且 likelyEmptyWithoutScripts HTML → edit
+    expect(
+      resolveLoadedFileMode({
+        nextMode: 'preview',
+        truncated: false,
+        fullLoaded: false,
+        readOnly: false,
+        isCanPreview: true,
+        ext: 'html',
+        text: viteIndex,
+      }),
+    ).toBe('edit');
+
+    // 旧非显式 preview 快照（modeExplicit 缺省）不抵消新默认
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/index.html',
+        readOnly: false,
+        persisted: { mode: 'preview' },
+        cached: { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      }).mode,
+    ).toBe('edit');
+
+    // 显式 preview（modeExplicit: true 或 htmlView.explicitMode === 'preview'）保留 preview
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/index.html',
+        readOnly: false,
+        persisted: { mode: 'preview', modeExplicit: true },
+        cached: { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      }).mode,
+    ).toBe('preview');
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/index.html',
+        readOnly: false,
+        htmlView: { mode: 'preview', explicitMode: 'preview' },
+        cached: { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      }).mode,
+    ).toBe('preview');
+
+    // 只读与截断文件保持 preview
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/index.html',
+        readOnly: true,
+        cached: { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      }).mode,
+    ).toBe('preview');
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/index.html',
+        readOnly: false,
+        cached: { kind: 'text', text: viteIndex, truncated: true, ext: 'html' },
+      }).mode,
+    ).toBe('preview');
+
+    // 静态主体 HTML 保持 preview
+    expect(
+      resolveInitialFileHydration({
+        path: '/w/plain.html',
+        readOnly: false,
+        cached: { kind: 'text', text: staticHtml, truncated: false, ext: 'html' },
+      }).mode,
+    ).toBe('preview');
+
+    // buildNextFilePreviewSnap / isSameFilePreviewSnap 与 reconcileSnapshotAfterSave 区分显式与非显式
+    const defSnap = buildNextFilePreviewSnap({ mode: 'preview', modeExplicit: false, text: 'a', draft: 'a', full: false });
+    const expSnap = buildNextFilePreviewSnap({ mode: 'preview', modeExplicit: true, text: 'a', draft: 'a', full: false });
+    expect(defSnap).toEqual({ mode: 'preview' });
+    expect(expSnap).toEqual({ mode: 'preview', modeExplicit: true });
+    expect(isSameFilePreviewSnap({ key: PATH_A, snap: defSnap }, PATH_A, expSnap)).toBe(false);
+
+    useChatStore.getState().setFilePreviewView(SID, PATH_A, {
+      mode: 'preview',
+      modeExplicit: true,
+      draft: 'D1',
+      baseline: 'D0',
+    });
+    reconcileSnapshotAfterSave(SID, PATH_A, { root: ROOT, sessionId: SID }, 'D1', 'preview', false);
+    expect(useChatStore.getState().filePreviewViews[SID]?.[PATH_A]).toEqual({
+      mode: 'preview',
+      modeExplicit: true,
+    });
   });
 
   it('classifyReloadedDiskContent：首载空基线不假报冲突、二进制与 >2MB 截断均正确守卫', () => {

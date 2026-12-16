@@ -51,13 +51,14 @@ import {
   evaluatePreviewSaveShortcut,
   isBinaryDiskText,
   isFilePreviewWritable,
+  isHtmlDocExt,
+  isMdDocExt,
   isPreviewableDocExt,
   isRevalidatedDiskNoop,
   isSameFilePreviewSnap,
   isSameGitBase,
   resolveHtmlScriptHeaderFlags,
   resolveInitialFileHydration,
-  resolveInitialFileMode,
   resolveLoadedFileMode,
   type FilePreviewMode,
   type InitialFileHydration,
@@ -67,8 +68,11 @@ import { findFilePreviewSnap } from './workspaceTabs';
 import { probeRootCaseInsensitive } from './rootCaseProbe';
 import {
   buildFilePreviewCmFindOptions,
+  getPreviewFindBucket,
   getSavedPreviewScroll,
   isConflictAcknowledged,
+  recordEditableHtmlPreference,
+  resolveBinaryRecoveryMode,
   restoreEditViewMemory,
   savePreviewScroll,
   syncEditViewMemory,
@@ -185,10 +189,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   const initialFpMem = peekFilePreviewMemory(sessionId, path, { root, sessionId });
   const initialExt = path.split(/[.]/).pop()?.toLowerCase() ?? '';
   const initialFileName = path.split(/[\\/]/).pop() ?? path;
-  const initialFindBucket =
-    initialExt === 'md' || initialExt === 'markdown'
-      ? initialFpMem?.previewView
-      : initialFpMem?.sourceView;
+  const initialFindBucket = getPreviewFindBucket(initialFpMem, isMdDocExt(initialExt));
   const initHydrationRef = useRef<InitialFileHydration | null>(null);
   if (initHydrationRef.current === null) {
     const persisted = findFilePreviewSnap(
@@ -200,11 +201,12 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       path,
       readOnly,
       persisted,
-      htmlPrefCode: (initialExt === 'html' || initialExt === 'htm') && initialFpMem?.htmlView.mode === 'code',
+      htmlView: initialFpMem?.htmlView,
       cached: getCachedFilePreviewData(sessionId, path, { root, sessionId }),
     });
   }
   const initH = initHydrationRef.current;
+  const explicitModeRef = useRef<boolean>(initH.modeExplicit);
   const [text, setText] = useState<string | null>(initH.text);
   const [draft, setDraft] = useState(initH.draft);
   const [truncated, setTruncated] = useState(initH.truncated);
@@ -332,8 +334,8 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     if (findIndex > 0 && findIndex >= findData.matches.length) setFindIndex(Math.max(0, findData.matches.length - 1));
   }, [findIndex, findData.matches.length]);
 
-  const isMd = ext === 'md' || ext === 'markdown';
-  const isHtml = ext === 'html' || ext === 'htm';
+  const isMd = isMdDocExt(ext);
+  const isHtml = isHtmlDocExt(ext);
   const canPreview = isMd || isHtml;
   const htmlPreviewAnalysis = useMemo(
     () => (isHtml && text !== null ? analyzeHtmlStaticPreview(draft) : null),
@@ -488,14 +490,13 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     )?.snap;
     const e = path.split(/[.]/).pop()?.toLowerCase() ?? '';
     const isCanPreviewExt = isPreviewableDocExt(e);
-    const htmlPrefCode = (e === 'html' || e === 'htm') && existingMem?.htmlView.mode === 'code';
     const nextH = reusedInitial
       ? initHydrationRef.current!
       : resolveInitialFileHydration({
           path,
           readOnly,
           persisted,
-          htmlPrefCode,
+          htmlView: existingMem?.htmlView,
           cached: getCachedFilePreviewData(sessionId, path, pathOpts),
         });
 
@@ -506,7 +507,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     setDeleted(false); // 切文件：orphan 态归属旧文件，随新文件读盘重新判定。
 
     if (!reusedInitial) {
-      const bucket = nextH.mode === 'preview' ? existingMem?.previewView : existingMem?.sourceView;
+      const bucket = getPreviewFindBucket(existingMem, nextH.mode === 'preview');
       setFindOpenState(bucket?.findOpen ?? false);
       setFindFocusNonce(0);
       setFindQueryState(bucket?.findQuery ?? '');
@@ -515,6 +516,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       setFindRegex(false);
       setFindIndexState(bucket?.findMatchIdx ?? 0);
 
+      explicitModeRef.current = nextH.modeExplicit;
       isImageRef.current = nextH.isImage;
       fullLoadedRef.current = nextH.fullLoaded;
       loadedPathRef.current = nextH.hydrated && nextH.text !== null ? path : null;
@@ -611,6 +613,12 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
           fullLoaded: fullLoadedRef.current,
           readOnly,
           isCanPreview: isCanPreviewExt,
+          ext: f.ext || e,
+          text: f.text,
+          persistedMode: persisted?.mode,
+          persistedExplicit: persisted?.modeExplicit,
+          htmlExplicitMode: existingMem?.htmlView.explicitMode,
+          userChosenMode: explicitModeRef.current ? modeRef.current : undefined,
         });
         syncContentSignature(f.text);
         loadedPathRef.current = path;
@@ -645,6 +653,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     if (text === null || imageUrl || binary || loadedPathRef.current !== path) return;
     const nextSnap: FilePreviewViewState = buildNextFilePreviewSnap({
       mode,
+      modeExplicit: explicitModeRef.current,
       text,
       draft,
       full: fullLoadedRef.current,
@@ -820,16 +829,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         fullLoadedRef.current = false;
         setMode('source');
       } else if (wasBinary) {
-        const isCanPreviewExt = isPreviewableDocExt(f.ext);
-        setMode(
-          resolveLoadedFileMode({
-            nextMode: resolveInitialFileMode({ ext: f.ext, readOnly }),
-            truncated: f.truncated,
-            fullLoaded: fullLoadedRef.current,
-            readOnly,
-            isCanPreview: isCanPreviewExt,
-          }),
-        );
+        setMode(resolveBinaryRecoveryMode(f, readOnly, fullLoadedRef.current, peekFilePreviewMemory(sid, p, opts)));
       }
       loadedPathRef.current = p;
       setError(null);
@@ -1112,6 +1112,15 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
   const enteringEditRef = useRef(false);
   /** Markdown/HTML 预览态按 Ctrl+F 切入编辑态后，待 CodeMirror 就绪自动展开搜索条。 */
   const pendingOpenCmFindRef = useRef(false);
+  const commitEnterEdit = useCallback(
+    (sid: string, p: string, opts: { root: string; sessionId: string }, targetExt: string): void => {
+      if (isPreviewableDocExt(targetExt)) explicitModeRef.current = true;
+      recordEditableHtmlPreference(sid, p, opts, targetExt, readOnly, 'edit');
+      setMode('edit');
+    },
+    [readOnly],
+  );
+
   const enterEdit = useCallback(async (): Promise<void> => {
     if (readOnly || loadingFull) return;
     setFindOpen(false);
@@ -1120,7 +1129,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     editScrollSaveRef.current = top;
     enteringEditRef.current = true;
     if (!truncated || fullLoadedRef.current) {
-      setMode('edit');
+      commitEnterEdit(sessionId, path, pathOpts, extRef.current);
       return;
     }
     const startSession = sessionPathRef.current.sessionId;
@@ -1159,7 +1168,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       setText(f.text);
       setDraft(f.text);
       setTruncated(false);
-      setMode('edit');
+      commitEnterEdit(startSession, startPath, { root, sessionId: startSession }, f.ext || extRef.current);
     } catch (e) {
       if (
         fileInstanceSeqRef.current === instanceSeq &&
@@ -1179,7 +1188,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
         setLoadingFull(false);
       }
     }
-  }, [readOnly, loadingFull, truncated, syncContentSignature]);
+  }, [readOnly, loadingFull, truncated, syncContentSignature, commitEnterEdit, sessionId, path, pathOpts, root]);
 
   /** Markdown / HTML 二态切换（预览 ⇄ 编辑）：切回预览不弹窗丢草稿，直接实时预览未保存内容。 */
   const switchCanPreviewMode = useCallback(
@@ -1193,11 +1202,13 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       if (memPre && modeRef.current === 'edit') {
         memPre.editView.scrollTop = exitTop;
       }
+      explicitModeRef.current = true;
+      recordEditableHtmlPreference(sessionId, path, pathOpts, extRef.current, readOnly, 'preview');
       setEditSelBtn(null);
       setFindOpen(false);
       setMode('preview');
     },
-    [enterEdit, sessionId, path, pathOpts, setFindOpen],
+    [enterEdit, sessionId, path, pathOpts, readOnly, setFindOpen],
   );
 
   /** 自动换行（Alt+Z）：走 Compartment 显式 reconfig，同时记忆进 Tier A filePreviewByPath。 */
@@ -1501,12 +1512,17 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
     setDraft(v);
     const { sessionId: sid, path: p } = sessionPathRef.current;
     if (loadedPathRef.current !== p || textRef.current === null) return;
-    useChatStore.getState().setFilePreviewView(sid, p, {
-      mode: 'edit',
-      draft: v,
-      baseline: textRef.current,
-      ...(fullLoadedRef.current ? { full: true } : {}),
-    });
+    useChatStore.getState().setFilePreviewView(
+      sid,
+      p,
+      buildNextFilePreviewSnap({
+        mode: 'edit',
+        modeExplicit: explicitModeRef.current,
+        text: textRef.current,
+        draft: v,
+        full: fullLoadedRef.current,
+      }),
+    );
   }, []);
   const handleUpdate = useCallback(
     (vu: ViewUpdate) => {

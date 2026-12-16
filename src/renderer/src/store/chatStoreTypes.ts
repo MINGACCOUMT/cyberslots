@@ -979,6 +979,8 @@ export type FilePreviewMode = 'preview' | 'source' | 'edit';
  *  同时保存草稿与磁盘基线，切会话/折叠 dock 后重挂载可继续编辑。 */
 export interface FilePreviewViewState {
   mode: FilePreviewMode;
+  /** 用户显式切换确定的查看模式（区分于默认规则写入的 mode，避免旧 preview 快照抵消新默认）。 */
+  modeExplicit?: boolean;
   /** 未保存草稿；与 baseline 不同才算 dirty。 */
   draft?: string;
   /** 草稿对应的磁盘基线（最近一次读盘/保存内容）。 */

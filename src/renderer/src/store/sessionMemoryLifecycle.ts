@@ -374,6 +374,7 @@ function cloneReadonlyFilePreviewMemory(src: FilePreviewMemory, newRawPath: stri
     },
     htmlView: {
       mode: src.htmlView.mode,
+      ...(src.htmlView.explicitMode ? { explicitMode: src.htmlView.explicitMode } : {}),
       scrollTop: src.htmlView.scrollTop,
       codeScrollTop: src.htmlView.codeScrollTop,
       codeScrollLeft: src.htmlView.codeScrollLeft,
@@ -408,8 +409,10 @@ function stripReadonlyFilePreviewSnap(snap: FilePreviewViewState | undefined): F
   if (!snap) return undefined;
   const hasDraft = snap.draft !== undefined && snap.draft !== snap.baseline;
   // 任何未保存草稿严格保留在原会话；若原会话处于编辑草稿态，派生会话只延续只读预览/源码模式。
+  const strippedToSource = snap.mode === 'edit' && hasDraft;
   return {
-    mode: snap.mode === 'edit' && hasDraft ? 'source' : snap.mode,
+    mode: strippedToSource ? 'source' : snap.mode,
+    ...(snap.modeExplicit && !strippedToSource ? { modeExplicit: true } : {}),
     ...(snap.full !== undefined ? { full: snap.full } : {}),
   };
 }

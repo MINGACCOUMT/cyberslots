@@ -7,10 +7,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { EditorView } from '@codemirror/view';
 import { EMPTY_LINE_DIFF, type LineDiff } from '@shared/diffRows';
 import type { SessionChangeDiff } from '@shared/ipc';
 import type { DiffComment, SessionMeta } from '@shared/types';
 import { useChatStore } from '../../store/chatStore';
+import {
+  peekFilePreviewMemory,
+  resetAllRightPanelMemoryForTest,
+  setCachedFilePreviewData,
+} from '../../store/rightPanelMemoryStore';
 import DiffView from './DiffView';
 import FilePreview from './FilePreview';
 import { DiffOverview } from './FilePreviewPanels';
@@ -123,6 +129,7 @@ beforeEach(() => {
     workspaceViews: {},
     pendingComposerFiles: {},
   });
+  resetAllRightPanelMemoryForTest();
   stubCyberslots();
 });
 
@@ -133,6 +140,7 @@ afterEach(async () => {
       root?.unmount();
     });
   }
+  resetAllRightPanelMemoryForTest();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
 });
@@ -463,7 +471,7 @@ describe('FilePreview / DiffView 窄宽顶栏收纳与浮层逃逸', () => {
     });
   });
 
-  it('HTML 文件预览：Vue/Vite index.html 在 Preview/Edit 旁显示脚本提示并给空白兜底页（可直切编辑/查看源码）；纯静态 HTML 无额外警告', async () => {
+  it('HTML 文件预览：可编辑 Vue/Vite index.html 首次默认直进编辑且保留警告图标；主动点回 Preview 记忆显式偏好；只读与静态页保持现状', async () => {
     const viteIndex =
       '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
     const staticHtml = '<!doctype html><html><body><h1>Static Report</h1></body></html>';
@@ -486,35 +494,72 @@ describe('FilePreview / DiffView 窄宽顶栏收纳与浮层逃逸', () => {
       ),
     });
 
-    // 1. 工作区 Vue/Vite index.html：默认进入 preview → 顶栏切换旁有脚本禁用图标，主体显式提示并可一键切入编辑
+    // 1. 首次打开可编辑、未截断 Vue/Vite index.html：直接进入 edit，不加额外横幅，保留 header 警告图标
+    const onCloseIndex = vi.fn();
     const { container, root } = await mount(
-      <FilePreview path="/w/index.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />,
+      <FilePreview path="/w/index.html" root={ROOT} sessionId={SID} onClose={onCloseIndex} />,
     );
     await settle();
     await setHeaderWidth(container, '[data-file-preview-header]', 560);
 
-    expect(container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
     expect(container.querySelector('[data-md-switch]')).toBeTruthy();
     expect(container.querySelector('[data-html-script-indicator="empty"]')).toBeTruthy();
-    expect(container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-empty-notice]')).toBeNull();
+    expect(container.querySelector('[data-html-script-banner]')).toBeNull();
+    expect(container.querySelector('[data-md-draft-banner]')).toBeNull();
+    expect(useChatStore.getState().filePreviewViews[SID]?.['/w/index.html']).toEqual({ mode: 'edit' });
     expect(htmlPublish).not.toHaveBeenCalled();
 
-    const toEditBtn = container.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]');
+    // 2. 用户主动点回 Preview → 仍显示静态降级卡（不新增动作按钮），并记住显式选择
+    const previewBtn = container.querySelector<HTMLButtonElement>('button[data-md-mode="preview"]')!;
+    expect(previewBtn).toBeTruthy();
+    await act(async () => {
+      previewBtn.click();
+    });
+    await settle();
+    expect(container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+    expect(container.querySelectorAll('[data-html-empty-notice] button')).toHaveLength(1);
+    expect(useChatStore.getState().filePreviewViews[SID]?.['/w/index.html']).toEqual({
+      mode: 'preview',
+      modeExplicit: true,
+    });
+    expect(peekFilePreviewMemory(SID, '/w/index.html', { root: ROOT, sessionId: SID })?.htmlView.explicitMode).toBe('preview');
+
+    // 3. 关闭标签（清掉 filePreviewViews）后重开同一 index.html → 记住显式选择，不再自动进 edit
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-action="close"]')!.click();
+    });
+    expect(onCloseIndex).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState().filePreviewViews[SID]?.['/w/index.html']).toBeUndefined();
+    await act(async () => root.unmount());
+
+    const reopen = await mount(<FilePreview path="/w/index.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    await settle();
+    expect(reopen.container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(reopen.container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+
+    // 点击降级卡「Switch to edit」切回 edit 后清除显式 Preview 偏好，之后重开重新默认进 edit
+    const toEditBtn = reopen.container.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]');
     expect(toEditBtn).toBeTruthy();
     await act(async () => {
       toEditBtn!.click();
     });
     await settle();
-    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
-    await act(async () => root.unmount());
+    expect(reopen.container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    expect(peekFilePreviewMemory(SID, '/w/index.html', { root: ROOT, sessionId: SID })?.htmlView.explicitMode).toBeUndefined();
+    await act(async () => reopen.root.unmount());
 
-    // 2. 只读外部 HTML（同样带 module script）：默认 preview → 按钮直切 source
+    // 4. 只读外部 HTML（同样带 module script）：保持现状，默认 preview → 按钮直切 source
     const roMount = await mount(
       <FilePreview path="/other/index.html" root={ROOT} sessionId={SID} readOnly onClose={vi.fn()} />,
     );
     await settle();
     await setHeaderWidth(roMount.container, '[data-file-preview-header]', 560);
+    expect(roMount.container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
     expect(roMount.container.querySelector('[data-html-script-indicator="empty"]')).toBeTruthy();
+    expect(roMount.container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
     await act(async () => {
       roMount.container.querySelector<HTMLButtonElement>('button[data-action="html-empty-to-code"]')!.click();
     });
@@ -522,12 +567,13 @@ describe('FilePreview / DiffView 窄宽顶栏收纳与浮层逃逸', () => {
     expect(roMount.container.querySelector('[data-file-mode="source"]')).toBeTruthy();
     await act(async () => roMount.root.unmount());
 
-    // 3. 纯静态 HTML：无 script indicator，正常调用 strict block 发布
+    // 5. 纯静态 HTML：无 script indicator，默认 preview 且正常调用 strict block 发布
     const plainMount = await mount(
       <FilePreview path="/w/plain.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />,
     );
     await settle();
     await setHeaderWidth(plainMount.container, '[data-file-preview-header]', 560);
+    expect(plainMount.container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
     expect(plainMount.container.querySelector('[data-html-script-indicator]')).toBeNull();
     expect(plainMount.container.querySelector('[data-html-empty-notice]')).toBeNull();
     expect(htmlPublish).toHaveBeenCalledTimes(1);
@@ -535,5 +581,147 @@ describe('FilePreview / DiffView 窄宽顶栏收纳与浮层逃逸', () => {
       expect.objectContaining({ policy: { scripts: 'block', external: 'block' } }),
     );
     expect(plainMount.container.querySelector('iframe')).toBeTruthy();
+  });
+
+  it('HTML 默认直进 edit 边界：无缓存冷加载不闪预览卡、缓存命中首帧直进、旧非显式 preview 快照不抵消、截断文件不进 edit', async () => {
+    const viteIndex =
+      '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
+    let resolveCold!: (v: { path: string; text: string; truncated: boolean; ext: string }) => void;
+    const htmlPublish = vi.fn(async () => ({
+      ok: true as const,
+      url: 'cs-preview://doc/p-cold?r=1',
+      mode: 'final' as const,
+      kind: 'document' as const,
+    }));
+    stubCyberslots({
+      htmlPreviewPublish: htmlPublish,
+      htmlPreviewRelease: vi.fn(async () => undefined),
+      fsRead: vi.fn().mockImplementation((p: string) => {
+        if (p === '/w/cold.html') {
+          return new Promise((r) => {
+            resolveCold = r;
+          });
+        }
+        if (p === '/w/big.html') {
+          return Promise.resolve({ path: p, text: viteIndex, truncated: true, ext: 'html' });
+        }
+        return Promise.resolve({ path: p, text: viteIndex, truncated: false, ext: 'html' });
+      }),
+    });
+
+    // 1. 无缓存冷加载：等待期间绝不渲染降级预览卡，加载完成同拍直接落到 edit
+    const coldMount = await mount(<FilePreview path="/w/cold.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    expect(coldMount.container.querySelector('[data-html-empty-notice]')).toBeNull();
+    expect(coldMount.container.querySelector('.cm-editor')).toBeNull();
+    await act(async () => {
+      resolveCold({ path: '/w/cold.html', text: viteIndex, truncated: false, ext: 'html' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(coldMount.container.querySelector('[data-html-empty-notice]')).toBeNull();
+    expect(coldMount.container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    expect(coldMount.container.querySelector('.cm-editor')).toBeTruthy();
+    await act(async () => coldMount.root.unmount());
+
+    // 2. Tier B 缓存命中 + 旧非显式 preview 快照（modeExplicit 缺省）：首帧直接进 edit，旧默认快照不抵消新默认
+    useChatStore.getState().setFilePreviewView(SID, '/w/cached.html', { mode: 'preview' });
+    setCachedFilePreviewData(
+      SID,
+      '/w/cached.html',
+      { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      { root: ROOT, sessionId: SID },
+    );
+    const cachedMount = await mount(<FilePreview path="/w/cached.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    // 首帧同步水合（无需 settle），直接已是 edit，绝不闪出预览卡
+    expect(cachedMount.container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    expect(cachedMount.container.querySelector('[data-html-empty-notice]')).toBeNull();
+    await settle();
+    await act(async () => cachedMount.root.unmount());
+
+    // 3. 显式 preview 快照（modeExplicit: true）：即使命中 SPA 缓存也留在 preview
+    useChatStore.getState().setFilePreviewView(SID, '/w/explicit.html', { mode: 'preview', modeExplicit: true });
+    setCachedFilePreviewData(
+      SID,
+      '/w/explicit.html',
+      { kind: 'text', text: viteIndex, truncated: false, ext: 'html' },
+      { root: ROOT, sessionId: SID },
+    );
+    const explicitMount = await mount(<FilePreview path="/w/explicit.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    expect(explicitMount.container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(explicitMount.container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+    await settle();
+    await act(async () => explicitMount.root.unmount());
+
+    // 4. 截断大 HTML 文件（truncated: true）：不自动进入 edit，保持 preview
+    const bigMount = await mount(<FilePreview path="/w/big.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    await settle();
+    expect(bigMount.container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(bigMount.container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
+    expect(htmlPublish).not.toHaveBeenCalled();
+  });
+
+  it('HTML 编辑中不因分析变化自动切态；切回 Preview 时按最新草稿内容重新判定', async () => {
+    const viteIndex =
+      '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>';
+    const staticWithScript =
+      '<!doctype html><html><body><h1>Static Heading</h1><script type="module" src="/src/main.js"></script></body></html>';
+    const htmlPublish = vi.fn(async () => ({
+      ok: true as const,
+      url: 'cs-preview://doc/p-live?r=1',
+      mode: 'final' as const,
+      kind: 'document' as const,
+    }));
+    stubCyberslots({
+      htmlPreviewPublish: htmlPublish,
+      htmlPreviewRelease: vi.fn(async () => undefined),
+      fsRead: vi.fn().mockResolvedValue({ path: '/w/live.html', text: viteIndex, truncated: false, ext: 'html' }),
+    });
+
+    const { container } = await mount(<FilePreview path="/w/live.html" root={ROOT} sessionId={SID} onClose={vi.fn()} />);
+    await settle();
+    await setHeaderWidth(container, '[data-file-preview-header]', 560);
+    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-script-indicator="empty"]')).toBeTruthy();
+
+    // 在编辑态补入静态正文 → likelyEmptyWithoutScripts 变为 false，但不得自动切出 edit
+    const cmEditor = container.querySelector<HTMLElement>('.cm-editor');
+    const view = cmEditor ? EditorView.findFromDOM(cmEditor) : null;
+    expect(view).toBeTruthy();
+    await act(async () => {
+      view!.dispatch({ changes: { from: 0, to: view!.state.doc.length, insert: staticWithScript } });
+    });
+    await settle();
+    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-script-indicator="blocked"]')).toBeTruthy();
+
+    // 切到 Preview：按最新草稿重新判定，正常渲染静态内容并展示顶部提示条，不再显示空白降级卡
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-md-mode="preview"]')!.click();
+    });
+    await settle();
+    expect(container.querySelector('[data-file-mode="preview"]')).toBeTruthy();
+    expect(container.querySelector('[data-html-empty-notice]')).toBeNull();
+    expect(container.querySelector('[data-html-script-banner]')).toBeTruthy();
+    expect(htmlPublish).toHaveBeenCalledWith(expect.objectContaining({ raw: staticWithScript }));
+
+    // 切回 Edit 并删回仅剩挂载点 → 编辑态仍不自动切态；再切 Preview 重新判定为降级卡
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-md-mode="edit"]')!.click();
+    });
+    await settle();
+    const cmEditor2 = container.querySelector<HTMLElement>('.cm-editor');
+    const view2 = cmEditor2 ? EditorView.findFromDOM(cmEditor2) : null;
+    expect(view2).toBeTruthy();
+    await act(async () => {
+      view2!.dispatch({ changes: { from: 0, to: view2!.state.doc.length, insert: viteIndex } });
+    });
+    await settle();
+    expect(container.querySelector('[data-file-mode="edit"]')).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-md-mode="preview"]')!.click();
+    });
+    await settle();
+    expect(container.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
   });
 });

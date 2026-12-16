@@ -377,6 +377,8 @@ export interface FilePreviewEditMemory {
 
 export interface FilePreviewHtmlMemory {
   mode: 'code' | 'preview';
+  /** 用户对可编辑 HTML 文件显式切回 Preview 的偏好（关闭标签重开仍保留，避免再次自动跳入 edit）。 */
+  explicitMode?: 'preview' | 'edit';
   scrollTop: number;
   codeScrollTop: number;
   codeScrollLeft: number;
@@ -861,7 +863,10 @@ function mergeFilePreviewCollisions(existing: FilePreviewMemory, incoming: FileP
     sourceView: hasSource(incoming) && !hasSource(existing) ? incoming.sourceView : existing.sourceView,
     previewView: incoming.previewView.scrollTop > 0 || incoming.previewView.findOpen ? incoming.previewView : existing.previewView,
     editView: hasEdit(incoming) && !hasEdit(existing) ? incoming.editView : existing.editView,
-    htmlView: incoming.htmlView.docRevision > existing.htmlView.docRevision ? incoming.htmlView : existing.htmlView,
+    htmlView:
+      incoming.htmlView.docRevision > existing.htmlView.docRevision
+        ? { ...incoming.htmlView, explicitMode: incoming.htmlView.explicitMode ?? existing.htmlView.explicitMode }
+        : { ...existing.htmlView, explicitMode: existing.htmlView.explicitMode ?? incoming.htmlView.explicitMode },
   };
 }
 

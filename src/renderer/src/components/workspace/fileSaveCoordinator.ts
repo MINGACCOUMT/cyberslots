@@ -114,9 +114,11 @@ export function reconcileSnapshotAfterSave(
     },
     pathOpts,
   );
+  const explicitFlag = latestSnap?.modeExplicit ? { modeExplicit: true as const } : {};
   if (hasNewerDraft) {
     st.setFilePreviewView(sessionId, targetKey, {
       mode: latestSnap.mode,
+      ...explicitFlag,
       draft: latestSnap.draft,
       baseline: savedDraft,
       ...(full || latestSnap.full ? { full: true } : {}),
@@ -126,6 +128,7 @@ export function reconcileSnapshotAfterSave(
   }
   st.setFilePreviewView(sessionId, targetKey, {
     mode: stayMode,
+    ...explicitFlag,
     ...(full ? { full: true } : {}),
   });
   emitFileSaved({ sessionId, canonicalKey, savedDraft });

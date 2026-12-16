@@ -163,6 +163,8 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     fp.sourceView.scrollTop = 180;
     fp.consumedLineNonce = 7;
     fp.acknowledgedConflict = { baselineSig: 'b', draftSig: 'd', diskSig: 'k' };
+    const fpHtml = getOrCreateFilePreviewMemory('s-src', '/repo/main/index.html', { root: '/repo/main' })!;
+    fpHtml.htmlView.explicitMode = 'preview';
 
     const dv = getOrCreateDiffViewMemory('s-src', '/repo/main/src/a.ts', { root: '/repo/main' })!;
     dv.scrollByLayout = { inline: { body: { top: 44, left: 8 } } };
@@ -174,6 +176,7 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
       filePreviewViews: {
         's-src': {
           '/repo/main/src/a.ts': { mode: 'edit' as const, draft: 'dirty', baseline: 'clean', full: true },
+          '/repo/main/index.html': { mode: 'preview' as const, modeExplicit: true },
         },
       },
     };
@@ -184,12 +187,15 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     expect(resEngine.rightPanel).toEqual({ open: true, activeTab: 'files' });
     expect(resEngine.filePreviewViews?.['/repo/main/src/a.ts']?.draft).toBeUndefined();
     expect(resEngine.filePreviewViews?.['/repo/main/src/a.ts']?.mode).toBe('source');
+    expect(resEngine.filePreviewViews?.['/repo/main/src/a.ts']?.modeExplicit).toBeUndefined();
+    expect(resEngine.filePreviewViews?.['/repo/main/index.html']).toEqual({ mode: 'preview', modeExplicit: true });
     const engMem = peekSessionMemory('s-engine')!;
     expect(engMem.dock.focusWidth).toBe(960);
     expect(engMem.search.query).toBe('hello');
     expect(engMem.search.preserveCase).toBe(true);
     expect(engMem.filePreviewByPath.get('/repo/main/src/a.ts')?.sourceView.scrollTop).toBe(180);
     expect(engMem.filePreviewByPath.get('/repo/main/src/a.ts')?.acknowledgedConflict).toBeNull();
+    expect(engMem.filePreviewByPath.get('/repo/main/index.html')?.htmlView.explicitMode).toBe('preview');
     expect(engMem.diffViewByPath.get('/repo/main/src/a.ts')?.commentDraft).toBeNull();
 
     // 2. fork-session（隔离 worktree 新 cwd）：按相对路径重基址只读路径
