@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * Generate formatted GitHub Release notes:
- *   - optional hand-written highlights layer (.github/release-notes/<tag>.md, or --highlights <file>)
- *   - automatic "What's Changed" grouped by functional module with emoji headings + commit links
- *   - collapsed maintenance details (docs / test / chore / ci / refactor ...)
+ *   - optional bilingual highlights layer (.github/release-notes/<tag>.md, or --highlights <file>):
+ *     English highlights on top + <details><summary>🇨🇳 中文更新说明</summary>...</details>
+ *   - when highlights exist, automated commit log (module groups + Maintenance) collapses into
+ *     <details><summary>📋 Commit Log (...)</summary>; otherwise falls back to expanded "What's Changed"
  *   - download badge + OS download table + ChangeLog link
  *
  * Usage:
@@ -204,19 +205,30 @@ export function formatReleaseNotes({ repo, tag, prevTag, commits, subjects, asse
   const parts = [];
 
   const intro = (highlights ?? '').trim();
-  if (intro) parts.push(intro);
-
-  if (sections.length > 0) {
-    parts.push(`## 📋 What's Changed\n\n${sections.join('\n\n')}`);
-  }
-
-  if (maintenance.length > 0) {
-    const lines = maintenance.map((e) => formatMaintenanceEntry(e, repo)).join('\n');
-    parts.push(`<details>\n<summary>Maintenance (${maintenance.length})</summary>\n\n${lines}\n\n</details>`);
-  }
-
-  if (entries.length === 0 && !intro) {
-    parts.push(`## What's Changed\n\nRelease ${tag}.`);
+  if (intro) {
+    parts.push(intro);
+    const logSections = [...sections];
+    if (maintenance.length > 0) {
+      const lines = maintenance.map((e) => formatMaintenanceEntry(e, repo)).join('\n');
+      logSections.push(`### 🔧 Maintenance (${maintenance.length})\n\n${lines}`);
+    }
+    if (logSections.length > 0) {
+      const noun = entries.length === 1 ? 'commit' : 'commits';
+      parts.push(
+        `<details>\n<summary>📋 Commit Log (${entries.length} ${noun})</summary>\n\n${logSections.join('\n\n')}\n\n</details>`,
+      );
+    }
+  } else {
+    if (sections.length > 0) {
+      parts.push(`## 📋 What's Changed\n\n${sections.join('\n\n')}`);
+    }
+    if (maintenance.length > 0) {
+      const lines = maintenance.map((e) => formatMaintenanceEntry(e, repo)).join('\n');
+      parts.push(`<details>\n<summary>Maintenance (${maintenance.length})</summary>\n\n${lines}\n\n</details>`);
+    }
+    if (entries.length === 0) {
+      parts.push(`## What's Changed\n\nRelease ${tag}.`);
+    }
   }
 
   const dlBadge = `[![downloads@${tag}](https://img.shields.io/github/downloads/${repo}/${tag}/total?style=flat-square&logo=github)](https://github.com/${repo}/releases/tag/${tag})`;
@@ -325,9 +337,36 @@ function runSelftest() {
     prevTag: 'v1.0.1',
     commits,
     assetNames: assets,
-    highlights: '## ✨ New in this release\n\n- ⚙️ **Big news**',
+    highlights:
+      '## ✨ New in this release\n\n- ⚙️ **Big news**\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n### ✨ 本版本新增\n\n- ⚙️ **重磅更新**\n\n</details>',
   });
-  assert.match(withHighlights, /^## ✨ New in this release\n\n- ⚙️ \*\*Big news\*\*\n\n## 📋 What's Changed/);
+  assert.match(
+    withHighlights,
+    /^## ✨ New in this release\n\n- ⚙️ \*\*Big news\*\*[\s\S]*<summary>🇨🇳 中文更新说明<\/summary>[\s\S]*<details>\n<summary>📋 Commit Log \(7 commits\)<\/summary>/,
+  );
+  assert.doesNotMatch(withHighlights, /^## 📋 What's Changed/m);
+  assert.match(withHighlights, /### ⚙️ Engines/);
+  assert.match(withHighlights, /### 🔧 Maintenance \(2\)/);
+  assert.doesNotMatch(withHighlights, /<summary>Maintenance \(2\)<\/summary>/);
+
+  const withHighlightsSingle = formatReleaseNotes({
+    repo: 'seeyaSisyphus/cyberslots',
+    tag: 'v1.0.2',
+    commits: [{ shortSha: 'abc1234', subject: 'feat(race): single commit' }],
+    assetNames: [],
+    highlights: '## ✨ New in this release\n\n- 🏁 **Race**',
+  });
+  assert.match(withHighlightsSingle, /<summary>📋 Commit Log \(1 commit\)<\/summary>/);
+
+  const withHighlightsEmpty = formatReleaseNotes({
+    repo: 'seeyaSisyphus/cyberslots',
+    tag: 'v1.0.2',
+    commits: [],
+    assetNames: [],
+    highlights: '## ✨ New in this release\n\n- Notes only',
+  });
+  assert.doesNotMatch(withHighlightsEmpty, /Commit Log/);
+  assert.doesNotMatch(withHighlightsEmpty, /## What's Changed/);
 
   const plain = formatReleaseNotes({
     repo: 'seeyaSisyphus/cyberslots',
