@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, GitBranch, Image, Info, Lightbulb, Play, Copy, Check, RotateCcw, Terminal, Trash2, X, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, GitBranch, History, Image, Info, Lightbulb, Play, Copy, Check, RotateCcw, Terminal, Trash2, X, RefreshCw } from 'lucide-react';
 
 import type { RemoteMessage, RemoteRaceResult, SessionLinkDraftItem } from '../rpc/protocol';
 import { filterStandaloneSessionLinks, formatSessionLinkPlainText, makeSessionLinkMarker } from '@shared/sessionLinkChips';
@@ -14,7 +14,7 @@ import { BrandSpinner } from './BrandSpinner';
 import { Lightbox } from './Lightbox';
 import { PromptActionMenu } from './PromptActionMenu';
 import { RowIconSlot } from './RowIconSlot';
-import { ThinkingBlock } from './activityLeaves';
+import { Collapsible, ThinkingBlock } from './activityLeaves';
 import { useLongPress } from '../hooks/useLongPress';
 import { useI18nStore, useT, type MobileMsgKey } from '../i18n';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
@@ -261,10 +261,12 @@ function MobileErrorMetaAndRaw({
   view,
   rawOpen,
   onToggleRaw,
+  neutralSurface = false,
 }: {
   view: ReturnType<typeof errorCardView>;
   rawOpen: boolean;
   onToggleRaw: () => void;
+  neutralSurface?: boolean;
 }): JSX.Element {
   const t = useT();
   return (
@@ -298,7 +300,7 @@ function MobileErrorMetaAndRaw({
           {rawOpen && (
             <pre
               className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg px-2.5 py-2 font-mono text-[11px] leading-5"
-              style={{ background: 'var(--bg)', color: 'var(--ink-soft)' }}
+              style={{ background: neutralSurface ? 'var(--bg-panel)' : 'var(--bg)', color: 'var(--ink-soft)' }}
             >
               {view.rawText}
             </pre>
@@ -363,46 +365,69 @@ function ErrorBubble({
     ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
     : msg.message;
   if (historicalPreSwitch) {
+    const previewText = resolvedMessage.replace(/\s+/g, ' ').trim();
     return (
       <div
         data-historical-error=""
-        className="flex items-start gap-1.5 min-w-0 max-w-full rounded-xl border border-line/70 px-3 py-2 text-[12px] leading-relaxed"
+        className="min-w-0 max-w-full text-[12px]"
         style={{
-          background: 'var(--bg-canvas)',
-          color: 'var(--ink-faint)',
           overflowWrap: 'anywhere',
           wordBreak: 'break-word',
         }}
       >
         <div
-          className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words leading-relaxed"
+          className="min-w-0 [overflow-wrap:anywhere] break-words"
           style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
         >
           <button
             type="button"
             aria-expanded={historicalOpen}
-            onClick={() => setHistoricalOpen((v) => !v)}
-            className="flex w-full items-center gap-1.5 text-left"
+            onClick={() => {
+              haptics.impact('light');
+              setHistoricalOpen((v) => !v);
+            }}
+            className="flex w-fit max-w-full min-w-0 items-baseline gap-2 py-0.5 text-left"
           >
-            <ChevronRight
-              size={12}
-              className={'shrink-0 transition-transform ' + (historicalOpen ? 'rotate-90' : '')}
-            />
-            <span className="shrink-0 rounded border border-line/80 px-1.5 py-px text-[10.5px] font-medium text-ink-soft">
+            <RowIconSlot>
+              <History size={13} className="shrink-0" style={{ color: 'var(--ink-faint)' }} />
+            </RowIconSlot>
+            <span
+              className="shrink-0 whitespace-nowrap font-medium leading-[20px]"
+              style={{ color: 'var(--ink-soft)' }}
+            >
               {t('preSwitchHistoricalError')}
             </span>
-            <span className="min-w-0 flex-1 truncate">{resolvedMessage}</span>
+            {!historicalOpen && previewText && (
+              <span className="min-w-0 truncate leading-[20px]" style={{ color: 'var(--ink-faint)' }}>
+                <span aria-hidden className="mr-2 select-none opacity-60">
+                  ·
+                </span>
+                {previewText}
+              </span>
+            )}
+            <span className="shrink-0 self-center" style={{ color: 'var(--ink-faint)' }}>
+              {historicalOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </span>
           </button>
-          {historicalOpen && (
-            <div className="mt-2 border-t border-line/50 pt-2 whitespace-pre-wrap text-ink-soft">
+          <Collapsible open={historicalOpen}>
+            <div
+              className="ml-[6px] mt-1.5 border-l-2 pl-3.5 text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+              style={{
+                borderColor: 'var(--line)',
+                color: 'var(--ink-soft)',
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+              }}
+            >
               <span>{resolvedMessage}</span>
               <MobileErrorMetaAndRaw
                 view={view}
                 rawOpen={rawOpen}
                 onToggleRaw={() => setRawOpen((v) => !v)}
+                neutralSurface
               />
             </div>
-          )}
+          </Collapsible>
         </div>
       </div>
     );

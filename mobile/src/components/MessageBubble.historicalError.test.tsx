@@ -117,25 +117,42 @@ describe('移动端切换前历史错误展示', () => {
     const historicalCards = host.querySelectorAll('[data-historical-error]');
     expect(historicalCards.length).toBe(1);
     const histEl = historicalCards[0] as HTMLElement;
-    expect(histEl.textContent).toContain('切换前历史错误');
+    expect(histEl.textContent).toContain('切换前错误');
     expect(histEl.textContent).toContain('dsh CLI not found');
     expect(histEl.textContent).not.toContain('重试当前任务');
     expect(histEl.style.background).not.toContain('--err');
+    // 方案 A：外层无框、标签无内框（消除 Box-in-Box）
+    expect(histEl.className).not.toContain('border');
+    expect(histEl.className).not.toContain('rounded-xl');
     // 溢出保护契约：首个内部 div 仍维持 anywhere 折行
     const innerWrap = histEl.querySelector('div');
     expect(innerWrap?.style.overflowWrap).toBe('anywhere');
     // 默认折叠，meta 与 raw 未展开
     const toggle = histEl.querySelector('button')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.className).toContain('w-fit');
+    const labelSpan = [...toggle.querySelectorAll('span')].find((s) => s.textContent === '切换前错误');
+    expect(labelSpan).toBeTruthy();
+    expect(labelSpan!.className).not.toContain('border');
     expect(histEl.querySelector('[data-testid="error-meta"]')).toBeNull();
 
-    // 点击展开详情与原文
+    // 点击展开详情与原文（左竖线时间线导轨 + 中性底色原文区）
     await act(async () => {
       toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toBe('切换前错误');
+    const rail = histEl.querySelector('.border-l-2');
+    expect(rail).toBeTruthy();
     const meta = histEl.querySelector('[data-testid="error-meta"]');
     expect(meta?.textContent).toContain('cli.not-found');
+    const rawBtn = [...histEl.querySelectorAll('button')].find((b) => b.textContent?.includes('查看原文'));
+    expect(rawBtn).toBeTruthy();
+    await act(async () => {
+      rawBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const rawPre = histEl.querySelector('pre') as HTMLElement | null;
+    expect(rawPre?.style.background).toContain('--bg-panel');
 
     // 分割线后的当前 error 保持活跃红卡与重试入口
     const activeCards = [...host.querySelectorAll('[style*="--err"]')].filter((el) =>
@@ -167,5 +184,16 @@ describe('移动端切换前历史错误展示', () => {
     expect(seen.length).toBe(2);
     expect(seen[0]).toBe(seen[1]);
     expect(Array.from(seen[0]!)).toEqual(['err-before']);
+  });
+
+  it('英文界面下显示简短无框标签 Pre-switch error', async () => {
+    useI18nStore.setState({ locale: 'en' });
+    await act(async () => {
+      root.render(<Harness messages={[preError, switchDivider]} />);
+    });
+    const histEl = host.querySelector('[data-historical-error]') as HTMLElement;
+    expect(histEl).toBeTruthy();
+    expect(histEl.textContent).toContain('Pre-switch error');
+    expect(histEl.textContent).not.toContain('Pre-switch historical error');
   });
 });

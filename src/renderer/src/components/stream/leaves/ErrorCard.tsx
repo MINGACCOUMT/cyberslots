@@ -4,13 +4,14 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Check, ChevronRight, CircleAlert, Copy, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, CircleAlert, Copy, History, RotateCcw } from 'lucide-react';
 
 import { errorCardView, retryCountdownSeconds } from '@shared/errorDetail';
 import type { UnifiedMessage } from '@shared/types';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useT } from '../../../i18n';
 import { useChatStore } from '../../../store/chatStore';
+import { RowIconSlot } from '../../RowIconSlot';
 import { Tip } from '../../Tip';
 import { Collapsible } from './Collapsible';
 
@@ -34,12 +35,14 @@ function ErrorMetaAndRaw({
   onToggleRaw,
   isCopied,
   onCopy,
+  neutralSurface = false,
 }: {
   view: ErrorView;
   rawOpen: boolean;
   onToggleRaw: () => void;
   isCopied: () => boolean;
   onCopy: (text: string) => unknown;
+  neutralSurface?: boolean;
 }): JSX.Element {
   const t = useT();
   return (
@@ -75,7 +78,9 @@ function ErrorMetaAndRaw({
           </div>
           <Collapsible open={rawOpen}>
             <div className="mt-1.5">
-              <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg bg-bg px-3 py-2 font-mono text-[12px] leading-5 text-ink-soft">
+              <pre
+                className={`max-h-44 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg px-3 py-2 font-mono text-[12px] leading-5 text-ink-soft ${neutralSurface ? 'bg-bg-panel' : 'bg-bg'}`}
+              >
                 {view.rawText}
               </pre>
               <div className="mt-1 flex justify-end">
@@ -152,28 +157,40 @@ export function ErrorCard({
     ? t(view.messageKey as Parameters<typeof t>[0], view.messageParams)
     : msg.message;
   if (historicalPreSwitch) {
+    const previewText = resolvedMessage.replace(/\s+/g, ' ').trim();
     return (
-      <div
-        data-historical-error=""
-        className="rounded-xl border border-line/70 bg-bg-canvas/60 px-3.5 py-2 text-ui text-ink-faint"
-      >
+      <div data-historical-error="" className="min-w-0 text-ui">
         <button
           type="button"
           aria-expanded={historicalOpen}
           onClick={() => setHistoricalOpen((v) => !v)}
-          className="flex w-full items-center gap-2 text-left transition hover:text-ink-soft"
+          className="group flex w-fit max-w-full min-w-0 items-baseline gap-2 py-0.5 text-left"
         >
-          <ChevronRight
-            size={13}
-            className={'shrink-0 transition-transform ' + (historicalOpen ? 'rotate-90' : '')}
-          />
-          <span className="shrink-0 rounded border border-line/80 bg-bg/70 px-1.5 py-px text-[11px] font-medium text-ink-soft">
+          <RowIconSlot>
+            <History size={13} className="shrink-0 text-ink-faint transition group-hover:text-ink-soft" />
+          </RowIconSlot>
+          <span className="shrink-0 whitespace-nowrap text-[12px] font-medium leading-[20px] text-ink-soft transition group-hover:text-ink">
             {t('preSwitchHistoricalError')}
           </span>
-          <span className="min-w-0 flex-1 truncate">{resolvedMessage}</span>
+          {!historicalOpen && previewText && (
+            <span className="min-w-0 truncate text-[12px] leading-[20px] text-ink-faint transition group-hover:text-ink-soft">
+              <span aria-hidden className="mr-2 select-none opacity-60">
+                ·
+              </span>
+              {previewText}
+            </span>
+          )}
+          {historicalOpen ? (
+            <ChevronDown size={12} className="shrink-0 self-center text-ink-faint" />
+          ) : (
+            <ChevronRight
+              size={12}
+              className="shrink-0 self-center text-ink-faint/75 transition group-hover:text-ink-soft"
+            />
+          )}
         </button>
         <Collapsible open={historicalOpen}>
-          <div className="mt-2 border-t border-line/50 pt-2 text-ink-soft">
+          <div className="ml-[6px] mt-1.5 border-l-2 border-line pl-3.5 text-[12px] leading-relaxed text-ink-soft">
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resolvedMessage}</span>
             <ErrorMetaAndRaw
               view={view}
@@ -181,6 +198,7 @@ export function ErrorCard({
               onToggleRaw={() => setRawOpen((v) => !v)}
               isCopied={isCopied}
               onCopy={copy}
+              neutralSurface
             />
           </div>
         </Collapsible>

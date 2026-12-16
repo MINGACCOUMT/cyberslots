@@ -120,25 +120,43 @@ describe('桌面端切换前历史错误展示', () => {
     );
 
     const hist = el.querySelector('[data-historical-error]') as HTMLElement;
-    expect(hist, '应渲染切换前历史错误折叠卡').toBeTruthy();
+    expect(hist, '应渲染切换前历史错误折叠条').toBeTruthy();
     expect(hist.className).not.toContain('bg-err/');
     expect(hist.className).not.toContain('text-err');
-    expect(hist.textContent).toContain('切换前历史错误');
+    // 方案 A：外层无框、标签无内框（消除 Box-in-Box）
+    expect(hist.className).not.toContain('border');
+    expect(hist.className).not.toContain('rounded-xl');
+    expect(hist.textContent).toContain('切换前错误');
     expect(hist.textContent).toContain('dsh CLI not found');
-    // 历史错误折叠卡不显示活跃「继续本轮」按钮
+    // 历史错误折叠条不显示活跃「继续本轮」按钮
     expect(hist.textContent).not.toContain('继续本轮');
 
     const toggle = hist.querySelector('button[aria-expanded]') as HTMLButtonElement;
     expect(toggle).toBeTruthy();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.className).toContain('w-fit');
+    const labelSpan = [...toggle.querySelectorAll('span')].find((s) => s.textContent === '切换前错误');
+    expect(labelSpan).toBeTruthy();
+    expect(labelSpan!.className).not.toContain('border');
 
-    // 点击展开详情
+    // 点击展开详情（左竖线时间线导轨 + 中性底色原文区）
     await act(async () => {
       toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // 展开后标题栏不再复读单行预览
+    expect(toggle.textContent).toBe('切换前错误');
+    const rail = hist.querySelector('.border-l-2');
+    expect(rail).toBeTruthy();
     const meta = hist.querySelector('[data-testid="error-meta"]');
     expect(meta?.textContent).toContain('cli.not-found');
+    const rawBtn = [...hist.querySelectorAll('button')].find((b) => b.textContent?.includes('查看原文'));
+    expect(rawBtn).toBeTruthy();
+    await act(async () => {
+      rawBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const rawPre = hist.querySelector('pre');
+    expect(rawPre?.className).toContain('bg-bg-panel');
 
     // 分割线之后的当前引擎 error 保持红色活跃态
     const activeRed = [...el.querySelectorAll('.bg-err\\/5')].filter((node) =>
@@ -162,5 +180,24 @@ describe('桌面端切换前历史错误展示', () => {
     expect(el.querySelector('[data-historical-error]')).toBeNull();
     const redCard = el.querySelector('.bg-err\\/5');
     expect(redCard?.textContent).toContain('dsh CLI not found');
+  });
+
+  it('英文界面下显示简短无框标签 Pre-switch error', async () => {
+    setI18nLang('en');
+    mockChat.settings = { language: 'en' };
+    const el = await mount(
+      <MessageList
+        sessionId="s-hist"
+        messages={[
+          { kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 500 },
+          preErr,
+          switchMsg,
+        ]}
+      />,
+    );
+    const hist = el.querySelector('[data-historical-error]') as HTMLElement;
+    expect(hist).toBeTruthy();
+    expect(hist.textContent).toContain('Pre-switch error');
+    expect(hist.textContent).not.toContain('Pre-switch historical error');
   });
 });

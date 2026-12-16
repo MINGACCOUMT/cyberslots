@@ -34,7 +34,7 @@ export const sharedUiZh = {
   compacting: "正在压缩上下文…",
   tokensSaved: "释放",
   pinnedQuestionDocument: "[文档]",
-  preSwitchHistoricalError: "切换前历史错误",
+  preSwitchHistoricalError: "切换前错误",
 } as const;
 
 export type SharedUiI18nKey = keyof typeof sharedUiZh;
@@ -70,5 +70,5 @@ export const sharedUiEn: Record<SharedUiI18nKey, string> = {
   compacting: "Compacting context…",
   tokensSaved: "Saved",
   pinnedQuestionDocument: "[Document]",
-  preSwitchHistoricalError: "Pre-switch historical error",
+  preSwitchHistoricalError: "Pre-switch error",
 };
