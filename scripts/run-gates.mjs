@@ -812,6 +812,16 @@ const GATES = {
       'test/perf/envelope.test.ts',
     ],
   },
+  'release-notes:check': {
+    label: '双语 Release Notes 出版规范与双处接线守卫（契约 841）',
+    cmd: process.execPath,
+    args: ['scripts/release-notes.mjs', '--check'],
+  },
+  'release-notes:selftest': {
+    label: 'Release Notes 格式化与双语出版规范门禁自检（契约 841）',
+    cmd: process.execPath,
+    args: ['scripts/release-notes.mjs', '--selftest'],
+  },
 };
 
 /** 命名聚合：本地与 CI 共用同一份声明。 */
@@ -906,6 +916,8 @@ const AGGREGATES = {
     'perf-hygiene',
     'perf-hygiene:selftest',
     'perf-diagnostics:selftest',
+    'release-notes:check',
+    'release-notes:selftest',
   ],
   'ci-behavior': ['test', 'perf:budget'],
   'ci-coverage': ['test:coverage', 'coverage:guard', 'coverage:selftest'],

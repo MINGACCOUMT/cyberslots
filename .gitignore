@@ -63,7 +63,7 @@ dist-test/
 dist-test2/
 dist-electron/
 build/
-release/
+/release/
 *.tsbuildinfo
 # relay-server 移动端静态构建产物（scripts/deploy-*.mjs 生成）
 resources/relay-server/mobile/

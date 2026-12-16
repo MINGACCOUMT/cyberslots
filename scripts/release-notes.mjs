@@ -10,12 +10,18 @@
  * Usage:
  *   node scripts/release-notes.mjs --repo owner/name --tag v1.0.2 --assets a.exe,b.dmg [--prev v1.0.1] [--out notes.md]
  *   node scripts/release-notes.mjs --repo owner/name --tag v1.0.2 [--highlights path/to/notes.md]
+ *   node scripts/release-notes.mjs --check [--root dir]
  *   node scripts/release-notes.mjs --selftest
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { isDirectExecution } from './module-main.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const CONV_RE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
 const SHIPPING_KINDS = new Set(['feat', 'fix', 'perf']);
@@ -281,6 +287,280 @@ function detectPrevTag(tag) {
   }
 }
 
+const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff60\u{20000}-\u{2a6df}\uf900-\ufaff]/u;
+const FENCE_LINE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const DETAILS_TAG_RE = /<\/?details\b[^>]*>/gi;
+const SUMMARY_BLOCK_RE = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i;
+const ZH_FOLD_SUMMARY_RE = /中文更新说明|中文说明|简体中文|中文版/i;
+const ZH_FOLD_COMMENT_RE = /<!--\s*release-notes:zh\s*-->/i;
+const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const CONTRACT_REF_RE = /契约\s*\d+/u;
+const RELEASE_NOTE_FILENAME_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.md$/;
+
+/** 按 CommonMark 代码围栏把正文切分为「围栏内 / 围栏外」连续片段。 */
+function splitFenceChunks(text) {
+  const lines = text.split('\n');
+  const chunks = [];
+  let fence = null;
+  let buf = [];
+  let bufFenced = false;
+
+  const flush = () => {
+    if (buf.length === 0) return;
+    chunks.push({ fenced: bufFenced, text: buf.join('') });
+    buf = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const suffix = i < lines.length - 1 ? '\n' : '';
+    let lineFenced = fence !== null;
+
+    if (!fence) {
+      const m = FENCE_LINE_RE.exec(line);
+      if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+        fence = { ch: m[1][0], len: m[1].length };
+        lineFenced = true;
+      }
+    } else {
+      const trimmed = line.trim();
+      if (trimmed.length >= fence.len && [...trimmed].every((c) => c === fence.ch)) {
+        fence = null;
+      }
+    }
+
+    if (buf.length > 0 && bufFenced !== lineFenced) {
+      flush();
+    }
+    bufFenced = lineFenced;
+    buf.push(line + suffix);
+  }
+  flush();
+  return { chunks, unclosedFence: fence !== null };
+}
+
+/** 从围栏外片段提取顶层 `<details>...</details>` 折叠块并严格校验标签配对。 */
+function parseDetailsFolds(chunks) {
+  const outside = [];
+  const folds = [];
+  let depth = 0;
+  let extraClose = false;
+  let currentFold = [];
+
+  const pushChunk = (target, fenced, text) => {
+    if (!text) return;
+    const prev = target[target.length - 1];
+    if (prev && prev.fenced === fenced) prev.text += text;
+    else target.push({ fenced, text });
+  };
+
+  for (const chunk of chunks) {
+    if (chunk.fenced) {
+      pushChunk(depth > 0 ? currentFold : outside, true, chunk.text);
+      continue;
+    }
+    DETAILS_TAG_RE.lastIndex = 0;
+    let cursor = 0;
+    let m;
+    while ((m = DETAILS_TAG_RE.exec(chunk.text)) !== null) {
+      const before = chunk.text.slice(cursor, m.index);
+      const isClose = m[0].startsWith('</');
+      if (depth === 0) {
+        pushChunk(outside, false, before);
+        if (isClose) {
+          extraClose = true;
+        } else {
+          depth = 1;
+          currentFold = [];
+        }
+      } else {
+        pushChunk(currentFold, false, before);
+        if (!isClose) {
+          depth += 1;
+          pushChunk(currentFold, false, m[0]);
+        } else {
+          depth -= 1;
+          if (depth === 0) {
+            folds.push(currentFold);
+            currentFold = [];
+          } else {
+            pushChunk(currentFold, false, m[0]);
+          }
+        }
+      }
+      cursor = m.index + m[0].length;
+    }
+    pushChunk(depth > 0 ? currentFold : outside, false, chunk.text.slice(cursor));
+  }
+
+  return { outside, folds, unclosedDetails: depth > 0, extraClose };
+}
+
+/** 校验单份 `.github/release-notes/<tag>.md` 精选说明是否符合双语出版规范（契约 841）。 */
+export function validateReleaseNotesHighlight(content, fileLabel = 'release-notes.md') {
+  const problems = [];
+  const normalized = String(content ?? '').replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) {
+    problems.push(`${fileLabel}: 内容为空`);
+    return problems;
+  }
+
+  if (CONTRACT_REF_RE.test(normalized)) {
+    problems.push(`${fileLabel}: 禁止出现内部契约编号（不得向终端用户暴露内部术语）`);
+  }
+
+  const { chunks, unclosedFence } = splitFenceChunks(normalized);
+  if (unclosedFence) {
+    problems.push(`${fileLabel}: 存在未闭合的代码围栏`);
+  }
+
+  const { outside, folds, unclosedDetails, extraClose } = parseDetailsFolds(chunks);
+  if (extraClose) {
+    problems.push(`${fileLabel}: 存在多余的 </details> 闭合标签`);
+  }
+  if (unclosedDetails) {
+    problems.push(`${fileLabel}: 存在未闭合的 <details> 折叠块`);
+  }
+
+  const outsideAllText = outside.map((c) => c.text).join('');
+  const outsideNonFence = outside.filter((c) => !c.fenced).map((c) => c.text).join('');
+  if (!outsideAllText.trim()) {
+    problems.push(`${fileLabel}: <details> 之外缺少英文主屏更新说明`);
+  } else {
+    const cjkLineIdx = outsideAllText.split('\n').findIndex((line) => CJK_RE.test(line));
+    if (cjkLineIdx >= 0) {
+      problems.push(`${fileLabel}: 英文主屏（<details> 之外）禁止出现中文或全角标点（第 ${cjkLineIdx + 1} 行）`);
+    }
+  }
+  if (/<summary\b/i.test(outsideNonFence)) {
+    problems.push(`${fileLabel}: <summary> 必须位于 <details> 折叠块内部`);
+  }
+
+  const zhFolds = [];
+  for (const fold of folds) {
+    const foldNonFence = fold.filter((c) => !c.fenced).map((c) => c.text).join('');
+    const foldAll = fold.map((c) => c.text).join('');
+    const summaryMatch = SUMMARY_BLOCK_RE.exec(foldNonFence);
+    const summaryText = (summaryMatch?.[1] ?? '').trim();
+    const isZh = ZH_FOLD_SUMMARY_RE.test(summaryText) || ZH_FOLD_COMMENT_RE.test(foldNonFence);
+    if (!isZh) continue;
+    const bodyWithoutSummary = foldAll
+      .replace(SUMMARY_BLOCK_RE, '')
+      .replace(HTML_COMMENT_RE, '')
+      .trim();
+    zhFolds.push({ summaryText, bodyWithoutSummary });
+  }
+  if (zhFolds.length === 0) {
+    problems.push(
+      `${fileLabel}: 缺少中文折叠块（需包含 <details><summary>🇨🇳 中文更新说明</summary> 或 <!-- release-notes:zh -->）`,
+    );
+  } else if (zhFolds.every((z) => !z.bodyWithoutSummary)) {
+    problems.push(`${fileLabel}: 中文折叠块正文为空`);
+  }
+
+  const allNonFence = chunks.filter((c) => !c.fenced).map((c) => c.text).join('');
+  if (/^#{1,6}\s*(?:📋\s*)?What's Changed\b/im.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 "## 📋 What's Changed"（由脚本自动汇总并折叠）`);
+  }
+  if (/^#{1,6}\s*Download based on your OS\b/im.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 "### Download based on your OS:" 下载表（由脚本自动生成）`);
+  }
+  if (/<summary\b[^>]*>[^<]*(?:📋\s*Commit Log|Maintenance\s*\(\d+\))/i.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 Commit Log / Maintenance 折叠块（由脚本自动汇总）`);
+  }
+  if (/img\.shields\.io\/github\/downloads\//i.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写下载量徽章（由脚本自动生成）`);
+  }
+  if (/^\*\*List of all changes\*\*:\s*\[ChangeLog\]/im.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 ChangeLog 对比链接（由脚本自动生成）`);
+  }
+
+  return problems;
+}
+
+/** 扫描并校验指定仓库根目录下的 `.github/release-notes/v*.md`。 */
+export function checkReleaseNotesDir(rootDir = ROOT) {
+  const notesDir = resolve(rootDir, '.github', 'release-notes');
+  if (!existsSync(notesDir)) {
+    return { checkedCount: 0, problems: ['缺少 .github/release-notes 目录'] };
+  }
+  const entries = readdirSync(notesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const problems = [];
+  const noteFiles = [];
+  for (const entry of entries) {
+    const abs = join(notesDir, entry.name);
+    if (entry.isSymbolicLink() || lstatSync(abs).isSymbolicLink()) continue;
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    if (entry.name.toLowerCase() === 'readme.md') continue;
+    if (!RELEASE_NOTE_FILENAME_RE.test(entry.name)) {
+      problems.push(`.github/release-notes/${entry.name}: 文件名必须带 v 前缀并符合 vX.Y.Z.md 格式`);
+      continue;
+    }
+    noteFiles.push(entry.name);
+  }
+  if (noteFiles.length === 0) {
+    problems.push('.github/release-notes/ 下扫描到 0 个 v*.md 文件（空扫描拒绝）');
+    return { checkedCount: 0, problems };
+  }
+  for (const name of noteFiles) {
+    const rel = `.github/release-notes/${name}`;
+    const content = readFileSync(join(notesDir, name), 'utf8');
+    problems.push(...validateReleaseNotesHighlight(content, rel));
+  }
+  return { checkedCount: noteFiles.length, problems };
+}
+
+/** 校验门禁双处真实接线：package.json `typecheck:web` 与 scripts/run-gates.mjs `ci-static`。 */
+export function checkWiring({ pkg, gatesSrc }) {
+  const problems = [];
+  const typecheckWeb = pkg?.scripts?.['typecheck:web'];
+  if (typeof typecheckWeb !== 'string') {
+    problems.push('package.json 缺少 scripts["typecheck:web"]');
+  } else {
+    const segments = typecheckWeb.split('&&').map((s) => s.trim());
+    if (!segments.includes('node scripts/release-notes.mjs --check')) {
+      problems.push('package.json typecheck:web 未接入真实校验：node scripts/release-notes.mjs --check');
+    }
+    if (!segments.includes('node scripts/release-notes.mjs --selftest')) {
+      problems.push('package.json typecheck:web 未接入自检：node scripts/release-notes.mjs --selftest');
+    }
+  }
+
+  const checkGateBlock = /'release-notes:check'\s*:\s*\{([\s\S]*?)\}/u.exec(gatesSrc)?.[1] ?? '';
+  if (!checkGateBlock.includes("'scripts/release-notes.mjs'") || !checkGateBlock.includes("'--check'")) {
+    problems.push('scripts/run-gates.mjs GATES 缺少 release-notes:check 门禁定义');
+  }
+  const selftestGateBlock = /'release-notes:selftest'\s*:\s*\{([\s\S]*?)\}/u.exec(gatesSrc)?.[1] ?? '';
+  if (!selftestGateBlock.includes("'scripts/release-notes.mjs'") || !selftestGateBlock.includes("'--selftest'")) {
+    problems.push('scripts/run-gates.mjs GATES 缺少 release-notes:selftest 门禁定义');
+  }
+  const ciStatic = /'ci-static'\s*:\s*\[([\s\S]*?)\]/u.exec(gatesSrc)?.[1] ?? '';
+  if (!ciStatic.includes("'release-notes:check'") || !ciStatic.includes("'release-notes:selftest'")) {
+    problems.push('scripts/run-gates.mjs ci-static 未同时接入 release-notes:check 与 release-notes:selftest');
+  }
+  return problems;
+}
+
+function readActualWiring(rootDir = ROOT) {
+  return {
+    pkg: JSON.parse(readFileSync(resolve(rootDir, 'package.json'), 'utf8')),
+    gatesSrc: readFileSync(resolve(rootDir, 'scripts/run-gates.mjs'), 'utf8'),
+  };
+}
+
+function runCheck(rootDir = ROOT, verifyWiring = true) {
+  const { checkedCount, problems } = checkReleaseNotesDir(rootDir);
+  if (verifyWiring) {
+    problems.push(...checkWiring(readActualWiring(rootDir)));
+  }
+  if (problems.length > 0) {
+    console.error(`[release-notes] check 失败（${problems.length} 项）：`);
+    for (const p of problems) console.error(`  ✗ ${p}`);
+    process.exit(1);
+  }
+  console.log(`[release-notes] check 通过（已校验 ${checkedCount} 份发布说明${verifyWiring ? ' + 双处门禁接线' : ''}）。`);
+}
+
 function runSelftest() {
   const assets = [
     'CyberSlots-1.0.2-win-x64-setup.exe',
@@ -384,24 +664,205 @@ function runSelftest() {
   });
   assert.match(fallback, /## What's Changed\n\nRelease v1\.0\.2\./);
 
-  console.log('[release-notes] selftest OK');
+  // --- 双语校验正反例 ---
+  const validBilingual = [
+    '## ✨ New in this release',
+    '',
+    '- ⚙️ **Faster startup** — trims initial load latency.',
+    '',
+    '## 🐛 Bug fixes',
+    '',
+    '- 🧹 **Session cleanup** — removes stale temp files on exit.',
+    '',
+    '<details>',
+    '<summary>🇨🇳 中文更新说明</summary>',
+    '',
+    '### ✨ 本版本新增',
+    '',
+    '- ⚙️ **启动更快** — 缩短冷启动耗时。',
+    '',
+    '</details>',
+    '',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validBilingual, 'valid.md'), []);
+
+  const validZhComment = [
+    '## ✨ New in this release',
+    '',
+    '- ⚙️ **Feature** — user summary.',
+    '',
+    '<details>',
+    '<summary>Localized Notes</summary>',
+    '<!-- release-notes:zh -->',
+    '',
+    '- ⚙️ **功能** — 用户向说明。',
+    '',
+    '</details>',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validZhComment, 'zh-comment.md'), []);
+
+  const validWithFence = [
+    '## ✨ New in this release',
+    '',
+    '- ⚙️ **Markdown rendering** — preserves fenced tags:',
+    '',
+    '```html',
+    '<details><summary>literal sample</summary></details>',
+    '```',
+    '',
+    '<details>',
+    '<summary>🇨🇳 中文更新说明</summary>',
+    '',
+    '- ⚙️ **渲染优化** — 围栏内的折叠标签字面量不会误触折叠。',
+    '',
+    '</details>',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validWithFence, 'fenced.md'), []);
+
+  const expectInvalid = (label, text, needle) => {
+    const errs = validateReleaseNotesHighlight(text, `${label}.md`);
+    assert.ok(
+      errs.some((e) => e.includes(needle)),
+      `${label} 应检出「${needle}」，实际：${errs.join('；') || '（空）'}`,
+    );
+  };
+  expectInvalid('empty', '   \n', '内容为空');
+  expectInvalid('unclosed-fence', '## ✨ New\n\n```ts\nconst x = 1;\n', '未闭合的代码围栏');
+  expectInvalid('unclosed-details', '## ✨ New\n\n- A\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n- 甲\n', '未闭合的 <details>');
+  expectInvalid('extra-close', '## ✨ New\n\n- A\n</details>\n', '多余的 </details>');
+  expectInvalid('stray-summary', '## ✨ New\n\n<summary>🇨🇳 中文更新说明</summary>\n', '必须位于 <details> 折叠块内部');
+  expectInvalid('missing-en-main', '<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n- 甲\n</details>', '缺少英文主屏');
+  expectInvalid('cjk-in-en', validBilingual.replace('trims initial load latency', '缩短加载耗时'), '禁止出现中文');
+  expectInvalid('fullwidth-in-en', validBilingual.replace('load latency.', 'load latency，'), '禁止出现中文');
+  expectInvalid('missing-zh-fold', '## ✨ New in this release\n\n- ⚙️ **Feature** — summary.', '缺少中文折叠块');
+  expectInvalid(
+    'empty-zh-fold',
+    '## ✨ New\n\n- A\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n</details>',
+    '中文折叠块正文为空',
+  );
+  // 动态拼接占位编号，避免被 scripts/agents-md.mjs 的 CODE_REF_RE 识别为代码引用
+  const fakeContractRef = '契' + '约 999';
+  expectInvalid('contract-in-en', validBilingual.replace('trims initial load latency', `see ${fakeContractRef}`), '内部契约编号');
+  expectInvalid('contract-in-zh', validBilingual.replace('缩短冷启动耗时', `见${fakeContractRef}`), '内部契约编号');
+  expectInvalid('dup-whats-changed', `${validBilingual}\n## 📋 What's Changed\n\n- foo\n`, "What's Changed");
+  expectInvalid('dup-os-table', `${validBilingual}\n### Download based on your OS:\n`, 'Download based on your OS');
+  expectInvalid(
+    'dup-commit-log',
+    `${validBilingual}\n<details>\n<summary>📋 Commit Log (3 commits)</summary>\n\n- a\n\n</details>\n`,
+    'Commit Log',
+  );
+  expectInvalid(
+    'dup-maintenance',
+    `${validBilingual}\n<details>\n<summary>Maintenance (2)</summary>\n\n- chore\n\n</details>\n`,
+    'Maintenance',
+  );
+  expectInvalid(
+    'dup-dl-badge',
+    `${validBilingual}\n![dl](https://img.shields.io/github/downloads/a/b/v1.0.0/total)\n`,
+    '下载量徽章',
+  );
+  expectInvalid(
+    'dup-changelog',
+    `${validBilingual}\n**List of all changes**: [ChangeLog](https://github.com/a/b/compare/v1.0.0...v1.0.1)\n`,
+    'ChangeLog',
+  );
+
+  // --- 目录扫描正反例 ---
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'cs-release-notes-'));
+  try {
+    const missingRes = checkReleaseNotesDir(tmpRoot);
+    assert.ok(missingRes.problems.some((p) => p.includes('缺少 .github/release-notes')));
+
+    const notesDir = join(tmpRoot, '.github', 'release-notes');
+    mkdirSync(notesDir, { recursive: true });
+    const emptyDirRes = checkReleaseNotesDir(tmpRoot);
+    assert.ok(emptyDirRes.problems.some((p) => p.includes('空扫描拒绝')));
+
+    writeFileSync(join(notesDir, '1.1.4.md'), validBilingual, 'utf8');
+    const badNameRes = checkReleaseNotesDir(tmpRoot);
+    assert.ok(badNameRes.problems.some((p) => p.includes('必须带 v 前缀')));
+
+    rmSync(join(notesDir, '1.1.4.md'));
+    writeFileSync(join(notesDir, 'v1.1.4.md'), validBilingual, 'utf8');
+    writeFileSync(join(notesDir, 'README.md'), '# Release notes\n', 'utf8');
+    const goodDirRes = checkReleaseNotesDir(tmpRoot);
+    assert.deepEqual(goodDirRes.problems, []);
+    assert.equal(goodDirRes.checkedCount, 1);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // --- 真实仓库发布说明 + 真实双处接线校验 ---
+  const realDirRes = checkReleaseNotesDir(ROOT);
+  assert.deepEqual(realDirRes.problems, [], `真实 .github/release-notes/ 校验失败：${realDirRes.problems.join('；')}`);
+  assert.ok(realDirRes.checkedCount >= 1);
+
+  const realWiring = readActualWiring(ROOT);
+  assert.deepEqual(checkWiring(realWiring), [], `真实门禁接线校验失败：${checkWiring(realWiring).join('；')}`);
+
+  const goodWiring = {
+    pkg: {
+      scripts: {
+        'typecheck:web': 'tsc --noEmit && node scripts/release-notes.mjs --check && node scripts/release-notes.mjs --selftest',
+      },
+    },
+    gatesSrc: [
+      "'release-notes:check': { cmd: process.execPath, args: ['scripts/release-notes.mjs', '--check'] },",
+      "'release-notes:selftest': { cmd: process.execPath, args: ['scripts/release-notes.mjs', '--selftest'] },",
+      "'ci-static': ['typecheck', 'release-notes:check', 'release-notes:selftest'],",
+    ].join('\n'),
+  };
+  assert.deepEqual(checkWiring(goodWiring), []);
+  assert.ok(
+    checkWiring({
+      ...goodWiring,
+      pkg: { scripts: { 'typecheck:web': 'tsc --noEmit && node scripts/release-notes.mjs --selftest' } },
+    }).some((p) => p.includes('--check')),
+  );
+  assert.ok(
+    checkWiring({
+      ...goodWiring,
+      pkg: { scripts: { 'typecheck:web': 'tsc --noEmit && node scripts/release-notes.mjs --check' } },
+    }).some((p) => p.includes('--selftest')),
+  );
+  assert.ok(
+    checkWiring({
+      ...goodWiring,
+      gatesSrc: goodWiring.gatesSrc.replace("'release-notes:check', ", ''),
+    }).some((p) => p.includes('ci-static')),
+  );
+  assert.ok(
+    checkWiring({
+      ...goodWiring,
+      gatesSrc: goodWiring.gatesSrc.replace(", 'release-notes:selftest'", ''),
+    }).some((p) => p.includes('ci-static')),
+  );
+
+  console.log('[release-notes] selftest OK（格式化 + 双语/目录正反例 + 真实仓库 + typecheck:web/ci-static 接线全通过）');
 }
 
 function main() {
   const args = process.argv.slice(2);
-  if (args.includes('--selftest')) {
-    runSelftest();
-    return;
-  }
   const get = (flag) => {
     const i = args.indexOf(flag);
     return i >= 0 ? args[i + 1] ?? '' : '';
   };
+  if (args.includes('--selftest')) {
+    runSelftest();
+    return;
+  }
+  if (args.includes('--check')) {
+    const eqRoot = args.find((a) => a.startsWith('--root='));
+    const customRoot = eqRoot ? eqRoot.slice('--root='.length) : get('--root');
+    const rootDir = customRoot ? resolve(customRoot) : ROOT;
+    runCheck(rootDir, !customRoot);
+    return;
+  }
   const repo = get('--repo');
   const tag = get('--tag');
   if (!repo || !tag) {
     console.error(
-      'Usage: release-notes.mjs --repo owner/name --tag vX.Y.Z [--assets a,b] [--prev vX.Y.W] [--highlights file] [--out file]',
+      'Usage: release-notes.mjs --repo owner/name --tag vX.Y.Z [--assets a,b] [--prev vX.Y.W] [--highlights file] [--out file] | --check | --selftest',
     );
     process.exit(2);
   }
@@ -416,6 +877,6 @@ function main() {
   else process.stdout.write(md);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectExecution(import.meta.url)) {
   main();
 }

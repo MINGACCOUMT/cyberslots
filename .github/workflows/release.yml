@@ -822,6 +822,13 @@ jobs:
           DRAFT: ${{ inputs.draft || 'false' }}
         run: |
           set -euo pipefail
+          if [ ! -f ".github/release-notes/${TAG}.md" ]; then
+            if [ "$DRAFT" != "true" ]; then
+              echo "::warning::缺少 .github/release-notes/${TAG}.md，正式发布将回退为原始 Commit 列表（请参考 .agents/skills/release/SKILL.md 补齐双语精选说明）"
+            else
+              echo "::notice::草稿发布未找到 .github/release-notes/${TAG}.md，将回退为原始 Commit 列表"
+            fi
+          fi
           assets_csv=$(gh release view "$TAG" --json assets -q '[.assets[].name] | join(",")')
           notes_file=$(mktemp)
           # workflow_dispatch 的 draft 发布不会在远端建 tag（gh release create --draft
