@@ -21,6 +21,7 @@ import { dockWidthTransitionClass } from './rightDockWidth';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useEscClose } from '../hooks/useEscClose';
 import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
+import { revealHorizontalChild, useHorizontalWheelScroll } from '../hooks/useHorizontalWheelScroll';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 
 import type { SessionMeta } from '@shared/types';
@@ -266,6 +267,9 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     () => initTabMem?.dirtyUrlInput ?? view?.url ?? '',
   );
   const [addrFocused, setAddrFocused] = useState(false);
+  const [addrDropOpen, setAddrDropOpen] = useState(false);
+  const addrDropOpenRef = useRef(false);
+  const suppressAddrDropOnFocusRef = useRef(false);
   const [pool, setPool] = useState<WebUrlPoolEntry[]>([]);
   const [chromeHistory, setChromeHistory] = useState<WebChromeHistoryEntry[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -310,6 +314,25 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     addrBlurTimerRef.current = undefined;
   }, []);
   useEffect(() => clearAddrBlurTimer, [clearAddrBlurTimer]);
+  const setAddrDropdownOpen = useCallback((open: boolean): void => {
+    addrDropOpenRef.current = open;
+    setAddrDropOpen(open);
+  }, []);
+  /** 仅聚焦地址栏、不主动弹出联想下拉（新建页签 / Ctrl+L 对齐 Chrome 交互；再次鼠标点击才展开）。 */
+  const focusAddressWithoutDropdown = useCallback((): void => {
+    const input = addrRef.current;
+    if (!input) return;
+    clearAddrBlurTimer();
+    setAddrDropdownOpen(false);
+    if (document.activeElement === input) {
+      suppressAddrDropOnFocusRef.current = false;
+      setAddrFocused(true);
+      return;
+    }
+    suppressAddrDropOnFocusRef.current = true;
+    input.focus();
+    if (document.activeElement !== input) suppressAddrDropOnFocusRef.current = false;
+  }, [clearAddrBlurTimer, setAddrDropdownOpen]);
   /** 地址栏下拉面板（absolute 定位，非 fixed portal）：airspace 相交判据用。 */
   const addrDropRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -385,6 +408,10 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   useEffect(() => {
     if (mountedWebSessionRef.current === sessionId) return;
     mountedWebSessionRef.current = sessionId;
+    clearAddrBlurTimer();
+    suppressAddrDropOnFocusRef.current = false;
+    setAddrFocused(false);
+    setAddrDropdownOpen(false);
     const ws = peekSessionMemory(sessionId)?.web.session;
     setDrawerOpenState(ws?.drawerOpen ?? false);
     setDownloadOpenState(ws?.downloadOpen ?? false);
@@ -519,7 +546,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   // 弹出态地址栏不渲染（导航改在独立窗口的 Omnibox 里做），下拉随之不激活。
   useAirspaceIntersection(
     addrDropRef,
-    !popped && addrFocused && groupedPool.total.length > 0,
+    !popped && addrDropOpen && groupedPool.total.length > 0,
     'popover',
     'web.addressDropdown',
   );
@@ -679,13 +706,14 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     if (!url) return;
     clearAddrBlurTimer();
     setAddrFocused(false);
+    setAddrDropdownOpen(false);
     addrRef.current?.blur();
     const tm = peekWebTabMemory(sessionId, tabEpoch, memTabId);
     if (tm) tm.dirtyUrlInput = null;
     // 地址栏是唯一的「手动输入」通道：webNavigate 允许裸本地路径，并在组不存在时就地建组
     // （不再分流到程序化 webOpen —— 那条通道保持严格 URL 归一化）。
     runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webNavigate(sessionId, url));
-  }, [sessionId, tabEpoch, memTabId, clearAddrBlurTimer, runWebTabWrite]);
+  }, [sessionId, tabEpoch, memTabId, clearAddrBlurTimer, setAddrDropdownOpen, runWebTabWrite]);
 
   const openNewTab = useCallback((url: string): void => {
     if (!hasView) {
@@ -725,7 +753,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     seenShortcut.current = webShortcut.nonce;
     // 弹出态面板不渲染地址栏（addrRef 为 null，focus 静默 no-op）：
     // Ctrl+L 由独立窗口自己的 Omnibox 承接，主窗面板不做第二次入口。
-    if (webShortcut.key === 'addressbar') addrRef.current?.focus();
+    if (webShortcut.key === 'addressbar') focusAddressWithoutDropdown();
     else if (webShortcut.key === 'settings') useChatStore.getState().openSettings();
     else if (webShortcut.key === 'debugdrawer') {
       // 弹出态由 store 层拦截（登记请求 + 展开本面板，网页不回嵌），到这里必是内嵌态。
@@ -759,6 +787,21 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const loadChromeHistory = useCallback((): void => {
     void window.cyberslots.webChromeHistory().then(setChromeHistory).catch(() => undefined);
   }, []);
+
+  const openAddrDropdown = useCallback((): void => {
+    if (addrDropOpenRef.current) return;
+    setAddrDropdownOpen(true);
+    loadPool();
+    loadChromeHistory();
+  }, [setAddrDropdownOpen, loadPool, loadChromeHistory]);
+
+  useEffect(() => {
+    if (!popped) return;
+    clearAddrBlurTimer();
+    suppressAddrDropOnFocusRef.current = false;
+    setAddrFocused(false);
+    setAddrDropdownOpen(false);
+  }, [popped, clearAddrBlurTimer, setAddrDropdownOpen]);
 
   useEffect(() => {
     loadChromeHistory();
@@ -886,6 +929,18 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       if (m) m.web.session.tabStripScrollLeft = pos.left;
     },
   });
+  useHorizontalWheelScroll(tabStripRef, hasView && !popped);
+  const tabStripPreempt = tabStripScroll.preempt;
+  const prevTabStripActiveRef = useRef({ sessionId, activeTabId });
+  useEffect(() => {
+    const prev = prevTabStripActiveRef.current;
+    prevTabStripActiveRef.current = { sessionId, activeTabId };
+    if (prev.sessionId !== sessionId || prev.activeTabId === activeTabId) return;
+    const strip = tabStripRef.current;
+    if (revealHorizontalChild(strip, strip?.querySelector<HTMLElement>('[data-web-tab-active="true"]') ?? null, 2)) {
+      tabStripPreempt();
+    }
+  }, [sessionId, activeTabId, tabStripPreempt]);
   const bookmarkStripScroll = useScrollPositionRestore({
     enabled: bm.showBookmarks && (hasView || bm.bookmarks.length > 0 || bm.folders.length > 0),
     restoreKey: `${sessionId}\0bmStrip`,
@@ -939,19 +994,22 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     >
       {/* 苹果风一体化顶栏（去层层硬横线，统一胶囊底槽与卡片层级） */}
       <header className="flex shrink-0 flex-col border-b border-line/50 bg-bg-panel/95">
-        {/* tab 条（Safari 浮起卡片式标签页；弹出态不显示） */}
+        {/* tab 条（Safari 浮起卡片式标签页；弹出态不显示；标签溢出时条带内横向滚动，"+" 固定最右不顶出视野） */}
         {hasView && !popped && (
-          <div
-            ref={tabStripRef}
-            onScroll={() => tabStripScroll.onScroll()}
-            className="flex shrink-0 items-center gap-1 overflow-x-auto px-2 pt-1.5 pb-1"
-          >
-            {tabs.map((tab) => {
-              const active = tab.id === activeTabId;
-              return (
-                <div
-                  key={tab.id}
-                  className={`group/tab relative flex max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-lg py-1 pl-2.5 pr-1 text-[11.5px] transition-all duration-150 ${
+          <div className="flex min-w-0 shrink-0 items-start pl-1.5 pr-2">
+            <div
+              ref={tabStripRef}
+              data-web-tab-strip
+              onScroll={() => tabStripScroll.onScroll()}
+              className="flex min-w-0 items-center gap-1 overflow-x-auto px-0.5 pt-1.5 pb-1"
+            >
+              {tabs.map((tab) => {
+                const active = tab.id === activeTabId;
+                return (
+                  <div
+                    key={tab.id}
+                    data-web-tab-active={active ? 'true' : undefined}
+                    className={`group/tab relative flex max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-lg py-1 pl-2.5 pr-1 text-[11.5px] transition-all duration-150 ${
                     active
                       ? 'bg-bg text-ink font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_rgba(0,0,0,0.06),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.45),0_0_0_1px_rgba(255,255,255,0.08),inset_0_1px_0_rgba(255,255,255,0.07)]'
                       : 'text-ink-soft hover:bg-bg/50 hover:text-ink'
@@ -1004,33 +1062,39 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
                     >
                       <X size={10} />
                     </button>
-                  </Tip>
-                </div>
-              );
-            })}
-            <Tip content={tabs.length >= tabLimit ? t('webTabLimit', { n: tabLimit }) : t('webTabNew')} side="bottom">
-              <button
-                className="shrink-0 rounded-lg p-1 text-ink-faint transition-colors hover:bg-bg/40 hover:text-ink disabled:opacity-30"
-                disabled={tabs.length >= tabLimit}
-                onClick={() => {
-                  runWebTabWrite(
-                    tabEpoch,
-                    memTabId,
-                    () => window.cyberslots.webTabNew(sessionId),
-                    undefined,
-                    (res) => {
-                      const r = res as WebTabOpenResult | undefined;
-                      if (r && !r.ok && r.reason === 'tab-limit') {
-                        showToast({ message: t('webTabLimitToast', { n: r.limit ?? tabLimit }), kind: 'warn' });
-                      }
-                    },
-                  );
-                  addrRef.current?.focus();
-                }}
-              >
-                <Plus size={11} />
-              </button>
-            </Tip>
+                    </Tip>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex shrink-0 items-center pt-1.5 pb-1 pl-1">
+              <div className="flex h-6 items-center">
+                <Tip content={tabs.length >= tabLimit ? t('webTabLimit', { n: tabLimit }) : t('webTabNew')} side="bottom">
+                  <button
+                    className="shrink-0 rounded-lg p-1 text-ink-faint transition-colors hover:bg-bg/40 hover:text-ink disabled:opacity-30"
+                    disabled={tabs.length >= tabLimit}
+                    onClick={() => {
+                      tabStripPreempt();
+                      runWebTabWrite(
+                        tabEpoch,
+                        memTabId,
+                        () => window.cyberslots.webTabNew(sessionId),
+                        undefined,
+                        (res) => {
+                          const r = res as WebTabOpenResult | undefined;
+                          if (r && !r.ok && r.reason === 'tab-limit') {
+                            showToast({ message: t('webTabLimitToast', { n: r.limit ?? tabLimit }), kind: 'warn' });
+                          }
+                        },
+                      );
+                      focusAddressWithoutDropdown();
+                    }}
+                  >
+                    <Plus size={11} />
+                  </button>
+                </Tip>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1069,7 +1133,17 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
           {popped && <div className="min-w-0 flex-1" />}
           {!popped && (
           <div className="relative min-w-0 flex-1">
-            <div className="group/addr flex w-full items-center rounded-lg bg-bg/50 px-2.5 py-1 text-[12px] text-ink transition-all duration-150 hover:bg-bg/80 focus-within:bg-bg focus-within:shadow-[0_1px_2px_rgba(0,0,0,0.05)] focus-within:ring-1 focus-within:ring-accent/40">
+            <div
+              className="group/addr flex w-full items-center rounded-lg bg-bg/50 px-2.5 py-1 text-[12px] text-ink transition-all duration-150 hover:bg-bg/80 focus-within:bg-bg focus-within:shadow-[0_1px_2px_rgba(0,0,0,0.05)] focus-within:ring-1 focus-within:ring-accent/40"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  addrRef.current?.focus();
+                  clearAddrBlurTimer();
+                  setAddrFocused(true);
+                  openAddrDropdown();
+                }
+              }}
+            >
               {/* text-ellipsis：URL 超出胶囊宽度时显示省略号（失焦态；聚焦态由 Chromium
                   原生让位给编辑滚动，不遮挡光标）。input 的 UA 默认 overflow:hidden
                   已提供裁切，故不写 truncate（契约 270 禁止与显式 overflow-* 混用）。 */}
@@ -1080,17 +1154,36 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
                 spellCheck={false}
                 className="w-full bg-transparent text-[12px] text-ink text-ellipsis placeholder:text-ink-faint outline-none"
                 onChange={(e) => setAddress(e.target.value, true)}
-                onFocus={() => { clearAddrBlurTimer(); setAddrFocused(true); loadPool(); loadChromeHistory(); }}
+                onFocus={() => {
+                  clearAddrBlurTimer();
+                  setAddrFocused(true);
+                  if (suppressAddrDropOnFocusRef.current) {
+                    suppressAddrDropOnFocusRef.current = false;
+                    return;
+                  }
+                  openAddrDropdown();
+                }}
+                onClick={() => {
+                  clearAddrBlurTimer();
+                  setAddrFocused(true);
+                  openAddrDropdown();
+                }}
                 onBlur={() => {
                   clearAddrBlurTimer();
                   addrBlurTimerRef.current = setTimeout(() => {
                     addrBlurTimerRef.current = undefined;
                     setAddrFocused(false);
+                    setAddrDropdownOpen(false);
                   }, 150);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') openUrl(address);
-                  if (e.key === 'Escape') { clearAddrBlurTimer(); setAddrFocused(false); addrRef.current?.blur(); }
+                  if (e.key === 'Escape') {
+                    clearAddrBlurTimer();
+                    setAddrFocused(false);
+                    setAddrDropdownOpen(false);
+                    addrRef.current?.blur();
+                  }
                 }}
               />
               {hasView && !popped && /^https?:/i.test(view?.url ?? '') && (
@@ -1112,7 +1205,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
             </div>
             {/* URL 池下拉（本会话 → 同工程其他会话 → Chrome 导入；airspace：
                 仅在矩形真实伸进 dock 原生 view 区域时隐藏网页） */}
-            {addrFocused && groupedPool.total.length > 0 && (
+            {addrDropOpen && groupedPool.total.length > 0 && (
               <div ref={addrDropRef} className="absolute left-0 right-0 top-full z-10 mt-1 max-h-56 overflow-y-auto rounded-xl border border-line/80 bg-bg-input py-1 shadow-xl">
                 {groupedPool.total.map((p, i) => (
                   <div key={p.key}>
