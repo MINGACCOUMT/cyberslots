@@ -356,12 +356,14 @@ export async function fetchOlderRange(
   pageCap: number,
   shouldAbort?: () => boolean,
   anchorId?: string,
-): Promise<{ items: RemoteMessage[]; requests: number } | null> {
+): Promise<{ items: RemoteMessage[]; requests: number; total?: number; start?: number } | null> {
   const prefix: RemoteMessage[] = [];
   let cursor = Math.max(0, Math.floor(missingStart));
   // 锚点沿页链传递：本页首条 = 上一页（更晚那段）的锚点。
   let anchor = anchorId;
   let requests = 0;
+  let latestTotal: number | undefined;
+  let resolvedStart: number | undefined;
   while (cursor > 0) {
     if (shouldAbort?.()) return null;
     // 单页上限按「有锚点」压（见 OLDER_PAGE_MAX_WITH_ANCHOR）：锚点要占同一请求里的
@@ -373,8 +375,12 @@ export async function fetchOlderRange(
     if (shouldAbort?.()) return null;
     requests += 1;
     if (!page || page.anchorMissing) return null; // 短页 / 锚点失配 / 锚点已被压缩移除
+    if (typeof page.total === 'number') latestTotal = page.total;
     if (page.items.length === 0) {
-      if (page.start === 0) break;
+      if (page.start === 0) {
+        resolvedStart = 0;
+        break;
+      }
       return null;
     }
     // 按**实际返回条数**记账（不是请求数）：空页不记账（无从谈密度）。
@@ -382,8 +388,14 @@ export async function fetchOlderRange(
     prefix.splice(0, 0, ...page.items);
     anchor = page.items[0]!.id;
     cursor = typeof page.start === 'number' ? page.start : cursor - page.items.length;
+    if (typeof page.start === 'number') resolvedStart = page.start;
   }
-  return { items: prefix, requests };
+  return {
+    items: prefix,
+    requests,
+    ...(latestTotal !== undefined ? { total: latestTotal } : {}),
+    ...(resolvedStart !== undefined ? { start: resolvedStart } : {}),
+  };
 }
 
 // ------------------------------------------------------------- 页面级 RPC 辅助

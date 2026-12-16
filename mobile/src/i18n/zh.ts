@@ -147,6 +147,7 @@ const mobileOnlyZh: MobileOnlyTranslations = {
   pinnedChats: '置顶对话',
   pinnedQuestionJump: '回到这条提问',
   pinnedQuestionImage: '[图片]',
+  jumpOlderFailed: '加载更早消息失败，请重试',
   lock: '锁定对话',
   unlock: '解锁对话',
   locked: '已锁定',

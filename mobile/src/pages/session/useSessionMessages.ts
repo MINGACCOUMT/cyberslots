@@ -413,8 +413,8 @@ export function useSessionMessages({
           },
           fetchRange: (start, total, shouldCancel, anchorId) =>
             fetchOlderRange(sessionId, start, total, FULL_LOAD_PAGE, shouldCancel, anchorId),
-          waitForIdle: (snap, fetchStart, items) =>
-            scrollCallbacksRef.current.waitForScrollIdleBeforePrepend(opGen, snap, fetchStart, items),
+          waitForIdle: (snap, fetchStart, items, resolvedStart) =>
+            scrollCallbacksRef.current.waitForScrollIdleBeforePrepend(opGen, snap, fetchStart, items, resolvedStart),
           enqueueWindowUpdate,
           beforeApply: () => {
             scrollCallbacksRef.current.capturePrependAnchor(null, false);

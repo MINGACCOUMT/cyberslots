@@ -22,6 +22,7 @@ import type { RemoteMessage } from '../rpc/protocol';
 import {
   OLDER_PAGE_MAX_WITH_ANCHOR,
   fetchOlderPage,
+  fetchOlderRange,
   loadRuntime,
   loadTailWindow,
 } from './remoteRpc';
@@ -163,5 +164,23 @@ describe('remoteRpc —— client 由调用时注入', () => {
     expect(a.call).toHaveBeenCalledTimes(1);
     expect(b.call).toHaveBeenCalledTimes(1);
     expect(b.call).toHaveBeenCalledWith('session.getRuntime', { sessionId: 's1' }, 60_000);
+  });
+
+  it('fetchOlderRange 透传 beforeId 回包的 start=0 与最新 total', async () => {
+    const all = [msg('0'), msg('1'), msg('2'), msg('3'), msg('4')];
+    const { client } = fakeClient((_method, params) => {
+      const p = params as { beforeId?: string; limit: number };
+      const idx = all.findIndex((m) => m.id === p.beforeId);
+      const start = Math.max(0, idx - (p.limit - 1));
+      return { total: 6, start, items: all.slice(start, idx + 1) };
+    });
+
+    const res = await fetchOlderRange(client, 's-range', 3, 5, 50, undefined, '3');
+    expect(res).toEqual({
+      items: all.slice(0, 3),
+      requests: 1,
+      total: 6,
+      start: 0,
+    });
   });
 });

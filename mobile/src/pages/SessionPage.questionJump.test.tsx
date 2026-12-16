@@ -1471,4 +1471,114 @@ describe('SessionPage 定位事务（吸顶提问胶囊回跳）', { timeout: 18
     }
   }, 180_000);
 
+  it('O 未加载历史提问胶囊：补页期显示加载态、连点幂等、按目标早停不拉到 0，且 RPC 异常时重试或显性提示后可重试成功', async () => {
+    // 构造 894 条轻量长对话（折叠为少量 DOM 节点避免 jsdom 渲染超时）：
+    //  - 0..439：早期回合（m-0 在下标 0，用于验证命中目标后早停、不会强行拉到 0）
+    //  - 440：目标提问 u-target
+    //  - 441..893：450 条思考/工具 + 2 条高文本 + turn_end；首屏 80 + 暖加载 50+100+200=430 条后
+    //    停在 start=464（<= FULL_LOAD_PAGE=500 且 > 自适应单页上限 400），顶部残留「加载更早消息」
+    const targetId = 'u-target';
+    let stamp = 10_000;
+    const makeSteps = (prefix: string, turnId: number, count: number): RemoteMessage[] =>
+      Array.from({ length: count }, (_, i) =>
+        i % 2 === 0
+          ? ({ id: `${prefix}-th-${i}`, turnId, kind: 'thinking', text: `思考 ${i}`, streaming: false, createdAt: stamp++ } as RemoteMessage)
+          : ({ id: `${prefix}-tc-${i}`, turnId, kind: 'tool_call', title: `Read f_${i}.ts`, toolKind: 'read', toolName: 'read', status: 'completed', createdAt: stamp++ } as RemoteMessage),
+      );
+    allMessages = [
+      { id: 'm-0', turnId: 0, kind: 'user', text: '最早的历史提问', createdAt: stamp++ } as RemoteMessage,
+      ...makeSteps('p0', 0, 438),
+      { id: 'm-te-0', turnId: 0, kind: 'turn_end', durationMs: 12_000, createdAt: stamp++ } as RemoteMessage,
+      { id: targetId, turnId: 1, kind: 'user', text: '未加载目标提问', createdAt: stamp++ } as RemoteMessage,
+      ...makeSteps('p1', 1, 450),
+      { id: 'm-ans-1', turnId: 1, kind: 'text', text: '第一段进展汇报'.repeat(20), streaming: false, createdAt: stamp++ } as RemoteMessage,
+      { id: 'm-ans-2', turnId: 1, kind: 'text', text: '最终重构结论'.repeat(20), streaming: false, createdAt: stamp++ } as RemoteMessage,
+      { id: 'm-te-1', turnId: 1, kind: 'turn_end', durationMs: 45_000, createdAt: stamp++ } as RemoteMessage,
+    ];
+    let forceFail = false;
+    let getMessagesCalls = 0;
+    const baseImpl = callMock.getMockImplementation()!;
+    callMock.mockImplementation((method: string, params?: unknown): Promise<unknown> => {
+      if (method === 'session.getMessages') {
+        getMessagesCalls += 1;
+        if (forceFail) {
+          return Promise.reject(new Error('rate_limited'));
+        }
+        const p = (params ?? {}) as { offset?: number; limit?: number; beforeId?: string };
+        const limit = Math.max(1, p.limit ?? 50);
+        if (p.beforeId) {
+          const idx = allMessages.findIndex((m) => m.id === p.beforeId);
+          if (idx < 0) return Promise.resolve({ total: allMessages.length, anchorMissing: true, items: [] });
+          const start = Math.max(0, idx - (limit - 1));
+          const page = { total: allMessages.length, start, items: allMessages.slice(start, idx + 1) };
+          const gate = olderGate;
+          return gate ? new Promise((resolve) => gate.push(() => resolve(page))) : Promise.resolve(page);
+        }
+      }
+      return baseImpl(method, params);
+    });
+
+    // 等首屏 + 后台自动暖加载封顶（240 条）并停稳，复现真实长对话里顶部残留「加载更早消息」的稳态。
+    const { root, host } = await mountPage(2500);
+    try {
+      seedHeights((m) => (m.id === 'm-ans-1' || m.id === 'm-ans-2' ? 500 : heightOf(m)));
+      expect(host.querySelector(`[data-msg-id="${targetId}"]`)).toBeNull();
+      expect(host.querySelector('[data-msg-id="m-0"]')).toBeNull();
+
+      geom.setScrollTop(120); // >= 80px 不触发上滑自动翻页，且当前窗口无已加载 user 消息 → 命中目录兜底胶囊
+      await settle(60);
+      const pin = await waitFor(host, 'button[aria-label="回到这条提问"]');
+      expect(pin?.textContent).toBe('未加载目标提问');
+      expect(host.querySelector(`[data-msg-id="${targetId}"]`)).toBeNull();
+
+      // 1) 连续 RPC 抛错：最多 3 次退避尝试后干净收口，不抛未捕获异常、弹出失败 Toast、清除胶囊加载态且绝不回底
+      forceFail = true;
+      const callsBeforeFail = getMessagesCalls;
+      expect(clickPin(host)).toBe(true);
+      await settle(1600);
+      expect(getMessagesCalls - callsBeforeFail).toBe(3);
+      expect(useRemoteStore.getState().toast?.message).toBe('加载更早消息失败，请重试');
+      expect(host.querySelector('button[aria-label="回到这条提问"]')?.getAttribute('aria-busy')).toBeNull();
+      expect(geom.scrollTop).not.toBe(geom.maxScroll());
+
+      // 2) 恢复网络但扣住分页回包：胶囊必须立即展示加载微标 + aria-busy，重复点击同一胶囊幂等不重发请求
+      forceFail = false;
+      await act(async () => {
+        useRemoteStore.setState({ toast: null });
+      });
+      olderGate = [];
+      const callsBeforeRetry = getMessagesCalls;
+      expect(clickPin(host)).toBe(true);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const busyPin = host.querySelector<HTMLButtonElement>('button[aria-label="回到这条提问"]');
+      expect(busyPin?.getAttribute('aria-busy')).toBe('true');
+      expect(busyPin?.querySelector('[data-question-pin-loading]')).not.toBeNull();
+      expect(getMessagesCalls - callsBeforeRetry).toBe(1);
+
+      // 在途再次点击同一胶囊：不打断、不重发额外 RPC
+      expect(clickPin(host)).toBe(true);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getMessagesCalls - callsBeforeRetry).toBe(1);
+
+      // 放行这一页即命中目标提问：立即停手（不强行把 0..start-page 也全拉完），并精准落位 12±8px
+      await releaseOlder();
+      await pump(3200);
+
+      expect(getMessagesCalls - callsBeforeRetry).toBe(1);
+      expect(host.querySelector(`[data-msg-id="${targetId}"]`)).not.toBeNull();
+      expect(host.querySelector('[data-msg-id="m-0"]')).toBeNull(); // 按目标早停：没有把全量拉到 0
+      const off = offsetOf(host, targetId);
+      expect(off).not.toBeNull();
+      expect(Math.abs((off as number) - 12)).toBeLessThanOrEqual(8);
+      expect(geom.scrollTop).not.toBe(geom.maxScroll());
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }, 180_000);
+
 });

@@ -455,7 +455,10 @@ export const OLDER_RETRY_MAX_BACKOFF_MS = 8_000;
 export const OLDER_VISIBLE_STEP_MAX = 12;
 /** 提问胶囊 / 回合目录跨长历史跳转时单次提交合并的最大分页数（减少中间态全树重排）。 */
 export const JUMP_OLDER_BATCH_PAGES = 4;
+/** 跳转补页偶发失败（限流 / 抖动 / 短页）时的线性退避基数（ms）。 */
+export const JUMP_OLDER_RETRY_BASE_MS = 250;
 export type OlderSliceCommitOutcome = 'applied' | 'satisfied' | 'gated' | 'race';
+export type JumpOlderPagingOutcome = 'hit' | 'cancelled' | 'exhausted' | 'failed';
 
 export type OlderFailRefs = {
   failStreakRef: { current: number };
@@ -793,8 +796,8 @@ export type SessionOlderRangeLoadParams = {
     total: number,
     shouldCancel: () => boolean,
     anchorId: string | undefined,
-  ) => Promise<{ items: RemoteMessage[] } | null>;
-  waitForIdle: (snap: MessageWindow, fetchStart: number, items: readonly RemoteMessage[]) => Promise<boolean>;
+  ) => Promise<{ items: RemoteMessage[]; total?: number; start?: number } | null>;
+  waitForIdle: (snap: MessageWindow, fetchStart: number, items: readonly RemoteMessage[], resolvedStart?: number) => Promise<boolean>;
   enqueueWindowUpdate: (updater: (cur: MessageWindow) => MessageWindow | null) => Promise<unknown>;
   beforeApply: () => void;
   onAppliedRange: () => void;
@@ -828,7 +831,7 @@ export async function runSessionOlderRangeLoad(p: SessionOlderRangeLoadParams): 
       failed = true;
       return;
     }
-    if (!(await p.waitForIdle(snap, 0, range.items))) {
+    if (!(await p.waitForIdle(snap, 0, range.items, range.start))) {
       failed = p.isOpActive() && p.getWindow().sessionId === p.sessionId && !(p.auto && p.isJumpLocked());
       return;
     }
@@ -837,6 +840,8 @@ export async function runSessionOlderRangeLoad(p: SessionOlderRangeLoadParams): 
       snap,
       fetchStart: 0,
       items: range.items,
+      pageTotal: range.total,
+      resolvedStart: range.start,
       sessionId: p.sessionId,
       auto: p.auto,
       isJumpLocked: p.isJumpLocked,
@@ -888,22 +893,32 @@ export type JumpOlderPagingParams = {
   onAnchorMissing?: () => Promise<boolean>;
   enqueueWindowUpdate: (updater: (cur: MessageWindow) => MessageWindow | null) => Promise<unknown>;
   beforeApply: (hasGap: boolean) => void;
+  /** 单页拉取偶发失败时的退避基数（ms，默认 JUMP_OLDER_RETRY_BASE_MS；0 表示无等待）。 */
+  retryDelayMs?: number;
 };
 
 /**
  * 提问胶囊 / 回合目录跳转的跨历史批量补页器：
  *  - 支持数千条超长回合（不再受 200 小页硬截断限制）；
  *  - 在内存中攒批（最多 JUMP_OLDER_BATCH_PAGES 页，命中目标消息立即收批）后再原子提交，
- *    避免每拉一小页就触发一次全量消息折叠与整树重排导致主线程卡顿与定位超时。
+ *    避免每拉一小页就触发一次全量消息折叠与整树重排导致主线程卡顿与定位超时；
+ *  - 单页 RPC 抛错或返回空页时保留本批已成功前序页先行提交并按有限退避重试，不再静默
+ *    抛断或白丢已拉历史。
  */
-export async function runJumpOlderPaging(p: JumpOlderPagingParams): Promise<void> {
+export async function runJumpOlderPaging(p: JumpOlderPagingParams): Promise<JumpOlderPagingOutcome> {
   const minStart = p.minStart ?? 0;
+  const retryDelayMs = p.retryDelayMs ?? JUMP_OLDER_RETRY_BASE_MS;
+  const waitRetry = async (attempt: number): Promise<void> => {
+    const delay = retryDelayMs * Math.max(1, attempt);
+    if (delay <= 0) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+  };
   let stalls = 0;
   let safetyPages = 0;
   const maxPages = Math.max(256, Math.ceil((p.getWindow().total || 1000) + 16));
   while (p.keepPaging() && hasOlderMessages(p.getWindow(), minStart) && safetyPages < maxPages) {
     const snap = p.getWindow();
-    if (snap.sessionId !== p.sessionId) return;
+    if (snap.sessionId !== p.sessionId) return 'cancelled';
     const gap = snap.gap != null && snap.gap.end > minStart ? snap.gap : undefined;
     let cursor = gap ? gap.end : snap.start;
     const floor = gap ? Math.max(minStart, gap.start) : minStart;
@@ -913,20 +928,30 @@ export async function runJumpOlderPaging(p: JumpOlderPagingParams): Promise<void
     const batch: RemoteMessage[] = [];
     let hitTarget = false;
     let anchorMissing = false;
+    let fetchFailed = false;
 
     for (let b = 0; b < JUMP_OLDER_BATCH_PAGES && cursor > floor && p.keepPaging(); b++) {
       const chunk = p.getPageLimit();
       const fetchStart = Math.max(floor, cursor - chunk);
       const limit = cursor - fetchStart;
       if (limit <= 0) break;
-      const page = await p.fetchPage(fetchStart, limit, anchor, latestTotal);
+      let page: { items: RemoteMessage[]; total?: number; start?: number; anchorMissing?: boolean } | null = null;
+      try {
+        page = await p.fetchPage(fetchStart, limit, anchor, latestTotal);
+      } catch {
+        fetchFailed = true;
+        break;
+      }
       safetyPages += 1;
-      if (!p.keepPaging()) return;
+      if (!p.keepPaging()) return 'cancelled';
       if (page?.anchorMissing) {
         anchorMissing = true;
         break;
       }
-      if (!page) break;
+      if (!page) {
+        fetchFailed = true;
+        break;
+      }
       if (typeof page.total === 'number') latestTotal = page.total;
       const clamped = clampOlderPageToMinStart(page, minStart);
       if (clamped.items.length === 0) {
@@ -947,16 +972,24 @@ export async function runJumpOlderPaging(p: JumpOlderPagingParams): Promise<void
       }
     }
 
-    if (!p.keepPaging()) return;
+    if (!p.keepPaging()) return 'cancelled';
     if (anchorMissing) {
-      const ok = await p.onAnchorMissing?.();
+      let ok = false;
+      try {
+        ok = Boolean(await p.onAnchorMissing?.());
+      } catch {
+        ok = false;
+      }
+      if (!p.keepPaging()) return 'cancelled';
       stalls = ok ? 0 : stalls + 1;
-      if (stalls >= 3) break;
+      if (stalls >= 3) return 'failed';
+      if (!ok) await waitRetry(stalls);
       continue;
     }
     if (batch.length === 0 && (resolvedStart == null || resolvedStart > minStart)) {
       stalls += 1;
-      if (stalls >= 3) break;
+      if (stalls >= 3) return 'failed';
+      await waitRetry(stalls);
       continue;
     }
     const prevStart = p.getWindow().start;
@@ -976,13 +1009,19 @@ export async function runJumpOlderPaging(p: JumpOlderPagingParams): Promise<void
     if (commit.outcome === 'applied' || commit.outcome === 'satisfied') {
       const w = p.getWindow();
       const moved = w.start !== prevStart || (w.gap?.end ?? -1) !== prevGapEnd;
+      if (hitTarget) return 'hit';
       stalls = moved ? 0 : stalls + 1;
-      if (hitTarget || stalls >= 3) break;
+      if (stalls >= 3) return 'failed';
+      if (fetchFailed || !moved) await waitRetry(Math.max(1, stalls));
       continue;
     }
     stalls += 1;
-    if (stalls >= 3) break;
+    if (stalls >= 3) return 'failed';
+    await waitRetry(stalls);
   }
+  if (p.getWindow().items.some((m) => m.id === p.targetMessageId)) return 'hit';
+  if (!p.keepPaging()) return 'cancelled';
+  return hasOlderMessages(p.getWindow(), minStart) ? 'failed' : 'exhausted';
 }
 
 export type InitialSessionItemsParams = {

@@ -29,15 +29,18 @@ export interface UseJumpLockParams {
   refs: SessionSharedRefs;
   minStart?: number;
   loadOlder: (opts?: { auto?: boolean; manual?: boolean; trigger?: 'scroll' | 'program' }) => Promise<void>;
-  loadAllOlder?: (opts?: { auto?: boolean }) => Promise<void>;
   enqueueWindowUpdate: (mutate: (cur: MessageWindow) => MessageWindow | null) => Promise<boolean>;
   queueAutoLoad?: (delay: number) => void;
   setAtBottom: Dispatch<SetStateAction<boolean>>;
   enableSearchHighlight?: boolean;
+  /** 跨未加载历史跳转补页失败时触发的用户提示回调。 */
+  onJumpError?: () => void;
 }
 
 export interface UseJumpLockResult {
   jumping: boolean;
+  /** 目标消息尚未在当前窗口中，正在跨页拉取更早历史（供吸顶胶囊展示轻量加载反馈）。 */
+  pagingOlder: boolean;
   cancelJump: (reason: JumpReason) => void;
   clearAllJumpFlash: () => void;
   assertJumpPosition: () => void;
@@ -51,11 +54,11 @@ export function useJumpLock({
   refs,
   minStart = 0,
   loadOlder,
-  loadAllOlder,
   enqueueWindowUpdate,
   queueAutoLoad,
   setAtBottom,
   enableSearchHighlight = true,
+  onJumpError,
 }: UseJumpLockParams): UseJumpLockResult {
   const {
     listRef,
@@ -98,6 +101,8 @@ export function useJumpLock({
   /** 定位事务飞行中的**展示态**（只下发给吸顶胶囊，不参与任何滚动判定）：
    *  beginJumpToMessage 置 true、cancelJump 置 false。 */
   const [jumping, setJumping] = useState(false);
+  /** 跨未加载历史补页中的展示态（与 lock.pagingOlder 严格同步）。 */
+  const [pagingOlder, setPagingOlder] = useState(false);
 
   const itemTopInContent = (item: HTMLElement): number | null => {
     const el = listRef.current;
@@ -211,6 +216,7 @@ export function useJumpLock({
     setJumpLockActive(false, signalOwnerRef.current!);
     if (reason !== 'restart') setJumpTarget(null, signalOwnerRef.current!);
     setJumping(false);
+    setPagingOlder(false);
     lock.phase = 'idle';
     lock.messageId = '';
     lock.aimTop = null;
@@ -272,6 +278,7 @@ export function useJumpLock({
 
   const finishJumpPaging = (lock: JumpLock, el: HTMLElement, now = performance.now()): void => {
     lock.pagingOlder = false;
+    setPagingOlder(false);
     lock.startedAt = now;
     lock.phase = 'flight';
     lock.retargets = 0;
@@ -507,7 +514,9 @@ export function useJumpLock({
     lock.lastTop = el.scrollTop;
     lock.missingSince = 0;
     lock.askedOlder = false;
-    lock.pagingOlder = opts.pagingOlder === true;
+    const isPaging = opts.pagingOlder === true;
+    lock.pagingOlder = isPaging;
+    setPagingOlder(isPaging);
     const node = findJumpNode(messageId);
     if (node) flashJumpNode(lock, node); // 落点 + 高亮原子完成（节点缺失则由看门狗补挂）
     const target = node ? jumpTargetFor(el, node, lock.align) : null;
@@ -542,6 +551,10 @@ export function useJumpLock({
 
   /** 回合目录与兜底胶囊跳转：已加载走定位事务；未加载通过批量补页器拉齐后落位。 */
   const handleJumpToTurn = async (msgId: string, align: JumpAlign = 'start'): Promise<void> => {
+    const curLock = jumpLockRef.current;
+    if (curLock.active && curLock.pagingOlder && curLock.messageId === msgId && curLock.align === align) {
+      return;
+    }
     const hasNodeNow = !!findJumpNode(msgId);
     if (!jumpBeginRef.current(msgId, { align, pagingOlder: !hasNodeNow })) return;
     if (hasNodeNow || findJumpNode(msgId)) return;
@@ -553,15 +566,16 @@ export function useJumpLock({
       jumpLockRef.current.active &&
       jumpLockRef.current.messageId === msgId &&
       !targetLoaded();
+    let pagingFailed = false;
     try {
       while (olderInFlightRef.current && keepPaging()) {
-        await olderInFlightRef.current;
+        try {
+          await olderInFlightRef.current;
+        } catch {
+          // 前序在途分页失败不应连坐当前新的跳转请求
+        }
       }
       if (!keepPaging()) return;
-      if (loadAllOlder && !windowRef.current.gap && windowRef.current.start - minStart <= FULL_LOAD_PAGE) {
-        await loadAllOlder();
-        if (!keepPaging()) return;
-      }
       await trackOlderTask(
         olderInFlightRef,
         runJumpOlderPaging({
@@ -580,15 +594,28 @@ export function useJumpLock({
             scrollCallbacksRef.current.capturePrependAnchor(refs.gapAnchorKeyRef.current && hasGap ? refs.gapAnchorKeyRef.current : null, hasGap);
             windowCommitPinRef.current = scrollCallbacksRef.current.shouldPinWindowCommit();
           },
+        }).then((outcome) => {
+          if (outcome === 'failed') pagingFailed = true;
         }),
       );
+    } catch {
+      pagingFailed = true;
     } finally {
       const lock = jumpLockRef.current;
       if (jumpEpochRef.current === myEpoch && lock.active && lock.messageId === msgId && lock.pagingOlder) {
-        if (targetLoaded() || !hasOlderMessages(windowRef.current, minStart)) lock.askedOlder = true;
+        const loaded = targetLoaded();
+        if (!loaded && pagingFailed) {
+          onJumpError?.();
+          cancelJump('done');
+          return;
+        }
+        if (loaded || !hasOlderMessages(windowRef.current, minStart)) lock.askedOlder = true;
         const el = listRef.current;
         if (el) finishJumpPaging(lock, el);
-        else lock.pagingOlder = false;
+        else {
+          lock.pagingOlder = false;
+          setPagingOlder(false);
+        }
         assertJumpPosition();
         scheduleJumpTick();
       }
@@ -653,6 +680,7 @@ export function useJumpLock({
 
   return {
     jumping,
+    pagingOlder,
     cancelJump,
     clearAllJumpFlash,
     assertJumpPosition,

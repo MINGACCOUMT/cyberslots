@@ -1050,8 +1050,12 @@ export default function SideChatOverlay({
     loadOlder,
     clearOlderAutoRetry: clearOlderRetry,
   });
+  const onJumpError = useCallback(() => {
+    toast(translate('jumpOlderFailed'));
+  }, [toast]);
   const {
     jumping,
+    pagingOlder,
     handleJumpToQuestion,
   } = useJumpLock({
     sessionId,
@@ -1061,6 +1065,7 @@ export default function SideChatOverlay({
     enqueueWindowUpdate,
     setAtBottom,
     enableSearchHighlight: false,
+    onJumpError,
   });
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -1492,6 +1497,7 @@ export default function SideChatOverlay({
           messages={shown}
           hidden={!effectiveTailLoaded}
           jumping={jumping}
+          loading={pagingOlder}
           windowStart={activeWindow?.start ?? 0}
           windowMinStart={seed}
           windowGapStart={visibleGap?.start}

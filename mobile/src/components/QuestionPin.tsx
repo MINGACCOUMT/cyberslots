@@ -15,6 +15,7 @@ import { formatSessionLinkPlainText } from '@shared/sessionLinkChips';
 import { useT } from '../i18n';
 import { haptics } from '../services/haptics';
 import { client } from '../store/remoteStore';
+import { BrandSpinner } from './BrandSpinner';
 
 export interface QuestionPinProps {
   sessionId: string;
@@ -25,6 +26,8 @@ export interface QuestionPinProps {
    *  true 期间不播入场动画、冻结上推位移，避免定位过程中胶囊因目标切换重挂重播
    *  造成的闪动。不写 scrollTop、不接管事务，也不影响上报的目标 id。 */
   jumping?: boolean;
+  /** 正在跨未加载历史补页定位中（展示行内轻量加载微标，常态为 false 保持纯文本胶囊）。 */
+  loading?: boolean;
   /** 局部窗口在全量历史中的起始下标（> windowMinStart 时上方仍有未加载历史，越过已加载提问顶线后回落回合目录）。 */
   windowStart?: number;
   /** 窗口允许追溯的最小全局下标（SideChat 分支传 forkSeedCount，种子前缀不算更早历史）。 */
@@ -209,6 +212,7 @@ export function QuestionPin({
   messages,
   hidden,
   jumping,
+  loading = false,
   windowStart = 0,
   windowMinStart = 0,
   windowGapStart,
@@ -405,10 +409,11 @@ export function QuestionPin({
           type="button"
           onClick={jump}
           aria-label={t('pinnedQuestionJump')}
+          aria-busy={loading || undefined}
           title={t('pinnedQuestionJump')}
           // 飞行期不走入场动画路径：`key={pinned.id}` 会随目标切换重挂并重播
           // question-pin-in（胶囊自己在闪，与滚动无关的第二个闪动源）。
-          className={`${!jumping && shownPush === 0 ? 'question-pin ' : ''}pointer-events-auto max-w-[80vw] truncate rounded-full px-3.5 py-1.5 text-left text-[12px] shadow-sm transition active:scale-95`}
+          className={`${!jumping && shownPush === 0 ? 'question-pin ' : ''}pointer-events-auto inline-flex max-w-[80vw] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-left text-[12px] shadow-sm transition active:scale-95`}
           style={{
             background: 'color-mix(in srgb, var(--bg-hover) 90%, transparent)',
             backdropFilter: 'blur(16px)',
@@ -417,7 +422,12 @@ export function QuestionPin({
             color: 'var(--ink-soft)',
           }}
         >
-          {pinned.text}
+          {loading && (
+            <span className="inline-flex shrink-0" data-question-pin-loading="">
+              <BrandSpinner size={11} color="var(--accent)" />
+            </span>
+          )}
+          <span className="min-w-0 truncate">{pinned.text}</span>
         </button>
       </div>
     </div>

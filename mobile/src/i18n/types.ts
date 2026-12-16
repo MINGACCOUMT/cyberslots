@@ -148,6 +148,7 @@ export interface MobileOnlyTranslations {
   pinnedChats: string;
   pinnedQuestionJump: string;
   pinnedQuestionImage: string;
+  jumpOlderFailed: string;
   lock: string;
   unlock: string;
   locked: string;

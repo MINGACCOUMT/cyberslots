@@ -13,6 +13,7 @@ import {
   mergeTailWindow,
   olderPageAnchorId,
   runJumpOlderPaging,
+  runSessionOlderRangeLoad,
   sliceMessagesAfterSeed,
   windowFromTail,
 } from './messageWindow';
@@ -314,5 +315,109 @@ describe('messageWindow', () => {
       beforeApply: () => undefined,
     });
     expect(win).toEqual(curClosed);
+  });
+
+  it('runJumpOlderPaging 单页 RPC 抛错时先保底提交已拉前序页并重试命中目标，绝不抛未捕获异常', async () => {
+    let win = windowFromTail('s-retry', 100, range(80, 100));
+    let calls = 0;
+    const outcome = await runJumpOlderPaging({
+      sessionId: 's-retry',
+      targetMessageId: '10',
+      retryDelayMs: 0,
+      getWindow: () => win,
+      keepPaging: () => true,
+      getPageLimit: () => 30,
+      fetchPage: async (_fetchStart, limit, anchorId) => {
+        calls += 1;
+        // 第 2 页（批内 b=1）模拟瞬时限流/网络异常：前 1 页（50..79）必须保底落盘，
+        // 下一轮从新锚点 '50' 续拉而不是重复拉 50..79 或直接崩溃。
+        if (calls === 2) throw new Error('rate_limited');
+        const anchorIdx = Number(anchorId);
+        const start = Math.max(0, anchorIdx - limit);
+        return { items: range(start, anchorIdx), start, total: 100 };
+      },
+      onFetched: () => undefined,
+      enqueueWindowUpdate: async (updater) => {
+        const next = updater(win);
+        if (next) win = next;
+      },
+      beforeApply: () => undefined,
+    });
+
+    expect(outcome).toBe('hit');
+    expect(win.start).toBe(0);
+    expect(win.items.some((m) => m.id === '10')).toBe(true);
+    // 第 1 次拉 50..79、第 2 次抛错（已提交 50..79）、第 3 次拉 20..49、第 4 次拉 0..19 命中
+    expect(calls).toBe(4);
+  });
+
+  it('runJumpOlderPaging 连续 3 次 RPC 抛错时干净返回 failed 而非 unhandled rejection', async () => {
+    let win = windowFromTail('s-fail', 100, range(80, 100));
+    let calls = 0;
+    const outcome = await runJumpOlderPaging({
+      sessionId: 's-fail',
+      targetMessageId: '5',
+      retryDelayMs: 0,
+      getWindow: () => win,
+      keepPaging: () => true,
+      getPageLimit: () => 20,
+      fetchPage: async () => {
+        calls += 1;
+        throw new Error('timeout');
+      },
+      onFetched: () => undefined,
+      enqueueWindowUpdate: async (updater) => {
+        const next = updater(win);
+        if (next) win = next;
+      },
+      beforeApply: () => undefined,
+    });
+
+    expect(outcome).toBe('failed');
+    expect(calls).toBe(3);
+    expect(win.start).toBe(80);
+  });
+
+  it('runSessionOlderRangeLoad 透传 resolvedStart=0 与 total：锚点右移多回 1 条时仍合入整段而非丢页', async () => {
+    // 窗口记录 start=10，但服务端在锚点之前新插入 2 条，fetchRange 经 beforeId 返回 12 条 + start=0
+    let win = windowFromTail('s-range-shift', 20, range(10, 20));
+    const shiftedPrefix = [msg('1001'), msg('1002'), ...range(0, 10)];
+    let loading = false;
+    await runSessionOlderRangeLoad({
+      auto: false,
+      sessionId: 's-range-shift',
+      fullLoadMaxTotal: 300,
+      fullLoadPage: 500,
+      isOpActive: () => true,
+      getWindow: () => win,
+      isLoading: () => loading,
+      startLoading: () => {
+        loading = true;
+      },
+      setLoading: (v) => {
+        loading = v;
+      },
+      clearAutoTimer: () => undefined,
+      failRefs: { failStreakRef: { current: 0 }, cooldownUntilRef: { current: 0 } },
+      isJumpLocked: () => false,
+      onJumpLockedPending: () => undefined,
+      fetchRange: async () => ({ items: shiftedPrefix, total: 22, start: 0 }),
+      waitForIdle: async () => true,
+      enqueueWindowUpdate: async (updater) => {
+        const next = updater(win);
+        if (next) win = next;
+      },
+      beforeApply: () => undefined,
+      onAppliedRange: () => undefined,
+      isVisible: () => true,
+      autoNextDelayMs: 260,
+      autoErrorDelayMs: 900,
+      queueAutoLoad: () => undefined,
+    });
+
+    expect(win.start).toBe(0);
+    expect(win.total).toBe(22);
+    expect(win.items.length).toBe(22);
+    expect(win.items[0]!.id).toBe('1001');
   });
 });

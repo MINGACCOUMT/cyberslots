@@ -147,6 +147,7 @@ const mobileOnlyEn: MobileOnlyTranslations = {
   pinnedChats: 'Pinned chats',
   pinnedQuestionJump: 'Back to this question',
   pinnedQuestionImage: '[Image]',
+  jumpOlderFailed: 'Failed to load older messages. Please try again.',
   lock: 'Lock chat',
   unlock: 'Unlock chat',
   locked: 'Locked',

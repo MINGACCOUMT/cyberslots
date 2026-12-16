@@ -2759,7 +2759,7 @@ async function fetchOlderRangeWithClient(
   pageCap: number,
   shouldAbort?: () => boolean,
   anchorId?: string,
-): Promise<{ items: RemoteMessage[]; requests: number } | null> {
+): Promise<{ items: RemoteMessage[]; requests: number; total?: number; start?: number } | null> {
   return rpcFetchOlderRange(client, sessionId, missingStart, expectedTotal, pageCap, shouldAbort, anchorId);
 }
 

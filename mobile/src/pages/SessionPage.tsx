@@ -491,7 +491,6 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     clearOlderAutoRetry,
     queueAutoLoad,
     loadOlder,
-    loadAllOlder,
     refetch,
     syncForeground,
     refetchLadder,
@@ -536,18 +535,23 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     clearOlderAutoRetry,
   });
 
+  const onJumpError = useCallback(() => {
+    showToast(translate('jumpOlderFailed'));
+  }, [showToast]);
+
   const {
     jumping,
+    pagingOlder,
     handleJumpToTurn,
     handleJumpToQuestion,
   } = useJumpLock({
     sessionId,
     refs,
     loadOlder,
-    loadAllOlder,
     enqueueWindowUpdate,
     queueAutoLoad,
     setAtBottom,
+    onJumpError,
   });
 
   const {
@@ -1974,6 +1978,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
             messages={shown}
             hidden={syncVis.mounted}
             jumping={jumping}
+            loading={pagingOlder}
             windowStart={msgWindow.start}
             windowGapStart={msgWindow.gap?.start}
             windowGapEnd={msgWindow.gap?.end}

@@ -737,4 +737,43 @@ describe('QuestionPin 移动端吸顶提问胶囊', () => {
     const btnReleased = host.querySelector('button')!;
     expect(btnReleased.parentElement?.style.transform).toMatch(/translateY\(-\d+px\)/);
   });
+
+  it('loading=true（跨未加载历史补页中）展示行内加载微标与 aria-busy，常态保持零图标纯文本', async () => {
+    const node1 = document.createElement('div');
+    node1.setAttribute('data-msg-id', 'u-1');
+    Object.defineProperty(node1, 'offsetTop', { value: 10, configurable: true });
+    Object.defineProperty(node1, 'offsetHeight', { value: 30, configurable: true });
+    content.appendChild(node1);
+
+    const msgs = [userMsg('u-1', '请核查加载更早消息跳转', 1)];
+    scroller.scrollTop = 100;
+
+    renderPin({
+      sessionId: 's-loading',
+      scrollRef: { current: scroller },
+      messages: msgs,
+      loading: false,
+      onJump: vi.fn(),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    const idleBtn = host.querySelector('button')!;
+    expect(idleBtn.getAttribute('aria-busy')).toBeNull();
+    expect(idleBtn.querySelector('[data-question-pin-loading]')).toBeNull();
+    expect(idleBtn.textContent).toBe('请核查加载更早消息跳转');
+
+    renderPin({
+      sessionId: 's-loading',
+      scrollRef: { current: scroller },
+      messages: msgs,
+      jumping: true,
+      loading: true,
+      onJump: vi.fn(),
+    });
+    const busyBtn = host.querySelector('button')!;
+    expect(busyBtn.getAttribute('aria-busy')).toBe('true');
+    expect(busyBtn.querySelector('[data-question-pin-loading]')).not.toBeNull();
+    expect(busyBtn.textContent).toBe('请核查加载更早消息跳转');
+  });
 });
