@@ -298,6 +298,7 @@ export function MdSelectionArea({
       onKeyUp={(e) => { if (e.shiftKey) evalSelection(); }}
     >
       <MdRender
+        key={`${effectiveLinkSessionId}|${path}`}
         text={text}
         allowRawHtml
         className="md-body px-4 py-3"
@@ -771,7 +772,7 @@ export function NumberedSource({
           translateX(-scrollLeft) 与横向滚动同步，paddingLeft 对齐代码区左缘。 */}
       {stickyChain.length > 0 && (
         <div className="sticky top-0 z-20 h-0 self-start" style={{ width: viewportW }}>
-          <div data-sticky-bar="" className="absolute inset-x-0 top-0 overflow-hidden border-b border-line/70 bg-bg-input">
+          <div data-sticky-bar="" className="absolute inset-x-0 top-0 overflow-hidden border-b border-line/45 bg-bg">
             {stickyChain.map((s) => (
               <Tip key={s.ln} content={`L${s.ln}`}>
                 <button
@@ -913,7 +914,7 @@ export function EditorStatusBar({
           ? 'text-err'
           : 'text-info';
   return (
-    <div className={`flex items-center gap-3 border-t border-line bg-bg-panel px-3 py-[3px] font-mono text-[10.5px] text-ink-faint ${className ?? ''}`}>
+    <div data-editor-status-bar="" className={`flex items-center gap-3 border-t border-line/40 bg-bg px-3 py-[3px] font-mono text-[10.5px] text-ink-faint ${className ?? ''}`}>
       <span className="tabular-nums">{t('fpLnCol', { ln: stat.line, col: stat.col })}</span>
       {stat.selLen > 0 && <span className="tabular-nums">{t('fpSelected', { n: stat.selLen })}</span>}
       <span className="ml-auto">{ext ? ext.toUpperCase() : t('fpPlainText')}</span>

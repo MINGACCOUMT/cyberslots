@@ -224,4 +224,54 @@ describe('桌面端 MdSelectionArea —— Markdown 文件安全 HTML 与工作�
     });
     expect(host.querySelector('[data-html-empty-notice="scripts-blocked"]')).toBeTruthy();
   });
+
+  it('磁盘 Markdown 预览高亮围栏代码块、保留原始 HTML <pre> 与正文行，且不触发正文误判降级', async () => {
+    const mdDoc = [
+      '<think>',
+      'disk think example line',
+      '</think>',
+      '',
+      '```ts',
+      'export const greet = (name: string): string => `hi ${name}`;',
+      '```',
+      '',
+      '<pre><code><span>raw span pre</span></code></pre>',
+      '<pre dir="rtl" title="raw-title">plain pre block</pre>',
+      '',
+      '```ts',
+      '## 假正文标题',
+      '',
+      '1. 列表一',
+      '2. 列表二',
+      '```',
+    ].join('\n');
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(
+        <MdSelectionArea
+          text={mdDoc}
+          path="/repo/GUIDE.md"
+          fileName="GUIDE.md"
+          ext="md"
+          sessionId={SID}
+          addSelection={vi.fn()}
+          t={(k) => k}
+        />,
+      );
+    });
+    await act(async () => {});
+
+    expect(host.querySelector('.md-code-block pre .hljs-keyword')).toBeTruthy();
+    const rawPreSpans = Array.from(host.querySelectorAll('pre'))
+      .filter((p) => !p.closest('.md-code-block'))
+      .map((p) => p.querySelector('code span')?.textContent);
+    expect(rawPreSpans).toContain('raw span pre');
+    expect(host.querySelector('pre[dir="rtl"][title="raw-title"]')?.textContent).toBe('plain pre block');
+    expect(host.textContent).toContain('disk think example line');
+    expect(host.querySelector('[data-md-prose-fallback]')).toBeNull();
+  });
 });

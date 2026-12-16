@@ -21,6 +21,8 @@ import { describe, expect, it } from 'vitest';
 
 /** Tailwind theme.extend.colors 里的语义色（bg / ink / line 等结构色不在本守卫内）。 */
 const SEMANTIC_TOKENS = ['--accent', '--accent-soft', '--ok', '--warn', '--err', '--info'] as const;
+/** 代码高亮与编辑共用的语法语义色（双端 5 套皮肤均必须定义，缺失会使 .hljs-* 与 CodeViewer/CodeEditor 退色）。 */
+const CODE_TOKENS = ['--code-keyword', '--code-string', '--code-number', '--code-title', '--code-attr'] as const;
 
 type Block = { selectors: string[]; body: string };
 
@@ -70,8 +72,9 @@ describe('主题语义色 token 完备性', () => {
     ['手机 · 暗色肤', MOBILE_CSS, [':root', "[data-mode='dark']"]],
   ];
 
-  it.each(skins)('%s 定义了全部语义色', (_name, css, layers) => {
-    const missing = SEMANTIC_TOKENS.filter((t) => !effectiveVars(css, layers).has(t));
+  it.each(skins)('%s 定义了全部语义色与代码语法色', (_name, css, layers) => {
+    const vars = effectiveVars(css, layers);
+    const missing = [...SEMANTIC_TOKENS, ...CODE_TOKENS].filter((t) => !vars.has(t));
     expect(missing).toEqual([]);
   });
 

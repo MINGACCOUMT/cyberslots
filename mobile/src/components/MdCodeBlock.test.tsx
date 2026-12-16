@@ -1,12 +1,12 @@
 /**
  * @vitest-environment jsdom
  */
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PublicSettings } from '../rpc/protocol';
 
-import { MdFenceScope, MdStreamingContext } from './mdFence';
+import { MdDiskFileContext, MdFenceScope, MdStreamingContext } from './mdFence';
 import MdPre from './MdCodeBlock';
 import { useRemoteStore } from '../store/remoteStore';
 import { useI18nStore, translate, type MobileMsgKey } from '../i18n';
@@ -47,6 +47,32 @@ vi.mock('./htmlPreviewSandbox', () => ({
   SANDBOX_PROBE_SOURCE: 'cs-sandbox-probe',
   probeSandboxEnforced: () => Promise.resolve(probeState.result),
 }));
+const activeMounts = new Set<{ root: Root; host: HTMLElement }>();
+
+function trackCreateRoot(host: HTMLElement): Root {
+  const root = createRoot(host);
+  const entry = { root, host };
+  activeMounts.add(entry);
+  const origUnmount = root.unmount.bind(root);
+  root.unmount = () => {
+    activeMounts.delete(entry);
+    origUnmount();
+  };
+  return root;
+}
+
+afterEach(async () => {
+  for (const entry of Array.from(activeMounts)) {
+    activeMounts.delete(entry);
+    await act(async () => {
+      entry.root.unmount();
+    });
+    entry.host.remove();
+  }
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+});
+
 describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
   beforeEach(() => {
     useI18nStore.setState({ locale: 'zh' });
@@ -57,7 +83,7 @@ describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
 
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
 
     const shortCode = 'line 1\nline 2\nline 3';
 
@@ -86,7 +112,7 @@ describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
     useRemoteStore.setState({ settings: { codeCollapseThreshold: 5 } as unknown as PublicSettings });
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
 
     const lines = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join('\n');
 
@@ -131,7 +157,7 @@ describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
 
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
 
     // react-markdown 对裸 ``` 围栏产出的 <code> 没有 className
     const ascii = '┌ TopRails 上卡 ─┐\n│ QueuePanel     │\n└────────────────┘';
@@ -161,7 +187,7 @@ describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
 
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
 
     const lines = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join('\n');
 
@@ -188,7 +214,7 @@ describe('MdCodeBlock & mdFence 移动端代码块与折叠', () => {
     useRemoteStore.setState({ settings: { codeCollapseThreshold: 5 } as unknown as PublicSettings });
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
     const lines = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join('\n');
 
     await act(async () => {
@@ -235,7 +261,7 @@ describe('MdCodeBlock HTML 预览集成（手机端）', () => {
   it('完整 html 文档默认进预览：无 pre / 有 iframe，图标按钮一键切回源码', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
     const doc = '<!doctype html><html><body><h1>Hi</h1></body></html>';
 
     await act(async () => {
@@ -274,7 +300,7 @@ describe('MdCodeBlock HTML 预览集成（手机端）', () => {
   it('html 片段默认仍是代码块，头部 Eye 图标按钮一键切预览', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
     const frag = '<div class="card">hi</div>';
 
     await act(async () => {
@@ -311,7 +337,7 @@ describe('MdCodeBlock HTML 预览集成（手机端）', () => {
   it('tsx 等非 html 语言不出现预览入口', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
     const code = '<div className="x">hi</div>';
 
     await act(async () => {
@@ -336,7 +362,7 @@ describe('MdCodeBlock HTML 预览集成（手机端）', () => {
     useRemoteStore.setState({ settings: { codeCollapseThreshold: 20, htmlPreviewEnabled: false } as unknown as PublicSettings });
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const root = createRoot(host);
+    const root = trackCreateRoot(host);
     const doc = '<!doctype html><html><body><h1>Hi</h1></body></html>';
 
     await act(async () => {
@@ -374,7 +400,7 @@ describe('MdCodeBlock 兜底自检（手机端 · 与桌面端同构）', () => 
   async function renderBlock(lang: string, body: string): Promise<{ host: HTMLDivElement; root: ReturnType<typeof createRoot> }> {
     const h = document.createElement('div');
     document.body.appendChild(h);
-    const r = createRoot(h);
+    const r = trackCreateRoot(h);
     await act(async () => {
       r.render(
         <MdFenceScope text={lang ? `\`\`\`${lang}\n${body}\n\`\`\`` : `\`\`\`\n${body}\n\`\`\``}>
@@ -445,5 +471,203 @@ describe('MdCodeBlock 兜底自检（手机端 · 与桌面端同构）', () => 
     expect(host.querySelector('pre')?.textContent).toContain('function f');
     await act(async () => root.unmount());
     host.remove();
+  });
+});
+
+describe('移动端 MdCodeBlock 语法高亮、流式守卫与原始 <pre> 兜底', () => {
+  beforeEach(() => {
+    useI18nStore.setState({ locale: 'zh' });
+    useRemoteStore.setState({ settings: { codeCollapseThreshold: 20 } as unknown as PublicSettings });
+  });
+
+  it('显式语言（c++ / c# / shell）高亮并保留末尾换行，未知语言与 text 回退纯文本', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = trackCreateRoot(host);
+    const cpp = 'int main() {\n  return 0;\n}\n';
+
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`c++\n${cpp}\`\`\``}>
+          <MdPre>
+            <code className="language-c++">{cpp}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeTruthy();
+    expect(host.querySelector('pre')?.textContent).toBe(cpp);
+
+    const cs = 'public class App {\n  static void Main() {}\n}\n';
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`c#\n${cs}\`\`\``}>
+          <MdPre>
+            <code className="language-c#">{cs}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeTruthy();
+    expect(host.querySelector('pre')?.textContent).toBe(cs);
+
+    const shPlain = '# run build\nnpm run build\n';
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`shell\n${shPlain}\`\`\``}>
+          <MdPre>
+            <code className="language-shell">{shPlain}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-comment')).toBeTruthy();
+
+    const shPrompt = '$ echo hi\nhi\n';
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`shell\n${shPrompt}\`\`\``}>
+          <MdPre>
+            <code className="language-shell">{shPrompt}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-meta')).toBeTruthy();
+
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={'```text\nconst a = 1;\n```'}>
+          <MdPre>
+            <code className="language-text">{'const a = 1;\n'}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeNull();
+    expect(host.querySelector('pre')?.textContent).toBe('const a = 1;\n');
+
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={'```unknownxyz\nconst a = 1;\n```'}>
+          <MdPre>
+            <code className="language-unknownxyz">{'const a = 1;\n'}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeNull();
+    expect(host.querySelector('pre')?.textContent).toBe('const a = 1;\n');
+  });
+
+  it('裸围栏：高置信度代码自动识别着色且头栏保持「代码」，低相关性散文保持纯文本', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = trackCreateRoot(host);
+    const tsCode = [
+      'export async function fetchItem(id: string): Promise<string> {',
+      '  const res = await fetch(`/api/items/${id}`);',
+      '  return res.text();',
+      '}',
+    ].join('\n');
+
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`\n${tsCode}\n\`\`\``}>
+          <MdPre>
+            <code>{tsCode}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('.md-code-block span')?.textContent).toBe(label('codeBlock'));
+    expect(host.querySelector('pre .hljs-keyword')).toBeTruthy();
+
+    const prose = ['Here is a quick summary of today work.', 'No syntax tokens inside this line.'].join('\n');
+    await act(async () => {
+      root.render(
+        <MdFenceScope text={`\`\`\`\n${prose}\n\`\`\``}>
+          <MdPre>
+            <code>{prose}</code>
+          </MdPre>
+        </MdFenceScope>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeNull();
+    expect(host.querySelector('pre')?.textContent).toBe(prose);
+  });
+
+  it('流式期保持纯文本，收尾后一次性着色且不重建 <pre>；历史消息含未闭合围栏仍着色已闭合块', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = trackCreateRoot(host);
+    const code = 'export const a = 1;\n';
+
+    await act(async () => {
+      root.render(
+        <MdStreamingContext.Provider value={true}>
+          <MdFenceScope text={`\`\`\`ts\n${code}\`\`\``}>
+            <MdPre>
+              <code className="language-ts">{code}</code>
+            </MdPre>
+          </MdFenceScope>
+        </MdStreamingContext.Provider>,
+      );
+    });
+    const pre = host.querySelector('pre');
+    expect(host.querySelector('pre .hljs-keyword')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <MdStreamingContext.Provider value={false}>
+          <MdFenceScope text={`\`\`\`ts\n${code}\`\`\``}>
+            <MdPre>
+              <code className="language-ts">{code}</code>
+            </MdPre>
+          </MdFenceScope>
+        </MdStreamingContext.Provider>,
+      );
+    });
+    expect(host.querySelector('pre')).toBe(pre);
+    expect(host.querySelector('pre .hljs-keyword')).toBeTruthy();
+
+    await act(async () => {
+      root.render(
+        <MdStreamingContext.Provider value={false}>
+          <MdFenceScope text={`\`\`\`ts\n${code}\`\`\`\n\n\`\`\`py\nunclosed tail`}>
+            <MdPre>
+              <code className="language-ts">{code}</code>
+            </MdPre>
+          </MdFenceScope>
+        </MdStreamingContext.Provider>,
+      );
+    });
+    expect(host.querySelector('pre .hljs-keyword')).toBeTruthy();
+  });
+
+  it('原始 HTML <pre> 属性与嵌套标签透传不吞，MdDiskFileContext=true 跳过 proseFallback', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = trackCreateRoot(host);
+
+    await act(async () => {
+      root.render(
+        <>
+          <MdPre dir="rtl" title="raw-pre">
+            <code>
+              <span>raw span</span>
+            </code>
+          </MdPre>
+          <MdDiskFileContext.Provider value={true}>
+            <MdPre>
+              <code className="language-ts">{'## 标题\n\n1. 条目一\n2. 条目二'}</code>
+            </MdPre>
+          </MdDiskFileContext.Provider>
+        </>,
+      );
+    });
+    expect(host.querySelector('pre[dir="rtl"][title="raw-pre"] code span')?.textContent).toBe('raw span');
+    expect(host.querySelector('[data-md-prose-fallback]')).toBeNull();
+    expect(host.querySelector('.md-code-block')).toBeTruthy();
   });
 });

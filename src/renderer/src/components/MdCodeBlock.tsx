@@ -1,22 +1,36 @@
 /**
- * MdPre — markdown 围栏代码块：顶部语言标签 + 一键复制 + 长代码折叠 +
- * diff 行着色。复制内容取 pre.textContent（对 diff 行着色同样成立）。
- * 供 MessageItem / PlanDocPanel 的 ReactMarkdown `pre` 覆写使用；
- * 结构样式见 index.css 的 .md-code-block。
+ * MdPre — markdown 围栏代码块：语言解析与语法高亮（@shared/mdCodeHighlight）+
+ * 顶部语言标签 + 一键复制 + 长代码折叠 + diff 行着色 + mermaid/html 分流。
+ * 复制内容取 pre.textContent（对语法高亮与 diff 行着色同样成立）。
+ * 供 MdRender 的 ReactMarkdown `pre` 覆写使用；结构样式见 index.css 的 .md-code-block。
  */
 
-import { Children, createContext, Fragment, isValidElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import {
+  Children,
+  cloneElement,
+  createContext,
+  Fragment,
+  isValidElement,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
+import hljs from 'highlight.js';
 import { Check, ChevronDown, ChevronUp, Copy, Eye } from 'lucide-react';
 import { useT } from '../i18n';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useChatStore } from '../store/chatStore';
 import { classifyHtmlFence } from '@shared/htmlPreview';
+import { DESKTOP_MD_HL_LIMITS, highlightMdCode, parseFenceLang } from '@shared/mdCodeHighlight';
 import { codeCollapseMaxHeight, shouldRenderCodeBlockAsProse } from '@shared/mdFence';
 import MdMermaid from './MdMermaid';
 import { IconButton } from './IconButton';
 import MdHtmlPreview from './MdHtmlPreview';
-import { MdFenceUnclosedContext, MdStreamingContext } from '../mdFence';
-
+import { MdDiskFileContext, MdFenceUnclosedContext, MdStreamingContext } from '../mdFence';
 
 /** true = 当前 code 组件渲染发生在 MdPre（块级围栏）内部。react-markdown v9
  *  的 code 覆写收不到行内/块级标记，className 也不可靠（裸 ``` 围栏没有
@@ -31,56 +45,93 @@ function diffLineClass(line: string): string {
   return '';
 }
 
-export default function MdPre({ children }: { children?: ReactNode }): JSX.Element | null {
+/** 识别 code 子元素：兼顾原位 `<code>`、ReactMarkdown `node.tagName === 'code'` 及直传 `MdCode` 组件。 */
+function isCodeElement(el: ReactElement): boolean {
+  if (el.type === 'code') return true;
+  const node = (el.props as { node?: { tagName?: unknown } } | undefined)?.node;
+  if (node?.tagName === 'code') return true;
+  if (typeof el.type === 'function') {
+    const fn = el.type as { displayName?: string; name?: string };
+    return /code/i.test(fn.displayName ?? fn.name ?? '');
+  }
+  return false;
+}
+
+export default function MdPre({
+  children,
+  node: _node,
+  ...preProps
+}: ComponentPropsWithoutRef<'pre'> & { node?: unknown }): JSX.Element | null {
   const t = useT();
   // 复制反馈统一走 useCopyFeedback（成功才变对勾、定时器随卸载清理）。
   const { isCopied, copy: copyText } = useCopyFeedback();
   const [expanded, setExpanded] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
-
-  // react-markdown v9 中 code 可能被业务组件覆写（MessageItem 的 MdCode），
-  // 因此不能按元素类型找子节点，统一取首个有效元素子节点，从其 props 取
-  // language- className 与正文。注意：裸 ``` 围栏的 code 元素 className 是
-  // undefined 而非字符串，绝不能按「className 是 string」筛选子节点——否则
-  // 裸围栏探测失败 → rawText 恒空 → 整块被空代码块过滤吞掉（正文里路径
-  // 凭空消失的 bug，2026-08-31）。
-  const codeChild = Children.toArray(children).find(
-    (c): c is ReactElement => isValidElement(c),
-  ) as ReactElement | undefined;
-  const clsRaw = (codeChild?.props as { className?: unknown } | undefined)?.className;
-  const lang = /language-([\w-]+)/.exec(typeof clsRaw === 'string' ? clsRaw : '')?.[1] ?? '';
-  const isDiff = lang.toLowerCase() === 'diff';
-  const rawText = useMemo(() => {
-    const value = (codeChild?.props as { children?: unknown } | undefined)?.children;
-    return typeof value === 'string' ? value.replace(/\n$/, '') : '';
-  }, [codeChild]);
-  const lines = useMemo(() => rawText.split('\n'), [rawText]);
   const threshold = useChatStore((s) => s.settings?.codeCollapseThreshold ?? 20);
   const sourceUnclosed = useContext(MdFenceUnclosedContext);
+  const streamingCtx = useContext(MdStreamingContext);
+  const previewEnabled = useChatStore((s) => s.settings?.htmlPreviewEnabled ?? true);
+  const diskFile = useContext(MdDiskFileContext);
+  const [manualView, setManualView] = useState<'preview' | 'code' | null>(null);
+
+  // 过滤纯空白文本节点（如格式化 HTML `<pre>\n  <code>x</code>\n</pre>`）；
+  // 仅当唯一非空子元素是 `code` 且其 children 为 string | undefined 时走围栏代码卡，
+  // 其余原始 HTML `<pre>`（如 `<pre><code><span>…</span></code></pre>` 或 `<pre>纯文本</pre>`）
+  // 透传原生 `<pre>` 并保留 MdInPreContext，避免磁盘文件预览里的安全 HTML `<pre>` 消失。
+  const nonEmpty = Children.toArray(children).filter((c) => !(typeof c === 'string' && c.trim() === ''));
+  const firstEl = nonEmpty.length === 1 && isValidElement(nonEmpty[0]) ? nonEmpty[0] : undefined;
+  const codeChild = firstEl && isCodeElement(firstEl) ? firstEl : undefined;
+  const rawChildren = (codeChild?.props as { children?: unknown } | undefined)?.children;
+  const isFenceCodeBlock = Boolean(codeChild) && (rawChildren === undefined || typeof rawChildren === 'string');
+
+  const clsRaw = (codeChild?.props as { className?: unknown } | undefined)?.className;
+  const lang = isFenceCodeBlock ? parseFenceLang(clsRaw) : '';
+  const isDiff = lang.toLowerCase() === 'diff';
+  const sourceText = isFenceCodeBlock && typeof rawChildren === 'string' ? rawChildren : '';
+  const rawText = useMemo(() => sourceText.replace(/\n$/, ''), [sourceText]);
+  const lines = useMemo(() => rawText.split('\n'), [rawText]);
+
   // 源文本存在未闭合围栏时，本消息会出现吞掉后续正文的伪巨型代码块
   // （阈值「失效」假象的根源）—— 禁用自动折叠，别把正文藏进折叠预览。
   const canCollapse = !sourceUnclosed && threshold > 0 && lines.length > threshold;
   // 消息级流式标志（MdStreamingContext）优先，其次看源文本围栏是否闭合；
   // HTML 预览据此区分「流式半截（脚本必禁）」与「收尾（可交互）」。
-  const streamingCtx = useContext(MdStreamingContext);
   const streaming = streamingCtx || sourceUnclosed;
   const info = useMemo(() => classifyHtmlFence(rawText, lang, streaming), [rawText, lang, streaming]);
-  const previewEnabled = useChatStore((s) => s.settings?.htmlPreviewEnabled ?? true);
-  const [manualView, setManualView] = useState<'preview' | 'code' | null>(null);
   const previewable = previewEnabled && info.kind !== 'none' && !isDiff;
+  const defaultView = info.kind === 'document' ? 'preview' : 'code';
+  const showingPreview = previewable && (manualView ?? defaultView) === 'preview';
+
   /**
    * 兜底自检（防御纵深，与「围栏形态」无关）：块内容被判为**正文**、且语言不在豁免集时，
-   * 降级为细边框文本段落（**只改外观、不改内容**）。
-   *
-   * 判据复用 `@shared/mdFence` 的同一纯函数（`shouldRenderCodeBlockAsProse`）——
-   * 严禁在本层另写第二套启发式。归一（`MdRender` 壳）已把本次事故形态从源头摘除；
-   * 这一层只兜「换一种包裹姿势」的漏网：真代码块带显式语言标签、且内容不含正文结构，
-   * 本判据恒为 false，不受影响。
-   *
-   * 方向性取舍（写死，勿反转）：宁可「疑似正文的块少一层代码卡外观」，
-   * 也不允许「正文被关进代码卡」。
+   * 降级为细边框文本段落（**只改外观、不改内容**）；磁盘 `.md` 原文由 MdDiskFileContext 跳过。
    */
-  const proseFallback = useMemo(() => shouldRenderCodeBlockAsProse(rawText, lang), [rawText, lang]);
+  const proseFallback = useMemo(
+    () => (diskFile ? false : shouldRenderCodeBlockAsProse(rawText, lang)),
+    [diskFile, rawText, lang],
+  );
+  const isMermaid = lang.toLowerCase() === 'mermaid' && Boolean(rawText);
+  const shouldHighlight =
+    isFenceCodeBlock && Boolean(rawText.trim()) && !proseFallback && !isMermaid && !showingPreview && !isDiff;
+
+  const highlightedHtml = useMemo(() => {
+    if (!shouldHighlight) return null;
+    // 仅消息级实时流式态（streamingCtx）限制高亮熔断；已完成消息或磁盘 `.md` 即使含未闭合围栏也照常着色其它已闭合代码块。
+    return highlightMdCode(sourceText, lang, hljs, {
+      streaming: streamingCtx,
+      limits: DESKTOP_MD_HL_LIMITS,
+    }).html;
+  }, [shouldHighlight, sourceText, lang, streamingCtx]);
+
+  // 非围栏代码块（磁盘 .md 内的原始 HTML <pre>）透传渲染，保留行内路径禁转 chip 语义。
+  if (!isFenceCodeBlock) {
+    return (
+      <pre {...preProps}>
+        <MdInPreContext.Provider value={true}>{children}</MdInPreContext.Provider>
+      </pre>
+    );
+  }
+
   // 空代码块没有可读内容，直接隐藏（引擎裸 ``` 工具噪音的兜底）。
   if (!rawText.trim()) return null;
 
@@ -102,12 +153,11 @@ export default function MdPre({ children }: { children?: ReactNode }): JSX.Eleme
   }
 
   // mermaid 围栏走图表渲染（解析失败/流式半截在组件内回退源码，流式期防抖渲染）
-  if (lang.toLowerCase() === 'mermaid' && rawText) return <MdMermaid code={rawText} streaming={streaming} />;
+  if (isMermaid) return <MdMermaid code={rawText} streaming={streaming} />;
 
   // HTML 围栏预览态：整体替换代码块（用户点「查看源码」切回代码态）。
   // 默认视图 = 完整文档进预览、片段留在代码态；manualView 一旦被点过就永久尊重。
-  const defaultView = info.kind === 'document' ? 'preview' : 'code';
-  if (previewable && (manualView ?? defaultView) === 'preview') {
+  if (showingPreview) {
     return (
       <MdHtmlPreview
         rawText={rawText}
@@ -124,7 +174,7 @@ export default function MdPre({ children }: { children?: ReactNode }): JSX.Eleme
     void copyText(text);
   };
 
-  const codeBody =
+  const codeBody: ReactNode =
     isDiff && rawText
       ? lines.map((line, index) => (
           <Fragment key={index}>
@@ -132,7 +182,13 @@ export default function MdPre({ children }: { children?: ReactNode }): JSX.Eleme
             {index < lines.length - 1 ? '\n' : ''}
           </Fragment>
         ))
-      : children;
+      : highlightedHtml !== null && codeChild
+        ? cloneElement(
+            codeChild,
+            undefined,
+            <span className="hljs" dangerouslySetInnerHTML={{ __html: highlightedHtml }} />,
+          )
+        : children;
 
   return (
     <div className={`md-code-block${canCollapse ? ' can-collapse' : ''}`}>

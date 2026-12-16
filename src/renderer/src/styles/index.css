@@ -859,6 +859,7 @@ input[type='number']::-webkit-inner-spin-button {
   padding: 10px 12px;
   overflow-x: auto;
   margin: 0.6em 0;
+  tab-size: 4;
 }
 
 .md-body pre code {
@@ -2194,8 +2195,9 @@ input[type='number']::-webkit-inner-spin-button {
 }
 
 /* ============ highlight.js — mode-aware token colors ============
-   浅色模式取类 GitHub Light 色盘，深色模式取类 Flexoki 色盘；
-   背景交给容器，hljs 只管 token 颜色。 */
+   全部消费主题变量（--code-* 与 --ink* / --ok / --err），自动跟随 :root / white / dark；
+   背景交给容器，hljs 只管 token 颜色（参照 VS Code highlight.css 补齐 v11 token，
+   严禁给 addition/deletion 加 display:inline-block 以免破坏契约 64 的 1lh 行盒）。 */
 .hljs {
   color: var(--ink);
 }
@@ -2206,20 +2208,36 @@ input[type='number']::-webkit-inner-spin-button {
   font-style: italic;
 }
 
+.hljs-doctag {
+  color: var(--code-keyword);
+}
+
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-meta .hljs-keyword,
-.hljs-doctag,
-.hljs-section {
-  color: #a626a4;
+.hljs-section,
+.hljs-operator,
+.hljs-variable.language_,
+.hljs-template-tag {
+  color: var(--code-keyword);
 }
 
 .hljs-string,
 .hljs-regexp,
-.hljs-addition,
 .hljs-attribute,
-.hljs-meta .hljs-string {
-  color: #2e9e63;
+.hljs-meta .hljs-string,
+.hljs-meta-string {
+  color: var(--code-string);
+}
+
+.hljs-addition {
+  color: var(--ok);
+  background-color: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.hljs-deletion {
+  color: var(--err);
+  background-color: color-mix(in srgb, var(--err) 12%, transparent);
 }
 
 .hljs-number,
@@ -2227,8 +2245,9 @@ input[type='number']::-webkit-inner-spin-button {
 .hljs-type,
 .hljs-symbol,
 .hljs-bullet,
-.hljs-link {
-  color: #b76b01;
+.hljs-link,
+.hljs-variable.constant_ {
+  color: var(--code-number);
 }
 
 .hljs-title,
@@ -2236,21 +2255,34 @@ input[type='number']::-webkit-inner-spin-button {
 .hljs-title.function_,
 .hljs-name,
 .hljs-selector-id,
-.hljs-selector-class {
-  color: #2f6feb;
+.hljs-selector-class,
+.hljs-builtin-name {
+  color: var(--code-title);
 }
 
 .hljs-attr,
+.hljs-property,
 .hljs-variable,
 .hljs-template-variable,
 .hljs-selector-attr,
 .hljs-selector-pseudo,
 .hljs-built_in {
-  color: #c5493f;
+  color: var(--code-attr);
 }
 
-.hljs-deletion {
-  color: var(--err);
+.hljs-meta,
+.hljs-meta-keyword,
+.hljs-tag,
+.hljs-punctuation {
+  color: var(--ink-soft);
+}
+
+.hljs-subst,
+.hljs-params,
+.hljs-function,
+.hljs-class,
+.hljs-formula {
+  color: var(--ink);
 }
 
 .hljs-emphasis {
@@ -2259,40 +2291,6 @@ input[type='number']::-webkit-inner-spin-button {
 
 .hljs-strong {
   font-weight: 600;
-}
-
-[data-mode='dark'] .hljs-keyword,
-[data-mode='dark'] .hljs-selector-tag,
-[data-mode='dark'] .hljs-doctag,
-[data-mode='dark'] .hljs-section {
-  color: #c586c0;
-}
-
-[data-mode='dark'] .hljs-string,
-[data-mode='dark'] .hljs-regexp,
-[data-mode='dark'] .hljs-addition,
-[data-mode='dark'] .hljs-attribute {
-  color: #87a987;
-}
-
-[data-mode='dark'] .hljs-number,
-[data-mode='dark'] .hljs-literal,
-[data-mode='dark'] .hljs-type,
-[data-mode='dark'] .hljs-symbol {
-  color: #d0a215;
-}
-
-[data-mode='dark'] .hljs-title,
-[data-mode='dark'] .hljs-title.class_,
-[data-mode='dark'] .hljs-title.function_,
-[data-mode='dark'] .hljs-name {
-  color: #66b3ff;
-}
-
-[data-mode='dark'] .hljs-attr,
-[data-mode='dark'] .hljs-variable,
-[data-mode='dark'] .hljs-built_in {
-  color: #d1837a;
 }
 
 /* ============ 品牌动效（brand.tsx，黑金 Onyx） ============

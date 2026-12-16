@@ -246,6 +246,10 @@ const REPEAT_DENYLIST = [
   'hasUnclosedFence',
   // 可见性谓词 / 围栏检测（shared 单源化后禁止再抄）
   'isFenceOnlyText',
+  // Markdown 代码块识别与高亮内核（@shared/mdCodeHighlight 单源化后禁止再抄）
+  'parseFenceLang',
+  'normalizeMdCodeLang',
+  'highlightMdCode',
   // 可见性谓词 / 围栏检测（shared 单源化后禁止再抄）
   'changesSignature',
   // 变更 Snooze 的编辑活动与关闭键（双端共用，禁止端内重写）
@@ -680,16 +684,11 @@ const R5_UNIQUE_IMPL = new Set([
  * 且脚本会**验证源码里确有**该标记 + 同一条理由的注释；对不上就报「豁免注释缺失」
  * 并照样失败。于是豁免既可评审、又会随源码漂移自动失效。
  *
- * 当前唯一在册者：手机端磁盘文件预览（渲染用户磁盘上的 .md 原文、非模型产出，
- * 必须逐字节忠实呈现，不得过归一）。
+ * 移动端磁盘文件预览已收口进 `mobile/src/components/MdBody.tsx`（`MdFileBody`），
+ * 目前全仓无在册站点豁免；如需新增豁免，必须在表里登记理由且源码配齐对应注释。
  */
 const R4_EXEMPT_MARKER = 'check-reuse R4 豁免';
-const R4_EXEMPTIONS = [
-  {
-    file: 'mobile/src/components/workspace/FilePreviewView.tsx',
-    reason: '磁盘文件预览、非模型产出',
-  },
-];
+const R4_EXEMPTIONS = [];
 
 
 
@@ -1176,7 +1175,7 @@ let parityStats = { compared: 0, groups: [] };
  * 纯函数式规则引擎：输入 [{ path, text }]（path 为仓库根相对 posix 路径），
  * 返回 `文件:行: 说明` 违规数组。CLI 与 --selftest 共用同一实现。
  */
-export function checkSources(sources, { requireParityPairs = false } = {}) {
+export function checkSources(sources, { requireParityPairs = false, r4Exemptions = R4_EXEMPTIONS } = {}) {
   const violations = [];
   const allowed = (symbol, relPath) =>
     DIVERGENCE_ALLOWLIST.some((e) => e.symbol === symbol && e.file === relPath);
@@ -1317,7 +1316,7 @@ export function checkSources(sources, { requireParityPairs = false } = {}) {
     // 本仓实有 2 处），正则版会把它们误报成「自写 pre 覆写」。
     const inMdRenderRoot = MD_RENDER_ROOTS.some((root) => relPath.startsWith(root));
     if (inMdRenderRoot && !isTest && !MD_SHELL_FILES.has(relPath)) {
-      const exempt = R4_EXEMPTIONS.find((e) => e.file === relPath);
+      const exempt = r4Exemptions.find((e) => e.file === relPath);
       // 豁免在册的文件：只放行「<ReactMarkdown」这一项，且必须能在源码里找到
       // 标记 + 同一条理由的注释（对不上就报，防止豁免变成无声后门）。
       const exemptOk =
@@ -5303,6 +5302,12 @@ function selftest() {
       text: "export const C = () => <Shell components={{ pre: MdPre }} />;\n",
     },
   ];
+  const syntheticR4Exemptions = [
+    {
+      file: 'mobile/src/components/workspace/SyntheticExemptPreview.tsx',
+      reason: '合成测试用磁盘文件豁免',
+    },
+  ];
   const r4Good = [
     // 壳定义处自身当然要有 <ReactMarkdown 与 pre:（按路径豁免，非站点豁免）
     { path: 'src/renderer/src/components/MdRender.tsx', text: 'export const D = () => <ReactMarkdown components={{ pre: MdPre }}>{s}</ReactMarkdown>;\n' },
@@ -5316,12 +5321,12 @@ function selftest() {
     { path: 'src/renderer/src/components/GoodParam.tsx', text: 'function previewLineOf(pre: HTMLElement, node: Node | null): number | null { return null; }\n' },
     // 在册豁免 + 源码里确有标记与同一条理由 → 放行
     {
-      path: 'mobile/src/components/workspace/FilePreviewView.tsx',
-      text: `// check-reuse R4 豁免：${R4_EXEMPTIONS[0].reason} —— 详见理由\nexport const I = () => <ReactMarkdown>{t}</ReactMarkdown>;\n`,
+      path: syntheticR4Exemptions[0].file,
+      text: `// check-reuse R4 豁免：${syntheticR4Exemptions[0].reason} —— 详见理由\nexport const I = () => <ReactMarkdown>{t}</ReactMarkdown>;\n`,
     },
   ];
-  const r4BadViolations = checkSources(r4Bad);
-  const r4GoodViolations = checkSources(r4Good);
+  const r4BadViolations = checkSources(r4Bad, { r4Exemptions: syntheticR4Exemptions });
+  const r4GoodViolations = checkSources(r4Good, { r4Exemptions: syntheticR4Exemptions });
   if (r4BadViolations.length !== r4Bad.length) {
     failures.push(`R4 合成违例应命中 ${r4Bad.length} 条，实际 ${r4BadViolations.length} 条：\n${r4BadViolations.join('\n')}`);
   }
@@ -5329,14 +5334,17 @@ function selftest() {
 
   // R4 豁免的**自我验证**：在册豁免若源码里找不到「标记 + 同一条理由」的注释，
   // 必须报「豁免注释缺失」而不是静默放行 —— 否则豁免表本身成了无声后门。
-  const r4ExemptUnmarked = checkSources([
-    {
-      path: 'mobile/src/components/workspace/FilePreviewView.tsx',
-      text: 'export const J = () => <ReactMarkdown>{t}</ReactMarkdown>;\n',
-    },
-  ]);
-  if (r4ExemptUnmarked.length !== 1) {
-    failures.push(`R4 在册豁免缺注释应命中 1 条（豁免不可成无声后门），实际 ${r4ExemptUnmarked.length} 条：\n${r4ExemptUnmarked.join('\n')}`);
+  const r4ExemptUnmarked = checkSources(
+    [
+      {
+        path: syntheticR4Exemptions[0].file,
+        text: 'export const J = () => <ReactMarkdown>{t}</ReactMarkdown>;\n',
+      },
+    ],
+    { r4Exemptions: syntheticR4Exemptions },
+  );
+  if (r4ExemptUnmarked.length !== 1 || !r4ExemptUnmarked[0].includes('R4 豁免注释缺失或理由不符')) {
+    failures.push(`R4 在册豁免缺注释应命中 1 条「R4 豁免注释缺失或理由不符」（豁免不可成无声后门），实际 ${r4ExemptUnmarked.length} 条：\n${r4ExemptUnmarked.join('\n')}`);
   }
 
   // R6 合成 toolCallId 唯一性（反例自检：局部 turnId / 墙钟拼 id 必须报红；正例不误报）

@@ -173,4 +173,67 @@ describe('手机端 FilePreviewView —— Markdown 内嵌 HTML 与相对图片/
     });
     expect(host.textContent).toContain('<div align="center">');
   });
+
+  it('磁盘 Markdown 代码块语法高亮、保留原始 HTML <pre>，且切文件不串用折叠态', async () => {
+    const docA = [
+      '```ts',
+      Array.from({ length: 25 }, (_, i) => `export const line${i} = ${i};`).join('\n'),
+      '```',
+      '',
+      '<pre><code><span>raw span pre</span></code></pre>',
+      '<pre dir="rtl" title="raw-title">plain pre block</pre>',
+      '',
+      '```ts',
+      '## 假正文标题',
+      '',
+      '1. 列表一',
+      '2. 列表二',
+      '```',
+    ].join('\n');
+    const docB = ['```ts', Array.from({ length: 25 }, (_, i) => `export const b${i} = ${i};`).join('\n'), '```'].join('\n');
+
+    vi.spyOn(client, 'call').mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'fs.gitBase') return { base: null, status: '' };
+      if (method === 'fs.read') {
+        const p = (params as { path?: string } | undefined)?.path ?? '';
+        const text = p === '/repo/B.md' ? docB : docA;
+        return { path: p, text, truncated: false, ext: 'md', size: text.length };
+      }
+      return {};
+    });
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    unmountFn = async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    };
+
+    await act(async () => {
+      root.render(<FilePreviewView sessionId="s-hl" path="/repo/A.md" root="/repo" refreshKey={1} />);
+    });
+    await act(async () => {});
+
+    expect(host.querySelector('.md-code-block pre .hljs-keyword')).toBeTruthy();
+    const rawPreSpans = Array.from(host.querySelectorAll('pre'))
+      .filter((p) => !p.closest('.md-code-block'))
+      .map((p) => p.querySelector('code span')?.textContent);
+    expect(rawPreSpans).toContain('raw span pre');
+    expect(host.querySelector('pre[dir="rtl"][title="raw-title"]')?.textContent).toBe('plain pre block');
+    expect(host.querySelector('[data-md-prose-fallback]')).toBeNull();
+    const expandBtn = host.querySelector('.md-code-block > button:last-child') as HTMLButtonElement | null;
+    expect(expandBtn).toBeTruthy();
+    await act(async () => {
+      expandBtn!.click();
+    });
+    expect(host.querySelector<HTMLElement>('.md-code-block pre')?.style.maxHeight).toBe('');
+
+    // 切换到 B.md 时必须重置折叠态，不继承 A.md 的展开态
+    await act(async () => {
+      root.render(<FilePreviewView sessionId="s-hl" path="/repo/B.md" root="/repo" refreshKey={1} />);
+    });
+    await act(async () => {});
+    expect(host.querySelector<HTMLElement>('.md-code-block pre')?.style.maxHeight).toBe('calc(20lh + 13px)');
+  });
 });

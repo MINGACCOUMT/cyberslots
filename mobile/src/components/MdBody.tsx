@@ -9,16 +9,16 @@
  * 所有渲染模型 markdown 正文的站点（`Md` / `MdInline` / 审批卡 / 赛马工件与决策卡）
  * 一律走 `MdShell`；`scripts/check-reuse.mjs` 的 R4 规则会在构建期硬拦裸渲染。
  */
-import { memo, useContext, useMemo, type ReactNode } from 'react';
+import { memo, useContext, useMemo, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 
 import { looksLikeFilePath } from '@shared/fileChips';
 import { normalizeMarkdownForRender, setMdFenceObserver, type MdFenceEvent } from '@shared/mdFence';
 import { stripThinkTagResidue } from '@shared/thinkTagResidue';
 
-import { defaultRemarkPlugins, defaultRehypePlugins, markdownUrlTransform } from './mdPlugins';
+import { defaultRemarkPlugins, defaultRehypePlugins, filePreviewRehypePlugins, markdownUrlTransform } from './mdPlugins';
 import { MobileMdLink } from './MobileMdLink';
-import { MdFenceScope, MdInPreContext, MdStreamingContext } from './mdFence';
+import { MdDiskFileContext, MdFenceScope, MdInPreContext, MdStreamingContext } from './mdFence';
 import MdPre from './MdCodeBlock';
 import FileIcon from './workspace/fileIcons';
 import { mlog } from '../log/logger';
@@ -49,8 +49,8 @@ setMdFenceObserver((e: MdFenceEvent) => {
 /** 稳定的 pre 渲染器：流式更新/渐进前插导致父级重渲染时，ReactMarkdown 的
  *  inline components 若每次都是新函数，会被 React 当作不同类型而卸载重建 code
  *  节点，横向滚动位置随之归零。模块级常量保证同一代码块实例在重渲染中存活。 */
-function StableMdPre({ children }: { children?: ReactNode }): JSX.Element {
-  return <MdPre>{children}</MdPre>;
+function StableMdPre(props: ComponentPropsWithoutRef<'pre'> & { node?: unknown }): JSX.Element | null {
+  return <MdPre {...props} />;
 }
 
 /** 文件引用胶囊（用户气泡魔法贴 + AI 正文行内代码 FileChip 共用）：视觉对齐
@@ -269,4 +269,51 @@ export function MdInline({ text, onOpenFileRef }: { text: string; onOpenFileRef?
 /** MdInline 的段落覆写（模块级常量：身份稳定，避免 ReactMarkdown 重挂载）。 */
 function MdInlineP({ children }: { children?: ReactNode }): JSX.Element {
   return <>{children}</>;
+}
+
+/**
+ * 磁盘 `.md` 文件预览专用壳（`FilePreviewView` 使用）：
+ *  - 跳过 `normalizeMarkdownForRender` 与 `stripThinkTagResidue`，逐字节忠实呈现用户文档原文；
+ *  - 开启 `filePreviewRehypePlugins`（安全 HTML + KaTeX），同时注入 `MdDiskFileContext=true` 禁止正文误判降级；
+ *  - 固定 `pre: StableMdPre`，获得语法高亮、折叠、复制、Mermaid/HTML 预览与原始 `<pre>` 防吞兜底；
+ *  - `docKey`（`${sessionId}|${path}`，不含 `refreshKey`）挂在 ReactMarkdown 上，切文件时隔离折叠/预览态。
+ */
+export function MdFileBody({
+  text,
+  docKey,
+  className = 'md-body',
+  a,
+  img,
+}: {
+  text: string;
+  docKey: string;
+  className?: string;
+  a?: Components['a'];
+  img?: Components['img'];
+}): JSX.Element {
+  const components = useMemo<Components>(
+    () => ({
+      pre: StableMdPre,
+      ...(a ? { a } : {}),
+      ...(img ? { img } : {}),
+    }),
+    [a, img],
+  );
+  return (
+    <MdDiskFileContext.Provider value={true}>
+      <MdFenceScope text={text}>
+        <div className={className}>
+          <ReactMarkdown
+            key={docKey}
+            remarkPlugins={defaultRemarkPlugins}
+            urlTransform={markdownUrlTransform}
+            rehypePlugins={filePreviewRehypePlugins}
+            components={components}
+          >
+            {text}
+          </ReactMarkdown>
+        </div>
+      </MdFenceScope>
+    </MdDiskFileContext.Provider>
+  );
 }

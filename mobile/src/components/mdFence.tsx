@@ -19,6 +19,9 @@ export const MdStreamingContext = createContext(false);
  *  分流判定（行内代码像文件路径才渲染 FileChip，块级路径不换 chip）。 */
 export const MdInPreContext = createContext(false);
 
+/** true = 磁盘 .md 文件预览上下文（MdPre 据此跳过模型正文误判降级 proseFallback）。 */
+export const MdDiskFileContext = createContext(false);
+
 /** MdPre 消费：本次渲染的源文本是否带未闭合围栏。 */
 export function useSourceHasUnclosedFence(): boolean {
   return useContext(MdFenceUnclosedContext);

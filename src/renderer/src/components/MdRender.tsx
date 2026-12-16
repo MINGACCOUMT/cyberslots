@@ -26,7 +26,7 @@ import { normalizeMarkdownForRender, setMdFenceObserver, type MdFenceEvent } fro
 import { stripThinkTagResidue } from '@shared/thinkTagResidue';
 
 import { defaultRehypePlugins, defaultRemarkPlugins, filePreviewRehypePlugins, markdownUrlTransform } from '../mdPlugins';
-import { MdFenceScope } from '../mdFence';
+import { MdDiskFileContext, MdFenceScope } from '../mdFence';
 import MdPre from './MdCodeBlock';
 import { rlog } from '../log/logger';
 
@@ -148,11 +148,15 @@ export function MdRender({
   const effectiveText = streaming ? (streaming !== prevStreaming ? text : renderedText) : text;
 
   // 归一结果按 effectiveText 缓存：流式节流帧变化 → 重算；refetch 用同值字符串替换消息
-  // 对象时按值相等 → 命中缓存。
+  // 对象时按值相等 → 命中缓存。磁盘 `.md` 预览（allowRawHtml）跳过残片摘除与围栏归一，
+  // 逐字节忠实呈现用户原文并保持 MdSelectionArea 源码行号查找一致。
   // ⚠️ 依赖里绝不能放每次新建的对象（sessionId/messageId 是原始值，安全）。
   const source = useMemo(
-    () => normalizeMarkdownForRender(stripThinkTagResidue(effectiveText), { sessionId, messageId }),
-    [effectiveText, sessionId, messageId],
+    () =>
+      allowRawHtml
+        ? effectiveText
+        : normalizeMarkdownForRender(stripThinkTagResidue(effectiveText), { sessionId, messageId }),
+    [effectiveText, allowRawHtml, sessionId, messageId],
   );
 
   const components = useMemo<Components>(
@@ -170,16 +174,18 @@ export function MdRender({
   // 才能在 64ms 节流窗口内真正跳过 remark/rehype/KaTeX 全文重解析。
   const body = useMemo(
     () => (
-      <MdFenceScope text={source} streaming={streaming}>
-        <ReactMarkdown
-          remarkPlugins={defaultRemarkPlugins}
-          urlTransform={markdownUrlTransform}
-          rehypePlugins={allowRawHtml ? filePreviewRehypePlugins : defaultRehypePlugins}
-          components={components}
-        >
-          {source}
-        </ReactMarkdown>
-      </MdFenceScope>
+      <MdDiskFileContext.Provider value={allowRawHtml}>
+        <MdFenceScope text={source} streaming={streaming}>
+          <ReactMarkdown
+            remarkPlugins={defaultRemarkPlugins}
+            urlTransform={markdownUrlTransform}
+            rehypePlugins={allowRawHtml ? filePreviewRehypePlugins : defaultRehypePlugins}
+            components={components}
+          >
+            {source}
+          </ReactMarkdown>
+        </MdFenceScope>
+      </MdDiskFileContext.Provider>
     ),
     [source, streaming, components, allowRawHtml],
   );

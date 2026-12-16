@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import type { HtmlPreviewPublishRequest } from '@shared/ipc';
 import { useChatStore } from '../store/chatStore';
 import { translate } from '../i18n';
+import hljsFull from 'highlight.js';
+import hljsCommon from 'highlight.js/lib/common';
+import { AUTO_DETECT_LANGS } from '@shared/mdCodeHighlight';
 import MdPre from './MdCodeBlock';
-import { MdFenceUnclosedContext, MdStreamingContext } from '../mdFence';
+import { MdCode } from './stream/leaves/MdCode';
+import { MdDiskFileContext, MdFenceScope, MdFenceUnclosedContext, MdStreamingContext } from '../mdFence';
 import type { AppSettings } from '@shared/types';
 
 const roots: Root[] = [];
@@ -223,6 +227,7 @@ describe('桌面端 MdPre：HTML 围栏预览分流', () => {
         });
       }
     }
+    document.body.innerHTML = '';
     delete (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
   });
 
@@ -436,5 +441,166 @@ describe('MdCodeBlock 兜底自检（桌面端 · 与手机端同构）', () => 
     expect(container.querySelector('[data-md-prose-fallback]')).toBeNull();
     expect(container.querySelector('.md-code-block')).toBeTruthy();
     expect(container.querySelector('pre')?.textContent).toContain('function f');
+  });
+});
+
+describe('桌面端 MdCodeBlock 语法高亮、原始 <pre> 兜底与磁盘上下文', () => {
+  afterEach(async () => {
+    while (roots.length > 0) {
+      const root = roots.pop();
+      if (root) {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    }
+    document.body.innerHTML = '';
+  });
+
+  beforeEach(() => {
+    useChatStore.setState({ settings: htmlPreviewSettings({}) });
+  });
+
+  it('显式语言（含 c++ / c# / shell / 元数据后缀）高亮渲染并完整保留末尾换行', async () => {
+    const code = 'int main() {\n  return 0;\n}\n';
+    const { container } = await mount(
+      <MdPre>
+        <code className="language-c++:main.cpp">{code}</code>
+      </MdPre>,
+    );
+    expect(container.querySelector('.md-code-block span')?.textContent).toBe('c++');
+    expect(container.querySelector('pre code > span.hljs')).toBeTruthy();
+    expect(container.querySelector('pre .hljs-keyword')).toBeTruthy();
+    expect(container.querySelector('pre')?.textContent).toBe(code);
+
+    const shellCode = '# build\nnpm run build\n';
+    const { container: shHost } = await mount(
+      <MdPre>
+        <code className="language-shell">{shellCode}</code>
+      </MdPre>,
+    );
+    expect(shHost.querySelector('pre .hljs-comment')).toBeTruthy();
+  });
+
+  it('站点覆写 MdCode 时正确透传高亮且块内路径不转 FileChip', async () => {
+    const code = 'const p = "src/shared/mdCodeHighlight.ts";\n';
+    const { container } = await mount(
+      <MdPre>
+        <MdCode className="language-ts" sessionId="s-hl">
+          {code}
+        </MdCode>
+      </MdPre>,
+    );
+    expect(container.querySelector('pre .hljs-keyword')).toBeTruthy();
+    expect(container.querySelector('button.file-chip')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe(code);
+  });
+
+  it('裸围栏：高置信度代码自动识别着色且头栏保持「代码」，ASCII 示意图保持单色', async () => {
+    const tsCode = [
+      'export async function fetchUser(id: string): Promise<string> {',
+      '  const res = await fetch(`/api/users/${id}`);',
+      '  return res.text();',
+      '}',
+    ].join('\n');
+    const { container } = await mount(
+      <MdPre>
+        <code>{tsCode}</code>
+      </MdPre>,
+    );
+    expect(container.querySelector('.md-code-block span')?.textContent).toBe(translate('codeBlock'));
+    expect(container.querySelector('pre .hljs-keyword')).toBeTruthy();
+
+    const ascii = ['┌────────────┐', '│ 🐋 选手 A  │', '└────────────┘'].join('\n');
+    const { container: asciiHost } = await mount(
+      <MdPre>
+        <code>{ascii}</code>
+      </MdPre>,
+    );
+    expect(asciiHost.querySelector('pre .hljs-keyword')).toBeNull();
+  });
+
+  it('原始 HTML <pre>（非纯字符串子节点或无 code）透传不吞，缩进格式化 <pre>\\n  <code> 照常渲染代码卡', async () => {
+    const { container: spanPre } = await mount(
+      <MdPre>
+        <code>
+          <span>const x = 1;</span>
+        </code>
+      </MdPre>,
+    );
+    expect(spanPre.querySelector('pre code span')?.textContent).toBe('const x = 1;');
+    expect(spanPre.querySelector('.md-code-block')).toBeNull();
+
+    const { container: textPre } = await mount(<MdPre>plain raw preformatted text</MdPre>);
+    expect(textPre.querySelector('pre')?.textContent).toBe('plain raw preformatted text');
+
+    const { container: indentedPre } = await mount(
+      <MdPre>
+        {'\n  '}
+        <code className="language-ts">{'const y = 2;\n'}</code>
+        {'\n'}
+      </MdPre>,
+    );
+    expect(indentedPre.querySelector('.md-code-block')).toBeTruthy();
+    expect(indentedPre.querySelector('pre .hljs-keyword')).toBeTruthy();
+  });
+
+  it('MdDiskFileContext=true 时跳过 proseFallback，忠实展示用户磁盘代码块', async () => {
+    const body = ['## 一、说明', '', '1. 第一项', '2. 第二项'].join('\n');
+    const { container } = await mount(
+      <MdDiskFileContext.Provider value={true}>
+        <MdPre>
+          <code className="language-ts">{body}</code>
+        </MdPre>
+      </MdDiskFileContext.Provider>,
+    );
+    expect(container.querySelector('[data-md-prose-fallback]')).toBeNull();
+    expect(container.querySelector('.md-code-block')).toBeTruthy();
+  });
+
+  it('AUTO_DETECT_LANGS 子集全部同时存在于桌面 full 与移动 common 包', () => {
+    for (const lang of AUTO_DETECT_LANGS) {
+      expect(Boolean(hljsFull.getLanguage(lang)), `full missing ${lang}`).toBe(true);
+      expect(Boolean(hljsCommon.getLanguage(lang)), `common missing ${lang}`).toBe(true);
+    }
+  });
+
+  it('已结束消息或磁盘文件含未闭合围栏时，其余已闭合代码块仍正常高亮', async () => {
+    const code = 'export const ok = 42;\n';
+    const doc = `\`\`\`ts\n${code}\`\`\`\n\n\`\`\`py\nunclosed tail`;
+    const { container } = await mount(
+      <MdFenceScope text={doc}>
+        <MdPre>
+          <code className="language-ts">{code}</code>
+        </MdPre>
+      </MdFenceScope>,
+    );
+    expect(container.querySelector('pre .hljs-keyword')).toBeTruthy();
+    expect(container.querySelector('pre')?.textContent).toBe(code);
+  });
+
+  it('流式期短显式块实时着色，超过 16KB 暂停高亮并于流式收尾后补齐', async () => {
+    const large = 'export const n = 1;\n'.repeat(900);
+    expect(large.length).toBeGreaterThan(16_000);
+    const { container, root } = await mount(
+      <MdStreamingContext.Provider value={true}>
+        <MdPre>
+          <code className="language-ts">{large}</code>
+        </MdPre>
+      </MdStreamingContext.Provider>,
+    );
+    expect(container.querySelector('pre .hljs-keyword')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe(large);
+
+    await act(async () => {
+      root.render(
+        <MdStreamingContext.Provider value={false}>
+          <MdPre>
+            <code className="language-ts">{large}</code>
+          </MdPre>
+        </MdStreamingContext.Provider>,
+      );
+    });
+    expect(container.querySelector('pre .hljs-keyword')).toBeTruthy();
   });
 });
