@@ -351,4 +351,44 @@ describe('AppUpdateBanner', () => {
     });
     expect(outer.style.right).toBe('0px');
   });
+
+  it('双语更新说明摘要按当前界面语言摘取对应首条亮点', () => {
+    const bilingual = [
+      '## ✨ New in this release',
+      '',
+      '- ⚙️ **English snippet** — cleaner releases.',
+      '',
+      '<details>',
+      '<summary>🇨🇳 中文更新说明</summary>',
+      '',
+      '### ✨ 本版本新增',
+      '',
+      '- ⚙️ **中文首条亮点** — 更清爽的发布页。',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log (1 commit)</summary>',
+      '',
+      '- **engine** 内部提交日志',
+      '',
+      '</details>',
+    ].join('\n');
+
+    setI18nLang('zh');
+    setState({ release: { ...makeState().release!, body: bilingual } });
+    render(<AppUpdateBanner suppressed={false} />);
+    const bannerZh = container.querySelector('[data-app-update-banner]')!.textContent ?? '';
+    expect(bannerZh).toContain('中文首条亮点');
+    expect(bannerZh).not.toContain('English snippet');
+    expect(bannerZh).not.toContain('内部提交日志');
+
+    act(() => {
+      setI18nLang('en');
+    });
+    const bannerEn = container.querySelector('[data-app-update-banner]')!.textContent ?? '';
+    expect(bannerEn).toContain('English snippet');
+    expect(bannerEn).not.toContain('中文首条亮点');
+    expect(bannerEn).not.toContain('内部提交日志');
+  });
 });

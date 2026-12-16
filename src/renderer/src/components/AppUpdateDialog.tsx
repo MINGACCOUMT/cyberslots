@@ -21,7 +21,7 @@ import {
   type AppUpdateAssetKind,
 } from '@shared/appUpdate';
 import { fmtBytes } from '@shared/format';
-import { useT, type MsgKey } from '../i18n';
+import { useLang, useT, type MsgKey } from '../i18n';
 import { useAppUpdateStore } from '../store/appUpdateStore';
 import DialogFrame from './DialogFrame';
 import { IconButton } from './IconButton';
@@ -93,6 +93,7 @@ function AssetRow({
 
 export default function AppUpdateDialog(): JSX.Element | null {
   const t = useT();
+  const lang = useLang();
   const state = useAppUpdateStore((s) => s.state);
   const dialogOpen = useAppUpdateStore((s) => s.dialogOpen);
   const closeDialog = useAppUpdateStore((s) => s.closeDialog);
@@ -108,7 +109,7 @@ export default function AppUpdateDialog(): JSX.Element | null {
     () => (release && host ? classifyAssets(release.assets, host) : { recommended: [], others: [] }),
     [release, host],
   );
-  const notes = useMemo(() => cleanReleaseNotes(release?.body ?? ''), [release?.body]);
+  const notes = useMemo(() => cleanReleaseNotes(release?.body ?? '', lang), [release?.body, lang]);
   const available = state ? isAppUpdateAvailable(state) : false;
 
   // 因跳过 / 已升级等外部状态变化而关闭时，必须同步消费 dialogOpen：

@@ -16,7 +16,7 @@ import { ArrowUpCircle, X } from 'lucide-react';
 import { classifyAssets, cleanReleaseNotes } from '@shared/appUpdate';
 import { dockRect, useLayoutWake } from '../hooks/useAirspaceIntersection';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
-import { useT } from '../i18n';
+import { useLang, useT } from '../i18n';
 import { useAppUpdateStore } from '../store/appUpdateStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { IconButton } from './IconButton';
@@ -56,6 +56,7 @@ const TEXT_BTN =
 
 export default function AppUpdateBanner({ suppressed }: { suppressed: boolean }): JSX.Element | null {
   const t = useT();
+  const lang = useLang();
   const state = useAppUpdateStore((s) => s.state);
   const dialogOpen = useAppUpdateStore((s) => s.dialogOpen);
   const snooze = useAppUpdateStore((s) => s.snooze);
@@ -103,7 +104,7 @@ export default function AppUpdateBanner({ suppressed }: { suppressed: boolean })
   if (!state || !release) return null;
 
   const recommended = classifyAssets(release.assets, state.host).recommended[0];
-  const snippet = notesSnippet(cleanReleaseNotes(release.body));
+  const snippet = notesSnippet(cleanReleaseNotes(release.body, lang));
   const onDownload = (): void => {
     if (recommended) void openDownload(recommended.asset.url);
     else void openRelease();

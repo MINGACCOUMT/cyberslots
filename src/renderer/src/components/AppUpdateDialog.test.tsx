@@ -309,4 +309,43 @@ describe('AppUpdateDialog', () => {
     expect(own).toContain('Remind me later');
     expect(own).not.toMatch(/[一-鿿]/);
   });
+
+  it('双语更新说明按界面语言切换展示且过滤 Commit Log 折叠块', () => {
+    const bilingual = [
+      '## ✨ New in this release',
+      '',
+      '- ⚙️ **English highlight** — fast.',
+      '',
+      '<details>',
+      '<summary>🇨🇳 中文更新说明</summary>',
+      '',
+      '### ✨ 本版本新增',
+      '',
+      '- ⚙️ **中文更新亮点** — 很快。',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log (1 commit)</summary>',
+      '',
+      '- **engine** 内部提交信息',
+      '',
+      '</details>',
+    ].join('\n');
+
+    setI18nLang('zh');
+    setState({ release: { ...makeState().release!, body: bilingual } });
+    const zhText = dialog()!.querySelector('.md-body')!.textContent ?? '';
+    expect(zhText).toContain('中文更新亮点');
+    expect(zhText).not.toContain('English highlight');
+    expect(zhText).not.toContain('内部提交信息');
+
+    act(() => {
+      setI18nLang('en');
+    });
+    const enText = dialog()!.querySelector('.md-body')!.textContent ?? '';
+    expect(enText).toContain('English highlight');
+    expect(enText).not.toContain('中文更新亮点');
+    expect(enText).not.toContain('内部提交信息');
+  });
 });

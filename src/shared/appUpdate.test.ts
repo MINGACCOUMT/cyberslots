@@ -330,6 +330,132 @@ describe('更新说明清洗', () => {
     expect(cleanReleaseNotes('   \n\n  ')).toBe('');
     expect(cleanReleaseNotes('a\n\n\n\nb')).toBe('a\n\nb');
   });
+
+  it('双语 release notes：按 lang 切换中英文摘要，且隐藏 Commit Log / Maintenance 折叠块', () => {
+    const body = [
+      '## ✨ New in this release',
+      '',
+      '- ⚙️ **Engine upgrades** — certified 6 engines.',
+      '',
+      '<details>',
+      '<summary>🇨🇳 中文更新说明</summary>',
+      '',
+      '### ✨ 本版本新增',
+      '',
+      '- ⚙️ **引擎升级与认证** — 完成 6 个引擎认证。',
+      '',
+      '<script>alert(2)</script>',
+      '<!-- internal -->',
+      '',
+      '```html',
+      '<details>fence literal</details>',
+      '```',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log (2 commits)</summary>',
+      '',
+      '- **engine** 内部契约 812',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>Maintenance (1)</summary>',
+      '',
+      '- **chore** bump',
+      '',
+      '</details>',
+      '',
+      '### Download based on your OS:',
+      '',
+      '| OS | Download |',
+      '| --- | --- |',
+      '| Windows | [exe](https://github.com/x) |',
+      '',
+      '**List of all changes**: [ChangeLog](https://github.com/x/compare/v1...v2)',
+    ].join('\n');
+
+    const enOut = cleanReleaseNotes(body, 'en');
+    expect(enOut).toContain('Engine upgrades');
+    expect(enOut).toContain('List of all changes');
+    expect(enOut).not.toContain('中文更新说明');
+    expect(enOut).not.toContain('引擎升级与认证');
+    expect(enOut).not.toContain('Commit Log');
+    expect(enOut).not.toContain('内部契约 812');
+    expect(enOut).not.toContain('Maintenance');
+    expect(enOut).not.toContain('Download based on your OS');
+
+    expect(cleanReleaseNotes(body)).toBe(enOut);
+
+    const zhOut = cleanReleaseNotes(body, 'zh');
+    expect(zhOut).toContain('### ✨ 本版本新增');
+    expect(zhOut).toContain('引擎升级与认证');
+    expect(zhOut).toContain('<details>fence literal</details>');
+    expect(zhOut).not.toContain('中文更新说明');
+    expect(zhOut).not.toContain('Engine upgrades');
+    expect(zhOut).not.toContain('Commit Log');
+    expect(zhOut).not.toContain('内部契约 812');
+    expect(zhOut).not.toContain('alert(2)');
+    expect(zhOut).not.toContain('internal');
+  });
+
+  it('旧版无中文折叠块时，zh 仍回退展示英文主干并剥掉 Maintenance 折叠块', () => {
+    const legacy = [
+      '## Features',
+      '- **engine** added x',
+      '',
+      '<details>',
+      '<summary>Maintenance (2)</summary>',
+      '',
+      '- **chore** bump',
+      '',
+      '</details>',
+    ].join('\n');
+    const out = cleanReleaseNotes(legacy, 'zh');
+    expect(out).toContain('## Features');
+    expect(out).toContain('added x');
+    expect(out).not.toContain('Maintenance');
+    expect(out).not.toContain('chore');
+  });
+
+  it('支持 <!-- release-notes:zh --> 标记与代码围栏内 <details> 保护；未闭合 <details> 不吞全文', () => {
+    const marked = [
+      '## Highlights',
+      '- English item',
+      '',
+      '<details>',
+      '<summary>Custom Title</summary>',
+      '<!-- release-notes:zh -->',
+      '### 中文标题',
+      '- 中文条目',
+      '</details>',
+    ].join('\n');
+    const zh = cleanReleaseNotes(marked, 'zh');
+    expect(zh).toContain('### 中文标题');
+    expect(zh).toContain('中文条目');
+    expect(zh).not.toContain('Custom Title');
+    expect(zh).not.toContain('English item');
+
+    const fencedDetails = ['## Notes', '```html', '<details><summary>x</summary>y</details>', '```'].join('\n');
+    expect(cleanReleaseNotes(fencedDetails, 'en')).toContain('<details><summary>x</summary>y</details>');
+
+    const unclosed = ['## Top', '<details>', '<summary>Open</summary>', '- Keep me'].join('\n');
+    expect(cleanReleaseNotes(unclosed, 'en')).toContain('- Keep me');
+
+    const truncatedCommitLog = [
+      '## ✨ New in this release',
+      '- Fast startup',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log (200 commits)</summary>',
+      '- **engine** 内部技术细节（截断测试）',
+    ].join('\n');
+    const enTruncated = cleanReleaseNotes(truncatedCommitLog, 'en');
+    expect(enTruncated).toContain('Fast startup');
+    expect(enTruncated).not.toContain('Commit Log');
+    expect(enTruncated).not.toContain('内部技术细节');
+  });
 });
 
 describe('状态派生', () => {

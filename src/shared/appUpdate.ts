@@ -335,6 +335,7 @@ export function classifyAssets(assets: readonly AppUpdateAsset[], host: AppUpdat
 
 const SCRIPT_STYLE_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const NON_ZH_MARKER_COMMENT_RE = /<!--(?!\s*release-notes:zh\s*-->)[\s\S]*?-->/gi;
 /** `<br>` 换成换行（其余排版标签直接剥掉）。 */
 const BR_RE = /<br\s*\/?>/gi;
 /** 只剥已知的排版标签：`<https://…>` 这类尖括号自动链接不在名单内，不会被误删。 */
@@ -344,27 +345,204 @@ const PRESENTATION_TAG_RE =
 const BADGE_LINK_RE = /\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g;
 const HEADING_RE = /^#{1,6}\s/;
 const DOWNLOAD_SECTION_RE = /^#{1,6}\s*download based on your os\b/i;
+const FENCE_LINE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const DETAILS_TAG_RE = /<\/?details\b[^>]*>/gi;
+const SUMMARY_BLOCK_RE = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i;
+const ZH_FOLD_SUMMARY_RE = /中文更新说明|中文说明|简体中文|中文版/i;
+const ZH_FOLD_COMMENT_RE = /<!--\s*release-notes:zh\s*-->/i;
+const KNOWN_HIDDEN_FOLD_SUMMARY_RE = /Commit Log|Maintenance/i;
+
+interface MarkdownChunk {
+  fenced: boolean;
+  text: string;
+}
+
+/** 按 CommonMark 代码围栏把正文切分为「围栏内 / 围栏外」连续片段（保持精确换行）。 */
+function splitFenceChunks(text: string): MarkdownChunk[] {
+  const lines = text.split('\n');
+  const chunks: MarkdownChunk[] = [];
+  let fence: { ch: string; len: number } | null = null;
+  let buf: string[] = [];
+  let bufFenced = false;
+
+  const flush = (): void => {
+    if (buf.length === 0) return;
+    chunks.push({ fenced: bufFenced, text: buf.join('') });
+    buf = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const suffix = i < lines.length - 1 ? '\n' : '';
+    let lineFenced = fence !== null;
+
+    if (!fence) {
+      const m = FENCE_LINE_RE.exec(line);
+      if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) {
+        fence = { ch: m[1]![0]!, len: m[1]!.length };
+        lineFenced = true;
+      }
+    } else {
+      const trimmed = line.trim();
+      if (trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch)) {
+        fence = null;
+      }
+    }
+
+    if (buf.length > 0 && bufFenced !== lineFenced) {
+      // 前一片段末尾的换行归入前一片段，保证 chunks 拼接逐字符还原原文。
+      flush();
+    }
+    bufFenced = lineFenced;
+    buf.push(line + suffix);
+  }
+  flush();
+  return chunks;
+}
+
+/** 剥掉围栏外脚本与注释（保留 `<!-- release-notes:zh -->` 标记供折叠块识别）。 */
+function stripUnsafeBeforeFoldScan(chunks: MarkdownChunk[]): MarkdownChunk[] {
+  return chunks.map((c) =>
+    c.fenced
+      ? c
+      : {
+          fenced: false,
+          text: c.text.replace(SCRIPT_STYLE_RE, '').replace(NON_ZH_MARKER_COMMENT_RE, ''),
+        },
+  );
+}
+
+/** 从围栏外片段中提取顶层 `<details>...</details>` 折叠块；未闭合块安全回退到正文。 */
+function extractDetailsFolds(chunks: MarkdownChunk[]): {
+  outside: MarkdownChunk[];
+  folds: MarkdownChunk[][];
+} {
+  const outside: MarkdownChunk[] = [];
+  const folds: MarkdownChunk[][] = [];
+  let depth = 0;
+  let currentFold: MarkdownChunk[] = [];
+
+  const pushChunk = (target: MarkdownChunk[], fenced: boolean, text: string): void => {
+    if (!text) return;
+    const prev = target[target.length - 1];
+    if (prev && prev.fenced === fenced) prev.text += text;
+    else target.push({ fenced, text });
+  };
+
+  for (const chunk of chunks) {
+    if (chunk.fenced) {
+      pushChunk(depth > 0 ? currentFold : outside, true, chunk.text);
+      continue;
+    }
+    DETAILS_TAG_RE.lastIndex = 0;
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+    while ((m = DETAILS_TAG_RE.exec(chunk.text)) !== null) {
+      const before = chunk.text.slice(cursor, m.index);
+      const isClose = m[0].startsWith('</');
+      if (depth === 0) {
+        pushChunk(outside, false, before);
+        if (!isClose) {
+          depth = 1;
+          currentFold = [];
+        }
+      } else {
+        pushChunk(currentFold, false, before);
+        if (!isClose) {
+          depth += 1;
+          pushChunk(currentFold, false, m[0]);
+        } else {
+          depth -= 1;
+          if (depth === 0) {
+            folds.push(currentFold);
+            currentFold = [];
+          } else {
+            pushChunk(currentFold, false, m[0]);
+          }
+        }
+      }
+      cursor = m.index + m[0].length;
+    }
+    const tail = chunk.text.slice(cursor);
+    pushChunk(depth > 0 ? currentFold : outside, false, tail);
+  }
+
+  if (depth > 0) {
+    // 若因 64KB 截断导致已知的 Commit Log / Maintenance / 中文更新说明折叠块未闭合，
+    // 绝不回退泄露进主干；仅未知未闭合块才回退保底。
+    const firstSummary = currentFold
+      .filter((c) => !c.fenced)
+      .map((c) => SUMMARY_BLOCK_RE.exec(c.text)?.[1] ?? '')
+      .find(Boolean) ?? '';
+    const isZhTruncated =
+      ZH_FOLD_SUMMARY_RE.test(firstSummary) || currentFold.some((c) => !c.fenced && ZH_FOLD_COMMENT_RE.test(c.text));
+    if (isZhTruncated) {
+      folds.push(currentFold);
+    } else if (!KNOWN_HIDDEN_FOLD_SUMMARY_RE.test(firstSummary)) {
+      for (const chunk of currentFold) pushChunk(outside, chunk.fenced, chunk.text);
+    }
+  }
+  return { outside, folds };
+}
+
+/** 判断折叠块是否承载中文更新说明，并剥掉首个 `<summary>` 标签供弹窗直接渲染。 */
+function extractZhFoldChunks(fold: MarkdownChunk[]): MarkdownChunk[] | null {
+  let summaryText = '';
+  let hasZhMarker = false;
+  let strippedSummary = false;
+
+  const cleaned = fold.map((chunk) => {
+    if (chunk.fenced) return chunk;
+    if (ZH_FOLD_COMMENT_RE.test(chunk.text)) hasZhMarker = true;
+    if (!strippedSummary) {
+      const m = SUMMARY_BLOCK_RE.exec(chunk.text);
+      if (m) {
+        summaryText = (m[1] ?? '').trim();
+        strippedSummary = true;
+        return {
+          fenced: false,
+          text: chunk.text.slice(0, m.index) + chunk.text.slice(m.index + m[0].length),
+        };
+      }
+    }
+    return chunk;
+  });
+
+  if (!hasZhMarker && !ZH_FOLD_SUMMARY_RE.test(summaryText)) return null;
+  return cleaned;
+}
 
 /**
  * 把 GitHub release body 洗成可安全交给默认 Markdown 管线（不解析原始 HTML）的文本：
- * 去掉脚本 / 注释 / 排版标签、shields 徽章与「Download based on your OS」小节
- * （本程序自带按平台下载列表，重复且含外图）。
+ * - 去掉脚本 / 注释 / 排版标签、shields 徽章与「Download based on your OS」小节
+ *   （本程序自带按平台下载列表，重复且含外图）；
+ * - 折叠块（`<details>`，如 Commit Log / Maintenance）默认不进入应用内窄弹窗；
+ * - 传 `lang = 'zh'` 且正文包含「中文更新说明」折叠块时，优先提取该中文说明供中文界面展示。
  */
-export function cleanReleaseNotes(body: string): string {
+export function cleanReleaseNotes(body: string, lang?: 'zh' | 'en'): string {
   if (!body) return '';
   const text = body.replace(/\r\n?/g, '\n');
-  // 代码围栏里的 `<br>` / `<div>` / `<script>` 是代码正文，不是 HTML：只在围栏外清洗。
-  // 默认 Markdown 管线不解析原始 HTML，保留这些字面量不会引入执行面。
-  let inFence = false;
-  const sanitized = text
-    .split(/(^\s{0,3}(?:```|~~~).*$)/m)
-    .map((part) => {
-      if (/^\s{0,3}(?:```|~~~)/.test(part)) {
-        inFence = !inFence;
-        return part;
+  // 代码围栏里的 `<br>` / `<div>` / `<script>` / `<details>` 是代码正文，不是 HTML：只在围栏外解析与清洗。
+  const chunks = stripUnsafeBeforeFoldScan(splitFenceChunks(text));
+  const { outside, folds } = extractDetailsFolds(chunks);
+
+  let selected = outside;
+  if (lang === 'zh') {
+    const zhChunks: MarkdownChunk[] = [];
+    for (const fold of folds) {
+      const zh = extractZhFoldChunks(fold);
+      if (zh) {
+        if (zhChunks.length > 0) zhChunks.push({ fenced: false, text: '\n\n' });
+        zhChunks.push(...zh);
       }
-      if (inFence) return part;
-      return part
+    }
+    if (zhChunks.length > 0) selected = zhChunks;
+  }
+
+  const sanitized = selected
+    .map((part) => {
+      if (part.fenced) return part.text;
+      return part.text
         .replace(SCRIPT_STYLE_RE, '')
         .replace(HTML_COMMENT_RE, '')
         .replace(BR_RE, '\n')
