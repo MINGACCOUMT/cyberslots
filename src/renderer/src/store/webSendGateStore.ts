@@ -13,10 +13,22 @@
 
 import { create } from 'zustand';
 
-import type { WebNetworkEntry, WebUrlOwnership } from '@shared/webBrowser';
+import type { WebNetworkEntry, WebSendGateKind, WebUrlOwnership } from '@shared/webBrowser';
 
 /** 外发数据类别（确认框摘要文案按类别选取）。 */
-export type WebSendKind = 'annotations' | 'console' | 'network' | 'storage' | 'errorReport' | 'extShots' | 'mixed';
+export type WebSendKind = WebSendGateKind;
+
+export type RemoteWebSendGatePresenter = (
+  sessionId: string,
+  req: Omit<WebSendGateRequest, 'resolve'>,
+) => Promise<boolean> | null;
+
+let remoteGatePresenter: RemoteWebSendGatePresenter | null = null;
+
+/** 注册弹出窗远程确认卡呈现器（会话弹出时将脱敏摘要送到弹出窗展示，避免确认框被主窗背景挡住）。 */
+export function registerRemoteWebSendGatePresenter(presenter: RemoteWebSendGatePresenter | null): void {
+  remoteGatePresenter = presenter;
+}
 
 /** 待确认的外发请求（确认框数据源；resolve 由闸持有，答复后清掉）。 */
 export interface WebSendGateRequest {
@@ -30,6 +42,7 @@ export interface WebSendGateRequest {
   ownership: Exclude<WebUrlOwnership, 'local'>;
   /** 敏感字段检测命中的 key 名（只列名、绝不带值）。 */
   hits: string[];
+  actionRequestId?: string;
   resolve: (ok: boolean) => void;
 }
 
@@ -117,6 +130,7 @@ export function scanStorageSensitive(rows: [string, string][]): string[] {
  * 「工程环境数据外发确认」，检测命中只是附加提示。
  */
 export function gateWebSend(req: {
+  sessionId?: string;
   kind: WebSendKind;
   n: number;
   n2?: number;
@@ -124,19 +138,28 @@ export function gateWebSend(req: {
   ownership: WebUrlOwnership;
   confirmEnabled: boolean;
   hits?: string[];
+  actionRequestId?: string;
 }): Promise<boolean> {
   if (req.ownership === 'local' || !req.confirmEnabled) return Promise.resolve(true);
+  const summary: Omit<WebSendGateRequest, 'resolve'> = {
+    kind: req.kind,
+    n: req.n,
+    n2: req.n2 ?? 0,
+    url: req.url,
+    ownership: req.ownership as Exclude<WebUrlOwnership, 'local'>,
+    hits: req.hits ?? [],
+    ...(req.actionRequestId ? { actionRequestId: req.actionRequestId } : {}),
+  };
+  if (req.sessionId && remoteGatePresenter) {
+    const remote = remoteGatePresenter(req.sessionId, summary);
+    if (remote) return remote;
+  }
   // 已有待确认框时旧请求按取消兑现（用户注意力已被新动作抢走），新请求顶替。
   useWebSendGateStore.getState().pending?.resolve(false);
   return new Promise<boolean>((resolve) => {
     useWebSendGateStore.setState({
       pending: {
-        kind: req.kind,
-        n: req.n,
-        n2: req.n2 ?? 0,
-        url: req.url,
-        ownership: req.ownership as Exclude<WebUrlOwnership, 'local'>,
-        hits: req.hits ?? [],
+        ...summary,
         resolve,
       },
     });

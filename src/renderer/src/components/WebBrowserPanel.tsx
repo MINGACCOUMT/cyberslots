@@ -254,10 +254,14 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const { epoch: tabEpoch, tabId: memTabId } = resolveWebTabKey(view);
   const webSignalRev = useRightPanelMemoryStore((s) => s.webSignalRev[sessionId] ?? 0);
 
-  // 当主进程返回 off (epoch=0) 或视图组重建换代后，清退该会话旧 epoch 下全部 tab 记忆。
+  // 当主进程返回 off (epoch=0) 或视图组重建换代后，清退该会话旧 epoch 下全部 tab 记忆，并关掉失效的调试抽屉与报错复核层。
   useEffect(() => {
     if (!view) return;
     pruneStaleWebEpochs(sessionId, view.status === 'off' ? 0 : tabEpoch);
+    if (view.status === 'off') {
+      setDrawerOpenState(false);
+      setErrorReviewOpenState(false);
+    }
   }, [sessionId, view, tabEpoch]);
 
   const initWsMem = peekSessionMemory(sessionId)?.web.session;
@@ -449,26 +453,33 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   const recSynced = recSyncKey === `${sessionId}|${activeTabId}`;
   /** 复核层是否真的可见：渲染门与 airspace 隐藏必须同源 —— 否则 unsynced 那一拍
    *  只剩「页面被藏起来、弹层还没渲染」的空白面板。 */
-  const reviewVisible = reviewOpen && recSynced && recSteps.length > 0;
+  const reviewVisible = !popped && reviewOpen && recSynced && recSteps.length > 0;
+  const windowOverlayOpen = useChatStore((s) =>
+    Boolean(s.settingsOpen || s.usageOpen || s.cronOpen || s.archivedOpen || s.sidebarSearchOpen),
+  );
   const tabLimit = useChatStore((s) => s.settings?.browser.tabLimit) ?? view?.tabLimit ?? WEB_TAB_LIMIT_DEFAULT;
   // 抽屉关闭时也把 preserve-log 偏好同步给主进程（主帧导航按它决定是否清缓冲）。
+  // 弹出态下由独立窗口接管调试观察租约与 preserve-log 偏好，主窗不得覆写（antigravity P2-4）。
   useEffect(() => {
-    if (drawerOpen || !hasView) return;
+    if (drawerOpen || !hasView || popped) return;
     const keep = readUiPreference('webDebugPreserve');
     void window.cyberslots.webDebugWatch(sessionId, false, keep).catch(() => undefined);
-  }, [sessionId, hasView, drawerOpen, activeTabId]);
+  }, [sessionId, hasView, popped, drawerOpen, activeTabId]);
   // console + 网络错误合计（任一 > 0 即可一键反馈给 agent）。
   const errTotal = (view?.consoleErrorCount ?? 0) + (view?.netErrorCount ?? 0);
   // 切会话/面板重挂/切 tab/录制态翻转时用主进程权威快照拉齐录制清单（recordSnapshotGen 防旧响应串台）。
+  // 弹出态由 PopupWorkbench 独自拉取并弹出复核槽，主窗停止自动拉取防双窗同时弹层与误清。
   useEffect(() => {
-    if (!hasView) return;
+    if (!hasView || popped) return;
     let alive = true;
     const targetSession = sessionId;
     const coord = getWebTabCoord(targetSession, tabEpoch, memTabId);
     const snapGen = coord ? ++coord.recordSnapshotGen : 0;
     setRecSyncKey('');
-    void window.cyberslots
-      .webRecordSnapshot(targetSession)
+    void (activeTabId
+      ? window.cyberslots.webRecordSnapshot(targetSession, activeTabId)
+      : window.cyberslots.webRecordSnapshot(targetSession)
+    )
       .then((snap) => {
         if (isSessionMemoryDeleted(targetSession)) return;
         if (coord && coord.recordSnapshotGen !== snapGen) return;
@@ -482,7 +493,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
         setRecSyncKey('');
       });
     return () => { alive = false; };
-  }, [sessionId, hasView, activeTabId, tabEpoch, memTabId, view?.recording?.active, recSyncNonce, setReviewOpen]);
+  }, [sessionId, hasView, popped, activeTabId, tabEpoch, memTabId, view?.recording?.active, recSyncNonce, setReviewOpen]);
   // 切会话 / 面板挂载时用主进程权威批注清单拉齐（annotationsSnapshotGen 防乱序覆盖）。
   useEffect(() => {
     if (!hasView || typeof window.cyberslots?.webAnnotationsSnapshot !== 'function') return;
@@ -524,7 +535,8 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
 
   // 复核/报错复核层是面板内部的整页覆盖层（absolute inset-0），由父级统一登记
   // 一条 overlay reason；它们不是全局浮层，不渲染「网页已隐藏」提示。
-  useAirspaceLayer(reviewVisible || errorReviewOpen, 'overlay', 'web.review');
+  const errorReviewVisible = !popped && view?.status !== 'off' && errorReviewOpen;
+  useAirspaceLayer(reviewVisible || errorReviewVisible, 'overlay', 'web.review');
   const airspaceHidden = useAirspaceHidden();
   const airspaceHintVisible = useAirspaceStore((s) => {
     for (const reason of s.reasons.values()) {
@@ -753,30 +765,33 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     seenShortcut.current = webShortcut.nonce;
     // 弹出态面板不渲染地址栏（addrRef 为 null，focus 静默 no-op）：
     // Ctrl+L 由独立窗口自己的 Omnibox 承接，主窗面板不做第二次入口。
-    if (webShortcut.key === 'addressbar') focusAddressWithoutDropdown();
-    else if (webShortcut.key === 'settings') useChatStore.getState().openSettings();
-    else if (webShortcut.key === 'debugdrawer') {
-      // 弹出态由 store 层拦截（登记请求 + 展开本面板，网页不回嵌），到这里必是内嵌态。
-      setDrawerOpen((v) => !v);
-    } else if (webShortcut.key === 'downloaddrawer') {
-      // 弹出态由 store 层拦截（登记请求 + 展开本面板），到这里必是内嵌态。
-      setDownloadOpen((v) => !v);
-    } else if (webShortcut.key === 'find') {
-      setFindOpen(true);
-      setTimeout(() => findRef.current?.focus(), 0);
-    } else if (webShortcut.key === 'record-review') {
-      setReviewOpen(true);
-      setReviewFocusNonce((n) => n + 1);
-    } else if (webShortcut.key === 'weberrorreport') {
-      setErrorReviewOpen(true);
-      setErrorReviewFocusNonce((n) => n + 1);
-    } else if (webShortcut.key === 'bookmark-add') {
-      void bm.handleStarClick();
-    } else if (webShortcut.key === 'bookmark-bar-toggle') {
-      bm.toggleShowBookmarks();
-    } else if (webShortcut.key === 'bookmark-manager') {
-      bm.openManager();
-    }
+    const dockHandlers: Partial<Record<typeof webShortcut.key, () => void>> = {
+      debugdrawer: () => setDrawerOpen((v) => !v),
+      downloaddrawer: () => setDownloadOpen((v) => !v),
+      find: () => {
+        setFindOpen(true);
+        setTimeout(() => findRef.current?.focus(), 0);
+      },
+      'record-review': () => {
+        setReviewOpen(true);
+        setReviewFocusNonce((n) => n + 1);
+      },
+      weberrorreport: () => {
+        setErrorReviewOpen(true);
+        setErrorReviewFocusNonce((n) => n + 1);
+      },
+    };
+    const commonHandlers: Partial<Record<typeof webShortcut.key, () => void>> = {
+      addressbar: focusAddressWithoutDropdown,
+      settings: () => useChatStore.getState().openSettings(),
+      'bookmark-add': () => {
+        void bm.handleStarClick();
+      },
+      'bookmark-bar-toggle': () => bm.toggleShowBookmarks(),
+      'bookmark-manager': () => bm.openManager(),
+    };
+    const handler = (!popped ? dockHandlers[webShortcut.key] : undefined) ?? commonHandlers[webShortcut.key];
+    handler?.();
   }, [webShortcut, sessionId, bm.handleStarClick, bm.toggleShowBookmarks, bm.openManager]);
 
   const loadPool = useCallback((): void => {
@@ -885,6 +900,11 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
   // 停录且有步骤 → 弹复核；录制中恒关（页面零占位），交付/丢弃清空后自动关闭。
   // 手动收起后按 reviewDismissedStartedAt 记住，切会话/重挂回来不再追弹。
   useEffect(() => {
+    if (popped) {
+      wasRecordingRef.current = recording;
+      setReviewOpen(false);
+      return;
+    }
     const wasRecording = wasRecordingRef.current;
     wasRecordingRef.current = recording;
     const tm = peekWebTabMemory(sessionId, tabEpoch, memTabId);
@@ -898,7 +918,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       setReviewOpen(false);
       return;
     }
-    if (annotating || suppressNextReview.current) {
+    if (annotating || suppressNextReview.current || (wasRecording && recState?.stopReason === 'other')) {
       suppressNextReview.current = false;
       reviewDismissed.current = true;
       if (tm) tm.reviewDismissedStartedAt = recStartedAt ?? 1;
@@ -914,7 +934,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     } else if (recSteps.length === 0) {
       setReviewOpen(false);
     }
-  }, [recording, annotating, recSteps.length, recSynced, sessionId, tabEpoch, memTabId, recStartedAt, setReviewOpen]);
+  }, [popped, recording, recState?.stopReason, annotating, recSteps.length, recSynced, sessionId, tabEpoch, memTabId, recStartedAt, setReviewOpen]);
 
   // strip / list 滚动位置恢复（Tier A web.session）
   const wsForScroll = peekSessionMemory(sessionId)?.web.session;
@@ -1249,7 +1269,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
             <Tip content={formatShortcutText(anns.length > 0 ? `${annotating ? t('webAnnotateOff') : t('webAnnotate')} · ${t('webAnnCount', { n: anns.length })}` : annotating ? t('webAnnotateOff') : t('webAnnotate'))}>
               <button
                 className={`relative rounded-lg p-1.5 transition-all active:scale-95 disabled:opacity-30 ${annotating ? 'bg-accent/15 text-accent ring-1 ring-accent/30' : 'text-ink-soft hover:bg-bg/60 hover:text-ink'}`}
-                disabled={!view?.annotateSupported}
+                disabled={popped || !view?.annotateSupported}
                 onClick={() => {
                   // 录制中点批注 → 主进程先隐式停录：这是批注意图而非「录完交付」，
                   // 先行打标，停录那次状态推送不弹复核层。
@@ -1274,7 +1294,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
             <Tip content={formatShortcutText(recording ? t('webRecordStop') : recSteps.length > 0 ? t('webRecordReview') : t('webRecord'))}>
               <button
                 className={`relative rounded-lg p-1.5 transition-all active:scale-95 disabled:opacity-30 ${recording ? 'bg-err/15 text-err ring-1 ring-err/30' : 'text-ink-soft hover:bg-bg/60 hover:text-ink'}`}
-                disabled={!view?.annotateSupported}
+                disabled={popped || !view?.annotateSupported}
                 onClick={() => {
                   // 停录未交付时按钮 = 重开复核弹层（起录会作废旧清单并回收未交付
                   // 裁图，静默清空等于丢数据）；复核层里丢弃后才能开新一轮。
@@ -1308,6 +1328,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
           <Tip content={t('webDebug')}>
             <button
               className={`relative rounded-lg p-1.5 transition-all active:scale-95 disabled:opacity-30 ${drawerOpen ? 'bg-accent/15 text-accent ring-1 ring-accent/30' : 'text-ink-soft hover:bg-bg/60 hover:text-ink'}`}
+              disabled={popped}
               onClick={() => setDrawerOpen((v) => !v)}
             >
               <PanelBottom size={13} />
@@ -1319,7 +1340,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
           <Tip content={t('webReportErrors', { n: errTotal })}>
             <button
               className={`rounded-lg p-1.5 transition-all active:scale-95 disabled:opacity-30 ${errTotal > 0 ? 'text-err hover:bg-bg/60' : 'text-ink-soft hover:bg-bg/60 hover:text-ink'}`}
-              disabled={!hasView || errTotal === 0}
+              disabled={popped || !hasView || errTotal === 0}
               onClick={() => {
                 setErrorReviewOpen(true);
                 setErrorReviewFocusNonce((n) => n + 1);
@@ -1682,15 +1703,15 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
               {t('airspaceHiddenHint')}
             </div>
           )}
-          {/* 密码保存气泡锚定在页面视口内（airspace 下弹层期间 view 会被隐藏） */}
-          <WebPasswordSaveDialog />
+          {/* 密码保存气泡锚定在页面视口内（airspace 下弹层期间 view 会被隐藏；全屏叠层覆盖时让位于 App 全局回退） */}
+          {!windowOverlayOpen && <WebPasswordSaveDialog sessionId={sessionId} />}
         </div>
       )}
       {/* 下载抽屉（在调试抽屉之上：更轻更常用；同为布局行，占位 div 自动收缩，网页保持显示不黑屏） */}
       {downloadOpen && <WebDownloadDrawer sessionId={sessionId} onClose={() => setDownloadOpen(false)} />}
 
-      {/* 调试抽屉（Console/网络/Storage + DOM 拾取；插入后占位 div 自动收缩，ResizeObserver 重报 bounds） */}
-      {drawerOpen && <WebDebugDrawer sessionId={sessionId} />}
+      {/* 调试抽屉（Console/网络/Storage + DOM 拾取；弹出态由独立窗底部工作台承载，主窗不挂抽屉防独占失流） */}
+      {!popped && view?.status !== 'off' && drawerOpen && <WebDebugDrawer sessionId={sessionId} />}
 
       {/* 待验收区块（V1.5 §5.6 验收闭环：批次卡 + 条目级复验，并排对比浮层挂 App 根部） */}
       {pendingBatches.length > 0 && (
@@ -1847,7 +1868,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       )}
 
       {/* 一键反馈报错复核层：补说明 + 粘贴图片 + 确认发送 */}
-      {errorReviewOpen && (
+      {errorReviewVisible && (
         <WebErrorReportReview
           sessionId={sessionId}
           focusNonce={errorReviewFocusNonce}
@@ -1859,6 +1880,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
       {reviewVisible && (
         <WebRecordingReview
           sessionId={sessionId}
+          tabId={memTabId}
           steps={recSteps}
           archived={!!meta.archived}
           focusNonce={reviewFocusNonce}

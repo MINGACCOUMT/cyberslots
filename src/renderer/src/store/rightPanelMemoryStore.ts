@@ -554,6 +554,7 @@ export interface WebTabCoordination {
 
 export interface PasteOwnerCoordination {
   draftEpoch: number;
+  draftContentRev: number;
   pendingSaveTokens: Set<string>;
 }
 
@@ -1442,7 +1443,7 @@ function getOrCreatePasteOwner(sessionId: string, ownerKey: string): PasteOwnerC
   if (!coord) return null;
   let rec = coord.pasteByOwner.get(ownerKey);
   if (!rec) {
-    rec = { draftEpoch: 1, pendingSaveTokens: new Set() };
+    rec = { draftEpoch: 1, draftContentRev: 0, pendingSaveTokens: new Set() };
     coord.pasteByOwner.set(ownerKey, rec);
   }
   return rec;
@@ -1455,6 +1456,7 @@ export function getPasteDraftEpoch(sessionId: string, ownerKey: string): number 
 export function beginPasteSave(sessionId: string, ownerKey: string, token: string): number | null {
   const rec = getOrCreatePasteOwner(sessionId, ownerKey);
   if (!rec) return null;
+  rec.draftContentRev += 1;
   rec.pendingSaveTokens.add(token);
   bumpSignalRev('pasteSignalRev', sessionId);
   return rec.draftEpoch;
@@ -1480,6 +1482,44 @@ export function bumpPasteDraftEpoch(sessionId: string, ownerKey: string): number
   rec.pendingSaveTokens.clear();
   bumpSignalRev('pasteSignalRev', sessionId);
   return rec.draftEpoch;
+}
+
+export function getWebSurfaceDraftRev(
+  sessionId: string,
+  epoch: number,
+  tabId: string,
+  surface: WebPasteSurface,
+): number {
+  const k = makeWebPasteOwnerKey(epoch, tabId, surface);
+  return peekSessionCoordination(sessionId)?.pasteByOwner.get(k)?.draftContentRev ?? 0;
+}
+
+export function bumpWebSurfaceDraftRev(
+  sessionId: string,
+  epoch: number,
+  tabId: string,
+  surface: WebPasteSurface,
+): number {
+  const k = makeWebPasteOwnerKey(epoch, tabId, surface);
+  const rec = getOrCreatePasteOwner(sessionId, k);
+  if (!rec) return 0;
+  rec.draftContentRev += 1;
+  return rec.draftContentRev;
+}
+
+export function bumpWebSurfacePasteEpoch(
+  sessionId: string,
+  epoch: number,
+  tabId: string,
+  surface: WebPasteSurface,
+): void {
+  const k = makeWebPasteOwnerKey(epoch, tabId, surface);
+  const rec = peekSessionCoordination(sessionId)?.pasteByOwner.get(k);
+  if (rec) {
+    rec.draftEpoch += 1;
+    rec.pendingSaveTokens.clear();
+  }
+  bumpSignalRev('pasteSignalRev', sessionId);
 }
 
 export function bumpWebTabPasteEpoch(sessionId: string, epoch: number, tabId: string): void {
@@ -1513,6 +1553,7 @@ export function appendSavedWebPasteImage(
   if (!isPasteSaveValid(sessionId, ownerKey, draftEpoch)) return false;
   const tabMem = getOrCreateWebTabMemory(sessionId, epoch, tabId);
   if (!tabMem) return false;
+  let added = false;
   if (surface === 'recording-review') {
     if (!tabMem.recordingReview) {
       tabMem.recordingReview = {
@@ -1525,10 +1566,12 @@ export function appendSavedWebPasteImage(
     }
     if (!tabMem.recordingReview.pastedImagePaths.includes(savedPath)) {
       tabMem.recordingReview.pastedImagePaths = [...tabMem.recordingReview.pastedImagePaths, savedPath];
+      added = true;
     }
   } else if (surface === 'error-review') {
     if (!tabMem.errorReview.pastedImagePaths.includes(savedPath)) {
       tabMem.errorReview.pastedImagePaths = [...tabMem.errorReview.pastedImagePaths, savedPath];
+      added = true;
     }
   } else {
     if (!tabMem.debugDrawer.composePastedImagePaths.includes(savedPath)) {
@@ -1536,7 +1579,12 @@ export function appendSavedWebPasteImage(
         ...tabMem.debugDrawer.composePastedImagePaths,
         savedPath,
       ];
+      added = true;
     }
+  }
+  if (added) {
+    const rec = peekSessionCoordination(sessionId)?.pasteByOwner.get(ownerKey);
+    if (rec) rec.draftContentRev += 1;
   }
   bumpSignalRev('pasteSignalRev', sessionId);
   return true;

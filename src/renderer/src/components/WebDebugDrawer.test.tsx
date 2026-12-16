@@ -26,7 +26,7 @@ import type { AppSettings, SessionMeta } from '@shared/types';
 import type { WebConsoleEntry, WebDebugSnapshot, WebNetworkEntry } from '@shared/webBrowser';
 import { translate } from '../i18n';
 import { useChatStore } from '../store/chatStore';
-import { resetAllRightPanelMemoryForTest } from '../store/rightPanelMemoryStore';
+import { peekWebTabMemory, resetAllRightPanelMemoryForTest } from '../store/rightPanelMemoryStore';
 import { resetUiPreferenceStoreForTest } from '../store/uiPreferenceStore';
 import { useToastStore } from '../store/toastStore';
 import { useWebSendGateStore } from '../store/webSendGateStore';
@@ -1229,5 +1229,148 @@ describe('WebDebugDrawer 发送与等待队列接入（含 Network 调试数据�
   it('工具栏已移除独立 DOM 拾取按钮（能力合并进页面批注）', async () => {
     await mountNetwork([net({ id: 'n1', url: 'http://localhost:4511/api/ok', status: 200 })]);
     expect(document.querySelector('button svg.lucide-crosshair')).toBeNull();
+  });
+
+  it('发送调试报告期间追加编辑 promptDraft 不会被迟到完成态清空', async () => {
+    let releasePrompt!: () => void;
+    const sendPromptTo = vi.fn(
+      () =>
+        new Promise<void>((r) => {
+          releasePrompt = r;
+        }),
+    );
+    const enqueueTo = vi.fn(async () => true);
+    await mountNetwork([net({ id: 'n1', url: 'http://localhost:4511/api/post-edit', status: 500 })]);
+    await act(async () => {
+      useChatStore.setState({
+        sessions: [makeMeta({ status: 'idle' })],
+        webViews: { [SID]: { url: 'http://localhost:4511/app', ownership: 'local', activeTabId: 't1', epoch: 1 } } as never,
+        sendPromptTo: sendPromptTo as never,
+        enqueueTo: enqueueTo as never,
+      });
+    });
+
+    const sendBtn = [...document.querySelectorAll('button')].find((b) =>
+      b.querySelector('svg.lucide-send') !== null,
+    );
+    await act(async () => {
+      sendBtn!.click();
+    });
+    const confirmBtn = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim() === translate('dbgPromptSend'),
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      confirmBtn!.click();
+      await flushMicrotasks();
+    });
+    expect(sendPromptTo).toHaveBeenCalledTimes(1);
+
+    const textarea = document.querySelector('textarea')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(textarea, 'follow-up debug note');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await act(async () => {
+      releasePrompt();
+      await flushMicrotasks();
+    });
+
+    expect(textarea.value).toBe('follow-up debug note');
+  });
+
+  it('在途卸载后实际投递成功仍清空原 tab debugDrawer 记忆，且贴图落盘中拦截 Ctrl+Enter 发送', async () => {
+    let releasePrompt!: () => void;
+    const sendPromptTo = vi.fn(
+      () =>
+        new Promise<void>((r) => {
+          releasePrompt = r;
+        }),
+    );
+    const enqueueTo = vi.fn(async () => true);
+    let resolveSave!: (p: string) => void;
+    const attachmentSaveTemp = vi.fn(
+      () =>
+        new Promise<string>((r) => {
+          resolveSave = r;
+        }),
+    );
+    (window as unknown as { cyberslots: unknown }).cyberslots = {
+      ...window.cyberslots,
+      attachmentSaveTemp,
+    };
+
+    const { host } = await mountNetwork([net({ id: 'n1', url: 'http://localhost:4511/api/unmount-clear', status: 500 })]);
+    await act(async () => {
+      useChatStore.setState({
+        sessions: [makeMeta({ status: 'idle' })],
+        webViews: { [SID]: { url: 'http://localhost:4511/app', ownership: 'local', activeTabId: 't1', epoch: 1 } } as never,
+        sendPromptTo: sendPromptTo as never,
+        enqueueTo: enqueueTo as never,
+      });
+    });
+
+    const sendBtn = [...document.querySelectorAll('button')].find((b) =>
+      b.querySelector('svg.lucide-send') !== null,
+    );
+    await act(async () => {
+      sendBtn!.click();
+    });
+    const textarea = document.querySelector('textarea')!;
+
+    // 贴图尚在落盘中：Ctrl+Enter 不得提前触发发送
+    const file = new File([new Uint8Array([1, 2, 3])], 'pending.png', { type: 'image/png' });
+    if (typeof file.arrayBuffer !== 'function') {
+      Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array([1, 2, 3]).buffer });
+    }
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:dbg-pending');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const pasteEvt = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(pasteEvt, 'clipboardData', {
+        value: { items: [{ type: 'image/png', getAsFile: () => file }] },
+      });
+      await act(async () => {
+        textarea.dispatchEvent(pasteEvt);
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+        await flushMicrotasks();
+      });
+      expect(sendPromptTo).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveSave('/tmp/dbg-saved.png');
+        await flushMicrotasks();
+      });
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+
+    // 落盘结束后按 Ctrl+Enter 发送，并在结果返回前卸载抽屉
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+      await flushMicrotasks();
+    });
+    expect(sendPromptTo).toHaveBeenCalledTimes(1);
+
+    const mountedRoot = roots.pop()!;
+    await act(async () => {
+      mountedRoot.unmount();
+    });
+    expect(peekWebTabMemory(SID, 1, 't1')?.debugDrawer.composeOpen).toBe(true);
+
+    await act(async () => {
+      releasePrompt();
+      await flushMicrotasks();
+    });
+    const clearedMem = peekWebTabMemory(SID, 1, 't1')?.debugDrawer;
+    expect(clearedMem?.composeOpen).toBe(false);
+    expect(clearedMem?.promptDraft).toBe('');
+    expect(clearedMem?.composePastedImagePaths).toEqual([]);
+    expect(clearedMem?.selectedKeys).toEqual([]);
+    void host;
   });
 });

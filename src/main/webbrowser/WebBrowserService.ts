@@ -18,7 +18,7 @@ import type { ContextMenuParams, WebContents } from 'electron';
 import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
 import type {
-  WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput,
+  PopupLayoutInsets, WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput,
   WebBookmarkHtmlExportResult, WebBookmarkHtmlImportResult, WebBookmarkMoveInput, WebBookmarkMutationResult,
   WebBookmarkSnapshot, WebBookmarkUpdateInput, WebBrowserSettings, WebChromeHistoryEntry, WebChromeImportRequest,
   WebChromeImportResult, WebChromeProfile, WebDebugSnapshot, WebDownloadCmd, WebDownloadItem,
@@ -41,6 +41,27 @@ import {
 import { type WindowOpenDecision } from './windowOpenPolicy';
 import { POPUP_TABSTRIP_H, resolvePopupBounds, type PopupDisplay } from './popupPlacement';
 import { popupViewBounds } from './popupOverlay';
+import { POPUP_MIN_WINDOW_DIP, hasActivePopupInsets, resolvePopupLayout, safePopupZoom } from './popupLayout';
+import {
+  attachPopupActiveViewOnReady,
+  attachPopupFullscreenSync,
+  attachPopupNavigationGuards,
+  cleanupPopupLifecycle,
+  isLivePopup,
+  isLiveReadyPopup,
+  markPopupPending,
+  probeAllowedUrl,
+  sendPopupZoomOnReady,
+  showAndMaximizePopup,
+  syncPopupChromeOnLoad,
+  syncPopupChromeVars,
+  trackPopupTimer,
+  untrackPopupTimer,
+  addPopupCleanup,
+} from './popupWindowSecurity';
+import { resolveTargetRecordTab } from './recordArtifacts';
+import { routeDebugChannel, routePasswordAsk, routeRecordingChannel, type HostAuthContext } from './webHostAuth';
+import { WebActionRelay } from './webActionRelay';
 import { cssPxToDip } from '../windowPlacement';
 // 导航日志脱敏（契约 415「地址绝不进日志」的端到端兑现）：复用 browser use 的
 // 数据出口唯一真源 —— 敏感 query 参数打码（token/auth/secret…）、hash 剥除。
@@ -61,16 +82,6 @@ function safePowerMonitor(): Electron.PowerMonitor | undefined {
   }
 }
 
-const popupCssZoom = new WeakMap<BrowserWindow, number>();
-
-function syncPopupChromeVars(popup: BrowserWindow, zoom: number): void {
-  if (popup.isDestroyed()) return;
-  if (popupCssZoom.get(popup) === zoom) return;
-  popupCssZoom.set(popup, zoom);
-  void popup.webContents
-    .executeJavaScript(`document.documentElement.style.setProperty('--cs-zoom', '${zoom}')`)
-    .catch(() => undefined);
-}
 import { listUrls as poolListUrls, noteUrl as poolNoteUrl, removeUrl as poolRemoveUrl } from './urlPool';
 import { applyPopupOverlayReason, WebBookmarkHost } from './webBookmarkHost';
 import { importChromeData, listChromeHistory, listChromeProfiles } from './chromeImport';
@@ -123,6 +134,14 @@ export class WebBrowserService {
   /** 密码管理器（V2）：捕获/填充/确认闸全在里面；send 复用主窗推送，开关跟 settings 走。 */
   readonly passwords = new WebPasswordStore({
     send: (channel, payload) => this.send(channel, payload),
+    sendAsk: (ask, sid) =>
+      routePasswordAsk(
+        this.authContext(),
+        (payload) => this.send(IPC.webPasswordSaveAsk, payload),
+        (popup, payload) => sendToRenderer(popup, IPC.webPasswordSaveAsk, payload, { mode: 'ordered-stream' }),
+        ask,
+        sid,
+      ),
     enabled: () => this.cfg().passwordManager,
   });
   private readonly downloadHost = new WebDownloadHost({
@@ -131,6 +150,8 @@ export class WebBrowserService {
     send: (channel, payload) => this.send(channel, payload),
     pushState: (g) => this.pushState(g),
     findTabByWc: (wcId) => this.bridge.findTabByWc(wcId),
+    focusMainWindow: () => this.focusMainWindow(),
+    sendPopupShortcut: (popup, evt) => sendToRenderer(popup, IPC.webShortcut, evt, { mode: 'ordered-stream' }),
   });
   private readonly bookmarkHost = new WebBookmarkHost({
     getWin: () => this.win,
@@ -166,7 +187,8 @@ export class WebBrowserService {
     onLayerMessage: (g, tab, payload, executionContextId) => this.annotator.onLayerMessage(g, tab, payload, executionContextId),
     onNotifyMessage: (g, tab, payload) => this.annotator.onNotifyMessage(g, tab, payload),
     pushState: (g) => this.pushState(g),
-    send: (channel, payload) => this.send(channel, payload),
+    send: (channel, payload) => this.sendDebugAware(channel, payload),
+    sendPopupShortcut: (popup, evt) => sendToRenderer(popup, IPC.webShortcut, evt, { mode: 'ordered-stream' }),
   });
   private readonly annotator = new WebAnnotationRecorder({
     groups: this.groups,
@@ -183,7 +205,8 @@ export class WebBrowserService {
     effectiveViewportSize: (g, tab) => this.effectiveViewportSize(g, tab),
     focusMainWindow: () => this.focusMainWindow(),
     pushState: (g) => this.pushState(g),
-    send: (channel, payload) => this.send(channel, payload),
+    send: (channel, payload) => this.sendRecordingAware(channel, payload),
+    sendPopupShortcut: (popup, evt) => sendToRenderer(popup, IPC.webShortcut, evt, { mode: 'ordered-stream' }),
   });
 
   private get agentTargetsNotify(): (() => void) | null {
@@ -191,6 +214,17 @@ export class WebBrowserService {
   }
 
   private readonly tabRestore: WebTabRestoreStore;
+  readonly relay = new WebActionRelay({
+    authContext: () => this.authContext(),
+    focusSession: (sessionId) => this.focusSession(sessionId),
+    sendMainAction: (mainWin, req) =>
+      sendToRenderer(mainWin as BrowserWindow, IPC.webMainAction, req, { mode: 'ordered-stream' }),
+    sendMainActionCancel: (mainWin, info) =>
+      sendToRenderer(mainWin as BrowserWindow, IPC.webMainActionCancel, info, { mode: 'ordered-stream' }),
+    sendPopupGateAsk: (popup, ask) =>
+      sendToRenderer(popup as BrowserWindow, IPC.webSendGatePopupAsk, ask, { mode: 'ordered-stream' }),
+    ackTimeoutMs: 2500,
+  });
   private restoringGroups = false;
   private rendererNeedsSync = false;
   private settingsUnsub?: () => void;
@@ -278,6 +312,37 @@ export class WebBrowserService {
     if (this.win && !this.win.isDestroyed()) this.win.webContents.send(channel, payload);
   }
 
+  private sendDebugAware(channel: string, payload: unknown): void {
+    routeDebugChannel(
+      this.authContext(),
+      (c, p) => this.send(c, p),
+      (popup, c, p) => sendToRenderer(popup, c, p, { mode: 'ordered-stream' }),
+      channel,
+      payload,
+    );
+  }
+
+  private sendRecordingAware(channel: string, payload: unknown): void {
+    routeRecordingChannel(
+      this.authContext(),
+      (c, p) => this.send(c, p),
+      (popup, c, p) => sendToRenderer(popup, c, p, { mode: 'ordered-stream' }),
+      channel,
+      payload,
+    );
+  }
+
+  private syncPopupOverlaysOnReady(g: WebGroup, popup: BrowserWindow): void {
+    if (!g.popped || g.popup !== popup || popup.isDestroyed()) return;
+    this.passwords.migrateSession(g.sessionId);
+    if (this.permPending?.g === g && this.permPending.ask) {
+      this.send(IPC.webPermissionAsk, null);
+      this.setPopupOverlay(g, true, 'permission');
+      sendToRenderer(popup, IPC.webPermissionAsk, this.permPending.ask, { mode: 'ordered-stream' });
+    }
+    this.relay.remigrateSessionGates(g.sessionId, popup);
+  }
+
   private cfg(): WebBrowserSettings { return this.settings.get().browser; }
 
   // ---------- partition / session ----------
@@ -340,6 +405,7 @@ export class WebBrowserService {
     /** 记忆键：openExternal = `ext:<scheme>`，其余 = `perm:<name>`（日志同用此键，绝不带 URL）。 */
     memKey: string;
     cb: (ok: boolean) => void;
+    ask?: WebPermissionAsk;
     timer: NodeJS.Timeout;
   } | null = null;
 
@@ -412,14 +478,20 @@ export class WebBrowserService {
       ...(mediaTypes ? { mediaTypes } : {}),
       ...(perm === 'openExternal' ? { scheme, appName, url: externalURL } : {}),
     };
+    this.permPending.ask = ask;
     if (g.popped && g.popup && !g.popup.isDestroyed()) {
-      // 弹出窗里页面 view 恒在 chrome 页之上：先归零隐藏，权限模态才可见。
+      // 权限模态停靠右侧槽（绝不 0×0 遮蔽网页），仅标记 popupOverlayOpen 阻断 Agent 并通知桥。
       this.setPopupOverlay(g, true);
       g.popup.webContents.send(IPC.webPermissionAsk, ask);
     } else {
       this.send(IPC.webPermissionAsk, ask);
     }
     log.info('web.perm', 'permission asked', { sessionId: g.sessionId, key: memKey, origin, guest: hit.guest });
+  }
+
+  permissionPendingSessionId(requestId?: string): string | undefined {
+    const p = this.permPending;
+    return p && requestId && p.requestId === requestId ? p.g.sessionId : undefined;
   }
 
   /** 渲染层答复入口（IPC webPermissionAnswer）。 */
@@ -443,10 +515,8 @@ export class WebBrowserService {
     if (p.g.popup && !p.g.popup.isDestroyed()) {
       p.g.popup.webContents.send(IPC.webPermissionAsk, null);
       // 先送 clear 再恢复页面，模态离场瞬间不会闪回被页面盖住的一帧。
-      this.setPopupOverlay(p.g, false);
-    } else {
-      p.g.popupOverlayOpen = applyPopupOverlayReason(p.g, 'permission', false);
     }
+    this.setPopupOverlay(p.g, false);
     p.cb(allow);
   }
 
@@ -477,7 +547,7 @@ export class WebBrowserService {
       certError: tab.certError,
       annotating: tab.annotating,
       annotationCount: g.annotations?.length ?? 0,
-      recording: { active: tab.recording, paused: tab.recordPaused, stepCount: tab.recordSteps.length },
+      recording: this.annotator.recordingState(tab),
       consoleErrorCount: currentDocumentErrorTexts(tab.consoleErrorEntries, tab.consoleErrors, tab.debugDocumentSeq).length,
       netErrorCount: currentDocumentErrorTexts(tab.netErrorEntries, tab.netErrors, tab.debugDocumentSeq).length,
       downloadActive: dc.active,
@@ -760,6 +830,7 @@ export class WebBrowserService {
       annotating: false, recording: false, recordPaused: false,
       recordSteps: [], recordStartedAt: 0, recordPausedAt: 0, recordPausedMs: 0, recordDrainUntil: 0, recordSignals: [],
       recordCropDirs: new Set(),
+      recordStopSeq: 0,
       agentInputUntil: 0,
       consoleErrors: [], consoleErrorEntries: [], netErrors: [], netErrorEntries: [],
       consoleLog: [], consoleSeq: 0, netLog: [], netMime: new Map(), netExtra: new Map(), netSessions: new Map(), netDisabledSessions: new Set(), netFinished: new Set(), netHop: new Map(), netBodyBytes: 0, netNavPending: false, blankNavIndexes: [],
@@ -863,10 +934,10 @@ export class WebBrowserService {
       if (tab.recording && tab.id === g.activeTabId) void this.annotator.applyRecordState(g, tab, {});
     });
     wc.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
-      handleDidStartNavigation(id, tab, isMainFrame, (ch, payload) => this.send(ch, payload), details.isSameDocument || isInPlace);
+      handleDidStartNavigation(id, tab, isMainFrame, (ch, payload) => this.sendDebugAware(ch, payload), details.isSameDocument || isInPlace);
     });
     wc.on('did-navigate', () => {
-      handleDidNavigate(id, tab, true, (ch, payload) => this.send(ch, payload), g.epoch);
+      handleDidNavigate(id, tab, true, (ch, payload) => this.sendDebugAware(ch, payload), g.epoch);
       syncNav();
       this.bridge.reapplyTabAgentViewport(g, tab);
       this.bridge.maybeReensureAgentDebugger(g, tab);
@@ -1169,7 +1240,15 @@ export class WebBrowserService {
     this.pushOff(sessionId);
   }
 
+  /** 依据页面/客窗 sender webContents 反查归属会话 id（防密码/权限请求伪造跨会话身份）。 */
+  sessionIdForWebContents(wc: WebContents): string | undefined {
+    return this.groupForWebContents(wc)?.g.sessionId;
+  }
+
   private destroyGroup(g: WebGroup, opts?: { preserveLastFailure?: boolean }): void {
+    this.relay.cancelSession(g.sessionId);
+    this.passwords.cancelForSession(g.sessionId);
+    this.annotator.clearDebugWatchers(g.sessionId);
     this.bridge.clearSessionState(g.sessionId, opts);
     destroyGroupImpl(this.tabLifecycleHost(), g);
   }
@@ -1391,30 +1470,54 @@ export class WebBrowserService {
   private popupChromeDip(popup: BrowserWindow): number {
     let zoom = 1;
     try { zoom = popup.webContents.getZoomFactor() || 1; } catch { /* 窗口销毁竞态：按 1 算 */ }
-    if (process.platform === 'darwin') syncPopupChromeVars(popup, zoom);
+    syncPopupChromeVars(popup, zoom);
     return Math.round((POPUP_CHROME_TOTAL_H + this.bookmarkHost.popupBarExtraCssHeight()) * zoom);
   }
 
-  /** popup 内 view 铺满 chrome 以下区域（自绘 chrome 条 = 页签 + 工具条，按缩放换算 DIP）。 */
+  authContext(): HostAuthContext {
+    return {
+      getMainWin: () => this.win,
+      getGroup: (id) => this.groups.get(id),
+      listGroups: () => this.groups.values(),
+    };
+  }
+
+  setPopupLayoutInsets(sessionId: string, insets: PopupLayoutInsets): void {
+    const g = this.groups.get(sessionId);
+    if (!g) return;
+    g.popupLayoutInsets = insets;
+    if (g.popped && g.popup && !g.popup.isDestroyed()) this.fitPopup(g);
+  }
+
+  /** popup 内 view 铺满 chrome 以下区域（自绘 chrome 条 = 页签 + 工具条 + 停靠槽让位）。 */
   private fitPopup(g: WebGroup): void {
     const popup = g.popup;
     const view = this.activeTab(g)?.view;
-    if (!popup || popup.isDestroyed() || !view) return;
+    if (!isLiveReadyPopup(popup) || !view) return;
     const b = popup.getContentBounds();
     const chrome = this.popupChromeDip(popup);
-    view.setBounds(popupViewBounds(b, chrome, g.popupOverlayOpen));
-    // 权限确认隐藏期间 applyViewport 会因 0×0 早退；恢复时由这里重放当前预设，
-    // 避免「隐藏期间改了缩放/视口，恢复后仍是旧模拟」的陈旧态。
+    if (hasActivePopupInsets(g.popupLayoutInsets)) {
+      view.setBounds(resolvePopupLayout({
+        contentWidthDip: b.width,
+        contentHeightDip: b.height,
+        zoom: safePopupZoom(popup),
+        baseChromeCssH: POPUP_CHROME_TOTAL_H + this.bookmarkHost.popupBarExtraCssHeight(),
+        insets: g.popupLayoutInsets,
+      }).viewBounds);
+    } else {
+      view.setBounds(popupViewBounds(b, chrome));
+    }
     this.applyViewport(g);
     this.maybeEmitAgentViewReady(g);
+    sendPopupZoomOnReady(popup, (p, pl) => sendToRenderer(p, IPC.webZoom, pl, { mode: 'coalesce-latest' }));
   }
 
-  /** 权限确认/书签浮层开/关：按来源记账并立即重排 popup 内页面 view（全部关闭才恢复）。 */
+  /** 权限/停靠浮层 Agent 可见阻断标记（不改变 WCV 可视几何，保持零白屏）。 */
   private setPopupOverlay(g: WebGroup, open: boolean, reason: 'permission' | 'bookmarks' = 'permission'): void {
     const nextOpen = applyPopupOverlayReason(g, reason, open);
     if (g.popupOverlayOpen === nextOpen) return;
     g.popupOverlayOpen = nextOpen;
-    if (g.popped && g.popup && !g.popup.isDestroyed()) this.fitPopup(g);
+    this.agentTargetsNotify?.();
   }
 
   /**
@@ -1459,9 +1562,10 @@ export class WebBrowserService {
     const tab = this.activeTab(g);
     const view = tab.view;
     if (g.popped || !view || !this.win || this.win.isDestroyed()) return;
-    // 新弹出的窗口不得继承上一次弹出期间的权限浮层隐藏态。
+    // 新弹出的窗口不得继承上一次弹出期间的权限浮层隐藏态与停靠让位。
     g.popupOverlayReasons?.clear();
     g.popupOverlayOpen = false;
+    g.popupLayoutInsets = undefined;
     // 位置记忆 + 落位（§3.3）：返回矩形恒满足「顶部页签条可抓 + 尺寸落进工作区」——
     // 页签条是 titleBarStyle:'hidden' 下唯一的拖拽手柄，顶边出屏 = 窗口再也挪不动
     // （2026-09-17 实测：保存位置 y 为负时旧校验判「可见」原样复用，顶部悬空）；
@@ -1479,6 +1583,8 @@ export class WebBrowserService {
     const chrome = chromeFor({ mode });
     const popup = new BrowserWindow({
       ...placed,
+      minWidth: POPUP_MIN_WINDOW_DIP.width,
+      minHeight: POPUP_MIN_WINDOW_DIP.height,
       autoHideMenuBar: true,
       backgroundColor: chrome.bg,
       icon: appIconPath(),
@@ -1510,6 +1616,11 @@ export class WebBrowserService {
     attachZoomShortcuts(popup, this.settings);
     applyWindowTheme(popup, { mode }, POPUP_TABSTRIP_H);
     attachWindowChromeState(popup);
+    attachPopupNavigationGuards(popup, {
+      rendererUrl: process.env.ELECTRON_RENDERER_URL,
+      popupHtmlPath: join(import.meta.dirname, '../renderer/popup.html'),
+      openExternal: (u) => { void shell.openExternal(u); },
+    });
     // 标题钉住：popup.html 自带静态 <title>CyberSlots Browser</title>，chrome 页一提交
     // 就会经 page-title-updated 把窗口标题（任务栏 / Alt+Tab / 窗口列表）覆盖成那句
     // 通用串 —— 两个弹出窗在任务栏完全同名，分不清哪个是哪个对话。
@@ -1525,22 +1636,25 @@ export class WebBrowserService {
     // 后再挂入 + show；800ms 兜底直接挂（宁可冒黑屏险也不永隐）。
     let fitTimer: ReturnType<typeof setTimeout> | null = null;
     const clearFitTimer = (): void => {
-      if (fitTimer) { clearTimeout(fitTimer); fitTimer = null; }
+      untrackPopupTimer(popup, fitTimer);
+      fitTimer = null;
     };
     const fit = (): void => this.fitPopup(g);
     // X11 WM 异步最大化/还原时，resize 事件瞬间 getContentBounds() 可能仍滞后在旧尺寸，
     // 约 10ms 后才落定且不再补发 resize，故补一拍短延时收口。
     const scheduleFit = (): void => {
+      if (!isLivePopup(popup)) return;
       fit();
       clearFitTimer();
       fitTimer = setTimeout(() => {
         fitTimer = null;
-        if (g.popped && g.popup === popup && !popup.isDestroyed() && !popup.isMinimized()) fit();
+        if (g.popped && g.popup === popup && isLivePopup(popup)) fit();
       }, 50);
-      fitTimer.unref?.();
+      trackPopupTimer(popup, fitTimer);
     };
     g.popped = true;
     g.popup = popup;
+    markPopupPending(popup);
     g.visible = false;
     const query: Record<string, string> = {
       sessionId: g.sessionId,
@@ -1554,41 +1668,45 @@ export class WebBrowserService {
       void popup.loadFile(join(import.meta.dirname, '../renderer/popup.html'), { query });
     }
     let attached = false;
-    const attachAndShow = (): void => {
-      if (attached || popup.isDestroyed()) return;
-      attached = true;
-      // 兜底窗口内若已切 tab（本 view 被卸载），挂载权归 mountTab，这里只负责 show
-      if (this.activeTab(g)?.view === view) {
-        try { attachChildView(popup, view); } catch { /* noop */ }
-        fit(); // P3 实证①：迁移后 bounds 冻结在旧值，必须立即 setBounds 填满新宿主
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const attachAndShow = (fromFallback: boolean): void => {
+      if (attached || popup.isDestroyed() || !g.popped || g.popup !== popup) return;
+      attached = attachPopupActiveViewOnReady(
+        popup,
+        this.activeTab(g)?.view,
+        attachChildView,
+        fit,
+        { isFallback: fromFallback, onFailed: () => this.popIn(g) },
+      );
+      if (attached) {
+        untrackPopupTimer(popup, fallbackTimer);
+        fallbackTimer = null;
+        showAndMaximizePopup(popup);
       }
-      popup.show();
-      // 固定每次弹出自动最大化（铺满工作区并保留顶栏与任务栏；用户可手动还原回正常尺寸）。
-      if (!popup.isMaximized()) popup.maximize();
     };
-    popup.webContents.once('did-finish-load', attachAndShow);
+    const onFirstLoad = (): void => attachAndShow(false);
+    popup.webContents.once('did-finish-load', onFirstLoad);
+    addPopupCleanup(popup, () => popup.webContents.removeListener('did-finish-load', onFirstLoad));
+    popup.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      clearFitTimer();
+      g.popupLayoutInsets = undefined;
+      this.setPopupOverlay(g, false, 'bookmarks');
+      if (attached && g.popped && g.popup === popup && isLivePopup(popup)) fit();
+    });
     popup.webContents.on('did-finish-load', () => {
       applyZoom(popup, this.settings);
-      popupCssZoom.delete(popup);
-      let z = clampZoom(this.settings.get().zoomFactor);
-      try { z = popup.webContents.getZoomFactor() || z; } catch { /* ignore */ }
-      if (process.platform === 'darwin') syncPopupChromeVars(popup, z);
+      syncPopupChromeOnLoad(popup, clampZoom(this.settings.get().zoomFactor));
       this.syncPopupChromeSettings();
+      this.syncPopupOverlaysOnReady(g, popup);
+      sendPopupZoomOnReady(popup, (p, pl) => sendToRenderer(p, IPC.webZoom, pl, { mode: 'coalesce-latest' }));
     });
-    if (process.platform === 'darwin') {
-      const syncPopupFullscreen = (fullscreen: boolean): void => {
-        if (popup.isDestroyed()) return;
-        void popup.webContents
-          .executeJavaScript(`document.documentElement.classList.toggle('is-fullscreen', ${fullscreen ? 'true' : 'false'})`)
-          .catch(() => undefined);
-      };
-      popup.webContents.on('did-finish-load', () => {
-        syncPopupFullscreen(popup.isFullScreen());
-      });
-      popup.on('enter-full-screen', () => syncPopupFullscreen(true));
-      popup.on('leave-full-screen', () => syncPopupFullscreen(false));
-    }
-    setTimeout(attachAndShow, 800);
+    attachPopupFullscreenSync(popup);
+    fallbackTimer = setTimeout(() => {
+      attachAndShow(true);
+      this.syncPopupOverlaysOnReady(g, popup);
+    }, 800);
+    trackPopupTimer(popup, fallbackTimer);
     popup.on('resize', () => { scheduleFit(); this.savePopupBounds(popup); });
     popup.on('maximize', scheduleFit);
     popup.on('unmaximize', scheduleFit);
@@ -1596,8 +1714,8 @@ export class WebBrowserService {
     popup.on('restore', () => { scheduleFit(); this.applyViewport(g); this.agentTargetsNotify?.(); });
     popup.on('move', () => this.savePopupBounds(popup));
     // 用户点 X 关 popup = 回嵌 dock（不销毁页面）；destroy() 不触发 close（destroyGroup 路径）
-    popup.on('close', () => { clearFitTimer(); this.popIn(g, true); });
-    popup.on('closed', () => { clearFitTimer(); if (g.popup === popup) g.popup = null; });
+    popup.on('close', () => { cleanupPopupLifecycle(popup); this.popIn(g, true); });
+    popup.on('closed', () => { cleanupPopupLifecycle(popup); if (g.popup === popup) g.popup = null; });
     this.pushState(g);
     log.info('web.pop', 'popped out', { sessionId: g.sessionId });
   }
@@ -1605,10 +1723,12 @@ export class WebBrowserService {
   /** 回嵌：view 迁回主窗归零待命，渲染层占位 div 复位后重新上报 bounds（closing=true = 由 popup 的 close 事件触发，窗口自身正在关闭无需再毁）。 */
   private popIn(g: WebGroup, closing = false): void {
     if (!g.popped) return;
+    const popup = g.popup;
+    cleanupPopupLifecycle(popup);
+    this.relay.cancelSession(g.sessionId);
     // 权限确认仍挂在弹出窗上时回嵌：先按拒绝兑现（否则请求会一直挂到 60s
     // 超时，模态也随 popup 一起消失）。
     if (this.permPending?.g === g) this.settlePermPending(null, 'deny');
-    const popup = g.popup;
     const tab = this.activeTab(g);
     const view = tab.view;
     g.popped = false;
@@ -1616,10 +1736,14 @@ export class WebBrowserService {
     // 回嵌后不再有 popup chrome 上的权限浮层；防止下次弹出继承陈旧隐藏态。
     g.popupOverlayReasons?.clear();
     g.popupOverlayOpen = false;
+    g.popupLayoutInsets = undefined;
     popInViews(popup, this.win, g.tabs, view, OFF);
     g.visible = false;
     this.bridge.reapplyTabAgentViewport(g, tab);
     if (popup && !popup.isDestroyed() && !closing) popup.destroy();
+    // 先把待决密码保存请求迁回主窗（store 再同步给主窗），再 pushState，保证 onWebEvent
+    // 同步读取 hasPendingPw 时能立即切回 'web' 面板展示 WebPasswordSaveDialog。
+    this.passwords.migrateSession(g.sessionId);
     this.pushState(g);
     this.focusMainWindow();
     log.info('web.pop', 'docked back', { sessionId: g.sessionId });
@@ -2012,19 +2136,16 @@ export class WebBrowserService {
     this.bookmarkHost.popupMenu(req);
   }
 
-  async urlProbe(url: string): Promise<boolean> {
-    try {
-      const res = await net.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(1500) });
-      return res.status < 500;
-    } catch { return false; }
+  urlProbe(url: string): Promise<boolean> {
+    return probeAllowedUrl(url, (u, init) => net.fetch(u, init));
   }
 
-  /** 一键反馈报错：活动 tab 页面上下文 + console/网络错误缓冲快照（渲染层组装消息）。 */
-  errorReport(sessionId: string): WebErrorReport | null {
+  /** 一键反馈报错：活动 tab（或指定 epoch+tabId）页面上下文 + console/网络错误缓冲快照（渲染层组装消息）。 */
+  errorReport(sessionId: string, tabId?: string, epoch?: number): WebErrorReport | null {
     const g = this.groups.get(sessionId);
     if (!g) return null;
-    const tab = this.activeTab(g);
-    if (tab.dead || !tab.view) return null;
+    const tab = resolveTargetRecordTab(g.tabs, this.activeTab(g), tabId, g.epoch, epoch);
+    if (!tab || tab.dead || !tab.view) return null;
     const b = tab.view.getBounds();
     return {
       url: tab.url,
@@ -2183,7 +2304,6 @@ export class WebBrowserService {
   downloadClear(sessionId: string): WebDownloadItem[] { return this.downloadHost.downloadClear(sessionId); }
   downloadCmd(sessionId: string, id: string, cmd: WebDownloadCmd): boolean { return this.downloadHost.downloadCmd(sessionId, id, cmd); }
   downloadDrawerToggle(sessionId: string): void {
-    this.focusMainWindow();
     this.downloadHost.downloadDrawerToggle(sessionId);
   }
   downloadOpenFolder(): boolean { return this.downloadHost.downloadOpenFolder(); }
@@ -2193,7 +2313,9 @@ export class WebBrowserService {
   recordReviewOpen(sessionId: string): void { this.annotator.recordReviewOpen(sessionId); }
   errorReportSend(sessionId: string): void { this.annotator.errorReportSend(sessionId); }
   debugSnapshot(sessionId: string): Promise<WebDebugSnapshot> { return this.annotator.debugSnapshot(sessionId); }
-  debugWatch(sessionId: string, on: boolean, preserve?: boolean): Promise<void> { return this.annotator.debugWatch(sessionId, on, preserve); }
+  debugWatch(sessionId: string, on: boolean, preserve?: boolean, watcherId?: number, sender?: WebContents): Promise<void> {
+    return this.annotator.debugWatch(sessionId, on, preserve, watcherId, sender);
+  }
   localStorageEntries(sessionId: string): ReturnType<WebAnnotationRecorder['localStorageEntries']> { return this.annotator.localStorageEntries(sessionId); }
   annotate(sessionId: string, active: boolean): Promise<void> { return this.annotator.annotate(sessionId, active); }
   annotationsSnapshot(sessionId: string): ReturnType<WebAnnotationRecorder['annotationsSnapshot']> { return this.annotator.annotationsSnapshot(sessionId); }
@@ -2202,16 +2324,29 @@ export class WebBrowserService {
   annotationClear(sessionId: string, ids?: string[]): void { this.annotator.annotationClear(sessionId, ids); }
   annotateListToggle(sessionId: string): Promise<void> { return this.annotator.annotateListToggle(sessionId); }
   setRecord(sessionId: string, active: boolean, pause?: boolean): Promise<void> { return this.annotator.setRecord(sessionId, active, pause); }
-  recordSnapshot(sessionId: string): WebRecordingSnapshot { return this.annotator.recordSnapshot(sessionId); }
-  recordClear(sessionId: string, keepCrops = false): Promise<void> { return this.annotator.recordClear(sessionId, keepCrops); }
-  recordRemoveStep(sessionId: string, stepId: string): void { this.annotator.recordRemoveStep(sessionId, stepId); }
-  recordMoveStep(sessionId: string, stepId: string, delta: number): void { this.annotator.recordMoveStep(sessionId, stepId, delta); }
-  recordAttach(sessionId: string, stepIds: string[], includeNetwork = false): Promise<WebRecordingAttachResult> { return this.annotator.recordAttach(sessionId, stepIds, includeNetwork); }
+  recordSnapshot(sessionId: string, tabId?: string, epoch?: number): WebRecordingSnapshot {
+    return this.annotator.recordSnapshot(sessionId, tabId, epoch);
+  }
+  recordClear(sessionId: string, keepCrops = false, tabId?: string, epoch?: number): Promise<void> {
+    return this.annotator.recordClear(sessionId, keepCrops, tabId, epoch);
+  }
+  recordRemoveStep(sessionId: string, stepId: string, tabId?: string, epoch?: number): void {
+    this.annotator.recordRemoveStep(sessionId, stepId, tabId, epoch);
+  }
+  recordMoveStep(sessionId: string, stepId: string, delta: number, tabId?: string, epoch?: number): void {
+    this.annotator.recordMoveStep(sessionId, stepId, delta, tabId, epoch);
+  }
+  recordAttach(sessionId: string, stepIds: string[], includeNetwork = false, tabId?: string, epoch?: number): Promise<WebRecordingAttachResult> {
+    return this.annotator.recordAttach(sessionId, stepIds, includeNetwork, tabId, epoch);
+  }
   annotateProbe(sessionId: string, selector: string, framePath?: string[], shadowPath?: string[]): Promise<boolean> { return this.annotator.annotateProbe(sessionId, selector, framePath, shadowPath); }
   recapture(sessionId: string, req: WebRecaptureRequest): Promise<WebRecaptureResult> { return this.annotator.recapture(sessionId, req); }
 
   dispose(): void {
+    clearTimeout(this.popupSaveTimer ?? undefined);
+    this.popupSaveTimer = null;
     this.tabRestore.flush(this.groups.values(), this.cfg().restoreTabs !== false);
+    this.relay.dispose();
     this.settingsUnsub?.();
     this.settingsUnsub = undefined;
     try { this.screenLockUnsub?.(); } catch { /* noop */ }

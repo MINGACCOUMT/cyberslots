@@ -3,6 +3,7 @@
  * 参数经 query string 下发：sessionId / lang（zh|en）/ theme（dark|light|white）。
  * 通信全部走 preload 暴露的 window.cyberslots.* API（仅置顶 pin 新增 webPopupPin IPC）。
  */
+import './popupWorkbench.css';
 import {
   WEB_TAB_LIMIT_DEFAULT,
   type WebDownloadItem,
@@ -12,8 +13,11 @@ import {
   type WebViewState,
 } from '@shared/webBrowser';
 import { escapeHtml } from '@shared/text';
+import { setI18nLang } from '../i18nLang';
 import { initPopupBookmarks } from './popupBookmarks';
 import { popupTipLines, setPopupTip, unmountPopupTips } from './popupTip';
+import { PopupWorkbenchController } from './popupWorkbenchState';
+import { mountPopupWorkbench } from './PopupWorkbench';
 
 const query = new URLSearchParams(location.search);
 const sessionId = query.get('sessionId') ?? '';
@@ -152,20 +156,41 @@ const I18N = {
 } as const;
 const t = I18N[lang];
 
-window.cyberslots.onWebTheme((next) => {
-  theme = next;
-  document.documentElement.dataset.theme = theme;
-});
-window.cyberslots.onWebChromeLocale((next) => {
-  if (next === lang) return;
+const workbench = new PopupWorkbenchController(sessionId, lang);
+
+const reloadWithLocale = (next: 'zh' | 'en'): void => {
   const url = new URL(location.href);
   url.searchParams.set('lang', next);
   url.searchParams.set('theme', theme);
   location.replace(url.toString());
+};
+
+window.cyberslots.onWebTheme((next) => {
+  theme = next;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.mode = theme;
+});
+window.cyberslots.onWebChromeLocale((next) => {
+  const resolvedNext = next === 'en' ? 'en' : 'zh';
+  if (resolvedNext === lang) {
+    workbench.clearPendingLocale();
+    setI18nLang(lang);
+    workbench.setLang(lang);
+    return;
+  }
+  if (workbench.requestLocaleSwitch(resolvedNext)) {
+    setI18nLang(resolvedNext);
+    workbench.setLang(resolvedNext);
+    reloadWithLocale(resolvedNext);
+  }
 });
 
+setI18nLang(lang);
 document.documentElement.dataset.theme = theme;
+document.documentElement.dataset.mode = theme;
 document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+mountPopupWorkbench(workbench);
+workbench.initLayoutBridge(reloadWithLocale);
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -193,7 +218,6 @@ const btnMore = el<HTMLButtonElement>('btn-more');
 const addr = el<HTMLInputElement>('addr');
 const bookmarksBar = el<HTMLDivElement>('bookmarks-bar');
 const bmOverlay = el<HTMLDivElement>('bm-overlay');
-const hint = el<HTMLDivElement>('hint');
 const tabStrip = el<HTMLDivElement>('tabs');
 
 setPopupTip(btnBack, t.back);
@@ -227,31 +251,22 @@ function applyDevtoolsMode(mode: WebViewState['devtoolsMode']): void {
   setPopupTip(btnDevtoolsMode, t.devtoolsMode + (lang === 'en' ? ': ' : '：') + name);
 }
 
-// 轻提示（2.4s 自动消失）：锚定触发按钮下方，横向钳制在窗口内。
-let hintTimer = 0;
-function showHint(text: string, anchor: HTMLElement): void {
-  hint.textContent = text;
-  const r = anchor.getBoundingClientRect();
-  const cx = r.left + r.width / 2;
-  hint.style.left = `${Math.max(90, Math.min(window.innerWidth - 90, cx))}px`;
-  hint.classList.add('show');
-  window.clearTimeout(hintTimer);
-  hintTimer = window.setTimeout(() => hint.classList.remove('show'), 2400);
+// T1 安全区 Toast（严格位于顶栏安全带 y=41..71，绝不遮挡或进入 WebContentsView）。
+function showHint(text: string, _anchor?: HTMLElement): void {
+  workbench.showToast({ message: text, kind: 'info' });
 }
 
 // 本地批注态镜像：以主进程推送为准，点击时用镜像取反发指令
 let annotating = false;
 
-// 录制态镜像（同一份 WebViewState 推送）：工具条按「起录 → 停录 → 复核」三态切换。
-// 复核层是主窗 React 面板（弹出态页面不回嵌），此处只做入口 + 去向提示。
+// 录制态镜像（同一份 WebViewState 推送）：工具条按「起录 → 停录 → 复核」三态切换（弹出窗停靠右槽直接复核）。
 let recActive = false;
 let recPaused = false;
 let recSteps = 0;
 const REC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></svg>';
 const REC_ON_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></svg>';
 
-// 下载态镜像（在途条目；进度条取最大进度）。抽屉本体住主窗「网页」面板 ——
-// 与调试数据同款分工：本处只做入口 + 状态指示，不重复实现列表。
+// 下载态镜像（在途条目；进度条取最大进度；详细清单停靠于弹出窗底部工作台）。
 let lastState: WebViewState | null = null;
 const dlActive = new Map<string, WebDownloadItem>();
 
@@ -277,10 +292,10 @@ async function syncDownloads(): Promise<void> {
   } catch { /* noop */ } finally {
     dlSyncInFlight = false;
   }
-  if (lastState) applyDownloadState(lastState);
+  if (lastState) applyDownloadState(lastState, false);
 }
 
-function applyDownloadState(s: WebViewState): void {
+function applyDownloadState(s: WebViewState, allowSync = true): void {
   setPopupTip(btnDownload, s.downloadActive > 0
     ? t.downloadActive.replace('{n}', String(s.downloadActive))
     : s.downloadUnread > 0
@@ -293,7 +308,7 @@ function applyDownloadState(s: WebViewState): void {
   btnDownload.classList.toggle('has-unread', s.downloadUnread > 0);
   btnDownload.classList.toggle('is-failed', s.downloadFailed > 0);
   btnDownload.dataset.count = s.downloadUnread > 99 ? '99+' : String(s.downloadUnread);
-  if (s.downloadActive > 0 && dlActive.size === 0 && !dlSyncInFlight) void syncDownloads();
+  if (allowSync && s.downloadActive > 0 && dlActive.size === 0 && !dlSyncInFlight) void syncDownloads();
 }
 
 // ---------- 窗口控制三键（Linux 自绘红绿灯，契约 144） ----------
@@ -478,24 +493,19 @@ function applyState(s: WebViewState): void {
   // 无 console/network 错误时「发送报错给 Agent」无内容可发，与主窗面板按钮同口径禁用。
   btnError.disabled = s.consoleErrorCount === 0 && s.netErrorCount === 0;
   // 录制三态：录制中（红点）/ 停录待复核（计数徽标）/ 空闲（可起录）
-  const wasRecording = recActive;
   recActive = s.recording.active;
   recPaused = s.recording.paused === true;
   recSteps = s.recording.stepCount ?? 0;
   btnRecord.disabled = !s.annotateSupported;
   btnRecord.classList.toggle('rec-on', recActive);
   btnRecord.classList.toggle('has-count', !recActive && recSteps > 0);
-  btnRecord.dataset.count = String(recSteps);
+  btnRecord.dataset.count = recSteps > 99 ? '99+' : String(recSteps);
   btnRecord.innerHTML = recActive ? REC_ON_SVG : REC_SVG;
   setPopupTip(btnRecord, recActive
     ? (recPaused ? t.recordStopPaused : t.recordStop)
     : recSteps > 0
       ? t.recordReview.replace('{n}', String(recSteps))
       : t.record);
-  // 在弹出窗里刚停录（页内条「完成」/工具条停止）：复核入口在主窗面板，给一次去向提示
-  if (wasRecording && !recActive && recSteps > 0) {
-    showHint(t.recordPendingHint.replace('{n}', String(recSteps)), btnRecord);
-  }
   applyDevtoolsMode(s.devtoolsMode);
   // 地址栏聚焦输入时不回写，避免覆盖用户正在敲的内容
   if (document.activeElement !== addr && addr.value !== s.url) addr.value = s.url;
@@ -514,26 +524,22 @@ btnRecord.addEventListener('click', () => {
     return;
   }
   if (recSteps > 0) {
-    // 复核层住在主窗「浏览器」面板：登记请求 + 去向提示（与调试数据同一口径）
-    void window.cyberslots.webRecordReview(sessionId);
-    showHint(t.recordReviewOpened, btnRecord);
+    void workbench.openManualRecordingReview();
     return;
   }
   void window.cyberslots.webRecord(sessionId, true);
 });
 btnDevtools.addEventListener('click', () => void window.cyberslots.webOpenDevtools(sessionId));
 btnDevtoolsMode.addEventListener('click', () => void window.cyberslots.webDevtoolsModeMenu(sessionId));
-btnDebug.addEventListener('click', () => {
-  void window.cyberslots.webDebugDrawerToggle(sessionId);
-  // 抽屉开在主窗右侧「网页」面板（网页保持弹出，不回嵌）——给用户一个去向提示。
-  showHint(t.debugOpened, btnDebug);
+btnDebug.addEventListener('click', () => workbench.toggleBottomTab('debug'));
+btnDownload.addEventListener('click', () => workbench.toggleBottomTab('downloads'));
+
+workbench.subscribe(() => {
+  const s = workbench.getSnapshot();
+  btnDebug.classList.toggle('active', s.bottomTab === 'debug');
+  btnDownload.classList.toggle('active', s.bottomTab === 'downloads');
 });
-btnDownload.addEventListener('click', () => {
-  void window.cyberslots.webDownloadDrawerToggle(sessionId);
-  // 抽屉开在主窗「网页」面板（网页保持弹出，不回嵌）——给用户一个去向提示。
-  showHint(t.downloadOpened, btnDownload);
-});
-btnError.addEventListener('click', () => void window.cyberslots.webErrorReportSend(sessionId));
+btnError.addEventListener('click', () => workbench.openErrorReview());
 // 置顶 pin（V1.5）：状态存主进程 BrowserWindow 实例（isAlwaysOnTop），默认关、关窗即丢；
 // 激活换 PinOff 图标 + .active 底色，沿用工具条既有按钮风格
 const PIN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
@@ -554,7 +560,10 @@ addr.addEventListener('keydown', (e) => {
 
 // 状态同步：主进程全量推送（含本 popup 的 webContents），按 sessionId 过滤
 window.cyberslots.onWebEvent((s) => {
-  if (s.sessionId === sessionId) applyState(s);
+  if (s.sessionId === sessionId) {
+    workbench.setWebView(s);
+    applyState(s);
+  }
 });
 // 下载明细增量（弹出态主进程会同时推给本页）：只留「在途」条目喂进度条。
 // **只重绘下载指示**：进度事件 5Hz，走 applyState 会把标签条 DOM 一起重建
@@ -577,8 +586,13 @@ const bookmarksCtl = initPopupBookmarks({
   barEl: bookmarksBar,
   overlayEl: bmOverlay,
   showHint,
+  onModalLayout: (mode) => workbench.setBookmarkModal(mode),
+  onBarVisibleChange: (visible) => workbench.setBookmarkBarVisible(visible),
+  onDirtyChange: (dirty) => workbench.reportDirtyDraft('bookmark-modal', dirty),
 });
-void window.cyberslots.webGetState(sessionId).then(applyState);
+void window.cyberslots.webGetState(sessionId).then((s) => {
+  if (workbench.seedInitialWebView(s)) applyState(s);
+});
 
 // ---------- 网页权限确认模态（统一自绘闸；主窗 React 版同款四键） ----------
 const extOverlay = el<HTMLDivElement>('ext-overlay');
@@ -620,8 +634,29 @@ function permTitleOf(ask: WebPermissionAsk): string {
 }
 
 let extRequestId: string | null = null;
+let extPrevFocus: HTMLElement | null = null;
+
+function extFocusableButtons(): HTMLButtonElement[] {
+  return [...extOverlay.querySelectorAll<HTMLButtonElement>('button')].filter(
+    (b) => !b.disabled && b.offsetParent !== null,
+  );
+}
+
+function setPermissionBackdropInert(active: boolean): void {
+  const rightReact = document.getElementById('workbench-right-react') as (HTMLElement & { inert?: boolean }) | null;
+  if (rightReact) rightReact.inert = active;
+  const chromeInert = active || Boolean(workbench.getSnapshot().remoteSendGate);
+  for (const id of ['tabs', 'bar', 'bookmarks-bar', 'workbench-bottom', 'bm-overlay']) {
+    const node = document.getElementById(id) as (HTMLElement & { inert?: boolean }) | null;
+    if (node) node.inert = chromeInert;
+  }
+}
 
 function showPermissionAsk(ask: WebPermissionAsk): void {
+  const active = document.activeElement;
+  if (!extOverlay.classList.contains('show')) {
+    extPrevFocus = active instanceof HTMLElement && !extOverlay.contains(active) ? active : null;
+  }
   extRequestId = ask.requestId;
   const isExternal = ask.permission === 'openExternal';
   extTitle.textContent = permTitleOf(ask);
@@ -649,13 +684,44 @@ function showPermissionAsk(ask: WebPermissionAsk): void {
   extHint.textContent = isExternal && ask.scheme
     ? t.extRemember.replace('{scheme}', `${ask.scheme}://`)
     : t.permRememberType;
+  workbench.setPermissionOpen(true);
+  setPermissionBackdropInert(true);
+  extOverlay.inert = false;
   extOverlay.classList.add('show');
+  requestAnimationFrame(() => {
+    if (!extOverlay.classList.contains('show')) return;
+    extAllow.focus();
+  });
 }
 
 function hidePermissionAsk(): void {
   extRequestId = null;
   extOverlay.classList.remove('show');
+  extOverlay.inert = true;
+  setPermissionBackdropInert(false);
+  workbench.setPermissionOpen(false);
+  const prev = extPrevFocus;
+  extPrevFocus = null;
+  if (prev && prev.isConnected && !extOverlay.contains(prev)) prev.focus();
 }
+
+extOverlay.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || !extOverlay.classList.contains('show')) return;
+  const items = extFocusableButtons();
+  if (!items.length) return;
+  const first = items[0]!;
+  const last = items[items.length - 1]!;
+  const cur = document.activeElement;
+  if (e.shiftKey) {
+    if (cur === first || !extOverlay.contains(cur)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (cur === last || !extOverlay.contains(cur)) {
+    e.preventDefault();
+    first.focus();
+  }
+});
 
 function answerPermission(decision: WebPermissionDecision): void {
   const id = extRequestId;
@@ -673,9 +739,15 @@ el<HTMLButtonElement>('ext-x').addEventListener('click', () => answerPermission(
 extOverlay.addEventListener('click', (e) => {
   if (e.target === extOverlay) answerPermission('deny');
 });
+function isPopupModalBlockingShortcuts(): boolean {
+  const s = workbench.getSnapshot();
+  return Boolean(extRequestId || s.remoteSendGate || s.passwordAsk);
+}
+
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !e.altKey) {
+    if (isPopupModalBlockingShortcuts()) return;
     const k = e.key.toLowerCase();
     if (!e.shiftKey && k === 'd') {
       e.preventDefault();
@@ -700,22 +772,62 @@ window.addEventListener('keydown', (e) => {
     }
   }
   if (e.key !== 'Escape' || e.isComposing) return;
-  if (extRequestId) { answerPermission('deny'); return; }
-  if (bookmarksCtl.isModalOpen()) { bookmarksCtl.closeModal(); return; }
+  if (extRequestId) { e.preventDefault(); answerPermission('deny'); return; }
+  if (workbench.runEscTier('overlay')) { e.preventDefault(); return; }
+  if (workbench.runEscTier('interrupt')) { e.preventDefault(); return; }
+  if (bookmarksCtl.handleEscapeKey()) { e.preventDefault(); return; }
+  if (workbench.runTopEsc()) { e.preventDefault(); return; }
   if (document.activeElement === addr) { addr.blur(); return; }
   if (annotating) { e.preventDefault(); void window.cyberslots.webAnnotate(sessionId, false); }
 });
 
 window.cyberslots.onWebShortcut?.((evt) => {
-  if (evt.sessionId !== sessionId) return;
+  if (evt.sessionId !== sessionId || isPopupModalBlockingShortcuts()) return;
+  if (evt.key === 'record-review') {
+    void workbench.openManualRecordingReview();
+    return;
+  }
+  if (evt.key === 'weberrorreport') {
+    workbench.openErrorReview();
+    return;
+  }
+  if (evt.key === 'debugdrawer') {
+    workbench.toggleBottomTab('debug');
+    return;
+  }
+  if (evt.key === 'downloaddrawer') {
+    workbench.toggleBottomTab('downloads');
+    return;
+  }
   bookmarksCtl.handleShortcut(evt.key, () => {
     addr.focus();
     addr.select();
   });
 });
 
+window.cyberslots.onWebRecordingEvent?.((evt) => {
+  workbench.onRecordingStep(evt);
+});
+
+window.cyberslots.onWebDownloadEvent?.((evt) => {
+  workbench.onDownloadEvent(evt);
+});
+void window.cyberslots.webDownloadSnapshot?.(sessionId)
+  ?.then((items) => {
+    if (Array.isArray(items)) workbench.setDownloads(items);
+  })
+  .catch(() => undefined);
+
+window.cyberslots.onWebPasswordSaveAsk?.((ask) => {
+  workbench.setPasswordAsk(ask);
+});
+
 // 权限确认推送：null = 主进程已了结收弹窗；按 sessionId 过滤归属。
 window.cyberslots.onWebPermissionAsk((ask) => {
   if (!ask) { hidePermissionAsk(); return; }
   if (ask.sessionId === sessionId) showPermissionAsk(ask);
+});
+
+window.cyberslots.onWebSendGatePopupAsk?.((req) => {
+  workbench.setRemoteSendGate(req);
 });

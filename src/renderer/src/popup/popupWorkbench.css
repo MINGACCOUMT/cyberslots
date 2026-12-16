@@ -1,0 +1,490 @@
+/* Popup Workbench 样式入口（无全局 Tailwind Preflight / 无 styles/index.css 全窗拖拽覆写 / 无 KaTeX）。 */
+*,
+::before,
+::after {
+  --tw-border-spacing-x: 0;
+  --tw-border-spacing-y: 0;
+  --tw-translate-x: 0;
+  --tw-translate-y: 0;
+  --tw-rotate: 0;
+  --tw-skew-x: 0;
+  --tw-skew-y: 0;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
+  --tw-pan-x: ;
+  --tw-pan-y: ;
+  --tw-pinch-zoom: ;
+  --tw-scroll-snap-strictness: proximity;
+  --tw-gradient-from-position: ;
+  --tw-gradient-via-position: ;
+  --tw-gradient-to-position: ;
+  --tw-ordinal: ;
+  --tw-slashed-zero: ;
+  --tw-numeric-figure: ;
+  --tw-numeric-spacing: ;
+  --tw-numeric-fraction: ;
+  --tw-ring-inset: ;
+  --tw-ring-offset-width: 0px;
+  --tw-ring-offset-color: #fff;
+  --tw-ring-color: rgb(59 130 246 / 0.5);
+  --tw-ring-offset-shadow: 0 0 #0000;
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-shadow: 0 0 #0000;
+  --tw-shadow-colored: 0 0 #0000;
+  --tw-blur: ;
+  --tw-brightness: ;
+  --tw-contrast: ;
+  --tw-grayscale: ;
+  --tw-hue-rotate: ;
+  --tw-invert: ;
+  --tw-saturate: ;
+  --tw-sepia: ;
+  --tw-drop-shadow: ;
+  --tw-backdrop-blur: ;
+  --tw-backdrop-brightness: ;
+  --tw-backdrop-contrast: ;
+  --tw-backdrop-grayscale: ;
+  --tw-backdrop-hue-rotate: ;
+  --tw-backdrop-invert: ;
+  --tw-backdrop-opacity: ;
+  --tw-backdrop-saturate: ;
+  --tw-backdrop-sepia: ;
+  --tw-contain-size: ;
+  --tw-contain-layout: ;
+  --tw-contain-paint: ;
+  --tw-contain-style: ;
+}
+
+::backdrop {
+  --tw-border-spacing-x: 0;
+  --tw-border-spacing-y: 0;
+  --tw-translate-x: 0;
+  --tw-translate-y: 0;
+  --tw-rotate: 0;
+  --tw-skew-x: 0;
+  --tw-skew-y: 0;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
+  --tw-pan-x: ;
+  --tw-pan-y: ;
+  --tw-pinch-zoom: ;
+  --tw-scroll-snap-strictness: proximity;
+  --tw-gradient-from-position: ;
+  --tw-gradient-via-position: ;
+  --tw-gradient-to-position: ;
+  --tw-ordinal: ;
+  --tw-slashed-zero: ;
+  --tw-numeric-figure: ;
+  --tw-numeric-spacing: ;
+  --tw-numeric-fraction: ;
+  --tw-ring-inset: ;
+  --tw-ring-offset-width: 0px;
+  --tw-ring-offset-color: #fff;
+  --tw-ring-color: rgb(59 130 246 / 0.5);
+  --tw-ring-offset-shadow: 0 0 #0000;
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-shadow: 0 0 #0000;
+  --tw-shadow-colored: 0 0 #0000;
+  --tw-blur: ;
+  --tw-brightness: ;
+  --tw-contrast: ;
+  --tw-grayscale: ;
+  --tw-hue-rotate: ;
+  --tw-invert: ;
+  --tw-saturate: ;
+  --tw-sepia: ;
+  --tw-drop-shadow: ;
+  --tw-backdrop-blur: ;
+  --tw-backdrop-brightness: ;
+  --tw-backdrop-contrast: ;
+  --tw-backdrop-grayscale: ;
+  --tw-backdrop-hue-rotate: ;
+  --tw-backdrop-invert: ;
+  --tw-backdrop-opacity: ;
+  --tw-backdrop-saturate: ;
+  --tw-backdrop-sepia: ;
+  --tw-contain-size: ;
+  --tw-contain-layout: ;
+  --tw-contain-paint: ;
+  --tw-contain-style: ;
+}
+
+:where(
+  #workbench-shell,
+  #workbench-shell *,
+  #workbench-shell *::before,
+  #workbench-shell *::after,
+  #popup-toast-host,
+  #popup-toast-host *,
+  #popup-toast-host *::before,
+  #popup-toast-host *::after,
+  [role='tooltip'],
+  [role='tooltip'] *,
+  [role='tooltip'] *::before,
+  [role='tooltip'] *::after
+) {
+  box-sizing: border-box;
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--line, #e8eaed);
+}
+
+:where(#workbench-shell button, #workbench-shell input, #workbench-shell textarea) {
+  font-family: inherit;
+  color: inherit;
+}
+
+:where(#workbench-shell button) {
+  background-color: transparent;
+  background-image: none;
+  cursor: pointer;
+}
+
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --chrome-top-h: 74px;
+  --right-slot-w: 0px;
+  --bottom-slot-h: 0px;
+
+  --bg-canvas: #f2f0ee;
+  --bg: #fcfbfa;
+  --bg-panel: #f6f4f2;
+  --bg-hover: #eceae8;
+  --bg-active: #dbd8d5;
+  --bg-input: #fefdfc;
+  --ink: #37352f;
+  --ink-soft: #605e56;
+  --ink-faint: #6f6b62;
+  --line: #e2dfdc;
+  --accent: #96721f;
+  --accent-soft: #f4eee1;
+  --ok: #3a8f5f;
+  --warn: #b45309;
+  --err: #c5493f;
+  --info: #2f6feb;
+
+  --motion-menu: 160ms;
+  --motion-fade: 160ms;
+  --motion-overlay: 280ms;
+  --motion-modal: 200ms;
+  --motion-pane: 200ms;
+  --motion-panel: 220ms;
+  --motion-tab: 160ms;
+  --motion-tip: 100ms;
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+[data-mode='dark'] {
+  --bg-canvas: #0f0e0e;
+  --bg: #1a1918;
+  --bg-panel: #242220;
+  --bg-hover: #2c2a27;
+  --bg-active: #363330;
+  --bg-input: #211f1e;
+  --ink: #cecdc3;
+  --ink-soft: #b0aca2;
+  --ink-faint: #969188;
+  --line: #34312e;
+  --accent: #cea54b;
+  --accent-soft: #352e20;
+  --ok: #66a06b;
+  --warn: #cea54b;
+  --err: #d14d41;
+  --info: #66b3ff;
+  color-scheme: dark;
+}
+
+[data-mode='white'] {
+  --bg-canvas: #f8f9fa;
+  --bg: #ffffff;
+  --bg-panel: #f8f9fb;
+  --bg-hover: #f1f3f5;
+  --bg-active: #e0e3e7;
+  --bg-input: #ffffff;
+  --ink: #1f2328;
+  --ink-soft: #59636e;
+  --ink-faint: #8c959f;
+  --line: #e8eaed;
+  color-scheme: light;
+}
+
+/* scoped border / box-sizing defaults placed above @tailwind utilities via :where() */
+
+#workbench-right {
+  position: fixed;
+  top: var(--chrome-top-h, 74px);
+  right: 0;
+  bottom: 0;
+  width: var(--right-slot-w, 0px);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-panel, var(--bar-bg));
+  color: var(--ink, var(--bar-fg));
+  pointer-events: none;
+}
+
+#workbench-right[data-open='true'] {
+  pointer-events: auto;
+  border-left: 1px solid var(--line, var(--bar-border));
+}
+
+#workbench-right-react {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+#workbench-bottom {
+  position: fixed;
+  left: 0;
+  right: var(--right-slot-w, 0px);
+  bottom: 0;
+  height: var(--bottom-slot-h, 0px);
+  z-index: 34;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-panel, var(--bar-bg));
+  color: var(--ink, var(--bar-fg));
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+#workbench-bottom[data-open='true'] {
+  pointer-events: auto;
+  border-top: 1px solid var(--line, var(--bar-border));
+}
+
+/* T1 顶栏安全区胶囊 Toast：严格停留在 #bar 高度范围（top=41px, max-height=30px），绝不进入 y>=74 的网页区。 */
+#popup-toast-host {
+  position: fixed;
+  top: 41px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(560px, calc(100vw - 24px));
+  max-height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* 书签模态与管理器统一停靠在右侧工作区槽内，响应式单/双栏，绝不将网页置为 0×0 空白（低于密码 z-42 / 外发闸 z-45 / 权限 z-50）。 */
+#bm-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 36;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel, var(--bar-bg));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease;
+}
+
+#bm-overlay.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#bm-overlay .bm-card,
+#bm-overlay .bm-card.bm-manager {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 网页权限确认闸停靠右侧槽并换行显示长链接，保证网页永不 0×0 空白。 */
+#workbench-right #ext-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+#workbench-right #ext-card .ext-body {
+  overflow-y: auto;
+}
+
+#workbench-right #ext-card .ext-row {
+  align-items: flex-start;
+}
+
+#workbench-right #ext-card .ext-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  overflow: visible;
+}
+
+#workbench-right #ext-card .ext-foot {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@container (max-width: 479px) {
+  #bm-overlay .bm-mgr-body {
+    flex-direction: column;
+  }
+
+  #bm-overlay .bm-mgr-tree {
+    width: 100%;
+    max-height: 165px;
+    border-right: none;
+    border-bottom: 1px solid var(--bar-border);
+  }
+}
+
+/* 复用的局部动效与滚轴类名 */
+.pop-in {
+  animation: pop-in var(--motion-menu) ease-out;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.overlay-in {
+  animation: overlay-fade var(--motion-fade) ease-out;
+}
+
+.overlay-out {
+  animation: overlay-fade var(--motion-fade) ease-in forwards;
+  pointer-events: none;
+}
+
+@keyframes overlay-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal-backdrop {
+  background-color: rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+[data-mode='dark'] .modal-backdrop {
+  background-color: rgba(0, 0, 0, 0.45);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.scroll-quiet::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.scroll-quiet::-webkit-scrollbar-track,
+.scroll-quiet::-webkit-scrollbar-track-piece,
+.scroll-quiet::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.scroll-quiet::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.scroll-quiet:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+.pop-out,
+.tip-out {
+  will-change: transform, opacity;
+}
+
+.pop-out {
+  animation: pop-out var(--motion-menu, 140ms) ease-in forwards;
+}
+
+@keyframes pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+.brand-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: brand-sparkle-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes brand-sparkle-pulse {
+  0%,
+  70%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.68) rotate(0deg);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1.18) rotate(45deg);
+  }
+}
+
+.tip-in {
+  animation: tip-in var(--motion-tip, 120ms) ease-out;
+}
+
+.tip-out {
+  animation: tip-out var(--motion-tip, 120ms) ease-in forwards;
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translate(var(--tip-dx, 0), var(--tip-dy, 0));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0);
+  }
+}
+
+@keyframes tip-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96) translate(var(--tip-dx, 0), var(--tip-dy, 0));
+  }
+}

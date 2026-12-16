@@ -33,10 +33,31 @@ import { createPortal } from 'react-dom';
 
 import { isPointInRect, pickAnchorRectIndex, type AnchorPointLike, type AnchorRectLike } from '@shared/tooltipAnchor';
 
-import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
 import { useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
+
+export interface TipAvoidRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+type TipAirspaceHook = (tipRef: React.RefObject<HTMLDivElement | null>, active: boolean) => void;
+const noopTipAirspaceHook: TipAirspaceHook = () => undefined;
+let registeredTipAirspaceHook: TipAirspaceHook = noopTipAirspaceHook;
+let tipAvoidRectProvider: (() => TipAvoidRect | null) | null = null;
+
+/** 由主窗在模块初始化时注入 dock airspace 监测，彻底隔离 popup 对 chatStore/airspaceStore 的依赖。 */
+export function registerTipAirspaceHook(hook: TipAirspaceHook): void {
+  registeredTipAirspaceHook = hook;
+}
+
+/** 由弹出窗注入当前 WebContentsView CSS 矩形，使弹窗内任意 <Tip> 自动避开原生视图区域。 */
+export function setTipAvoidRectProvider(provider: (() => TipAvoidRect | null) | null): void {
+  tipAvoidRectProvider = provider;
+}
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
 type Align = 'start' | 'center' | 'end';
@@ -84,7 +105,13 @@ interface TipProps {
   variant?: 'compact' | 'card';
   /** 展开 / 锁定态变化通知（供 ⓘ 触发器同步高亮锚点样式） */
   onOpenChange?: (state: { open: boolean; pinned: boolean }) => void;
+  /** 可选显式安全边界（优先级高于全局 avoidRectProvider）。 */
+  collisionBoundary?: TipAvoidRect;
   children: ReactElement;
+}
+
+function useRegisteredTipAirspace(tipRef: React.RefObject<HTMLDivElement | null>, active: boolean): void {
+  registeredTipAirspaceHook(tipRef, active);
 }
 
 /**
@@ -100,7 +127,7 @@ function InteractiveTipAirspace({
   tipRef: React.RefObject<HTMLDivElement | null>;
   active: boolean;
 }): null {
-  useAirspaceIntersection(tipRef, active, 'popover', 'tip.interactive');
+  useRegisteredTipAirspace(tipRef, active);
   return null;
 }
 
@@ -116,6 +143,36 @@ interface TipPosition {
    * interactive 浮层用它给内部滚动区设 max-height（见 --tip-avail-h）。
    */
   availH: number;
+  /** 当存在外部避让/边界约束且安全区较矮时，用于限制浮层自身最大高度，杜绝伸入 WCV 原生视图区。 */
+  maxH?: number;
+}
+
+function resolveSafeBounds(triggerRect: AnchorRectLike, vw: number, vh: number, boundary?: TipAvoidRect): TipAvoidRect {
+  let minLeft = EDGE_PAD;
+  let maxRight = vw - EDGE_PAD;
+  let minTop = EDGE_PAD;
+  let maxBottom = vh - EDGE_PAD;
+  if (boundary) {
+    return {
+      left: Math.max(minLeft, boundary.left),
+      right: Math.min(maxRight, boundary.right),
+      top: Math.max(minTop, boundary.top),
+      bottom: Math.min(maxBottom, boundary.bottom),
+    };
+  }
+  const avoid = tipAvoidRectProvider?.() ?? null;
+  if (avoid && avoid.right > avoid.left && avoid.bottom > avoid.top) {
+    if (triggerRect.bottom <= avoid.top + 4) {
+      maxBottom = Math.min(maxBottom, Math.max(minTop, avoid.top - 4));
+    } else if (triggerRect.top >= avoid.bottom - 4) {
+      minTop = Math.max(minTop, Math.min(maxBottom, avoid.bottom + 4));
+    } else if (triggerRect.left >= avoid.right - 4) {
+      minLeft = Math.max(minLeft, Math.min(maxRight, avoid.right + 4));
+    } else if (triggerRect.right <= avoid.left + 4) {
+      maxRight = Math.min(maxRight, Math.max(minLeft, avoid.left - 4));
+    }
+  }
+  return { left: minLeft, top: minTop, right: maxRight, bottom: maxBottom };
 }
 
 /** 计算 tooltip 位置，返回 { top, left, actualSide, arrowOffset } */
@@ -125,9 +182,12 @@ function calcPosition(
   tipH: number,
   side: Side,
   align: Align,
+  boundary?: TipAvoidRect,
 ): TipPosition {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const constrained = Boolean(boundary || tipAvoidRectProvider?.());
+  const bounds = resolveSafeBounds(triggerRect, vw, vh, boundary);
   const total = ARROW + GAP; // 箭头 + 间距
 
   // 主轴坐标（沿 side 方向）
@@ -141,10 +201,10 @@ function calcPosition(
   // 碰边翻转
   let actualSide = side;
   const p = positions[side];
-  if (side === 'top' && p.top < EDGE_PAD) actualSide = 'bottom';
-  else if (side === 'bottom' && triggerRect.bottom + total + tipH > vh - EDGE_PAD) actualSide = 'top';
-  else if (side === 'left' && p.left < EDGE_PAD) actualSide = 'right';
-  else if (side === 'right' && triggerRect.right + total + tipW > vw - EDGE_PAD) actualSide = 'left';
+  if (side === 'top' && p.top < bounds.top) actualSide = 'bottom';
+  else if (side === 'bottom' && triggerRect.bottom + total + tipH > bounds.bottom) actualSide = 'top';
+  else if (side === 'left' && p.left < bounds.left) actualSide = 'right';
+  else if (side === 'right' && triggerRect.right + total + tipW > bounds.right) actualSide = 'left';
 
   const pos = positions[actualSide];
 
@@ -157,8 +217,8 @@ function calcPosition(
     else if (align === 'start') pos.left = triggerRect.left;
     else pos.left = triggerRect.right - tipW;
     // 碰边修正
-    if (pos.left < EDGE_PAD) pos.left = EDGE_PAD;
-    else if (pos.left + tipW > vw - EDGE_PAD) pos.left = vw - EDGE_PAD - tipW;
+    if (pos.left < bounds.left) pos.left = bounds.left;
+    else if (pos.left + tipW > bounds.right) pos.left = Math.max(bounds.left, bounds.right - tipW);
   } else {
     // 计算 top
     const cy = triggerRect.top + triggerRect.height / 2;
@@ -166,28 +226,27 @@ function calcPosition(
     else if (align === 'start') pos.top = triggerRect.top;
     else pos.top = triggerRect.bottom - tipH;
     // 碰边修正
-    if (pos.top < EDGE_PAD) pos.top = EDGE_PAD;
-    else if (pos.top + tipH > vh - EDGE_PAD) pos.top = vh - EDGE_PAD - tipH;
+    if (pos.top < bounds.top) pos.top = bounds.top;
+    else if (pos.top + tipH > bounds.bottom) pos.top = Math.max(bounds.top, bounds.bottom - tipH);
   }
 
-  // 主轴二次夹紧：面板高于视口（长列表）时仅靠翻转仍会越界 —— 被裁掉的行既看不见也
-  // 滚不到。夹进视口内，超高部分交给浮层内部滚动消化。
+  // 主轴二次夹紧：面板高于可用安全区域时仅靠翻转仍会越界 —— 夹进安全区内部。
   if (isHoriz) {
-    pos.top = Math.min(Math.max(pos.top, EDGE_PAD), Math.max(EDGE_PAD, vh - EDGE_PAD - tipH));
+    pos.top = Math.min(Math.max(pos.top, bounds.top), Math.max(bounds.top, bounds.bottom - tipH));
   } else {
-    pos.left = Math.min(Math.max(pos.left, EDGE_PAD), Math.max(EDGE_PAD, vw - EDGE_PAD - tipW));
+    pos.left = Math.min(Math.max(pos.left, bounds.left), Math.max(bounds.left, bounds.right - tipW));
   }
 
-  // 主轴可用空间：由**理论锚点**（触发元素边缘 + 间隙）量到视口边缘，与 tipH 无关，
-  // 供浮层内部滚动区设上界（工作区目录列表等长内容按视口自适应）。
-  const availH = Math.max(
-    MIN_AVAIL_H,
-    isHoriz
-      ? actualSide === 'bottom'
-        ? vh - EDGE_PAD - (triggerRect.bottom + total)
-        : triggerRect.top - total - EDGE_PAD
-      : vh - 2 * EDGE_PAD,
-  );
+  // 主轴可用空间：由**理论锚点**（触发元素边缘 + 间隙）量到安全区边缘，与 tipH 无关。
+  const rawAvailH = isHoriz
+    ? actualSide === 'bottom'
+      ? bounds.bottom - (triggerRect.bottom + total)
+      : triggerRect.top - total - bounds.top
+    : bounds.bottom - bounds.top;
+  const safeZoneH = Math.max(24, bounds.bottom - bounds.top);
+  const availH = constrained ? Math.max(24, Math.min(safeZoneH, rawAvailH)) : Math.max(MIN_AVAIL_H, rawAvailH);
+  const clampedZoneH = Math.max(24, bounds.bottom - pos.top);
+  const maxH = constrained && tipH > clampedZoneH ? clampedZoneH : undefined;
   // 箭头位置：对准触发元素中心（clamp 在 tooltip 范围内）
   let arrowLeft: number | undefined;
   let arrowTop: number | undefined;
@@ -199,7 +258,7 @@ function calcPosition(
     arrowTop = Math.max(8, Math.min(tipH - 8, cy - pos.top));
   }
 
-  return { top: pos.top, left: pos.left, actualSide, arrowLeft, arrowTop, availH };
+  return { top: pos.top, left: pos.left, actualSide, arrowLeft, arrowTop, availH, maxH };
 }
 
 /** 箭头 SVG — 5×5 三角，指向触发元素方向 */
@@ -365,6 +424,7 @@ export function Tip({
   pinOnClick = false,
   variant = 'compact',
   onOpenChange,
+  collisionBoundary,
   children,
 }: TipProps): ReactElement {
   const effectiveInteractive = interactive || pinOnClick;
@@ -585,7 +645,9 @@ export function Tip({
     if (!el || !tip) return;
     const anchor = resolveAnchorRect(el, pointerRef.current, anchorIndexRef.current);
     anchorIndexRef.current = anchor.index;
-    const next = calcPosition(anchor.rect, tip.offsetWidth, tip.offsetHeight, side, align);
+    // 已钳制且内部存在滚动溢出时保留真实内容高，防止下次重定位把 maxH 清回 undefined 引发抖动。
+    const tipH = tip.scrollHeight > tip.clientHeight ? Math.max(tip.offsetHeight + 2, tip.scrollHeight) : tip.offsetHeight;
+    const next = calcPosition(anchor.rect, tip.offsetWidth, tipH, side, align, collisionBoundary);
     // 坐标未变化时沿用旧对象：scroll/pointermove 高频重定位不触发无谓重渲染。
     setPos((prev) =>
       prev &&
@@ -594,11 +656,12 @@ export function Tip({
       prev.actualSide === next.actualSide &&
       prev.arrowLeft === next.arrowLeft &&
       prev.arrowTop === next.arrowTop &&
-      prev.availH === next.availH
+      prev.availH === next.availH &&
+      prev.maxH === next.maxH
         ? prev
         : next,
     );
-  }, [side, align]);
+  }, [side, align, collisionBoundary]);
 
   /**
    * 指针是否仍在触发元素上。滚动/重排后触发元素可能已被 React 换走（列表重渲染、
@@ -685,14 +748,13 @@ export function Tip({
     };
   }, [visible, scheduleReposition, hideImmediate, effectiveInteractive, pointerInsidePanel]);
 
-  // 触发元素几何变化（面板开合导致链接重排换行、内容撑开等）也重锚：这类重排不一定
-  // 伴随 scroll/resize 事件，只靠上面两个事件会让 tip 悬空在旧行位置上。
+  // 触发元素或浮层自身尺寸变化（panels 重排、ReactNode 子组件异步/局部增高）时同步重锚。
   useEffect(() => {
     if (!visible) return;
-    const el = triggerRef.current;
-    if (!el || typeof ResizeObserver !== 'function') return;
+    if (typeof ResizeObserver !== 'function') return;
     const ro = new ResizeObserver(() => scheduleReposition());
-    ro.observe(el);
+    if (triggerRef.current) ro.observe(triggerRef.current);
+    if (tipRef.current) ro.observe(tipRef.current);
     return () => ro.disconnect();
   }, [visible, scheduleReposition]);
 
@@ -706,7 +768,8 @@ export function Tip({
     if (!el || !tip) return;
     const anchor = resolveAnchorRect(el, pointerRef.current, anchorIndexRef.current);
     anchorIndexRef.current = anchor.index;
-    const next = calcPosition(anchor.rect, tip.offsetWidth, tip.offsetHeight, side, align);
+    const tipH = tip.scrollHeight > tip.clientHeight ? Math.max(tip.offsetHeight + 2, tip.scrollHeight) : tip.offsetHeight;
+    const next = calcPosition(anchor.rect, tip.offsetWidth, tipH, side, align, collisionBoundary);
     setPos((prev) =>
       prev &&
       prev.top === next.top &&
@@ -714,11 +777,12 @@ export function Tip({
       prev.actualSide === next.actualSide &&
       prev.arrowLeft === next.arrowLeft &&
       prev.arrowTop === next.arrowTop &&
-      prev.availH === next.availH
+      prev.availH === next.availH &&
+      prev.maxH === next.maxH
         ? prev
         : next,
     );
-  }, [content, visible, side, align]);
+  }, [content, visible, side, align, collisionBoundary]);
 
   // disabled 或 content 变空时会提前 return children：同步清理已有可见态/悬停态/定时器，
   // 避免菜单关闭或 disabled 恢复 false 后幽灵复活。
@@ -850,6 +914,7 @@ export function Tip({
             ref={tipRef}
             role="tooltip"
             data-airspace-safe="tip-primitive-tracked-via-InteractiveTipAirspace"
+            data-popup-slot-safe="tip-avoids-wcv-via-provider"
             className={leaving ? 'tip-out' : 'tip-in'}
             {...(effectiveInteractive
               ? {
@@ -893,6 +958,9 @@ export function Tip({
               // 离场动画期间一律放行（否则正在淡出的浮层会吞掉下方元素的点击）。
               pointerEvents: leaving ? 'none' : effectiveInteractive ? 'auto' : 'none',
               maxWidth: maxWidth ?? (nowrap ? 'none' : 280),
+              maxHeight: pos?.maxH,
+              overflowY: pos?.maxH ? 'auto' : undefined,
+              boxSizing: 'border-box',
               whiteSpace: nowrap ? 'nowrap' : undefined,
               wordBreak: nowrap ? 'normal' : 'break-word',
               padding: variant === 'card' ? '8px 12px' : '4px 8px',

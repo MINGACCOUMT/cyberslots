@@ -24,7 +24,7 @@ import ArchivedView from './components/ArchivedView';
 import GlobalSearchDialog from './components/GlobalSearchDialog';
 import TrustDialog from './components/TrustDialog';
 import { WindowControls } from './components/WindowControls';
-import WebPasswordSaveDialog from './components/WebPasswordSaveDialog';
+import WebPasswordSaveDialog, { shouldShowGlobalPasswordPrompt } from './components/WebPasswordSaveDialog';
 import WebPermissionDialog from './components/WebPermissionDialog';
 import WebSendConfirmDialog from './components/WebSendConfirmDialog';
 import WebAcceptCompareDialog from './components/WebAcceptCompareDialog';
@@ -44,15 +44,22 @@ import { AppUpdateBadge } from './components/AppUpdateBadge';
 import AppUpdateDialog from './components/AppUpdateDialog';
 import ControlGlow from './components/ControlGlow';
 import WelcomeOverlay from './components/onboarding/WelcomeOverlay';
+import { useWebPasswordStore } from './store/webPasswordStore';
 import { installGlobalShortcuts, isEditableTarget } from './shortcuts';
 import { useHostRaceSummaries } from './hooks/useSessionActivity';
 import { useAppAirspaceViewReasons } from './hooks/useAppAirspaceViewReasons';
 import { useAirspaceAudit } from './hooks/useAirspaceAudit';
+import { useAirspaceIntersection } from './hooks/useAirspaceIntersection';
+import { registerTipAirspaceHook } from './components/Tip';
 import { MOTION_OVERLAY, resolveMotionMs } from './lib/motionTokens';
 import { IconButton } from './components/IconButton';
 import ConfirmActionDialog from './components/ConfirmActionDialog';
 import LayerRoot from './layers/LayerRoot';
 import { anyOverlayOpen } from './layers/layerStore';
+
+registerTipAirspaceHook((tipRef, active) => {
+  useAirspaceIntersection(tipRef, active, 'popover', 'tip.interactive');
+});
 
 /**
  * system 模式按 OS 明暗实时解析。
@@ -183,11 +190,6 @@ export default function App(): JSX.Element {
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const dashboardOpen = useChatStore((s) => s.dashboardOpen);
   const activeRaceId = useRaceStore((s) => s.activeRaceId);
-  // 内置浏览器弹出为独立窗口时，视口内气泡无法挂在主窗面板上，回退到主窗右上角。
-  const passwordAskPopped = useChatStore((s) => {
-    const id = s.activeSessionId;
-    return !!id && !!s.webViews[id]?.popped;
-  });
   const themeMode = useChatStore((s) => s.settings?.themeMode);
   const { mode, ready: themeReady } = useResolvedMode(themeMode);
   const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
@@ -204,6 +206,20 @@ export default function App(): JSX.Element {
   const cronOpen = useChatStore((s) => s.cronOpen);
   const archivedOpen = useChatStore((s) => s.archivedOpen);
   const windowOverlayOpen = settingsOpen || usageOpen || cronOpen || archivedOpen || searchOpen;
+  const pendingPw = useWebPasswordStore((s) => s.pending);
+  const pendingPwSid = pendingPw?.sessionId ?? '';
+  const pendingPwView = useChatStore((s) => (pendingPwSid ? s.webViews[pendingPwSid] : undefined));
+  const pendingPwPanel = useChatStore((s) => (pendingPwSid ? s.rightPanels[pendingPwSid] : undefined));
+  const pendingPwHasSession = useChatStore((s) => (pendingPwSid ? s.sessions.some((m) => m.id === pendingPwSid) : false));
+  const passwordAskGlobal = shouldShowGlobalPasswordPrompt({
+    pending: pendingPw,
+    activeSessionId,
+    activeRaceId,
+    windowOverlayOpen,
+    view: pendingPwView,
+    rightPanel: pendingPwPanel,
+    hasSession: pendingPwHasSession,
+  });
   const [peek, setPeek] = useState(false);
   const [bootPhase, setBootPhase] = useState<'boot' | 'leaving' | 'done'>('boot');
   const peekTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -645,7 +661,7 @@ export default function App(): JSX.Element {
       <RaceSetup />
       <GlobalSearchDialog open={searchOpen} onClose={() => useChatStore.getState().setSearchPanelOpen(false, 'dialog')} />
       <TrustDialog />
-      {passwordAskPopped && <WebPasswordSaveDialog anchor="global" />}
+      {passwordAskGlobal && <WebPasswordSaveDialog anchor="global" />}
       <WebPermissionDialog />
       <ConfirmActionDialog />
       <WebSendConfirmDialog />

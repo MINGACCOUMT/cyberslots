@@ -330,7 +330,12 @@ describe('WebBrowser 栈纯内存保活、竞态代次与在途粘贴对抗测�
       sendBtn.click();
     });
     await flushUi();
-    expect(sendError).toHaveBeenCalledWith(SA, { note: '期望页面不白屏', attachments: ['/tmp/pasted-survived.png'] });
+    expect(sendError).toHaveBeenCalledWith(SA, {
+      note: '期望页面不白屏',
+      attachments: ['/tmp/pasted-survived.png'],
+      tabId: 't1',
+      epoch: 1,
+    });
     expect(host2.querySelector('textarea')?.value).toBe('期望页面不白屏');
 
     // 2) 再贴一张图，在未落盘时点「取消 X」使 pasteEpoch 递增 → 迟到回写必须作废

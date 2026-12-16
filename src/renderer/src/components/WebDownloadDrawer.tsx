@@ -9,7 +9,8 @@
  *     - 头部展示「近期的下载记录」、任务计数、打开下载文件夹与清空记录入口；
  *     - 每行搭载专属文件类型图标（FileIcon）、下载进度条与人性化相对时间（如 3.0 MB · 2 分钟前）；
  *     - 点击已完成行直接调用主进程打开文件，hover 浮现快捷动作胶囊（打开/文件夹/暂停/继续/重试/移除）。
- *  3. **明细 SSOT 在主进程**：本组件渲染 chatStore 镜像；打开即拉快照并 markRead 清徽标；可见即已读。
+ *  3. **明细 SSOT 在主进程**：本组件消费 `WebWorkbenchHost` 宿主接口（主窗 Dock 走 chatStore 镜像，
+ *     弹出窗走轻量本地快照 + 事件推送）；打开即拉快照并 markRead 清徽标；可见即已读。
  *  4. **路径不出主进程**：条目不含绝对落盘路径，操作只传 id，由主进程查表执行。
  */
 
@@ -29,7 +30,6 @@ import {
 import { fmtBytes, timeAgoHuman, type RelTimeKey } from '@shared/format';
 import { stripIpcError } from '@shared/ipcError';
 import type { WebDownloadCmd, WebDownloadItem } from '@shared/webBrowser';
-import { useChatStore } from '../store/chatStore';
 import {
   ensureSessionCoordination,
   ensureSessionMemory,
@@ -37,9 +37,9 @@ import {
   peekSessionMemory,
 } from '../store/rightPanelMemoryStore';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
-import { showToast } from '../store/toastStore';
 import { useT } from '../i18n';
 import { rlog } from '../log/logger';
+import { useHostDownloads, useWebWorkbenchHost } from '../web/host/WebWorkbenchHost';
 import { useResizableDrawerHeight } from '../hooks/useResizableDrawerHeight';
 import FileIcon from './workspace/fileIcons';
 import { Tip } from './Tip';
@@ -128,9 +128,11 @@ function DownloadRow({ sessionId, item }: { sessionId: string; item: WebDownload
 
       {/* 中间：文件名、状态信息与进度条 */}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12.5px] font-medium leading-[18px] text-ink" title={item.filename}>
-          {item.filename}
-        </div>
+        <Tip content={item.filename} onlyOverflow side="top" maxWidth={360}>
+          <div className="truncate text-[12.5px] font-medium leading-[18px] text-ink">
+            {item.filename}
+          </div>
+        </Tip>
         <div className={`mt-0.5 truncate text-[11px] leading-4 ${item.state === 'interrupted' ? 'text-err' : 'text-ink-faint'}`}>
           {item.state === 'progressing' && `${size}${pct !== null ? ` · ${pct}%` : ` · ${item.host}`}`}
           {item.state === 'paused' && `${fmtBytes(item.receivedBytes)} · ${t('webDownloadPaused')}`}
@@ -191,14 +193,16 @@ function DownloadRow({ sessionId, item }: { sessionId: string; item: WebDownload
 
 export default function WebDownloadDrawer({
   sessionId,
+  dockedInTray = false,
   onClose,
 }: {
   sessionId: string;
+  dockedInTray?: boolean;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
-  const items = useChatStore((s) => s.webDownloads[sessionId]) ?? [];
-  const setWebDownloads = useChatStore((s) => s.setWebDownloads);
+  const host = useWebWorkbenchHost(sessionId);
+  const items = useHostDownloads(host);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { renderHeight, dragHandleProps } = useResizableDrawerHeight({
@@ -219,10 +223,10 @@ export default function WebDownloadDrawer({
       const list = await window.cyberslots.webDownloadSnapshot(sessionId).catch(() => null);
       if (isSessionMemoryDeleted(sessionId)) return;
       if (coord && coord.webSession.downloadSnapshotGen !== snapGen) return;
-      if (alive && list) setWebDownloads(sessionId, list);
+      if (alive && list) host.setDownloads(list);
     })();
     return () => { alive = false; };
-  }, [sessionId, setWebDownloads]);
+  }, [sessionId, host]);
 
   const savedDlScroll = peekSessionMemory(sessionId)?.web.session.downloadDrawer.scrollTop ?? null;
   const listScroll = useScrollPositionRestore({
@@ -244,26 +248,26 @@ export default function WebDownloadDrawer({
     void window.cyberslots
       .webDownloadMarkRead(sessionId)
       .then(() => {
-        const cur = useChatStore.getState().webDownloads[sessionId] ?? [];
-        setWebDownloads(sessionId, cur.map((d) => (d.unread ? { ...d, unread: false } : d)));
+        const cur = host.getDownloads();
+        host.setDownloads(cur.map((d) => (d.unread ? { ...d, unread: false } : d)));
       })
       .catch(() => undefined);
-  }, [hasUnreadItem, sessionId, setWebDownloads]);
+  }, [hasUnreadItem, sessionId, host]);
 
   const clearDone = useCallback(() => {
     void (async () => {
       try {
         const list = await window.cyberslots.webDownloadClear(sessionId);
-        setWebDownloads(sessionId, list);
+        host.setDownloads(list);
       } catch (err) {
         const message = stripIpcError(err);
         rlog.warn('web.download', 'download clear failed', { sessionId, error: message });
-        showToast({ message: `${t('webDownloadClear')}: ${message}`, kind: 'error' });
+        host.toast({ message: `${t('webDownloadClear')}: ${message}`, kind: 'error' });
         const list = await window.cyberslots.webDownloadSnapshot(sessionId).catch(() => null);
-        if (list) setWebDownloads(sessionId, list);
+        if (list) host.setDownloads(list);
       }
     })();
-  }, [sessionId, setWebDownloads, t]);
+  }, [sessionId, host, t]);
 
   const openFolder = useCallback(() => {
     void window.cyberslots.webDownloadOpenFolder?.().catch(() => undefined);
@@ -275,16 +279,22 @@ export default function WebDownloadDrawer({
   return (
     <div
       ref={rootRef}
-      className="relative flex shrink-0 flex-col border-t border-line bg-bg-panel/95"
-      style={{ height: renderHeight }}
+      className={
+        dockedInTray
+          ? 'relative flex min-h-0 flex-1 flex-col bg-bg-panel/95'
+          : 'relative flex shrink-0 flex-col border-t border-line bg-bg-panel/95'
+      }
+      style={dockedInTray ? undefined : { height: renderHeight }}
     >
       {/* 顶部微细拖动调节把手（防溢出夹紧 + 记忆） */}
-      <div
-        className="group/drag absolute -top-1.5 left-0 right-0 z-20 flex h-3 cursor-ns-resize items-center justify-center"
-        {...dragHandleProps}
-      >
-        <div className="h-1 w-10 rounded-full bg-transparent transition-colors group-hover/drag:bg-accent/40" />
-      </div>
+      {!dockedInTray && (
+        <div
+          className="group/drag absolute -top-1.5 left-0 right-0 z-20 flex h-3 cursor-ns-resize items-center justify-center"
+          {...dragHandleProps}
+        >
+          <div className="h-1 w-10 rounded-full bg-transparent transition-colors group-hover/drag:bg-accent/40" />
+        </div>
+      )}
 
       {/* 头部工具条：近期的下载记录 + 完整的下载记录 + 清空已结束 + 关闭 */}
       <div className="flex shrink-0 items-center justify-between border-b border-line/50 px-3 py-1.5">

@@ -23,7 +23,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { IPC } from '@shared/ipc';
-import type { WebPasswordCapture, WebPasswordEntry, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSnapshot } from '@shared/webBrowser';
+import type { WebPasswordCapture, WebPasswordEntry, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSaveResult, WebPasswordSnapshot } from '@shared/webBrowser';
 import { log } from '../log/logger';
 import { reportPersistError, writeJsonAtomicSync } from '../util/atomicFile';
 import { readJsonFile } from '../util/jsonFile';
@@ -50,6 +50,7 @@ interface PendingSave {
   origin: string;
   username: string;
   password: string;
+  sessionId?: string;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -65,6 +66,8 @@ export class WebPasswordStore {
     private opts: {
       /** 主窗推送通道（WebBrowserService.send 透传）。 */
       send: (channel: string, payload: unknown) => void;
+      /** 宿主精确路由发送器（传入后负责 Dock/弹出窗分流及双端清屏）。 */
+      sendAsk?: (ask: WebPasswordSaveAsk | null, sessionId?: string) => void;
       /** 功能总开关（settings.browser.passwordManager）。 */
       enabled: () => boolean;
     },
@@ -104,17 +107,31 @@ export class WebPasswordStore {
     return data;
   }
 
+  private writeNow(): boolean {
+    if (this.writeTimer) {
+      clearTimeout(this.writeTimer);
+      this.writeTimer = null;
+    }
+    try {
+      mkdirSync(app.getPath('userData'), { recursive: true });
+      writeJsonAtomicSync(this.file(), this.cache ?? { entries: [], blacklist: [] });
+      return true;
+    } catch (err) {
+      reportPersistError('web.password', this.file(), err);
+      return false;
+    }
+  }
+
+  private flushWrite(): void {
+    if (!this.writeTimer) return;
+    this.writeNow();
+  }
+
   /** 防抖落盘（与 urlPool 同款：短时间密集捕获/填充合并写）。 */
   private persist(): void {
     if (this.writeTimer) clearTimeout(this.writeTimer);
     this.writeTimer = setTimeout(() => {
-      this.writeTimer = null;
-      try {
-        mkdirSync(app.getPath('userData'), { recursive: true });
-        writeJsonAtomicSync(this.file(), this.cache ?? { entries: [], blacklist: [] });
-      } catch (err) {
-        reportPersistError('web.password', this.file(), err);
-      }
+      this.flushWrite();
     }, 800);
   }
 
@@ -126,10 +143,42 @@ export class WebPasswordStore {
     }
   }
 
-  /** 丢弃挂起中的确认（新捕获顶替 / 答复 / 超时 / dispose 共用）。 */
-  private dropPending(): void {
-    if (this.pending) clearTimeout(this.pending.timer);
+  private emitAsk(ask: WebPasswordSaveAsk | null, sessionId?: string): void {
+    if (this.opts.sendAsk) this.opts.sendAsk(ask, sessionId);
+    else if (ask !== null) this.opts.send(IPC.webPasswordSaveAsk, ask);
+  }
+
+  /** 丢弃挂起中的确认（新捕获顶替 / 答复 / 超时 / cancelForSession 共用）。 */
+  private dropPending(notifyClear = false): void {
+    const prev = this.pending;
+    if (prev) clearTimeout(prev.timer);
     this.pending = null;
+    if (notifyClear && prev) this.emitAsk(null, prev.sessionId);
+  }
+
+  /** 查询待决保存请求归属的 sessionId（供 IPC 发送方身份鉴权；空串/不匹配一概拒绝）。 */
+  pendingSessionId(requestId?: string): string | undefined {
+    const p = this.pending;
+    if (!p || !requestId || p.requestId !== requestId) return undefined;
+    return p.sessionId;
+  }
+
+  /** 会话组销毁或关闭时清理该会话挂起的明文保存请求并清屏。 */
+  cancelForSession(sessionId: string): void {
+    if (this.pending?.sessionId === sessionId) this.dropPending(true);
+  }
+
+  /** 弹出/回嵌迁移同一 requestId 的待决保存提示（密码明文留在主进程，零拷贝重派到新宿主）。 */
+  migrateSession(sessionId: string): void {
+    const p = this.pending;
+    if (!p || p.sessionId !== sessionId) return;
+    const ask: WebPasswordSaveAsk = {
+      requestId: p.requestId,
+      origin: p.origin,
+      username: p.username,
+      sessionId,
+    };
+    this.emitAsk(ask, sessionId);
   }
 
   // ---------- 捕获（web view preload 上报） ----------
@@ -138,7 +187,7 @@ export class WebPasswordStore {
    * 页面登录行为捕获。同 origin+username 且密码相同 = 静默刷新 lastUsed 不打扰；
    * 黑名单站点 / 开关关闭 / safeStorage 不可用 = 直接丢弃；其余挂起确认框。
    */
-  capture(raw: WebPasswordCapture): void {
+  capture(raw: WebPasswordCapture, sessionId?: string): void {
     if (!this.opts.enabled() || !this.available()) return;
     const origin = String(raw?.origin ?? '');
     const username = String(raw?.username ?? '');
@@ -154,40 +203,59 @@ export class WebPasswordStore {
       this.persist();
       return;
     }
-    // 新捕获顶替旧挂起（用户注意力已在新登录上；旧明文即刻丢弃）
-    this.dropPending();
+    // 新捕获顶替旧挂起（用户注意力已在新登录上；旧明文即刻丢弃并清除旧框）
+    this.dropPending(true);
     const requestId = `pw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     this.pending = {
-      requestId, origin, username, password,
-      timer: setTimeout(() => this.dropPending(), PENDING_TTL_MS),
+      requestId, origin, username, password, sessionId,
+      timer: setTimeout(() => this.dropPending(true), PENDING_TTL_MS),
     };
-    const ask: WebPasswordSaveAsk = { requestId, origin, username };
-    this.opts.send(IPC.webPasswordSaveAsk, ask);
+    const ask: WebPasswordSaveAsk = {
+      requestId, origin, username,
+      ...(sessionId ? { sessionId } : {}),
+    };
+    this.emitAsk(ask, sessionId);
     // 红线：日志只带 origin，绝不带 username/password
     log.info('web.password', 'save confirmation asked', { origin });
   }
 
-  /** 渲染层答复：save = 加密落库；never = origin 进黑名单；cancel = 丢弃。 */
-  answer(requestId: string, decision: WebPasswordSaveDecision): void {
+  /** 渲染层答复：save = 加密落库；never = origin 进黑名单；cancel = 丢弃（先校验+加密+落盘再清挂起，失败透传结构化错误）。 */
+  answer(requestId: string, decision: WebPasswordSaveDecision): WebPasswordSaveResult {
     const p = this.pending;
-    if (!p || p.requestId !== requestId) return;
-    this.dropPending();
+    if (!p || p.requestId !== requestId) return { ok: false, error: 'missing' };
+    if (decision === 'cancel') {
+      this.dropPending(true);
+      return { ok: true };
+    }
+    if (!this.opts.enabled()) {
+      this.dropPending(true);
+      return { ok: false, error: 'disabled' };
+    }
     const data = this.load();
     if (decision === 'never') {
-      if (!data.blacklist.includes(p.origin)) data.blacklist.push(p.origin);
-      this.persist();
+      const existed = data.blacklist.includes(p.origin);
+      if (!existed) data.blacklist.push(p.origin);
+      if (!this.writeNow()) {
+        if (!existed) data.blacklist = data.blacklist.filter((o) => o !== p.origin);
+        return { ok: false, error: 'persist-failed' };
+      }
+      this.dropPending(true);
       log.info('web.password', 'origin blacklisted', { origin: p.origin });
-      return;
+      return { ok: true };
     }
-    if (decision !== 'save') return;
-    if (!this.available()) return; // 答复途中变不可用：放弃保存
+    if (decision !== 'save') return { ok: false, error: 'missing' };
+    if (!this.available()) {
+      this.dropPending(true);
+      return { ok: false, error: 'unavailable' };
+    }
     let encPassword: string;
     try {
       encPassword = safeStorage.encryptString(p.password).toString('base64');
     } catch (err) {
-      log.warn('web.password', 'encryptString failed, entry dropped', { origin: p.origin }, err);
-      return;
+      log.warn('web.password', 'encryptString failed, pending retained', { origin: p.origin }, err);
+      return { ok: false, error: 'encrypt-failed' };
     }
+    const prevEntries = data.entries.map((e) => ({ ...e }));
     const existing = data.entries.find((e) => e.origin === p.origin && e.username === p.username);
     if (existing) {
       // 同 origin+username 改密码：覆盖更新
@@ -204,8 +272,13 @@ export class WebPasswordStore {
         useCount: 1,
       });
     }
-    this.persist();
+    if (!this.writeNow()) {
+      data.entries = prevEntries;
+      return { ok: false, error: 'persist-failed' };
+    }
+    this.dropPending(true);
     log.info('web.password', 'entry saved', { origin: p.origin });
+    return { ok: true };
   }
 
   // ---------- 自动填充（web view preload 查询） ----------
@@ -262,6 +335,6 @@ export class WebPasswordStore {
 
   dispose(): void {
     this.dropPending();
-    if (this.writeTimer) { clearTimeout(this.writeTimer); this.writeTimer = null; }
+    this.flushWrite();
   }
 }

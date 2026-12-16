@@ -15,6 +15,7 @@ import type { SessionLinkDraftItem } from '@shared/sessionLink';
 import type { XAgentDispatchSpec } from '@shared/xagentDispatch';
 import type { FoldProfile } from '@shared/transcriptFold';
 import type { CanonicalPathOptions } from './rightPanelMemoryStore';
+import type { WebActionOutcome, WebDebugSendPayload, WebWorkbenchToast } from '../web/host/WebWorkbenchHost';
 import type {
   AppSettings,
   BrowserPanelState,
@@ -64,6 +65,7 @@ import type {
   WebDownloadEvent,
   WebDownloadItem,
   WebExternalAnnotationPayload,
+  WebPopupActionOutcome,
   WebRecordingStep,
   WebShortcutEvent,
   WebViewState,
@@ -513,9 +515,9 @@ export interface ChatState {
   setWebRecording(sessionId: string, steps: WebRecordingStep[]): void;
   /** 从清单移除一步（误录的 AI 步骤 / 用户取舍）。仅渲染层视图收敛，
    *  交付时按 id 提交，主进程裁图只针对这些 id。 */
-  removeWebRecordingStep(sessionId: string, stepId: string): void;
+  removeWebRecordingStep(sessionId: string, stepId: string, tabId?: string): void;
   /** 上移/下移一步（步骤顺序是语义的一部分：流程先后决定 AI 怎么理解）。 */
-  moveWebRecordingStep(sessionId: string, stepId: string, delta: number): void;
+  moveWebRecordingStep(sessionId: string, stepId: string, delta: number, tabId?: string): void;
   /**
    * 交付录制：send 直接发送（忙碌转排队）；tochat 胶囊进输入框、备注/粘贴图走追加通道。
    * opts 来自停录复核弹层（均可空 —— 空备注等价旧的直接交付）。
@@ -523,10 +525,25 @@ export interface ChatState {
   deliverWebRecording(
     sessionId: string,
     mode: 'send' | 'tochat',
-    opts?: { note?: string; attachments?: string[]; includeNetwork?: boolean },
+    opts?: {
+      note?: string;
+      attachments?: string[];
+      includeNetwork?: boolean;
+      tabId?: string;
+      epoch?: number;
+      actionRequestId?: string;
+      shouldAbort?: () => boolean;
+      onToast?: (opts: WebWorkbenchToast) => void;
+      onOutcome?: (res: { outcome: WebPopupActionOutcome; cleared?: boolean; message?: string }) => void;
+    },
   ): Promise<void>;
-  /** 丢弃整个录制（清空主进程 + 渲染层）。 */
-  discardWebRecording(sessionId: string): Promise<void>;
+  /** 丢弃整个录制（清空主进程 + 渲染层；失败时不清理本地镜像并返回 false）。 */
+  discardWebRecording(
+    sessionId: string,
+    tabId?: string,
+    epoch?: number,
+    opts?: { onToast?: (opts: WebWorkbenchToast) => void },
+  ): Promise<boolean>;
   /** 录制复核「放入输入框」：追加文本/图片到输入框（不清空、不覆盖已有草稿）。 */
   appendComposerDraft(sessionId: string, payload: { text?: string; images?: string[] }): void;
   /** view 内白名单快捷键（nonce 驱动 WebBrowserPanel 消费：地址栏聚焦/查找条/Esc）。 */
@@ -565,7 +582,25 @@ export interface ChatState {
   sendExternalAnnotation(sessionId: string, payload: WebExternalAnnotationPayload): Promise<boolean>;
   /** 一键反馈报错：取 console/网络错误快照 → 组模板 → 走现有发送管线（无错误时不动）。
    *  note/attachments 来自复核层；脱敏闸取消返回 false 以便保留用户草稿。 */
-  sendWebErrorReport(sessionId: string, opts?: { note?: string; attachments?: string[] }): Promise<boolean>;
+  sendWebErrorReport(
+    sessionId: string,
+    opts?: {
+      note?: string;
+      attachments?: string[];
+      tabId?: string;
+      epoch?: number;
+      actionRequestId?: string;
+      shouldAbort?: () => boolean;
+      onToast?: (opts: WebWorkbenchToast) => void;
+      onOutcome?: (res: { outcome: WebPopupActionOutcome; message?: string }) => void;
+    },
+  ): Promise<boolean>;
+  /** 调试抽屉报告发送：在主窗权威会话通道完成脱敏闸、投递/排队，并返回终态（供弹出窗远程委托）。 */
+  sendWebDebugReport(
+    sessionId: string,
+    payload: WebDebugSendPayload,
+    opts?: { onToast?: (opts: WebWorkbenchToast) => void; actionRequestId?: string },
+  ): Promise<WebActionOutcome>;
   /** 批注提交事件入口（send = 立即发送；collect = 入清单）。 */
   onWebAnnotationEvent(evt: WebAnnotationEvent): void;
   init(): Promise<void>;

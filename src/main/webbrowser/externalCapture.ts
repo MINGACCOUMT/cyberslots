@@ -148,7 +148,7 @@ $rows = @()
   return $true
 }, [IntPtr]::Zero)
 if ($rows.Count -eq 0) { Write-Output '' } else {
-  Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($rows | ConvertTo-Json -Compress))))
+  Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject @($rows) -Compress))))
 }
 `;
 }
@@ -158,8 +158,14 @@ async function listViaPowerShell(): Promise<PsWindowRow[] | null> {
   const out = await runPs(psEnumScript(process.pid));
   if (!out) return [];
   try {
-    const rows = JSON.parse(Buffer.from(out, 'base64').toString('utf8')) as PsWindowRow[];
-    return Array.isArray(rows) ? rows.filter((r) => r && /^\d+$/.test(String(r.hwnd)) && typeof r.title === 'string') : [];
+    const parsed: unknown = JSON.parse(Buffer.from(out, 'base64').toString('utf8'));
+    const rows = Array.isArray(parsed)
+      ? (parsed as PsWindowRow[])
+      : parsed && typeof parsed === 'object'
+        ? [parsed as PsWindowRow]
+        : null;
+    if (!rows) return null;
+    return rows.filter((r) => r && /^\d+$/.test(String(r.hwnd)) && typeof r.title === 'string');
   } catch {
     return null;
   }
@@ -293,8 +299,27 @@ export async function captureExternalWindow(id: string): Promise<WebExternalCapt
  * 兜），不该把异常抛进渲染层。两者各自 try/catch 并带精确 scope（web.ext）落日志，
  * 已满足「失败可定位」的契约，套上 handleIpc 只是多一层永不触发的 catch。
  */
-export function registerExternalCaptureIpc(): void {
-  ipcMain.handle(IPC.webExternalList, async () => {
+let defaultMainSenderGuard: ((sender: Electron.WebContents) => boolean) | null = null;
+
+/** 注入默认主窗 sender 校验（由 registerWebBrowserIpc 绑定，免 main/ipc 额外传参）。 */
+export function setExternalCaptureMainGuard(
+  guard: ((sender: Electron.WebContents) => boolean) | null,
+): void {
+  defaultMainSenderGuard = guard;
+}
+
+export function registerExternalCaptureIpc(
+  isMainSender?: (sender: Electron.WebContents) => boolean,
+): void {
+  const allowed = (sender: Electron.WebContents | undefined): boolean => {
+    const guard = isMainSender ?? defaultMainSenderGuard;
+    return Boolean(guard && sender && guard(sender));
+  };
+  ipcMain.handle(IPC.webExternalList, async (e) => {
+    if (!allowed(e.sender)) {
+      log.warn('web.ext', 'rejected non-main webExternalList', {});
+      return [];
+    }
     try {
       return await listExternalWindows();
     } catch (err) {
@@ -302,11 +327,16 @@ export function registerExternalCaptureIpc(): void {
       return [];
     }
   });
-  ipcMain.handle(IPC.webExternalCapture, async (_e, a: { id: string }) => {
+  ipcMain.handle(IPC.webExternalCapture, async (e, a: { id?: string } | null | undefined) => {
+    if (!allowed(e.sender)) {
+      log.warn('web.ext', 'rejected non-main webExternalCapture', {});
+      return null;
+    }
+    if (!a || typeof a.id !== 'string' || !a.id) return null;
     try {
       return await captureExternalWindow(a.id);
     } catch (err) {
-      log.error('web.ext', 'capture external window failed', { id: a.id }, err);
+      log.error('web.ext', 'capture external window failed', { id: a?.id }, err);
       return null;
     }
   });

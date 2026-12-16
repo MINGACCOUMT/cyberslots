@@ -7,10 +7,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+const ipcHandlers = new Map<string, (e: { sender?: unknown }, arg?: unknown) => Promise<unknown>>();
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
-  desktopCapturer: { getSources: vi.fn() },
-  ipcMain: { handle: vi.fn() },
+  desktopCapturer: { getSources: vi.fn(async () => []) },
+  ipcMain: { handle: vi.fn((ch: string, fn: (e: { sender?: unknown }, arg?: unknown) => Promise<unknown>) => ipcHandlers.set(ch, fn)) },
   nativeImage: { createFromBuffer: vi.fn() },
   screen: { getAllDisplays: () => [] },
 }));
@@ -20,7 +21,15 @@ vi.mock('../log/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { fullResThumbSize, handleToId, isAnnotatableWindow, mergeWindowLists } from './externalCapture';
+import { IPC } from '@shared/ipc';
+import {
+  fullResThumbSize,
+  handleToId,
+  isAnnotatableWindow,
+  mergeWindowLists,
+  registerExternalCaptureIpc,
+  setExternalCaptureMainGuard,
+} from './externalCapture';
 
 describe('isAnnotatableWindow', () => {
   it('排除自身窗口（源 id 命中 HWND 集合）', () => {
@@ -96,5 +105,29 @@ describe('mergeWindowLists', () => {
   it('desktopCapturer 独有源不进列表（PS 枚举是超集；防自身窗口经 dc 漏回）', () => {
     const rows = mergeWindowLists([], [dcSrc('999')]);
     expect(rows).toEqual([]);
+  });
+});
+
+describe('registerExternalCaptureIpc 主窗发送方守卫', () => {
+  it('注入 setExternalCaptureMainGuard 后仅主窗可调用 webExternalList / webExternalCapture', async () => {
+    ipcHandlers.clear();
+    setExternalCaptureMainGuard((sender) => sender.id === 1);
+    registerExternalCaptureIpc();
+    const listHandler = ipcHandlers.get(IPC.webExternalList)!;
+    const capHandler = ipcHandlers.get(IPC.webExternalCapture)!;
+
+    expect(await listHandler({ sender: { id: 10 } })).toEqual([]);
+    expect(await capHandler({ sender: { id: 10 } }, { id: '99' })).toBeNull();
+
+    // guard 未注入或清空时必须 fail-closed（即使 sender id=1 亦拒绝）
+    setExternalCaptureMainGuard(null);
+    expect(await listHandler({ sender: { id: 1 } })).toEqual([]);
+    expect(await capHandler({ sender: { id: 1 } }, { id: '99' })).toBeNull();
+
+    // 注入有效 guard 时空/坏入参安全返回 null，不因 catch 读 a.id 抛 TypeError
+    setExternalCaptureMainGuard((sender) => sender.id === 1);
+    expect(await capHandler({ sender: { id: 1 } }, undefined)).toBeNull();
+    expect(await capHandler({ sender: { id: 1 } }, null)).toBeNull();
+    setExternalCaptureMainGuard(null);
   });
 });

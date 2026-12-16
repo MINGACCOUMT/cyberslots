@@ -1,7 +1,7 @@
 import { sessionRootsOf } from '@shared/sessionRoots';
 import { buildRecordingSelectionText } from '@shared/selectionChips';
 import type { AnnotationSelection } from '@shared/types';
-import type { WebAnnotation, WebErrorReport, WebExternalAnnotationPayload, WebRecordingEvidence, WebTabOpenResult } from '@shared/webBrowser';
+import type { WebAnnotation, WebErrorReport, WebExternalAnnotationPayload, WebPopupActionOutcome, WebRecordingEvidence, WebTabOpenResult } from '@shared/webBrowser';
 import { WEB_TAB_LIMIT_DEFAULT } from '@shared/webBrowser';
 
 import { translate } from '../i18n';
@@ -17,6 +17,9 @@ import { deliverOrQueuePromptImpl } from './promptDelivery';
 import { showToast } from './toastStore';
 import { useWebAcceptStore } from './webAcceptStore';
 import { gateWebSend, scanTextSensitive } from './webSendGateStore';
+import type { StoreApi } from 'zustand';
+import { createDockWebHostResolver, type DockChatStoreSlice } from '../web/host/DockWebHost';
+import { registerDefaultWebWorkbenchHostResolver } from '../web/host/WebWorkbenchHost';
 
 /** 将内置浏览器批注转为会话选区结构（不带 thumbDataUrl 大串，完整保留定位/源码/组件元数据）。 */
 export function webAnnotationToSelection(a: WebAnnotation, stale = false): AnnotationSelection {
@@ -89,12 +92,44 @@ export type ChatWebActions = Pick<
   | 'appendComposerDraft'
   | 'sendExternalAnnotation'
   | 'sendWebErrorReport'
+  | 'sendWebDebugReport'
 >;
 
-export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebActions {
+export function createChatWebActions(
+  set: ChatSetFn,
+  get: ChatGetFn,
+  store?: StoreApi<ChatState>,
+): ChatWebActions {
+  if (store) {
+    registerDefaultWebWorkbenchHostResolver(
+      createDockWebHostResolver(store as unknown as StoreApi<DockChatStoreSlice>),
+    );
+  }
   // 防止用户连点「发送」/「合并发送」在异步确认闸或探活窗口期内重入双发。
   const sendingAnnotations = new Set<string>();
   const deliveringRecordings = new Set<string>();
+  const sendingErrorReports = new Set<string>();
+  const sendingDebugReports = new Set<string>();
+  const failedClearBatches = new Set<string>();
+  const forgetFailedClearSession = (sessionId: string): void => {
+    const prefix = `${sessionId}\0`;
+    for (const k of failedClearBatches) {
+      if (k.startsWith(prefix)) failedClearBatches.delete(k);
+    }
+  };
+  const rememberFailedClearBatch = (batchKey: string): void => {
+    failedClearBatches.add(batchKey);
+    while (failedClearBatches.size > 64) {
+      const oldest = failedClearBatches.keys().next().value;
+      if (!oldest) break;
+      failedClearBatches.delete(oldest);
+    }
+  };
+  const isStaleEpoch = (sessionId: string, expectedEpoch?: number): boolean => {
+    if (!expectedEpoch || expectedEpoch <= 0) return false;
+    const liveEpoch = get().webViews[sessionId]?.epoch ?? 0;
+    return liveEpoch > 0 && liveEpoch !== expectedEpoch;
+  };
   return {
     async webOpenInPanel(sessionId, url, expand) {
       const startSessions = get().sessions;
@@ -219,7 +254,9 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
         return;
       }
       const confirmEnabled = get().settings?.browser.envAnnotateConfirm !== false;
+      const canRemoteGate = typeof window.cyberslots?.webSendGateRelay === 'function';
       if (
+        !canRemoteGate &&
         annotation.ownership !== 'local' &&
         confirmEnabled &&
         get().webViews[sessionId]?.popped &&
@@ -229,6 +266,7 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
       }
       // send：单条立即走现有发送管线（元素裁剪图作为附件，结构化 selection 渲染为魔法贴卡）。
       void gateWebSend({
+        sessionId,
         kind: 'annotations',
         n: 1,
         n2: annotation.attachmentPath ? 1 : 0,
@@ -278,10 +316,17 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
         const envItem = items.find((a) => a.ownership !== 'local');
         if (envItem) {
           const confirmEnabled = get().settings?.browser.envAnnotateConfirm !== false;
-          if (confirmEnabled && get().webViews[sessionId]?.popped && typeof window.cyberslots?.webFocusSession === 'function') {
+          const canRemoteGate = typeof window.cyberslots?.webSendGateRelay === 'function';
+          if (
+            !canRemoteGate &&
+            confirmEnabled &&
+            get().webViews[sessionId]?.popped &&
+            typeof window.cyberslots?.webFocusSession === 'function'
+          ) {
             void window.cyberslots.webFocusSession(sessionId).catch(() => undefined);
           }
           const ok = await gateWebSend({
+            sessionId,
             kind: 'annotations',
             n: items.length,
             n2: items.filter((a) => a.attachmentPath || a.pastedPaths?.length).length,
@@ -334,6 +379,7 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
     },
 
     appendWebRecordingStep(sessionId, step, index) {
+      if (index === 0) forgetFailedClearSession(sessionId);
       set((s) => {
         const list = s.webRecordings[sessionId] ?? [];
         // 新录制的首步（index 0）= 主进程已清空清单：镜像必须同步归零，
@@ -348,23 +394,30 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
     },
 
     setWebRecording(sessionId, steps) {
+      forgetFailedClearSession(sessionId);
       set((s) => ({ webRecordings: { ...s.webRecordings, [sessionId]: steps } }));
     },
 
-    removeWebRecordingStep(sessionId, stepId) {
-      set((s) => ({
-        webRecordings: {
-          ...s.webRecordings,
-          [sessionId]: (s.webRecordings[sessionId] ?? []).filter((x) => x.id !== stepId),
-        },
-      }));
+    removeWebRecordingStep(sessionId, stepId, tabId) {
+      set((s) => {
+        const activeTabId = s.webViews[sessionId]?.activeTabId;
+        if (tabId && activeTabId && tabId !== activeTabId) return {};
+        return {
+          webRecordings: {
+            ...s.webRecordings,
+            [sessionId]: (s.webRecordings[sessionId] ?? []).filter((x) => x.id !== stepId),
+          },
+        };
+      });
       // 主进程是权威清单（快照拉齐与交付取序都按它）：镜像删了必须同调，
       // 否则录制中一次 refetch 就把已删步骤捞回来。
-      void window.cyberslots.webRecordRemoveStep(sessionId, stepId).catch(() => undefined);
+      void window.cyberslots.webRecordRemoveStep(sessionId, stepId, tabId).catch(() => undefined);
     },
 
-    moveWebRecordingStep(sessionId, stepId, delta) {
+    moveWebRecordingStep(sessionId, stepId, delta, tabId) {
       set((s) => {
+        const activeTabId = s.webViews[sessionId]?.activeTabId;
+        if (tabId && activeTabId && tabId !== activeTabId) return {};
         const list = [...(s.webRecordings[sessionId] ?? [])];
         const i = list.findIndex((x) => x.id === stepId);
         const j = i + delta;
@@ -377,19 +430,69 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
       });
       // 排序同样落到权威清单：recordAttach 按主进程顺序过滤返回，
       // 只改镜像会让用户在清单里的上/下移在交付消息里完全失效（越界由主进程自判）。
-      void window.cyberslots.webRecordMoveStep(sessionId, stepId, delta).catch(() => undefined);
+      void window.cyberslots.webRecordMoveStep(sessionId, stepId, delta, tabId).catch(() => undefined);
     },
 
     async deliverWebRecording(sessionId, mode, opts) {
-      if (deliveringRecordings.has(sessionId)) return;
-      const steps = get().webRecordings[sessionId] ?? [];
-      if (!steps.length) return;
-      // 归档会话只读：交付入口 UI 已禁用，这里兜底 —— 必须先于裁图脱离登记，
-      // 否则清完清单再发送失败会让一段录制凭空消失。
-      const meta = get().sessions.find((m) => m.id === sessionId);
-      if (meta?.archived) return;
+      const emitToast = opts?.onToast ?? showToast;
+      const reportOutcome = (outcome: WebPopupActionOutcome, cleared?: boolean, message?: string): void => {
+        opts?.onOutcome?.({ outcome, cleared, message });
+      };
+      const targetTabId = opts?.tabId;
+      const targetEpoch = opts?.epoch;
+      if (deliveringRecordings.has(sessionId) || isStaleEpoch(sessionId, targetEpoch)) {
+        reportOutcome('cancelled');
+        return;
+      }
+      // 必须在首次 await 之前占锁，防止快速双击穿过异步 webRecordSnapshot 造成双发。
       deliveringRecordings.add(sessionId);
       try {
+        let steps = get().webRecordings[sessionId] ?? [];
+        if ((targetTabId || targetEpoch) && typeof window.cyberslots?.webRecordSnapshot === 'function') {
+          const activeView = get().webViews[sessionId];
+          if (
+            !steps.length ||
+            activeView?.popped ||
+            (targetTabId && activeView?.activeTabId !== targetTabId) ||
+            (targetEpoch && activeView?.epoch !== targetEpoch)
+          ) {
+            const snap = await (
+              targetEpoch
+                ? window.cyberslots.webRecordSnapshot(sessionId, targetTabId, targetEpoch)
+                : window.cyberslots.webRecordSnapshot(sessionId, targetTabId)
+            ).catch(() => null);
+            if (targetEpoch && snap?.epoch && snap.epoch !== targetEpoch) {
+              reportOutcome('cancelled');
+              return;
+            }
+            if (snap && Array.isArray(snap.steps)) steps = snap.steps;
+          }
+        }
+        if (opts?.shouldAbort?.() || isStaleEpoch(sessionId, targetEpoch)) {
+          reportOutcome('cancelled');
+          return;
+        }
+        if (!steps.length) {
+          reportOutcome(
+            'failed',
+            undefined,
+            get().settings?.language === 'en' ? 'No recorded steps to send' : '没有可发送的录制步骤',
+          );
+          return;
+        }
+        // 归档会话只读：交付入口 UI 已禁用，这里兜底 —— 必须先于裁图脱离登记，
+        // 否则清完清单再发送失败会让一段录制凭空消失。
+        const meta = get().sessions.find((m) => m.id === sessionId);
+        if (meta?.archived) {
+          reportOutcome('archived', false, translate('webRecordArchived'));
+          return;
+        }
+        const batchKey = `${sessionId}\0${targetEpoch ?? 0}\0${targetTabId ?? ''}\0${steps[0]?.createdAt ?? 0}\0${steps.map((s) => s.id).join(',')}`;
+        if (failedClearBatches.has(batchKey)) {
+          emitToast({ message: translate('webRecordClearFailed'), kind: 'warn' });
+          reportOutcome('cancelled');
+          return;
+        }
         const zh = get().settings?.language !== 'en';
         // 复核弹层载荷：意图输入（可空）与粘贴图片（已落临时文件）。
         const note = opts?.note?.trim() ?? '';
@@ -403,7 +506,12 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             return await Promise.race([
-              window.cyberslots.webRecordClear(sessionId, true).then(
+              (targetEpoch
+                ? window.cyberslots.webRecordClear(sessionId, true, targetTabId, targetEpoch)
+                : targetTabId
+                  ? window.cyberslots.webRecordClear(sessionId, true, targetTabId)
+                  : window.cyberslots.webRecordClear(sessionId, true)
+              ).then(
                 () => 'ok' as const,
                 (err: unknown) => {
                   rlog.warn('web', 'webRecordClear failed after recording delivery', {
@@ -425,16 +533,23 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
             if (timer !== undefined) clearTimeout(timer);
           }
         };
-        const finalizeRecordingClear = async (): Promise<void> => {
+        const finalizeRecordingClear = async (): Promise<boolean> => {
           const claimStatus = await claimCrops();
+          const shouldSyncStore =
+            (!targetTabId || get().webViews[sessionId]?.activeTabId === targetTabId) &&
+            !isStaleEpoch(sessionId, targetEpoch);
           if (claimStatus === 'ok') {
-            set((s) => ({ webRecordings: { ...s.webRecordings, [sessionId]: [] } }));
-            return;
+            if (shouldSyncStore) set((s) => ({ webRecordings: { ...s.webRecordings, [sessionId]: [] } }));
+            return true;
           }
-          showToast({ message: translate('webRecordClearFailed'), kind: 'warn' });
-          if (typeof window.cyberslots?.webRecordSnapshot === 'function') {
+          emitToast({ message: translate('webRecordClearFailed'), kind: 'warn' });
+          if (shouldSyncStore && typeof window.cyberslots?.webRecordSnapshot === 'function') {
             try {
-              const snap = await window.cyberslots.webRecordSnapshot(sessionId);
+              const snap = targetEpoch
+                ? await window.cyberslots.webRecordSnapshot(sessionId, targetTabId, targetEpoch)
+                : targetTabId
+                  ? await window.cyberslots.webRecordSnapshot(sessionId, targetTabId)
+                  : await window.cyberslots.webRecordSnapshot(sessionId);
               if (snap && Array.isArray(snap.steps)) {
                 set((s) => ({ webRecordings: { ...s.webRecordings, [sessionId]: snap.steps } }));
               }
@@ -446,6 +561,7 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
               });
             }
           }
+          return false;
         };
         // 全分辨率裁图**仅在交付时刻**生成（列表演示用缩略图，避免 N 步 N 份全图落盘）；
         // 同一趟还取回**交付证据**（console/网络计数 + 每步 `effect`）—— 证据只在主进程
@@ -454,11 +570,29 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
         let evidence: WebRecordingEvidence | undefined;
         try {
           const ids = steps.filter((s) => s.box).map((s) => s.id);
-          const res = await window.cyberslots.webRecordAttach(sessionId, ids, opts?.includeNetwork === true);
+          const res = targetEpoch
+            ? await window.cyberslots.webRecordAttach(
+                sessionId,
+                ids,
+                opts?.includeNetwork === true,
+                targetTabId,
+                targetEpoch,
+              )
+            : targetTabId
+              ? await window.cyberslots.webRecordAttach(sessionId, ids, opts?.includeNetwork === true, targetTabId)
+              : await window.cyberslots.webRecordAttach(sessionId, ids, opts?.includeNetwork === true);
           withShots = res.steps;
           evidence = res.evidence;
-        } catch {
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('stale-epoch')) {
+            reportOutcome('cancelled');
+            return;
+          }
           withShots = steps; // 补图/取证失败不阻塞交付（文本步骤本身可用）
+        }
+        if (opts?.shouldAbort?.() || isStaleEpoch(sessionId, targetEpoch)) {
+          reportOutcome('cancelled');
+          return;
         }
         const text = buildRecordingSelectionText(withShots, zh, evidence);
         // 交付前脱敏确认闸（工程环境/外部站点）：**send 与 tochat 两条交付路径同闸**——
@@ -466,14 +600,23 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
         const envItem = withShots.find((s) => s.ownership !== 'local');
         if (envItem) {
           const ok = await gateWebSend({
+            sessionId,
             kind: 'annotations',
             n: withShots.length,
             n2: withShots.filter((s) => s.attachmentPath).length,
             url: envItem.url ?? envItem.title ?? '',
             ownership: envItem.ownership,
             confirmEnabled: get().settings?.browser.envAnnotateConfirm !== false,
+            ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
           });
-          if (!ok) return;
+          if (!ok) {
+            reportOutcome('cancelled');
+            return;
+          }
+        }
+        if (opts?.shouldAbort?.() || isStaleEpoch(sessionId, targetEpoch)) {
+          reportOutcome('cancelled');
+          return;
         }
         const crops = withShots.map((s) => s.attachmentPath).filter((p): p is string => !!p);
         // 附件序：逐步裁图在前（录制本体），用户粘贴的见图殿后。
@@ -486,13 +629,21 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
             text: body,
             attachments,
             archivedMessage: translate('webRecordArchived'),
+            onToast: opts?.onToast,
           });
-          if (outcome !== 'sent' && outcome !== 'queued') return;
-          await finalizeRecordingClear();
+          if (outcome !== 'sent' && outcome !== 'queued') {
+            reportOutcome(outcome);
+            return;
+          }
+          const cleared = await finalizeRecordingClear();
+          if (!cleared) rememberFailedClearBatch(batchKey);
+          reportOutcome(outcome, cleared);
           return;
         }
         if (get().sessions.find((m) => m.id === sessionId)?.archived) {
-          showToast({ message: translate('webRecordArchived'), kind: 'error' });
+          const msg = translate('webRecordArchived');
+          emitToast({ message: msg, kind: 'error' });
+          reportOutcome('archived', false, msg);
           return;
         }
         // tochat：作为选区引用进输入框（胶囊），用户可先补一句再发 —— 激活既有 tochat 语义。
@@ -518,20 +669,40 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
         };
         get().addSelection(sessionId, ann);
         // 与 send 同源：等待主进程清空与裁图脱离结果后再同步清镜像；失败/超时显式告警并回拉快照。
-        await finalizeRecordingClear();
+        const cleared = await finalizeRecordingClear();
+        if (!cleared) rememberFailedClearBatch(batchKey);
         // 复核弹层的意图文字与粘贴图片**追加**回输入框（非破坏性：不动用户已有
         // 草稿/胶囊/附件）：Composer 消费即清，用户可继续编辑、与其他上下文合并后再发。
         if (note || pasted.length) {
           get().appendComposerDraft(sessionId, { text: note, images: pasted });
         }
+        reportOutcome('tochat', cleared);
       } finally {
         deliveringRecordings.delete(sessionId);
       }
     },
 
-    async discardWebRecording(sessionId) {
-      set((s) => ({ webRecordings: { ...s.webRecordings, [sessionId]: [] } }));
-      await window.cyberslots.webRecordClear(sessionId).catch(() => undefined);
+    async discardWebRecording(sessionId, tabId, epoch, opts) {
+      const emitToast = opts?.onToast ?? showToast;
+      if (isStaleEpoch(sessionId, epoch)) return false;
+      try {
+        await (epoch
+          ? window.cyberslots.webRecordClear(sessionId, false, tabId, epoch)
+          : tabId
+            ? window.cyberslots.webRecordClear(sessionId, false, tabId)
+            : window.cyberslots.webRecordClear(sessionId));
+      } catch {
+        emitToast({ message: translate('webRecordDiscard'), kind: 'error' });
+        return false;
+      }
+      forgetFailedClearSession(sessionId);
+      set((s) => {
+        const view = s.webViews[sessionId];
+        if (tabId && view?.activeTabId && tabId !== view.activeTabId) return {};
+        if (epoch && view?.epoch && epoch !== view.epoch) return {};
+        return { webRecordings: { ...s.webRecordings, [sessionId]: [] } };
+      });
+      return true;
     },
 
     appendComposerDraft(sessionId, payload) {
@@ -584,41 +755,114 @@ export function createChatWebActions(set: ChatSetFn, get: ChatGetFn): ChatWebAct
     },
 
     async sendWebErrorReport(sessionId, opts) {
+      const emitToast = opts?.onToast ?? showToast;
+      const reportOutcome = (outcome: WebPopupActionOutcome, message?: string): void => {
+        opts?.onOutcome?.({ outcome, message });
+      };
+      if (sendingErrorReports.has(sessionId) || isStaleEpoch(sessionId, opts?.epoch)) {
+        reportOutcome('cancelled');
+        return false;
+      }
       if (get().sessions.find((m) => m.id === sessionId)?.archived) {
-        showToast({ message: translate('inputArchived'), kind: 'error' });
+        const msg = translate('inputArchived');
+        emitToast({ message: msg, kind: 'error' });
+        reportOutcome('archived', msg);
         return false;
       }
-      let rep: WebErrorReport | null = null;
+      sendingErrorReports.add(sessionId);
       try {
-        rep = await window.cyberslots.webErrorReport(sessionId);
-      } catch {
-        return false;
+        let rep: WebErrorReport | null = null;
+        try {
+          rep = opts?.epoch
+            ? await window.cyberslots.webErrorReport(sessionId, opts.tabId, opts.epoch)
+            : opts?.tabId
+              ? await window.cyberslots.webErrorReport(sessionId, opts.tabId)
+              : await window.cyberslots.webErrorReport(sessionId);
+        } catch {
+          const msg = translate('webErrReviewLoadFailed');
+          emitToast({ message: msg, kind: 'error' });
+          reportOutcome('failed', msg);
+          return false;
+        }
+        if (opts?.shouldAbort?.() || isStaleEpoch(sessionId, opts?.epoch)) {
+          reportOutcome('cancelled');
+          return false;
+        }
+        if (!rep || (!rep.consoleErrors.length && !rep.netErrors.length)) {
+          const msg = translate('webErrReviewEmpty');
+          emitToast({ message: msg, kind: 'warn' });
+          reportOutcome('failed', msg);
+          return false;
+        }
+        // 工程环境先过脱敏确认闸：报错串里的 key=value 形态扫一遍敏感 key。
+        const ok = await gateWebSend({
+          sessionId,
+          kind: 'errorReport',
+          n: rep.consoleErrors.length,
+          n2: rep.netErrors.length,
+          url: rep.url,
+          ownership: rep.ownership,
+          confirmEnabled: get().settings?.browser.envAnnotateConfirm !== false,
+          hits: scanTextSensitive([...rep.consoleErrors, ...rep.netErrors]),
+          ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
+        });
+        if (!ok || opts?.shouldAbort?.() || isStaleEpoch(sessionId, opts?.epoch)) {
+          reportOutcome('cancelled');
+          return false;
+        }
+        const reportText = buildWebErrorReportMessage(rep, get().settings?.language !== 'en');
+        const note = opts?.note?.trim() ?? '';
+        const text = note ? `${note}\n\n${reportText}` : reportText;
+        const attachments = (opts?.attachments ?? []).filter((p): p is string => !!p);
+        // 统一走 deliverOrQueuePromptImpl：归档阻止；运行/等待/在途/回退/已有排队入队并提示；空闲直发。
+        const outcome = await deliverOrQueuePromptImpl(get, sessionId, {
+          text,
+          attachments,
+          onToast: opts?.onToast,
+        });
+        reportOutcome(outcome);
+        if (outcome !== 'sent' && outcome !== 'queued') return false;
+        // 验收闭环（§5.6）：报错反馈同属批注类批次（无图条目，只参与回合归因/待验收转换）。
+        useWebAcceptStore.getState().recordErrorReport(sessionId, rep);
+        return true;
+      } finally {
+        sendingErrorReports.delete(sessionId);
       }
-      if (!rep || (!rep.consoleErrors.length && !rep.netErrors.length)) return false;
-      // 工程环境先过脱敏确认闸：报错串里的 key=value 形态扫一遍敏感 key。
-      const ok = await gateWebSend({
-        kind: 'errorReport',
-        n: rep.consoleErrors.length,
-        n2: rep.netErrors.length,
-        url: rep.url,
-        ownership: rep.ownership,
-        confirmEnabled: get().settings?.browser.envAnnotateConfirm !== false,
-        hits: scanTextSensitive([...rep.consoleErrors, ...rep.netErrors]),
-      });
-      if (!ok) return false;
-      const reportText = buildWebErrorReportMessage(rep, get().settings?.language !== 'en');
-      const note = opts?.note?.trim() ?? '';
-      const text = note ? `${note}\n\n${reportText}` : reportText;
-      const attachments = (opts?.attachments ?? []).filter((p): p is string => !!p);
-      // 统一走 deliverOrQueuePromptImpl：归档阻止；运行/等待/在途/回退/已有排队入队并提示；空闲直发。
-      const outcome = await deliverOrQueuePromptImpl(get, sessionId, {
-        text,
-        attachments,
-      });
-      if (outcome !== 'sent' && outcome !== 'queued') return false;
-      // 验收闭环（§5.6）：报错反馈同属批注类批次（无图条目，只参与回合归因/待验收转换）。
-      useWebAcceptStore.getState().recordErrorReport(sessionId, rep);
-      return true;
+    },
+
+    async sendWebDebugReport(sessionId, payload, opts) {
+      const emitToast = opts?.onToast ?? showToast;
+      if (sendingDebugReports.has(sessionId) || isStaleEpoch(sessionId, payload.epoch)) {
+        return 'cancelled';
+      }
+      if (get().sessions.find((m) => m.id === sessionId)?.archived) {
+        emitToast({ message: translate('inputArchived'), kind: 'error' });
+        return 'archived';
+      }
+      sendingDebugReports.add(sessionId);
+      try {
+        const ok = await gateWebSend({
+          sessionId,
+          kind: payload.kind,
+          n: payload.n,
+          url: payload.url,
+          ownership: payload.ownership,
+          confirmEnabled: get().settings?.browser.envAnnotateConfirm !== false,
+          hits: payload.hits,
+          ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
+        });
+        if (!ok || payload.shouldAbort?.() || isStaleEpoch(sessionId, payload.epoch)) {
+          return 'cancelled';
+        }
+        return await deliverOrQueuePromptImpl(get, sessionId, {
+          text: payload.text,
+          attachments: payload.attachments,
+          webDebugCard: payload.webDebugCard,
+          onToast: opts?.onToast,
+        });
+      } finally {
+        sendingDebugReports.delete(sessionId);
+      }
     },
   };
 }

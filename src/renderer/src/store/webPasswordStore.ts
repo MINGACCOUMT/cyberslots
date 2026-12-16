@@ -15,6 +15,8 @@
 import { create } from 'zustand';
 
 import type { WebPasswordSaveAsk, WebPasswordSaveDecision } from '@shared/webBrowser';
+import { translate } from '../i18n';
+import { showToast } from './toastStore';
 
 interface WebPasswordStore {
   pending: WebPasswordSaveAsk | null;
@@ -30,7 +32,22 @@ export const useWebPasswordStore = create<WebPasswordStore>((set, get) => ({
     const p = get().pending;
     if (!p) return;
     set({ pending: null });
-    void window.cyberslots.webPasswordSaveAnswer(p.requestId, decision).catch(() => undefined);
+    void window.cyberslots
+      .webPasswordSaveAnswer(p.requestId, decision)
+      .then((res) => {
+        if (!res || res.ok || res.error === 'missing') return;
+        const msg =
+          res.error === 'unavailable' || res.error === 'disabled'
+            ? translate('webPwUnavailable')
+            : translate('webPwSaveFailed');
+        showToast({ message: msg, kind: 'error' });
+        if (res.error === 'encrypt-failed' || res.error === 'persist-failed') {
+          set((s) => (s.pending ? {} : { pending: p }));
+        }
+      })
+      .catch(() => {
+        showToast({ message: translate('webPwSaveFailed'), kind: 'error' });
+      });
   },
   setPending(ask) {
     set({ pending: ask });

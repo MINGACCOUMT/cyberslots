@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserWindow, WebContentsView } from 'electron';
 import type {
-  WebAnnotation, WebConsoleEntry, WebNetworkEntry, WebRecordingEvidence, WebRecordingNetDetails,
-  WebRecordingSignal, WebRecordingStep, WebTabOwner, WebTrustedCert, WebUrlOwnership, WebViewState,
+  PopupLayoutInsets, WebAnnotation, WebConsoleEntry, WebNetworkEntry, WebRecordingEvidence, WebRecordingNetDetails,
+  WebRecordingSignal, WebRecordingStep, WebRecordStopReason, WebTabOwner, WebTrustedCert, WebUrlOwnership, WebViewState,
   WebViewportPreset,
 } from '../../shared/webBrowser';
 import { POPUP_TABSTRIP_H } from './popupPlacement';
@@ -68,6 +68,14 @@ export interface WebTab {
   /** 本 tab **未交付**的录制裁图目录（交付确认即脱离登记；丢弃/切走销毁回收）。
    *  登记**按 tab 分账**：组级登记会让一个 tab 的丢弃/交付误伤另一个 tab 的裁图。 */
   recordCropDirs: Set<string>;
+  /** 停录权威序号（单调递增，与 tabId/epoch 一起确保停录自动弹复核恰好一次）。 */
+  recordStopSeq?: number;
+  /** 最近一次停录原因（区分用户完成 vs 切模式/清台账）。 */
+  recordStopReason?: WebRecordStopReason;
+  /** 本轮录制捕获/停录时网页视口快照（宽度/高度/缩放/预设，复核栏缩窄或缩放后防重裁错位）。 */
+  recordViewport?: { width: number; height: number; zoom?: number; preset?: WebViewportPreset } | null;
+  /** 录制代次（每次清零/重开递增，防迟到异步 step 回调把已清录制复活）。 */
+  recordGeneration?: number;
   /** 录制中 AI 注入步骤的打标时间窗（agentCdpSend 的输入类命令置位，见 markAgentInput）。 */
   agentInputUntil: number;
   /** 内存态 console error 环形缓冲（最多 20 条） */
@@ -233,6 +241,8 @@ export interface WebGroup {
   popupOverlayOpen: boolean;
   /** popupOverlayOpen 的按来源持有集合（permission / bookmarks）；全部清零后才恢复 WCV。 */
   popupOverlayReasons?: Set<'permission' | 'bookmarks'>;
+  /** 弹出窗停靠工作台当前占用的让位尺寸（CSS px）。 */
+  popupLayoutInsets?: PopupLayoutInsets;
   sessionTitle?: string;
   /** window.open 放行的真实 popup 客窗集合（区别于上面 dock 弹出态的 popup）。
    *  did-create-window 入组、closed 摘除；destroyGroup 统一销毁防孤儿。 */

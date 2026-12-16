@@ -1106,7 +1106,7 @@ export const ANNOTATION_LAYER_SRC = `
     // 就地卸下录制监听并上报 record-stop 让主进程状态收敛（否则批注点击会被录成步骤）。
     if (on && recording) {
       disableRecord();
-      send({ type: 'record-stop', discard: false });
+      send({ type: 'record-stop', discard: false, reason: 'other' });
     }
     if (active) disableAnnotate(); // 从录制切回批注（recording 由 setRecord 独立管）
     mode = 'annotate';

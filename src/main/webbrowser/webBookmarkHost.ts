@@ -77,6 +77,7 @@ const POPUP_HOSTED_SHORTCUTS = new Set<string>([
   'bookmark-add',
   'bookmark-bar-toggle',
   'bookmark-manager',
+  'record-review',
 ]);
 
 /** 多来源持有 popupOverlay 状态：仅当所有浮层来源均关闭时才将 WCV 恢复可见。 */
@@ -138,7 +139,11 @@ export class WebBookmarkHost {
   }
 
   popupBarExtraCssHeight(): number {
-    return isBookmarksBarVisible() ? POPUP_BOOKMARKS_BAR_H : 0;
+    try {
+      return isBookmarksBarVisible() ? POPUP_BOOKMARKS_BAR_H : 0;
+    } catch {
+      return 0;
+    }
   }
 
   create(input: WebBookmarkCreateInput): WebBookmarkMutationResult {
@@ -322,12 +327,22 @@ export class WebBookmarkHost {
     menu.popup({ window: popup, x, y });
   }
 
+  private isLivePopupGroup(g: WebGroup, popup: BrowserWindow): boolean {
+    return (
+      !popup.isDestroyed() &&
+      g.popped &&
+      g.popup === popup &&
+      this.deps.getGroup(g.sessionId) === g
+    );
+  }
+
   private executePopupMenuAction(
     g: WebGroup,
     popup: BrowserWindow,
     action: WebBookmarkMenuSpecAction,
   ): void {
     const sessionId = g.sessionId;
+    if (!this.isLivePopupGroup(g, popup)) return;
     switch (action.kind) {
       case 'open-url':
         if (action.inNewTab) this.deps.tabNew(sessionId, action.url);
@@ -356,13 +371,13 @@ export class WebBookmarkHost {
       case 'import-html':
         void this.importHtml(popup)
           .then((result) => {
-            if (!result.canceled && !popup.isDestroyed()) {
+            if (!result.canceled && this.isLivePopupGroup(g, popup)) {
               this.deps.sendPopupAction(popup, { sessionId, action: 'html-import-result', result });
             }
           })
           .catch((err) => {
             log.warn('web.bookmark', 'popup html import failed', undefined, err);
-            if (!popup.isDestroyed()) {
+            if (this.isLivePopupGroup(g, popup)) {
               this.deps.sendPopupAction(popup, {
                 sessionId,
                 action: 'html-import-result',
@@ -374,13 +389,13 @@ export class WebBookmarkHost {
       case 'export-html':
         void this.exportHtml(popup)
           .then((result) => {
-            if (!result.canceled && !popup.isDestroyed()) {
+            if (!result.canceled && this.isLivePopupGroup(g, popup)) {
               this.deps.sendPopupAction(popup, { sessionId, action: 'html-export-result', result });
             }
           })
           .catch((err) => {
             log.warn('web.bookmark', 'popup html export failed', undefined, err);
-            if (!popup.isDestroyed()) {
+            if (this.isLivePopupGroup(g, popup)) {
               this.deps.sendPopupAction(popup, {
                 sessionId,
                 action: 'html-export-result',

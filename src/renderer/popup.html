@@ -754,42 +754,20 @@
       text-overflow: ellipsis;
     }
 
-    /* ---------- 书签编辑/文件夹/管理器模态（开启前调 webPopupOverlay 隐掉 WCV） ---------- */
-    #bm-overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 45;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, .34);
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity .16s ease;
-    }
-
-    #bm-overlay.show {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
+    /* ---------- 书签编辑/文件夹/管理器卡片基础样式（位置与尺寸由 popupWorkbench.css 停靠右槽控制，绝不 0×0 隐藏网页） ---------- */
     .bm-card {
-      width: 400px;
-      max-width: calc(100vw - 32px);
-      max-height: calc(100vh - 32px);
+      width: 100%;
+      height: 100%;
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      border: 1px solid var(--bar-border);
-      border-radius: 12px;
       background: var(--bar-bg);
       color: var(--bar-fg);
-      box-shadow: 0 12px 40px rgba(0, 0, 0, .38);
     }
 
     .bm-card.bm-manager {
-      width: 760px;
-      height: 520px;
+      width: 100%;
+      height: 100%;
     }
 
     .bm-head {
@@ -833,6 +811,8 @@
       flex-direction: column;
       gap: 10px;
       font-size: 12.5px;
+      min-height: 0;
+      overflow-y: auto;
     }
 
     .bm-field {
@@ -1189,31 +1169,6 @@
       color: var(--err);
     }
 
-    /* 轻提示（锚定在触发按钮下方）：如「调试面板已在主窗打开」 */
-    #hint {
-      position: fixed;
-      top: 80px;
-      left: 50%;
-      transform: translateX(-50%) translateY(-4px);
-      background: var(--input-bg);
-      color: var(--bar-fg);
-      border: 1px solid var(--bar-border);
-      border-radius: 6px;
-      padding: 4px 10px;
-      font-size: 12px;
-      line-height: 1.5;
-      white-space: nowrap;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity .16s ease, transform .16s ease;
-      z-index: 10;
-    }
-
-    #hint.show {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-
     .tip-in {
       animation: tip-in var(--motion-tip) ease-out;
     }
@@ -1232,28 +1187,32 @@
       to { opacity: 0; transform: scale(0.96) translate(var(--tip-dx, 0), var(--tip-dy, 0)); }
     }
 
-    /* ---------- 网页权限确认模态（统一自绘闸；安全最高层压过书签模态） ---------- */
+    /* ---------- 网页权限确认模态（停靠右侧槽内最高层；绝不覆盖或归零网页） ---------- */
     #ext-overlay {
-      position: fixed;
+      position: absolute;
       inset: 0;
       z-index: 50;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: rgba(0, 0, 0, .3);
+      padding: 12px;
+      overflow-y: auto;
+      background: rgba(0, 0, 0, .28);
       opacity: 0;
+      visibility: hidden;
       pointer-events: none;
-      transition: opacity .16s ease;
+      transition: opacity .16s ease, visibility .16s ease;
     }
 
     #ext-overlay.show {
       opacity: 1;
+      visibility: visible;
       pointer-events: auto;
     }
 
     #ext-card {
-      width: 400px;
-      max-width: calc(100vw - 32px);
+      width: 100%;
+      max-width: 100%;
       overflow: hidden;
       border: 1px solid var(--bar-border);
       border-radius: 12px;
@@ -1525,55 +1484,62 @@
     </button>
   </div>
   <div id="bookmarks-bar" hidden></div>
-  <div id="hint" role="status"></div>
-  <div id="bm-overlay"></div>
-  <!-- 网页权限确认模态（统一自绘闸；showPermissionAsk 按 ask 类型填充后挂 .show） -->
-  <div id="ext-overlay">
-    <div id="ext-card">
-      <div class="ext-head">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-          stroke-linejoin="round">
-          <path d="M15 3h6v6" />
-          <path d="M10 14 21 3" />
-          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-        </svg>
-        <span id="ext-title"></span>
-        <button id="ext-x" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-            stroke-linejoin="round">
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
-      </div>
-      <div class="ext-body">
-        <div class="ext-row" id="ext-row-app">
-          <span class="ext-label" id="ext-l-app"></span>
-          <span class="ext-value ext-app" id="ext-app"></span>
+  <div id="workbench-shell">
+    <div id="popup-toast-host"></div>
+    <div id="workbench-right" data-open="false">
+      <div id="workbench-right-react"></div>
+      <div id="bm-overlay"></div>
+      <!-- 网页权限确认模态（停靠右侧工作槽；绝不遮挡/归零网页） -->
+      <div id="ext-overlay" role="dialog" aria-modal="true" aria-labelledby="ext-title" inert>
+        <div id="ext-card">
+          <div class="ext-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+            <span id="ext-title"></span>
+            <button id="ext-x" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
+                stroke-linejoin="round">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </div>
+          <div class="ext-body">
+            <div class="ext-row" id="ext-row-app">
+              <span class="ext-label" id="ext-l-app"></span>
+              <span class="ext-value ext-app" id="ext-app"></span>
+            </div>
+            <div class="ext-row" id="ext-row-origin">
+              <span class="ext-label" id="ext-l-from"></span>
+              <span class="ext-value" id="ext-origin"></span>
+            </div>
+            <div class="ext-row" id="ext-row-url">
+              <span class="ext-label" id="ext-l-link"></span>
+              <span class="ext-value ext-url" id="ext-url"></span>
+            </div>
+            <div class="ext-row" id="ext-row-perm" style="display:none">
+              <span class="ext-label" id="ext-l-perm"></span>
+              <span class="ext-value ext-url" id="ext-perm"></span>
+            </div>
+            <div class="ext-hint" id="ext-hint"></div>
+          </div>
+          <div class="ext-foot">
+            <button id="ext-always-deny" class="ext-faint" type="button"></button>
+            <span class="ext-spacer"></span>
+            <button id="ext-deny" class="ext-btn" type="button"></button>
+            <button id="ext-always-allow" class="ext-btn" type="button"></button>
+            <button id="ext-allow" class="ext-primary" type="button"></button>
+          </div>
         </div>
-        <div class="ext-row" id="ext-row-origin">
-          <span class="ext-label" id="ext-l-from"></span>
-          <span class="ext-value" id="ext-origin"></span>
-        </div>
-        <div class="ext-row" id="ext-row-url">
-          <span class="ext-label" id="ext-l-link"></span>
-          <span class="ext-value ext-url" id="ext-url"></span>
-        </div>
-        <div class="ext-row" id="ext-row-perm" style="display:none">
-          <span class="ext-label" id="ext-l-perm"></span>
-          <span class="ext-value ext-url" id="ext-perm"></span>
-        </div>
-        <div class="ext-hint" id="ext-hint"></div>
-      </div>
-      <div class="ext-foot">
-        <button id="ext-always-deny" class="ext-faint" type="button"></button>
-        <span class="ext-spacer"></span>
-        <button id="ext-deny" class="ext-btn" type="button"></button>
-        <button id="ext-always-allow" class="ext-btn" type="button"></button>
-        <button id="ext-allow" class="ext-primary" type="button"></button>
       </div>
     </div>
+    <div id="workbench-bottom" data-open="false"></div>
   </div>
+  <div id="workbench-react-mount" hidden></div>
   <script type="module" src="/src/popup/main.ts"></script>
 </body>
 

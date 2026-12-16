@@ -27,6 +27,7 @@ function makeMockImg(size: { width: number; height: number }) {
       return makeMockImg({ width: opts.width, height: opts.height });
     },
     toPNG: () => Buffer.from('PNG'),
+    toBitmap: () => Buffer.from([10, 20, 30, 255, 220, 180, 40, 255, 40, 80, 160, 255, 250, 250, 250, 255]),
     toDataURL: () => 'data:image/png;base64,CROP',
   };
 }
@@ -183,7 +184,7 @@ function createHarness(opts: { annotateSupported?: boolean; zoom?: number; effec
     },
   };
 
-  const group = { sessionId: 's1', root: '/tmp', activeTabId: 't1', annotations: [] as unknown[] };
+  const group = { sessionId: 's1', root: '/tmp', activeTabId: 't1', tabs: [tab], annotations: [] as unknown[] };
   const recorder = new WebAnnotationRecorder({
     groups: new Map([['s1', group as never]]),
     activeTab: () => tab as never,
@@ -344,5 +345,305 @@ describe('WebAnnotationRecorder 批注 SSOT 与无闪烁截图', () => {
     } | undefined;
     if (extEvt?.annotation?.attachmentPath) dirsToClean.push(dirname(extEvt.annotation.attachmentPath));
     expect(extEvt?.annotation?.html).toBeUndefined();
+  });
+});
+
+describe('WebAnnotationRecorder S3 停录即裁与 tab 绑定', () => {
+  it('用户主动停录（record-stop）在 pushState 缩窄网页前先固化裁图并递增值守 stopSeq/stopReason', async () => {
+    mockSurfaceSize = { width: 800, height: 600 };
+    let vpWidth = 800;
+    const h = createHarness();
+    h.tab.annotating = false;
+    (h.group as { epoch?: number; tabs?: unknown[] }).epoch = 3;
+    (h.group as { epoch?: number; tabs?: unknown[] }).tabs = [h.tab];
+
+    let cropPathAtPushState: string | undefined;
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => h.tab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      effectiveViewportSize: () => ({ width: vpWidth, height: 600 }),
+      focusMainWindow: h.focusMainWindow,
+      pushState: () => {
+        if (!h.tab.recording && (h.tab.recordSteps as unknown[]).length > 0) {
+          cropPathAtPushState = (h.tab.recordSteps as Array<{ attachmentPath?: string }>)[0]?.attachmentPath;
+          // 模拟复核栏展开后网页被缩窄
+          vpWidth = 400;
+        }
+        h.pushState(h.group);
+      },
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+    });
+
+    await recorder.setRecord('s1', true);
+    await recorder.onRecordStep(h.group as never, h.tab as never, {
+      action: 'click',
+      selector: '#save-btn',
+      url: 'http://localhost:5173/edit',
+      box: { x: 100, y: 120, width: 80, height: 32 },
+    });
+    expect(mockCropCalls).toHaveLength(1); // 仅缩略图
+
+    await recorder.applyRecordState(h.group as never, h.tab as never, { recording: false }, 'user');
+
+    // pushState（收窄 WCV）之前全分辨率裁图已经落盘绑定到 step
+    expect(cropPathAtPushState).toBeTruthy();
+    if (cropPathAtPushState) dirsToClean.push(dirname(cropPathAtPushState));
+    expect(mockCropCalls).toHaveLength(2);
+    expect(recorder.recordingState(h.tab as never)).toEqual({
+      active: false,
+      paused: false,
+      stepCount: 1,
+      stopSeq: 1,
+      stopReason: 'user',
+      stoppedTabId: 't1',
+    });
+  });
+
+  it('非用户停录（如切换批注 annotate(true)）记 stopReason="other" 且不预先全量裁图；宽度偏移时拒绝重裁旧坐标', async () => {
+    mockSurfaceSize = { width: 800, height: 600 };
+    let vpWidth = 800;
+    const h = createHarness();
+    h.tab.annotating = false;
+    (h.group as { tabs?: unknown[] }).tabs = [h.tab];
+
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => h.tab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      effectiveViewportSize: () => ({ width: vpWidth, height: 600 }),
+      focusMainWindow: h.focusMainWindow,
+      pushState: h.pushState,
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+    });
+
+    await recorder.setRecord('s1', true);
+    await recorder.onRecordStep(h.group as never, h.tab as never, {
+      action: 'click',
+      selector: '#btn',
+      box: { x: 20, y: 20, width: 40, height: 20 },
+    });
+    const cropsBeforeAnnotate = mockCropCalls.length;
+    await recorder.annotate('s1', true);
+
+    expect(mockCropCalls.length).toBe(cropsBeforeAnnotate); // stopReason='other' 不预先重裁
+    expect(recorder.recordingState(h.tab as never).stopReason).toBe('other');
+
+    // 假设复核栏收窄网页宽度，recordAttach 拒绝按旧坐标重裁，改为回退 thumbDataUrl 落盘
+    vpWidth = 420;
+    const stepId = (h.tab.recordSteps as Array<{ id: string }>)[0]!.id;
+    const res = await recorder.recordAttach('s1', [stepId]);
+    if (res.steps[0]?.attachmentPath) dirsToClean.push(dirname(res.steps[0].attachmentPath));
+    expect(mockCropCalls.length).toBe(cropsBeforeAnnotate);
+    expect(res.steps[0]?.attachmentPath).toBeTruthy();
+  });
+
+  it('recordSnapshot / recordClear 支持指定非活动 tabId；recordReviewOpen 弹出态路由至 popup', async () => {
+    const h = createHarness();
+    const tab2 = {
+      ...h.tab,
+      id: 't2',
+      recordSteps: [{ id: 's-tab2', createdAt: 2, action: 'click', selector: '#t2', ownership: 'local' }],
+      recordCropDirs: new Set<string>(),
+    };
+    const popupShortcutMock = vi.fn();
+    (h.group as { tabs?: unknown[]; popped?: boolean; popup?: unknown }).tabs = [h.tab, tab2];
+    (h.group as { popped?: boolean }).popped = true;
+    (h.group as { popup?: unknown }).popup = { isDestroyed: () => false, webContents: {} };
+
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => h.tab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      focusMainWindow: h.focusMainWindow,
+      pushState: h.pushState,
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+      sendPopupShortcut: popupShortcutMock as never,
+    });
+
+    const snap2 = recorder.recordSnapshot('s1', 't2');
+    expect(snap2.tabId).toBe('t2');
+    expect(snap2.steps.map((s) => s.id)).toEqual(['s-tab2']);
+
+    await recorder.recordClear('s1', false, 't2');
+    expect(tab2.recordSteps).toEqual([]);
+
+    recorder.recordReviewOpen('s1');
+    expect(popupShortcutMock).toHaveBeenCalledWith(expect.anything(), { sessionId: 's1', key: 'record-review' });
+    expect(h.sent).toEqual([]);
+  });
+
+  it('多 tab 切换后新 tab 起录保留原 tab 合法视口，显式不存在 tabId 拒绝回退 activeTab，且停录单飞+清零防步骤复活', async () => {
+    const h = createHarness();
+    const tab2 = {
+      ...h.tab,
+      id: 't2',
+      recording: false,
+      recordPaused: false,
+      recordSteps: [] as Array<{ id: string }>,
+      recordSignals: [] as unknown[],
+      recordCropDirs: new Set<string>(),
+      layerContexts: new Map<string, number>(),
+      mainFrameId: null,
+      isoContextId: null,
+      recordStartedAt: 0,
+      recordPausedAt: 0,
+      recordPausedMs: 0,
+      recordDrainUntil: 0,
+      view: { getBounds: () => ({ x: 0, y: 0, width: 900, height: 600 }) },
+    };
+    let activeTab = h.tab as unknown as typeof tab2;
+    (h.group as { tabs?: unknown[] }).tabs = [h.tab, tab2];
+
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => activeTab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      // 模拟切走后旧 tab unmounted，effectiveViewportSize 返回 null 且 getBounds()=0×0
+      effectiveViewportSize: (_g, t) => ((t as unknown) === activeTab ? { width: 900, height: 600 } : null),
+      focusMainWindow: h.focusMainWindow,
+      pushState: h.pushState,
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+    });
+
+    await recorder.setRecord('s1', true);
+    expect((h.tab as { recordViewport?: { width: number } }).recordViewport?.width).toBe(900);
+
+    // 切到 t2 并把 h.tab 模拟卸载 bounds=0x0；t2 起录停止 h.tab 时绝不能把 h.tab.recordViewport 覆写为 0x0
+    (h.tab as { view: { getBounds: () => { width: number; height: number } } }).view = {
+      getBounds: () => ({ width: 0, height: 0 }),
+    };
+    activeTab = tab2;
+    await recorder.setRecord('s1', true);
+    expect((h.tab as { recordViewport?: { width: number } }).recordViewport?.width).toBe(900);
+
+    // 显式传已关闭/不存在 tabId 不得误删 activeTab(t2) 步骤
+    await recorder.onRecordStep(h.group as never, tab2 as never, { action: 'click', selector: '#keep' });
+    await recorder.recordClear('s1', false, 'closed-tab-id');
+    expect(tab2.recordSteps).toHaveLength(1);
+
+    // 并发双停录：单飞串行，stopSeq 只递增一次且保留首次 'user' 原因
+    await Promise.all([
+      recorder.setRecord('s1', false, undefined, 'user'),
+      recorder.setRecord('s1', false, undefined, 'other'),
+    ]);
+    expect(recorder.recordingState(tab2 as never).stopSeq).toBe(1);
+    expect(recorder.recordingState(tab2 as never).stopReason).toBe('user');
+
+    // recordClear 后必须清零 drainUntil，迟到 step 不得复活
+    await recorder.recordClear('s1', false, 't2');
+    await recorder.onRecordStep(h.group as never, tab2 as never, { action: 'click', selector: '#ghost' });
+    expect(tab2.recordSteps).toHaveLength(0);
+  });
+
+  it('setRecord(true) 与停录/recordAttach 同一 tab 串行，停录排空裁图期间重启录制不踩踏上一轮状态', async () => {
+    mockSurfaceSize = { width: 800, height: 600 };
+    const h = createHarness();
+    let releaseEval!: (ok: boolean) => void;
+    let pausedStopOnce = false;
+    const origSendCommand = h.tab.dbg.sendCommand;
+    h.tab.dbg.sendCommand = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'Runtime.evaluate' && String(params.expression ?? '').includes('setRecord(false') && !pausedStopOnce) {
+        pausedStopOnce = true;
+        const ok = await new Promise<boolean>((resolve) => {
+          releaseEval = resolve;
+        });
+        return { result: { value: ok } };
+      }
+      return origSendCommand(method, params);
+    });
+
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => h.tab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      effectiveViewportSize: () => ({ width: 800, height: 600 }),
+      focusMainWindow: h.focusMainWindow,
+      pushState: h.pushState,
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+    });
+
+    await recorder.setRecord('s1', true);
+    await recorder.onRecordStep(h.group as never, h.tab as never, { action: 'click', selector: '#first' });
+
+    // 开始停录（卡在 eval setRecord(false) 等待窗口）
+    const stopP = recorder.setRecord('s1', false, undefined, 'user');
+    // 等待 eval 挂起后再立即发起下一轮 setRecord(true)
+    await new Promise((r) => setTimeout(r, 10));
+    const restartP = recorder.setRecord('s1', true);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 在停录结束前，下一轮不得绕过锁把 tab.recording 与 recordSteps 提前清空
+    expect(h.tab.recordSteps).toHaveLength(1);
+    releaseEval(true);
+    await stopP;
+    await restartP;
+
+    // 停录完整完成过一次后，重启生效：新一轮步骤从 0 起步
+    expect(recorder.recordingState(h.tab as never).active).toBe(true);
+    expect(recorder.recordingState(h.tab as never).stopSeq).toBe(1);
+    expect(h.tab.recordSteps).toHaveLength(0);
+  });
+
+  it('带 epoch 调用在代次推进后对旧代次 fail-closed（stale-epoch）', async () => {
+    const h = createHarness();
+    (h.group as unknown as { epoch: number }).epoch = 2;
+    (h.tab as unknown as { recordSteps: unknown[] }).recordSteps = [
+      { id: 's-ep2', createdAt: 2, action: 'click', selector: '#ok', ownership: 'local' },
+    ];
+
+    const recorder = new WebAnnotationRecorder({
+      groups: new Map([['s1', h.group as never]]),
+      activeTab: () => h.tab as never,
+      annotateSupported: () => true,
+      lang: () => 'zh',
+      theme: () => 'dark',
+      cfg: () => ({ annotateDefaultAction: 'send' }) as never,
+      ensureDebugger: async () => h.tab.dbg as never,
+      ensureCapture: async () => undefined,
+      focusMainWindow: h.focusMainWindow,
+      pushState: h.pushState,
+      send: (channel, payload) => h.sent.push({ channel, payload }),
+    });
+
+    const staleSnap = recorder.recordSnapshot('s1', 't1', 1);
+    expect(staleSnap.epoch).toBe(2);
+    expect(staleSnap.steps).toEqual([]);
+    await expect(recorder.recordClear('s1', false, 't1', 1)).rejects.toThrow('stale-epoch');
+    await expect(recorder.recordAttach('s1', ['s-ep2'], false, 't1', 1)).resolves.toEqual({ steps: [] });
+    expect(h.tab.recordSteps).toHaveLength(1);
+
+    recorder.recordRemoveStep('s1', 's-ep2', 't1', 1);
+    expect(h.tab.recordSteps).toHaveLength(1);
+
+    const freshSnap = recorder.recordSnapshot('s1', 't1', 2);
+    expect(freshSnap.steps.map((s) => s.id)).toEqual(['s-ep2']);
+    await expect(recorder.recordClear('s1', false, 't1', 2)).resolves.toBeUndefined();
+    expect(h.tab.recordSteps).toHaveLength(0);
   });
 });

@@ -5,6 +5,7 @@ import type { WebGroup, WebTab } from "./webBrowserTypes";
 import { OFF } from "./webBrowserTypes";
 import {
   activateTabImpl,
+  destroyViewImpl,
   evictLruImpl,
   mountTabImpl,
   thawTabForNavigationImpl,
@@ -340,5 +341,46 @@ describe("webTabLifecycle", () => {
     expect(t2.tab.zeroMounted).toBe(false);
     expect(t1.setBounds).toHaveBeenLastCalledWith(OFF);
     expect(host.fitPopup).toHaveBeenCalled();
+  });
+
+  it("destroyViewImpl 通过 detachExceptHost 同时从主窗与弹出窗摘离 view 并清理状态", () => {
+    const t = fakeTab("user-x", "user", 99);
+    const closeSpy = vi.fn();
+    (t.tab.view!.webContents as unknown as { close: () => void }).close = closeSpy;
+    t.tab.zeroMounted = true;
+    const group = makeGroup([t.tab], "user-x");
+    const { host } = makeHost(group);
+
+    const mainChildren: unknown[] = [t.tab.view];
+    const popupChildren: unknown[] = [t.tab.view];
+    const mainRemove = vi.fn((v: unknown) => {
+      const idx = mainChildren.indexOf(v);
+      if (idx >= 0) mainChildren.splice(idx, 1);
+    });
+    const popupRemove = vi.fn((v: unknown) => {
+      const idx = popupChildren.indexOf(v);
+      if (idx >= 0) popupChildren.splice(idx, 1);
+    });
+    host.getWin = () =>
+      ({
+        isDestroyed: () => false,
+        contentView: { children: mainChildren, addChildView: vi.fn(), removeChildView: mainRemove },
+      }) as unknown as BrowserWindow;
+    group.popped = true;
+    group.popup = {
+      isDestroyed: () => false,
+      contentView: { children: popupChildren, addChildView: vi.fn(), removeChildView: popupRemove },
+    } as unknown as BrowserWindow;
+
+    const view = t.tab.view;
+    destroyViewImpl(host, group, t.tab);
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(t.tab.view).toBeNull();
+    expect(t.tab.zeroMounted).toBe(false);
+    expect(mainRemove).toHaveBeenCalledWith(view);
+    expect(popupRemove).toHaveBeenCalledWith(view);
+    expect(mainChildren).toEqual([]);
+    expect(popupChildren).toEqual([]);
   });
 });

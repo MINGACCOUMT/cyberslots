@@ -182,3 +182,41 @@ export function popInViews(
 export function isDetachedView(view: WebContentsView): boolean {
   return detachedViews.has(view);
 }
+
+export interface EnsureOffscreenViewResult {
+  zeroMounted?: boolean;
+  error?: unknown;
+}
+
+/** 按当前弹出/停靠宿主解析唯一归属窗并维护后台/失联 view 的 0×0 保活挂载（未就绪 popup 不抢挂，也不回漏主窗）。 */
+export function ensureOffscreenTabView(opts: {
+  mainWin: BrowserWindow | null;
+  popped: boolean;
+  popup: BrowserWindow | null;
+  popupReady: boolean;
+  isActive: boolean;
+  zeroMounted: boolean;
+  view: WebContentsView;
+  offBounds: Rectangle;
+}): EnsureOffscreenViewResult {
+  const mainHost = opts.mainWin && !opts.mainWin.isDestroyed() ? opts.mainWin : null;
+  const popupHost = opts.popped && opts.popup && !opts.popup.isDestroyed() ? opts.popup : null;
+  const host = popupHost ?? (!opts.popped ? mainHost : null);
+  const hostReady = popupHost ? opts.popupReady : Boolean(host);
+  if (!host || !hostReady) {
+    detachExceptHost(null, mainHost, opts.popup, opts.view);
+    return opts.isActive ? {} : { zeroMounted: false };
+  }
+  detachExceptHost(host, mainHost, opts.popup, opts.view);
+  const children = (host.contentView as { children?: unknown[] } | undefined)?.children;
+  const notOnHost = Array.isArray(children) && !children.includes(opts.view);
+  const shouldAttach = opts.isActive ? notOnHost : !opts.zeroMounted || notOnHost;
+  if (!shouldAttach) return {};
+  try {
+    ensureChildViewAttached(host, opts.view);
+    opts.view.setBounds(opts.offBounds);
+    return opts.isActive ? {} : { zeroMounted: true };
+  } catch (error) {
+    return { error };
+  }
+}

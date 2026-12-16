@@ -6,7 +6,7 @@
  * （enc: 前缀），落盘文件断言不含明文密码。
  */
 
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,13 +16,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let dataDir = '';
 /** safeStorage 可用开关（用例可临时关掉）。 */
 let encAvailable = true;
+/** 模拟 encryptString 抛错（P2-8 失败回滚与保留挂起）。 */
+let encThrow = false;
 
 vi.mock('electron', () => ({
   app: { getPath: () => dataDir },
   safeStorage: {
     isEncryptionAvailable: () => encAvailable,
     // 假加密：可逆前缀变换（断言落盘不含明文即可，真实加密由 safeStorage 保证）
-    encryptString: (s: string) => Buffer.from(`enc:${s}`, 'utf8'),
+    encryptString: (s: string) => {
+      if (encThrow) throw new Error('encrypt boom');
+      return Buffer.from(`enc:${s}`, 'utf8');
+    },
     decryptString: (b: Buffer) => {
       const s = b.toString('utf8');
       if (!s.startsWith('enc:')) throw new Error('decrypt failed');
@@ -201,5 +206,100 @@ describe('WebPasswordStore', () => {
     writeFileSync(file, readFileSync(file, 'utf8').slice(0, 10), 'utf8');
     const reload = new WebPasswordStore({ send: vi.fn(), enabled: () => true });
     expect(reload.snapshot().entries).toHaveLength(0);
+  });
+});
+
+describe('WebPasswordStore S4 会话身份路由与回嵌迁移', () => {
+  it('携带 sessionId 路由并能在 migrateSession 复用同一 requestId，在 answer/TTL/cancelForSession 双端清屏', () => {
+    const sendAsk = vi.fn();
+    const store = new WebPasswordStore({
+      send: vi.fn(),
+      sendAsk,
+      enabled: () => true,
+    });
+
+    store.capture({ origin: 'https://login.example', username: 'alice', password: 'secret' }, 's1');
+    expect(sendAsk).toHaveBeenCalledTimes(1);
+    const firstAsk = sendAsk.mock.calls[0]![0] as WebPasswordSaveAsk;
+    expect(firstAsk.sessionId).toBe('s1');
+    expect(store.pendingSessionId(firstAsk.requestId)).toBe('s1');
+    expect(store.pendingSessionId('wrong-id')).toBeUndefined();
+
+    // 弹出/回嵌迁移沿用同一 requestId 且只迁匹配会话
+    store.migrateSession('other-session');
+    expect(sendAsk).toHaveBeenCalledTimes(1);
+    store.migrateSession('s1');
+    expect(sendAsk).toHaveBeenCalledTimes(2);
+    expect((sendAsk.mock.calls[1]![0] as WebPasswordSaveAsk).requestId).toBe(firstAsk.requestId);
+
+    // 组销毁清理明文并向新宿主发送 null 清屏，迟到 answer 不落库
+    store.cancelForSession('s1');
+    expect(sendAsk).toHaveBeenLastCalledWith(null, 's1');
+    store.answer(firstAsk.requestId, 'save');
+    expect(store.snapshot().entries).toHaveLength(0);
+
+    // 新捕获再超时同样推送 null 清屏
+    store.capture({ origin: 'https://login.example', username: 'bob', password: 'pw2' }, 's2');
+    sendAsk.mockClear();
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+    expect(sendAsk).toHaveBeenCalledWith(null, 's2');
+  });
+
+  it('dispose flushes debounced persistence synchronously, answer respects enabled(), and falsy requestId fails closed', () => {
+    let isEnabled = true;
+    const send = vi.fn();
+    const store = new WebPasswordStore({ send, enabled: () => isEnabled });
+
+    store.capture({ origin: 'https://flush.example', username: 'u1', password: 'pw1' }, 's1');
+    const req1 = lastAsk(send)!.requestId;
+    expect(store.pendingSessionId('')).toBeUndefined();
+    expect(store.pendingSessionId(req1)).toBe('s1');
+
+    // Save within debounce window (< 800ms), then dispose immediately
+    store.answer(req1, 'save');
+    store.dispose();
+    const reloaded = new WebPasswordStore({ send: vi.fn(), enabled: () => true });
+    expect(reloaded.snapshot().entries.some((e) => e.origin === 'https://flush.example')).toBe(true);
+
+    // Turning password manager off before answering refuses persisting/blacklisting
+    const store2 = new WebPasswordStore({ send, enabled: () => isEnabled });
+    store2.capture({ origin: 'https://disabled.example', username: 'u2', password: 'pw2' }, 's1');
+    const req2 = lastAsk(send)!.requestId;
+    isEnabled = false;
+    expect(store2.answer(req2, 'save')).toEqual({ ok: false, error: 'disabled' });
+    expect(store2.snapshot().entries.some((e) => e.origin === 'https://disabled.example')).toBe(false);
+  });
+
+  it('encryptString 抛错或磁盘 writeNow 失败时拒绝确认并保留 pending 与回滚内存变更', () => {
+    const { store, send } = makeStore();
+    store.capture({ origin: 'https://fail-enc.example', username: 'u1', password: 'pw1' }, 's1');
+    const reqEnc = lastAsk(send)!.requestId;
+
+    // 1) encryptString 抛错 → 返回 encrypt-failed，保留 pending 以便重答，条目不入库
+    encThrow = true;
+    try {
+      expect(store.answer(reqEnc, 'save')).toEqual({ ok: false, error: 'encrypt-failed' });
+    } finally {
+      encThrow = false;
+    }
+    expect(store.pendingSessionId(reqEnc)).toBe('s1');
+    expect(store.snapshot().entries.some((e) => e.origin === 'https://fail-enc.example')).toBe(false);
+
+    // 2) synchronous writeNow() 失败 → save 与 never 均回滚并保留 pending，返回 persist-failed
+    mkdirSync(join(dataDir, 'webPasswords.json'));
+    expect(store.answer(reqEnc, 'save')).toEqual({ ok: false, error: 'persist-failed' });
+    expect(store.pendingSessionId(reqEnc)).toBe('s1');
+    expect(store.snapshot().entries.some((e) => e.origin === 'https://fail-enc.example')).toBe(false);
+
+    expect(store.answer(reqEnc, 'never')).toEqual({ ok: false, error: 'persist-failed' });
+    expect(store.pendingSessionId(reqEnc)).toBe('s1');
+    expect(store.snapshot().blacklist).not.toContain('https://fail-enc.example');
+
+    // 非法 decision 不得穿透降级为 save
+    const { store: storeClean, send: sendClean } = makeStore();
+    storeClean.capture({ origin: 'https://invalid-dec.com', username: 'u', password: 'p' });
+    const reqInvalid = lastAsk(sendClean)!.requestId;
+    expect(storeClean.answer(reqInvalid, 'bogus' as never)).toEqual({ ok: false, error: 'missing' });
+    expect(storeClean.snapshot().entries.some((e) => e.origin === 'https://invalid-dec.com')).toBe(false);
   });
 });

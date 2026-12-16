@@ -8,7 +8,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 import type { CyberSlotsApi, DataDirMigrateProgress, ExternalFolderDelivery, HtmlPreviewPublishRequest, LoginItemStatus, RemoteConfigureRequest, RemotePushDeviceView, RemoteStatusView, WindowChromeState } from '@shared/ipc';
 import { IPC } from '@shared/ipc';
 import type { AppSettings, CompatAuditSnapshot, ContextMenuStatus, CronRun, CronTask, DshCatalog, EngineCliUpdateProgress, EngineCliUpdateResult, EngineEventEnvelope, BrowserPanelState, ComputerPanelState, NotificationCenterItem, OpencodeCatalog, OpencodeIntegrationsSnapshot, QueuedMessage, ResolvedMode, SessionMeta, SubagentApplyStatus, UnifiedMessage } from '@shared/types';
-import type { WebAnnotation, WebAnnotationEvent, WebBookmarkSnapshot, WebConsoleEntry, WebDownloadEvent, WebNetworkEntry, WebPasswordSaveAsk, WebPermissionAsk, WebPopupBookmarkAction, WebRecordingEvent, WebShortcutEvent, WebViewState, WebNotifyEvent } from '@shared/webBrowser';
+import type { WebAnnotation, WebAnnotationEvent, WebBookmarkSnapshot, WebDebugEvent, WebDownloadEvent, WebPasswordSaveAsk, WebPermissionAsk, WebPopupBookmarkAction, WebPopupZoomState, WebRecordingEvent, WebShortcutEvent, WebViewState, WebNotifyEvent } from '@shared/webBrowser';
 import type { RaceEventEnvelope } from '@shared/race';
 import type { AntigravityAccountPoolSnapshot } from '@shared/antigravity';
 import type { AppUpdateState } from '@shared/appUpdate';
@@ -539,15 +539,15 @@ const api: CyberSlotsApi = {
   webAnnotationClear: (sessionId, ids) => ipcRenderer.invoke(IPC.webAnnotationClear, { sessionId, ids }),
   webAnnotateListToggle: (sessionId) => ipcRenderer.invoke(IPC.webAnnotateListToggle, { sessionId }),
   webRecord: (sessionId, active, pause) => ipcRenderer.invoke(IPC.webRecord, { sessionId, active, pause }),
-  webRecordSnapshot: (sessionId) => ipcRenderer.invoke(IPC.webRecordSnapshot, { sessionId }),
-  webRecordClear: (sessionId, keepCrops) => ipcRenderer.invoke(IPC.webRecordClear, { sessionId, keepCrops }),
-  webRecordRemoveStep: (sessionId, stepId) => ipcRenderer.invoke(IPC.webRecordRemoveStep, { sessionId, stepId }),
-  webRecordMoveStep: (sessionId, stepId, delta) => ipcRenderer.invoke(IPC.webRecordMoveStep, { sessionId, stepId, delta }),
-  webRecordAttach: (sessionId, stepIds, includeNetwork) => ipcRenderer.invoke(IPC.webRecordAttach, { sessionId, stepIds, includeNetwork }),
+  webRecordSnapshot: (sessionId, tabId, epoch) => ipcRenderer.invoke(IPC.webRecordSnapshot, { sessionId, tabId, epoch }),
+  webRecordClear: (sessionId, keepCrops, tabId, epoch) => ipcRenderer.invoke(IPC.webRecordClear, { sessionId, keepCrops, tabId, epoch }),
+  webRecordRemoveStep: (sessionId, stepId, tabId, epoch) => ipcRenderer.invoke(IPC.webRecordRemoveStep, { sessionId, stepId, tabId, epoch }),
+  webRecordMoveStep: (sessionId, stepId, delta, tabId, epoch) => ipcRenderer.invoke(IPC.webRecordMoveStep, { sessionId, stepId, delta, tabId, epoch }),
+  webRecordAttach: (sessionId, stepIds, includeNetwork, tabId, epoch) => ipcRenderer.invoke(IPC.webRecordAttach, { sessionId, stepIds, includeNetwork, tabId, epoch }),
   webRecordReview: (sessionId) => ipcRenderer.invoke(IPC.webRecordReview, { sessionId }),
   webAnnotateProbe: (sessionId, selector, framePath, shadowPath) => ipcRenderer.invoke(IPC.webAnnotateProbe, { sessionId, selector, framePath, shadowPath }),
   webRecapture: (req) => ipcRenderer.invoke(IPC.webRecapture, req),
-  webErrorReport: (sessionId) => ipcRenderer.invoke(IPC.webErrorReport, { sessionId }),
+  webErrorReport: (sessionId, tabId, epoch) => ipcRenderer.invoke(IPC.webErrorReport, { sessionId, tabId, epoch }),
   webPopToggle: (sessionId, title) => ipcRenderer.invoke(IPC.webPopToggle, { sessionId, title }),
   webPopupPin: (sessionId) => ipcRenderer.invoke(IPC.webPopupPin, { sessionId }),
   webPopupFocus: (sessionId) => ipcRenderer.invoke(IPC.webPopupFocus, { sessionId }),
@@ -580,6 +580,29 @@ const api: CyberSlotsApi = {
   webBookmarkExportHtml: () => ipcRenderer.invoke(IPC.webBookmarkExportHtml),
   webBookmarkImportHtml: () => ipcRenderer.invoke(IPC.webBookmarkImportHtml),
   webPopupOverlay: (sessionId, open) => ipcRenderer.invoke(IPC.webPopupOverlay, { sessionId, open }),
+  webPopupLayoutInsets: (sessionId, insets) => ipcRenderer.invoke(IPC.webPopupLayoutInsets, { sessionId, insets }),
+  webPopupAction: (req) => ipcRenderer.invoke(IPC.webPopupAction, req),
+  webPopupActionCancel: (sessionId, requestId) => ipcRenderer.invoke(IPC.webPopupActionCancel, { sessionId, requestId }),
+  onWebMainAction: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, req: Parameters<typeof listener>[0]): void => listener(req);
+    ipcRenderer.on(IPC.webMainAction, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webMainAction, wrapped);
+  },
+  webMainBridgeReady: () => ipcRenderer.invoke(IPC.webMainBridgeReady),
+  webMainActionAck: (requestId, sessionId) => ipcRenderer.invoke(IPC.webMainActionAck, { requestId, sessionId }),
+  onWebMainActionCancel: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, info: Parameters<typeof listener>[0]): void => listener(info);
+    ipcRenderer.on(IPC.webMainActionCancel, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webMainActionCancel, wrapped);
+  },
+  webMainActionResult: (res) => ipcRenderer.invoke(IPC.webMainActionResult, res),
+  webSendGateRelay: (sessionId, req) => ipcRenderer.invoke(IPC.webSendGateRelay, { sessionId, req }),
+  onWebSendGatePopupAsk: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, req: Parameters<typeof listener>[0]): void => listener(req);
+    ipcRenderer.on(IPC.webSendGatePopupAsk, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webSendGatePopupAsk, wrapped);
+  },
+  webSendGatePopupAnswer: (gateId, ok) => ipcRenderer.invoke(IPC.webSendGatePopupAnswer, { gateId, ok }),
   webPopupBookmarkMenu: (req) => ipcRenderer.invoke(IPC.webPopupBookmarkMenu, req),
   // --- 下载（落盘路径不出主进程：渲染层只传 id） ---
   webDownloadSnapshot: (sessionId) => ipcRenderer.invoke(IPC.webDownloadSnapshot, { sessionId }),
@@ -608,7 +631,7 @@ const api: CyberSlotsApi = {
   webPasswordBlacklistRemove: (origin) => ipcRenderer.invoke(IPC.webPasswordBlacklistRemove, { origin }),
   webPasswordSaveAnswer: (requestId, decision) => ipcRenderer.invoke(IPC.webPasswordSaveAnswer, { requestId, decision }),
   onWebPasswordSaveAsk: (listener) => {
-    const wrapped = (_e: Electron.IpcRendererEvent, ask: WebPasswordSaveAsk): void => listener(ask);
+    const wrapped = (_e: Electron.IpcRendererEvent, ask: WebPasswordSaveAsk | null): void => listener(ask);
     ipcRenderer.on(IPC.webPasswordSaveAsk, wrapped);
     return () => ipcRenderer.removeListener(IPC.webPasswordSaveAsk, wrapped);
   },
@@ -619,7 +642,7 @@ const api: CyberSlotsApi = {
     return () => ipcRenderer.removeListener(IPC.webPermissionAsk, wrapped);
   },
   onWebDebugEvent: (listener) => {
-    const wrapped = (_e: Electron.IpcRendererEvent, evt: { sessionId: string; console: WebConsoleEntry[]; network: WebNetworkEntry[] }): void => listener(evt);
+    const wrapped = (_e: Electron.IpcRendererEvent, evt: WebDebugEvent): void => listener(evt);
     ipcRenderer.on(IPC.webDebugEvent, wrapped);
     return () => ipcRenderer.removeListener(IPC.webDebugEvent, wrapped);
   },
@@ -632,6 +655,11 @@ const api: CyberSlotsApi = {
     const wrapped = (_e: Electron.IpcRendererEvent, mode: ResolvedMode): void => listener(mode);
     ipcRenderer.on(IPC.webTheme, wrapped);
     return () => ipcRenderer.removeListener(IPC.webTheme, wrapped);
+  },
+  onWebZoom: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, state: WebPopupZoomState): void => listener(state);
+    ipcRenderer.on(IPC.webZoom, wrapped);
+    return () => ipcRenderer.removeListener(IPC.webZoom, wrapped);
   },
   onWebAnnotation: (listener) => {
     const wrapped = (_e: Electron.IpcRendererEvent, evt: WebAnnotationEvent): void => listener(evt);

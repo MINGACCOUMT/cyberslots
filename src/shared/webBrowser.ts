@@ -443,9 +443,16 @@ export interface WebRecordingEvent {
   total: number;
 }
 
+/** 停录原因（区分用户主动完成停录 vs 切批注/清台账/后台抢占等非复核停录）。 */
+export type WebRecordStopReason = 'user' | 'other';
+
 /** 录制权威快照（切会话/重挂恢复；主进程持有 SSOT，渲染层镜像）。 */
 export interface WebRecordingSnapshot {
   sessionId: string;
+  epoch?: number;
+  tabId?: string;
+  stopSeq?: number;
+  stopReason?: WebRecordStopReason;
   active: boolean;
   paused: boolean;
   /** 起录时刻（页内条计时基准）。 */
@@ -458,6 +465,9 @@ export interface WebRecordingState {
   active: boolean;
   paused: boolean;
   stepCount: number;
+  stopSeq?: number;
+  stopReason?: WebRecordStopReason;
+  stoppedTabId?: string;
 }
 
 /**
@@ -926,10 +936,18 @@ export interface WebPasswordSaveAsk {
   requestId: string;
   origin: string;
   username: string;
+  /** 宿主会话 id（主进程依据发送方 webContents 派生；用于 Dock / 弹出窗精确路由与回嵌迁移）。 */
+  sessionId?: string;
 }
 
 /** 渲染层答复（webPasswordSaveAnswer）：保存 / 永不保存此站（进黑名单）/ 取消。 */
 export type WebPasswordSaveDecision = 'save' | 'never' | 'cancel';
+
+/** 密码保存答复回执（区分成功与加密/落盘/不可用失败，杜绝静默吞错丢失凭据）。 */
+export interface WebPasswordSaveResult {
+  ok: boolean;
+  error?: 'missing' | 'disabled' | 'unavailable' | 'encrypt-failed' | 'persist-failed' | 'unauthorized';
+}
 
 /**
  * 网页权限确认请求（main → renderer 事件，统一自绘闸）。
@@ -1019,6 +1037,89 @@ function netShapeForm(raw: string): string | undefined {
 function netShapeMultipart(raw: string): string {
   const files = raw.match(/filename=/g)?.length ?? 0;
   return files > 0 ? `files(${files})` : 'form-data';
+}
+
+/** 弹出窗工作台（右槽 / 底槽 / 顶部扩展带）向主进程上报的让位尺寸（CSS px）。 */
+export interface PopupLayoutInsets {
+  rightCss: number;
+  bottomCss: number;
+  topExtraCss?: number;
+}
+
+/** 主进程向弹出窗推送的实时缩放与内容区 DIP 尺寸（解决 zoom 变更不触发 resize 导致的几何分裂）。 */
+export interface WebPopupZoomState {
+  zoom: number;
+  contentWidthDip: number;
+  contentHeightDip: number;
+}
+
+/** 外发脱敏确认闸类别（dock 确认框与 popup 远程确认卡共用唯一真源）。 */
+export type WebSendGateKind =
+  | 'annotations'
+  | 'console'
+  | 'network'
+  | 'storage'
+  | 'errorReport'
+  | 'extShots'
+  | 'mixed';
+
+export type WebPopupActionKind =
+  | 'deliverRecording'
+  | 'discardRecording'
+  | 'sendErrorReport'
+  | 'sendDebugReport'
+  | 'focusMain';
+
+export interface WebPopupActionRequest {
+  requestId: string;
+  sessionId: string;
+  action: WebPopupActionKind;
+  mode?: 'send' | 'tochat';
+  note?: string;
+  attachments?: string[];
+  includeNetwork?: boolean;
+  epoch?: number;
+  tabId?: string;
+  debugPayload?: {
+    kind: 'console' | 'network' | 'storage' | 'mixed';
+    n: number;
+    url: string;
+    ownership: WebUrlOwnership;
+    hits: string[];
+    text: string;
+    webDebugCard: import('./domain/session').WebDebugCard;
+  };
+}
+
+export type WebPopupActionOutcome =
+  | 'sent'
+  | 'queued'
+  | 'tochat'
+  | 'cancelled'
+  | 'blocked'
+  | 'archived'
+  | 'failed';
+
+export interface WebPopupActionResponse {
+  requestId: string;
+  sessionId?: string;
+  outcome: WebPopupActionOutcome;
+  cleared?: boolean;
+  message?: string;
+  toastKind?: 'info' | 'warn' | 'error';
+}
+
+export interface WebRemoteSendGateRequest {
+  gateId: string;
+  sessionId: string;
+  kind: WebSendGateKind;
+  n: number;
+  n2: number;
+  url: string;
+  ownership: Exclude<WebUrlOwnership, 'local'>;
+  hits: string[];
+  /** 来源 popup action requestId（取消精确绑定该动作所产生的 ConfirmCard，不误杀同会话并发闸）。 */
+  actionRequestId?: string;
 }
 
 /**

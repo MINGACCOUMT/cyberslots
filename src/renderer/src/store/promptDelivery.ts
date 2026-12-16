@@ -90,6 +90,8 @@ export interface DeliverPromptOptions {
   queuedMessage?: string | false;
   /** 已归档阻止提示文案；省略则使用通用 `inputArchived`，传 `false` 显式静音。 */
   archivedMessage?: string | false;
+  /** 可选 Toast 重定向（弹出窗转发投递时捕获提示词状态反馈回弹出窗，不在主窗重复弹 Toast）。 */
+  onToast?: (opts: { message: string; kind?: 'info' | 'warn' | 'error' }) => void;
 }
 
 /** 广义在途判据（供 Composer / SideChatPanel / steerLive / shouldQueuePrompt 共用）。 */
@@ -138,10 +140,11 @@ export async function deliverOrQueuePromptImpl(
 ): Promise<DeliverPromptOutcome> {
   const state = get();
   const origin = opts.origin ?? 'user';
+  const emitToast = opts.onToast ?? showToast;
   const meta = state.sessions.find((m) => m.id === sessionId);
   if (meta?.archived && origin === 'user') {
     if (opts.archivedMessage !== false) {
-      showToast({ message: opts.archivedMessage ?? translate('inputArchived'), kind: 'error' });
+      emitToast({ message: opts.archivedMessage ?? translate('inputArchived'), kind: 'error' });
     }
     return 'blocked';
   }
@@ -169,12 +172,12 @@ export async function deliverOrQueuePromptImpl(
     } catch (err) {
       if (!isXAgentDispatchUnavailableError(err)) {
         const msg = cleanErrorMessage(err);
-        if (msg) showToast({ message: msg, kind: 'error' });
+        if (msg) emitToast({ message: msg, kind: 'error' });
       }
       return 'failed';
     }
     if (opts.queuedMessage !== false) {
-      showToast(opts.queuedMessage ?? translate('queueAddedToast'));
+      emitToast({ message: opts.queuedMessage ?? translate('queueAddedToast'), kind: 'info' });
     }
     return 'queued';
   };
@@ -217,7 +220,7 @@ export async function deliverOrQueuePromptImpl(
       return 'blocked';
     }
     if (!isXAgentDispatchUnavailableError(err) && msg) {
-      showToast({ message: msg, kind: 'error' });
+      emitToast({ message: msg, kind: 'error' });
     }
     return 'failed';
   }

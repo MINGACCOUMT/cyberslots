@@ -7,7 +7,7 @@
 import type { BrowserWindow, WebContentsView } from 'electron';
 import { IPC } from '../../shared/ipc';
 import { cutText } from '../../shared/text';
-import { WEB_AGENT_DEFAULT_VIEWPORT, type WebConsoleEntry, type WebNetworkEntry, type WebTabOwner, type WebWriteAck } from '../../shared/webBrowser';
+import { WEB_AGENT_DEFAULT_VIEWPORT, type WebConsoleEntry, type WebNetworkEntry, type WebShortcutEvent, type WebTabOwner, type WebWriteAck } from '../../shared/webBrowser';
 import { log } from '../log/logger';
 import { withTimeout } from '../util/async';
 import type { BuiltinCaptureDiagnostics } from '../util/captureSurfacePolicy';
@@ -25,6 +25,8 @@ import {
 } from './netCapture';
 import { noteRecordSignal } from './recordEvidence';
 import { OFF, type WebGroup, type WebTab } from './webBrowserTypes';
+import { isPopupReady } from './popupWindowSecurity';
+import { ensureOffscreenTabView } from './webViewMount';
 import { ExecutionContextCache } from './executionContextCache';
 import { OopifTargetTracker, type OopifBridgeEvent } from './oopifTargetTracker';
 import {
@@ -68,6 +70,7 @@ export interface WebAgentBridgeEnv {
   onNotifyMessage: (g: WebGroup, tab: WebTab, payload: string) => void;
   pushState: (g: WebGroup) => void;
   send: (channel: string, payload: unknown) => void;
+  sendPopupShortcut?: (popup: BrowserWindow, evt: WebShortcutEvent) => void;
 }
 
 export interface AgentViewportOptions {
@@ -810,19 +813,19 @@ export class WebAgentBridgeHost {
     } catch {
       /* ignore */
     }
-    const popupHost = g.popped && g.popup && !g.popup.isDestroyed() ? g.popup : null;
-    const mainHost = this.env.getWin();
-    const host = popupHost ?? (mainHost && !mainHost.isDestroyed() ? mainHost : null);
-    const children = (host?.contentView as { children?: unknown[] } | undefined)?.children;
-    const activeDetached = tab.id === g.activeTabId && Array.isArray(children) && !children.includes(view);
-    if (host && ((tab.id !== g.activeTabId && !tab.zeroMounted) || activeDetached)) {
-      try {
-        host.contentView.addChildView(view);
-        view.setBounds(OFF);
-        if (tab.id !== g.activeTabId) tab.zeroMounted = true;
-      } catch (err) {
-        log.warn('web.view', 'ensureTabMountedForOffscreen failed', { sessionId: g.sessionId, tabId: tab.id }, err);
-      }
+    const res = ensureOffscreenTabView({
+      mainWin: this.env.getWin(),
+      popped: g.popped,
+      popup: g.popup,
+      popupReady: isPopupReady(g.popup),
+      isActive: tab.id === g.activeTabId,
+      zeroMounted: tab.zeroMounted,
+      view,
+      offBounds: OFF,
+    });
+    if (res.zeroMounted !== undefined) tab.zeroMounted = res.zeroMounted;
+    if (res.error !== undefined) {
+      log.warn('web.view', 'ensureTabMountedForOffscreen failed', { sessionId: g.sessionId, tabId: tab.id }, res.error);
     }
   }
 
@@ -1266,6 +1269,12 @@ export class WebAgentBridgeHost {
   }
 
   debugDrawerToggle(sessionId: string): void {
-    this.env.send(IPC.webShortcut, { sessionId, key: 'debugdrawer' });
+    const g = this.env.groups.get(sessionId);
+    const evt: WebShortcutEvent = { sessionId, key: 'debugdrawer' };
+    if (g?.popped && g.popup && !g.popup.isDestroyed() && this.env.sendPopupShortcut) {
+      this.env.sendPopupShortcut(g.popup, evt);
+      return;
+    }
+    this.env.send(IPC.webShortcut, evt);
   }
 }

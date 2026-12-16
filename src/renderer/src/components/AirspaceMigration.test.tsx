@@ -15,7 +15,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WebPermissionAsk } from '@shared/webBrowser';
 import { useAirspaceStore } from '../store/airspaceStore';
@@ -28,9 +28,9 @@ import WebPermissionDialog from './WebPermissionDialog';
 import WebSendConfirmDialog from './WebSendConfirmDialog';
 import WebAcceptCompareDialog from './WebAcceptCompareDialog';
 import WebExternalAnnotateDialog from './WebExternalAnnotateDialog';
-import WebPasswordSaveDialog from './WebPasswordSaveDialog';
 import SelectionViewerModal from './SelectionViewerModal';
 import WorkspaceDialog from './WorkspaceDialog';
+import WebPasswordSaveDialog, { shouldShowGlobalPasswordPrompt } from './WebPasswordSaveDialog';
 
 const roots: Root[] = [];
 
@@ -153,6 +153,131 @@ describe('全局浮层自动登记', () => {
     expect(reasons()).toEqual([]);
   });
 
+  it('WebPasswordSaveDialog：上方有其他 overlay 时屏蔽外部 pointerdown 误取消与 Esc 抢占', async () => {
+    const answerSpy = vi.fn(async () => ({ ok: true as const }));
+    (window as unknown as { cyberslots: unknown }).cyberslots = {
+      ...(window.cyberslots ?? {}),
+      webPasswordSaveAnswer: answerSpy,
+    };
+    await mount(<WebPasswordSaveDialog />);
+    const ask = { requestId: 'p-mask', origin: 'https://a.test', username: 'alice' };
+    await act(async () => {
+      useWebPasswordStore.setState({ pending: ask });
+    });
+    let release!: () => void;
+    await act(async () => {
+      release = useAirspaceStore.getState().register({ kind: 'overlay', source: 'web.permission' });
+    });
+    try {
+      await act(async () => {
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(useWebPasswordStore.getState().pending).toEqual(ask);
+      expect(answerSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        release();
+      });
+    }
+
+    // 顶层浮层关闭后，外部点击与 Esc 恢复正常工作
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+    });
+    expect(useWebPasswordStore.getState().pending).toBeNull();
+    expect(answerSpy).toHaveBeenCalledWith('p-mask', 'cancel');
+  });
+
+  it('shouldShowGlobalPasswordPrompt 在回嵌切会话/全屏叠层/非 web 面板时开启全局兜底且与面板内视口严格互斥', () => {
+    const ask = { requestId: 'p-s1', sessionId: 's1', origin: 'https://login.test', username: 'alice' };
+    const readyView = { popped: false, status: 'ready' as const };
+    const webPanel = { open: true, activeTab: 'web' };
+
+    // 1. 弹出态由 PopupPasswordInterruptSlot 承接，主窗全局兜底不重复渲染
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: null,
+        windowOverlayOpen: false,
+        view: { popped: true, status: 'ready' },
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(false);
+
+    // 2. s1 当前活跃且网页视口可见 -> 由面板内视口承接（全局关闭，互斥）
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: null,
+        windowOverlayOpen: false,
+        view: readyView,
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(false);
+
+    // 3. 回嵌后主窗正停在 s2 / 全屏叠层 / 赛马 / 收起右栏 / 加载错误页 -> 全局兜底立即接管
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's2',
+        activeRaceId: null,
+        windowOverlayOpen: false,
+        view: readyView,
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: null,
+        windowOverlayOpen: true,
+        view: readyView,
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: 'race-1',
+        windowOverlayOpen: false,
+        view: readyView,
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: null,
+        windowOverlayOpen: false,
+        view: { popped: false, status: 'error' },
+        rightPanel: webPanel,
+        hasSession: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowGlobalPasswordPrompt({
+        pending: ask,
+        activeSessionId: 's1',
+        activeRaceId: null,
+        windowOverlayOpen: false,
+        view: readyView,
+        rightPanel: { open: false, activeTab: 'web' },
+        hasSession: true,
+      }),
+    ).toBe(true);
+  });
+
   it('SelectionViewerModal：open → window 模式 portal 到 body + reason', async () => {
     await mount(<SelectionViewerModal open onClose={() => undefined} selections={[]} />);
     expect(reasons()).toEqual([{ kind: 'overlay', source: 'selection.viewer' }]);
@@ -237,6 +362,6 @@ describe('源码形状锚点（迁移不得回退）', () => {
     ]) {
       expect(text, dead).not.toContain(dead);
     }
-    expect(text).toContain("useAirspaceLayer(reviewVisible || errorReviewOpen, 'overlay', 'web.review')");
+    expect(text).toContain("useAirspaceLayer(reviewVisible || errorReviewVisible, 'overlay', 'web.review')");
   });
 });

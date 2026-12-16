@@ -5,7 +5,7 @@
  *  - 录制步骤状态机、裁图临时目录管理与交付产物组装
  *  - 页面要素截图裁剪与 iframe/shadow 深度定位复验
  */
-import { nativeImage } from 'electron';
+import { nativeImage, type BrowserWindow, type WebContents } from 'electron';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,14 +15,29 @@ import { cutText } from '../../shared/text';
 import type {
   WebAnnotation, WebAnnotationEvent, WebBrowserSettings, WebDebugSnapshot,
   WebRecaptureRequest, WebRecaptureResult, WebRecordingAttachResult, WebRecordingEvent,
-  WebRecordingSnapshot, WebRecordingStep,
+  WebRecordingSnapshot, WebRecordingState, WebRecordingStep, WebRecordStopReason, WebShortcutEvent,
 } from '../../shared/webBrowser';
 import { saveTempAttachment } from '../fs/fsService';
-import { compareVisualBitmaps, VISUAL_COMPARE_MAX_PIXELS } from '../../shared/visualDiffCore';
 import { currentDocumentErrorTexts } from '../util/documentEvidence';
 import { log } from '../log/logger';
 import { ANNOTATION_LAYER_SRC } from './annotationLayer';
-import { PAGE_OUTLINE_EXPR, applyRecordOutline, freezeRecordNet, resetRecordState } from './recordArtifacts';
+import {
+  PAGE_OUTLINE_EXPR,
+  applyRecordOutline,
+  captureValidRecordViewport,
+  computeLocalCropRect,
+  computeRecaptureDiffFields,
+  drainTabRecordSteps,
+  freezeRecordNet,
+  isRecordViewportShifted,
+  resetRecordState,
+  resolveTargetRecordTab,
+  trackTabRecordStep,
+  withTabRecordSerial,
+  type CropRectInput,
+} from './recordArtifacts';
+
+export { computeLocalCropRect, type CropRectInput };
 import { ensureStepCrops, storeRecordCrop } from './recordCrop';
 import { attachEvidence, collectRecordEvidence } from './recordEvidence';
 import { shrinkToDataUrl } from './recordFrame';
@@ -33,6 +48,7 @@ import {
   AGENT_INPUT_WINDOW_MS, REC_CROPS_ROOT, REC_FLUSH_DRAIN_MS,
   type LayerFrameNode, type WebGroup, type WebTab,
 } from './webBrowserTypes';
+import { WebDebugWatchRegistry } from './webDebugWatchRegistry';
 
 export interface WebAnnotationEnv {
   groups: Map<string, WebGroup>;
@@ -47,53 +63,44 @@ export interface WebAnnotationEnv {
   focusMainWindow: () => void;
   pushState: (g: WebGroup) => void;
   send: (channel: string, payload: unknown) => void;
-}
-
-export interface CropRectInput {
-  box: { x: number; y: number; width: number; height: number };
-  pad: number;
-  bounds: { width: number; height: number };
-  imageSize: { width: number; height: number };
-  zoomFactor?: number;
-}
-
-/** 计算本地裁剪矩形（CSS 视口坐标 + page zoom → 截图物理像素 + 回缩目标尺寸）。 */
-export function computeLocalCropRect(input: CropRectInput): {
-  crop: { x: number; y: number; width: number; height: number };
-  targetSize: { width: number; height: number };
-} | null {
-  const { box, pad, bounds, imageSize } = input;
-  if (bounds.width <= 0 || bounds.height <= 0 || imageSize.width <= 0 || imageSize.height <= 0) return null;
-  const zoom = input.zoomFactor && Number.isFinite(input.zoomFactor) && input.zoomFactor > 0 ? input.zoomFactor : 1;
-  const dipX = Math.max(0, Math.min(bounds.width, (box.x - pad) * zoom));
-  const dipY = Math.max(0, Math.min(bounds.height, (box.y - pad) * zoom));
-  const dipRight = Math.max(dipX, Math.min(bounds.width, (box.x + box.width + pad) * zoom));
-  const dipBottom = Math.max(dipY, Math.min(bounds.height, (box.y + box.height + pad) * zoom));
-  const dipW = dipRight - dipX;
-  const dipH = dipBottom - dipY;
-  if (dipW <= 0 || dipH <= 0) return null;
-  const scaleX = imageSize.width / bounds.width;
-  const scaleY = imageSize.height / bounds.height;
-  const x = Math.max(0, Math.min(imageSize.width - 1, Math.round(dipX * scaleX)));
-  const y = Math.max(0, Math.min(imageSize.height - 1, Math.round(dipY * scaleY)));
-  const width = Math.max(0, Math.min(imageSize.width - x, Math.round(dipW * scaleX)));
-  const height = Math.max(0, Math.min(imageSize.height - y, Math.round(dipH * scaleY)));
-  if (width <= 0 || height <= 0) return null;
-  return {
-    crop: { x, y, width, height },
-    targetSize: { width: Math.max(1, Math.round(dipW)), height: Math.max(1, Math.round(dipH)) },
-  };
+  sendPopupShortcut?: (popup: BrowserWindow, evt: WebShortcutEvent) => void;
 }
 
 export class WebAnnotationRecorder {
+  private readonly watchRegistry = new WebDebugWatchRegistry();
+
   constructor(private readonly env: WebAnnotationEnv) {}
 
-  /** 弹出窗工具条「复核录制」：经 webShortcut 转发主窗面板。 */
-  recordReviewOpen(sessionId: string): void {
-    this.env.send(IPC.webShortcut, { sessionId, key: 'record-review' });
+  clearDebugWatchers(sessionId: string): void {
+    this.watchRegistry.clearSession(sessionId);
   }
 
-  /** 弹出窗工具条：请求主窗渲染层执行「一键反馈报错」。 */
+  /** 弹出窗工具条「复核录制」：已弹出时原地打开复核栏，否则转发主窗面板。 */
+  recordReviewOpen(sessionId: string): void {
+    const g = this.env.groups.get(sessionId);
+    const evt: WebShortcutEvent = { sessionId, key: 'record-review' };
+    if (g?.popped && g.popup && !g.popup.isDestroyed() && this.env.sendPopupShortcut) {
+      this.env.sendPopupShortcut(g.popup, evt);
+      return;
+    }
+    this.env.send(IPC.webShortcut, evt);
+  }
+
+  private resolveRecordTab(g: WebGroup, tabId?: string, epoch?: number): WebTab | null {
+    return resolveTargetRecordTab(g.tabs, this.env.activeTab(g), tabId, g.epoch, epoch);
+  }
+
+  recordingState(tab: WebTab): WebRecordingState {
+    const stopSeq = tab.recordStopSeq ?? 0;
+    return {
+      active: tab.recording,
+      paused: tab.recordPaused,
+      stepCount: tab.recordSteps.length,
+      ...(stopSeq > 0 ? { stopSeq, stopReason: tab.recordStopReason, stoppedTabId: tab.id } : {}),
+    };
+  }
+
+  /** 弹出窗工具条：已弹出时原地打开报错复核槽，否则唤回主窗面板。 */
   errorReportSend(sessionId: string): void {
     const g = this.env.groups.get(sessionId);
     const tab = g ? this.env.activeTab(g) : undefined;
@@ -101,8 +108,13 @@ export class WebAnnotationRecorder {
       currentDocumentErrorTexts(tab.consoleErrorEntries, tab.consoleErrors, tab.debugDocumentSeq).length === 0 &&
       currentDocumentErrorTexts(tab.netErrorEntries, tab.netErrors, tab.debugDocumentSeq).length === 0
     )) return;
+    const evt: WebShortcutEvent = { sessionId, key: 'weberrorreport' };
+    if (g?.popped && g.popup && !g.popup.isDestroyed() && this.env.sendPopupShortcut) {
+      this.env.sendPopupShortcut(g.popup, evt);
+      return;
+    }
     this.env.focusMainWindow();
-    this.env.send(IPC.webShortcut, { sessionId, key: 'weberrorreport' });
+    this.env.send(IPC.webShortcut, evt);
   }
 
   /** 调试抽屉：活动 tab console/network 全量缓冲快照。 */
@@ -124,15 +136,30 @@ export class WebAnnotationRecorder {
         };
   }
 
-  /** 调试增量推送开关（关时清待发，防重开抽屉补发旧账）。 */
-  async debugWatch(sessionId: string, on: boolean, preserve?: boolean): Promise<void> {
+  /** 调试增量推送开关（按 watcherId 引用计数；仅全部观察者退订或销毁后才停采并清待发）。 */
+  async debugWatch(
+    sessionId: string,
+    on: boolean,
+    preserve?: boolean,
+    watcherId = 0,
+    sender?: WebContents,
+  ): Promise<void> {
     const g = this.env.groups.get(sessionId);
     if (!g) return;
-    g.debugWatchWanted = on;
+    const wanted = this.watchRegistry.update(sessionId, on, watcherId, sender, (sid) => {
+      const grp = this.env.groups.get(sid);
+      if (!grp) return;
+      grp.debugWatchWanted = false;
+      const active = this.env.activeTab(grp);
+      active.debugWatch = false;
+      active.debugPending = { console: [], network: [] };
+      if (active.debugFlushTimer) { clearTimeout(active.debugFlushTimer); active.debugFlushTimer = null; }
+    });
+    g.debugWatchWanted = wanted;
     const tab = this.env.activeTab(g);
     if (typeof preserve === 'boolean') tab.debugPreserve = preserve;
-    tab.debugWatch = on;
-    if (on) {
+    tab.debugWatch = wanted;
+    if (wanted) {
       try {
         if (tab.view && !tab.dead) {
           await this.env.ensureCapture(g, tab);
@@ -140,7 +167,7 @@ export class WebAnnotationRecorder {
         }
       } catch { /* 采集保持 best-effort，失败不阻塞 UI */ }
     }
-    if (!on) {
+    if (!wanted) {
       tab.debugPending = { console: [], network: [] };
       if (tab.debugFlushTimer) { clearTimeout(tab.debugFlushTimer); tab.debugFlushTimer = null; }
     }
@@ -218,7 +245,7 @@ export class WebAnnotationRecorder {
     const tab = this.env.activeTab(g);
     if (tab.dead || !this.env.annotateSupported(g)) return;
     if (active === tab.annotating) return;
-    if (active && tab.recording) await this.setRecord(sessionId, false);
+    if (active && tab.recording) await this.setRecord(sessionId, false, undefined, 'other');
     try {
       await this.ensureLayerWorld(g, tab);
       const ok = await this.evalInLayer(
@@ -352,67 +379,106 @@ export class WebAnnotationRecorder {
   }
 
   /** 录制开关（活动 tab）。三态：`pause` 缺省 = 起/停；显式布尔 = 暂停/继续。 */
-  async setRecord(sessionId: string, active: boolean, pause?: boolean): Promise<void> {
+  async setRecord(
+    sessionId: string,
+    active: boolean,
+    pause?: boolean,
+    stopReason: WebRecordStopReason = 'user',
+  ): Promise<void> {
     const g = this.env.groups.get(sessionId);
     if (!g) return;
     const tab = this.env.activeTab(g);
     if (tab.dead || !this.env.annotateSupported(g)) return;
     if (typeof pause === 'boolean') {
-      if (!tab.recording) return;
-      if (pause === tab.recordPaused) return;
-      await this.applyRecordState(g, tab, { paused: pause });
+      await withTabRecordSerial(tab, async () => {
+        if (tab.dead || !tab.recording || pause === tab.recordPaused) return;
+        await this.applyRecordStateLocked(g, tab, { paused: pause }, stopReason);
+      });
       return;
     }
-    if (active === tab.recording) return;
-    if (active) {
-      if (tab.annotating) await this.annotate(sessionId, false);
-      for (const other of g.tabs) {
-        if (other.id !== tab.id && other.recording) await this.applyRecordState(g, other, { recording: false });
+    await withTabRecordSerial(tab, async () => {
+      if (tab.dead || !this.env.annotateSupported(g) || active === tab.recording) return;
+      if (active) {
+        if (tab.annotating) await this.annotate(sessionId, false);
+        for (const other of g.tabs ?? []) {
+          if (other.id !== tab.id && other.recording) await this.applyRecordState(g, other, { recording: false }, 'other');
+        }
+        this.sweepRecordCrops(tab);
+        resetRecordState(tab);
+        tab.recordStartedAt = Date.now();
       }
-      this.sweepRecordCrops(tab);
-      resetRecordState(tab);
-      tab.recordStartedAt = Date.now();
-    }
-    await this.applyRecordState(g, tab, { recording: active });
+      await this.applyRecordStateLocked(g, tab, { recording: active }, stopReason);
+    });
   }
 
-  /** 把录制态推给注入层（装配/卸下监听 + 回灌计数与计时）。 */
-  async applyRecordState(
+  /** 把录制态推给注入层（同 tab 串行防并发 double-stop；停录先排空异步 step 再固化大纲与全分辨率裁图）。 */
+  applyRecordState(
     g: WebGroup, tab: WebTab,
     next: { recording?: boolean; paused?: boolean },
+    stopReason: WebRecordStopReason = 'other',
   ): Promise<void> {
-    const targetRecording = typeof next.recording === 'boolean' ? next.recording : tab.recording;
-    const targetPaused = typeof next.paused === 'boolean' ? next.paused : tab.recordPaused;
-    if (next.recording === false && tab.recording) await this.captureRecordOutline(g, tab);
-    if (targetPaused || !targetRecording) tab.recordDrainUntil = Date.now() + REC_FLUSH_DRAIN_MS;
-    try {
-      await this.ensureLayerWorld(g, tab);
-      const state = {
-        count: tab.recordSteps.length,
-        elapsed: this.recordElapsedSec(tab),
-        paused: targetPaused,
-      };
-      const ok = await this.evalInLayer(
-        g, tab,
-        `window.__cyberAnnotate && window.__cyberAnnotate.setRecord(${targetRecording}, ${JSON.stringify({
-          lang: this.env.lang(),
-          theme: this.env.theme(),
-        })}, ${JSON.stringify(state)})`,
-      );
-      if (ok !== true && targetRecording) {
-        log.warn('web.record', 'record activation rejected', { sessionId: g.sessionId });
-        tab.recording = false;
-        tab.recordPaused = false;
-        tab.recordPausedAt = 0;
-      } else {
-        this.commitRecordState(tab, targetRecording, targetPaused);
+    return withTabRecordSerial(tab, () => this.applyRecordStateLocked(g, tab, next, stopReason));
+  }
+
+  private async applyRecordStateLocked(
+    g: WebGroup, tab: WebTab,
+    next: { recording?: boolean; paused?: boolean },
+    stopReason: WebRecordStopReason = 'other',
+  ): Promise<void> {
+      const wasRecording = tab.recording;
+      const targetRecording = typeof next.recording === 'boolean' ? next.recording : tab.recording;
+      const targetPaused = typeof next.paused === 'boolean' ? next.paused : tab.recordPaused;
+      if (targetPaused || !targetRecording) tab.recordDrainUntil = Date.now() + REC_FLUSH_DRAIN_MS;
+      if (next.recording === true) {
+        tab.recordStopReason = undefined;
+        tab.recordViewport = captureValidRecordViewport(
+          this.env.effectiveViewportSize?.(g, tab), tab.recordViewport, g.viewportPreset, tab,
+        );
       }
-    } catch (err) {
-      log.warn('web.record', 'activate failed', { sessionId: g.sessionId, on: targetRecording }, err);
-      if (next.recording === true) tab.recording = false;
-      else if (next.recording === false) this.commitRecordState(tab, false, false);
-    }
-    this.env.pushState(g);
+      try {
+        await this.ensureLayerWorld(g, tab);
+        const state = {
+          count: tab.recordSteps.length,
+          elapsed: this.recordElapsedSec(tab),
+          paused: targetPaused,
+        };
+        const ok = await this.evalInLayer(
+          g, tab,
+          `window.__cyberAnnotate && window.__cyberAnnotate.setRecord(${targetRecording}, ${JSON.stringify({
+            lang: this.env.lang(),
+            theme: this.env.theme(),
+          })}, ${JSON.stringify(state)})`,
+        );
+        if (ok !== true && targetRecording) {
+          log.warn('web.record', 'record activation rejected', { sessionId: g.sessionId });
+          tab.recording = false;
+          tab.recordPaused = false;
+          tab.recordPausedAt = 0;
+        } else {
+          this.commitRecordState(tab, targetRecording, targetPaused);
+        }
+      } catch (err) {
+        log.warn('web.record', 'activate failed', { sessionId: g.sessionId, on: targetRecording }, err);
+        if (next.recording === true) tab.recording = false;
+        else if (next.recording === false) this.commitRecordState(tab, false, false);
+      }
+      if (wasRecording && !tab.recording) {
+        // 先排空在途异步 step（iframe 偏移/缩略图），再在不覆写为 0×0 的前提下固化大纲与高分裁图。
+        await drainTabRecordSteps(tab);
+        tab.recordViewport = captureValidRecordViewport(
+          this.env.effectiveViewportSize?.(g, tab), tab.recordViewport, g.viewportPreset, tab,
+        );
+        await this.captureRecordOutline(g, tab);
+        tab.recordStopSeq = (tab.recordStopSeq ?? 0) + 1;
+        tab.recordStopReason = stopReason;
+        if (stopReason === 'user' && tab.recordSteps.length > 0) {
+          const cropIds = new Set(tab.recordSteps.filter((s) => s.box).map((s) => s.id));
+          if (cropIds.size > 0) {
+            await ensureStepCrops(tab.recordSteps, cropIds, (s) => this.cropRecordingStep(tab, s.box!, s));
+          }
+        }
+      }
+      this.env.pushState(g);
   }
 
   private commitRecordState(tab: WebTab, recording: boolean, paused: boolean): void {
@@ -439,11 +505,15 @@ export class WebAnnotationRecorder {
     return Math.max(0, Math.floor((now - tab.recordStartedAt - tab.recordPausedMs - inPause) / 1000));
   }
 
-  recordSnapshot(sessionId: string): WebRecordingSnapshot {
+  recordSnapshot(sessionId: string, tabId?: string, epoch?: number): WebRecordingSnapshot {
     const g = this.env.groups.get(sessionId);
-    const tab = g ? this.env.activeTab(g) : null;
+    const tab = g ? this.resolveRecordTab(g, tabId, epoch) : null;
     return {
       sessionId,
+      epoch: g?.epoch,
+      tabId: tab?.id,
+      stopSeq: tab?.recordStopSeq,
+      stopReason: tab?.recordStopReason,
       active: tab?.recording ?? false,
       paused: tab?.recordPaused ?? false,
       startedAt: tab?.recordStartedAt ?? 0,
@@ -451,22 +521,48 @@ export class WebAnnotationRecorder {
     };
   }
 
-  async recordClear(sessionId: string, keepCrops = false): Promise<void> {
+  async recordClear(sessionId: string, keepCrops = false, tabId?: string, epoch?: number): Promise<void> {
     const g = this.env.groups.get(sessionId);
-    if (!g) return;
-    const tab = this.env.activeTab(g);
-    if (tab.recording) await this.applyRecordState(g, tab, { recording: false });
-    resetRecordState(tab, keepCrops);
-    tab.recordStartedAt = 0;
-    if (keepCrops) tab.recordCropDirs.clear();
-    else this.sweepRecordCrops(tab);
-    this.env.pushState(g);
+    if (!g) {
+      if (epoch !== undefined && epoch > 0) throw new Error('stale-epoch');
+      return;
+    }
+    const tab = this.resolveRecordTab(g, tabId, epoch);
+    if (!tab) {
+      if (epoch !== undefined && epoch > 0 && g.epoch !== epoch) throw new Error('stale-epoch');
+      return;
+    }
+    await withTabRecordSerial(tab, async () => {
+      const latestGroup = this.env.groups.get(sessionId);
+      const latestTab = latestGroup === g ? this.resolveRecordTab(g, tabId, epoch) : null;
+      if (!latestTab) {
+        if (epoch !== undefined && epoch > 0) throw new Error('stale-epoch');
+        return;
+      }
+      if (latestTab.recording) await this.applyRecordStateUnlockedClearHelper(g, latestTab);
+      await drainTabRecordSteps(latestTab);
+      resetRecordState(latestTab, keepCrops);
+      latestTab.recordStartedAt = 0;
+      if (keepCrops) latestTab.recordCropDirs.clear();
+      else this.sweepRecordCrops(latestTab);
+      this.env.pushState(g);
+    });
   }
 
-  recordRemoveStep(sessionId: string, stepId: string): void {
+  private async applyRecordStateUnlockedClearHelper(g: WebGroup, tab: WebTab): Promise<void> {
+    tab.recording = false;
+    tab.recordPaused = false;
+    tab.recordStopReason = 'other';
+    try {
+      await this.evalInLayer(g, tab, `window.__cyberAnnotate && window.__cyberAnnotate.setRecord(false)`);
+    } catch { /* ignore */ }
+  }
+
+  recordRemoveStep(sessionId: string, stepId: string, tabId?: string, epoch?: number): void {
     const g = this.env.groups.get(sessionId);
     if (!g) return;
-    const tab = this.env.activeTab(g);
+    const tab = this.resolveRecordTab(g, tabId, epoch);
+    if (!tab) return;
     const step = tab.recordSteps.find((s) => s.id === stepId);
     if (!step) return;
     tab.recordSteps = tab.recordSteps.filter((s) => s.id !== stepId);
@@ -479,10 +575,11 @@ export class WebAnnotationRecorder {
     this.env.pushState(g);
   }
 
-  recordMoveStep(sessionId: string, stepId: string, delta: number): void {
+  recordMoveStep(sessionId: string, stepId: string, delta: number, tabId?: string, epoch?: number): void {
     const g = this.env.groups.get(sessionId);
     if (!g) return;
-    const tab = this.env.activeTab(g);
+    const tab = this.resolveRecordTab(g, tabId, epoch);
+    if (!tab) return;
     const i = tab.recordSteps.findIndex((s) => s.id === stepId);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= tab.recordSteps.length) return;
@@ -503,7 +600,15 @@ export class WebAnnotationRecorder {
     }
   }
 
-  async onRecordStep(
+  onRecordStep(
+    g: WebGroup, tab: WebTab, raw: Record<string, unknown>, executionContextId?: number,
+  ): Promise<void> {
+    const p = this.handleRecordStep(g, tab, raw, executionContextId);
+    trackTabRecordStep(tab, p);
+    return p;
+  }
+
+  private async handleRecordStep(
     g: WebGroup, tab: WebTab, raw: Record<string, unknown>, executionContextId?: number,
   ): Promise<void> {
     const draining = Date.now() <= tab.recordDrainUntil;
@@ -521,6 +626,10 @@ export class WebAnnotationRecorder {
     });
     const startEpoch = g.epoch;
     const startTabId = tab.id;
+    const startRecGen = tab.recordGeneration ?? 0;
+    tab.recordViewport = captureValidRecordViewport(
+      this.env.effectiveViewportSize?.(g, tab), tab.recordViewport, g.viewportPreset, tab,
+    );
     let box = step.box;
     tab.recordSteps.push(step);
     if (executionContextId !== undefined) {
@@ -539,6 +648,7 @@ export class WebAnnotationRecorder {
       this.env.groups.get(g.sessionId) !== g ||
       g.epoch !== startEpoch ||
       tab.id !== startTabId ||
+      (tab.recordGeneration ?? 0) !== startRecGen ||
       !g.tabs.includes(tab)
     ) {
       return;
@@ -563,16 +673,23 @@ export class WebAnnotationRecorder {
     tab.recordEvidence = collectRecordEvidence(tab, tab.recordSteps);
   }
 
-  async recordAttach(sessionId: string, stepIds: string[], includeNetwork = false): Promise<WebRecordingAttachResult> {
+  async recordAttach(sessionId: string, stepIds: string[], includeNetwork = false, tabId?: string, epoch?: number): Promise<WebRecordingAttachResult> {
     const g = this.env.groups.get(sessionId);
     if (!g) return { steps: [] };
-    const tab = this.env.activeTab(g);
-    await this.evalInLayer(
-      g, tab,
-      'window.__cyberAnnotate && window.__cyberAnnotate.flushPending ? window.__cyberAnnotate.flushPending() : false',
-    ).catch(() => undefined);
-    await ensureStepCrops(tab.recordSteps, new Set(stepIds), (s) => this.cropRecordingStep(tab, s.box!, s));
-    return { steps: [...tab.recordSteps], evidence: attachEvidence(tab, tab.recordSteps, includeNetwork) };
+    const tab = this.resolveRecordTab(g, tabId, epoch);
+    if (!tab) return { steps: [] };
+    return withTabRecordSerial(tab, async () => {
+      const latestGroup = this.env.groups.get(sessionId);
+      const latest = latestGroup === g ? this.resolveRecordTab(g, tabId, epoch) : null;
+      if (!latest) return { steps: [] };
+      await this.evalInLayer(
+        g, latest,
+        'window.__cyberAnnotate && window.__cyberAnnotate.flushPending ? window.__cyberAnnotate.flushPending() : false',
+      ).catch(() => undefined);
+      await drainTabRecordSteps(latest);
+      await ensureStepCrops(latest.recordSteps, new Set(stepIds), (s) => this.cropRecordingStep(latest, s.box!, s));
+      return { steps: [...latest.recordSteps], evidence: attachEvidence(latest, latest.recordSteps, includeNetwork) };
+    });
   }
 
   private async recordThumb(tab: WebTab, box: WebAnnotation['box']): Promise<string | undefined> {
@@ -736,8 +853,8 @@ export class WebAnnotationRecorder {
       return;
     }
     if (data.type === 'record-stop') {
-      if (data.discard === true) void this.recordClear(g.sessionId);
-      else void this.applyRecordState(g, tab, { recording: false });
+      if (data.discard === true) void this.recordClear(g.sessionId, false, tab.id);
+      else void this.applyRecordState(g, tab, { recording: false }, data.reason === 'other' ? 'other' : 'user');
       return;
     }
     if (data.type === 'ann-update') {
@@ -906,7 +1023,10 @@ export class WebAnnotationRecorder {
   private async cropRecordingStep(
     tab: WebTab, box: WebAnnotation['box'], step?: WebRecordingStep,
   ): Promise<string | undefined> {
-    const out = await this.captureElementCrop(tab, box, 16);
+    const g = this.env.groups.get(tab.sessionId);
+    const liveBounds = (g && this.env.effectiveViewportSize?.(g, tab)) ?? tab.view?.getBounds() ?? null;
+    const vpShifted = isRecordViewportShifted(tab.recordViewport, liveBounds, g?.viewportPreset, tab);
+    const out = vpShifted ? null : await this.captureElementCrop(tab, box, 16);
     const saved = storeRecordCrop({ root: REC_CROPS_ROOT, image: out, thumbDataUrl: step?.thumbDataUrl });
     if (!saved) return undefined;
     tab.recordCropDirs.add(saved.dir);
@@ -1074,36 +1194,9 @@ export class WebAnnotationRecorder {
     if (!baselineDataUrl || !baselineDataUrl.startsWith('data:image/') || !currentImage) return {};
     try {
       const baselineImg = nativeImage.createFromDataURL(baselineDataUrl);
-      if (baselineImg.isEmpty()) return {};
-      const baseSz = baselineImg.getSize();
-      const curSz = currentImage.getSize();
-      if (baseSz.width <= 0 || baseSz.height <= 0 || curSz.width <= 0 || curSz.height <= 0) return {};
-      if (
-        baseSz.width * baseSz.height > VISUAL_COMPARE_MAX_PIXELS ||
-        curSz.width * curSz.height > VISUAL_COMPARE_MAX_PIXELS
-      ) {
-        return {};
-      }
-      const cmp = compareVisualBitmaps(
-        { width: baseSz.width, height: baseSz.height, bitmap: baselineImg.toBitmap() },
-        { width: curSz.width, height: curSz.height, bitmap: currentImage.toBitmap() },
-        { threshold: 0.1, maxDiffRatio: 0, ignoreAntialiasing: true },
+      return computeRecaptureDiffFields(baselineImg, currentImage, (buf, width, height) =>
+        nativeImage.createFromBitmap(buf, { width, height }).toDataURL(),
       );
-      const diffDataUrl = cmp.diff
-        ? nativeImage
-            .createFromBitmap(Buffer.from(cmp.diff.bitmap.buffer, cmp.diff.bitmap.byteOffset, cmp.diff.bitmap.byteLength), {
-              width: cmp.diff.width,
-              height: cmp.diff.height,
-            })
-            .toDataURL()
-        : undefined;
-      return {
-        diffStatus: cmp.status,
-        diffRatio: Number(cmp.diffRatio.toFixed(6)),
-        diffPixels: cmp.diffPixels,
-        totalPixels: cmp.totalPixels,
-        ...(diffDataUrl ? { diffDataUrl } : {}),
-      };
     } catch {
       return {};
     }

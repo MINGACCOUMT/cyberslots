@@ -171,12 +171,16 @@ export function freezeEvidenceOnCrash(tab: Parameters<typeof collectRecordEviden
   recordSteps: WebRecordingStep[];
   recordEvidence?: WebRecordingEvidence;
   recordNetPayload?: { json: string; count: number; bytes: number };
+  recordStopSeq?: number;
+  recordStopReason?: import('../../shared/webBrowser').WebRecordStopReason;
 }): void {
   if (!tab.recording) return;
   freezeRecordNet(tab);
   tab.recordEvidence = collectRecordEvidence(tab, tab.recordSteps);
   tab.recording = false;
   tab.recordPaused = false;
+  tab.recordStopSeq = (tab.recordStopSeq ?? 0) + 1;
+  tab.recordStopReason = 'other';
 }
 
 /** 记一条页面级信号（dialog / popup / download）。

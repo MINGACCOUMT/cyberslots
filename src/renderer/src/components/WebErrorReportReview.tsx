@@ -10,15 +10,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Send, TriangleAlert, X } from 'lucide-react';
 
 import type { WebErrorReport } from '@shared/webBrowser';
-import { useEscClose } from '../hooks/useEscClose';
 import { usePasteImages } from '../hooks/usePasteImages';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
 import { useT } from '../i18n';
-import { formatShortcutText } from '../shortcuts';
-import { useChatStore } from '../store/chatStore';
+import { formatShortcutText } from '../web/shortcutFormat';
+import { useHostWebView, useWebWorkbenchHost, useWorkbenchEsc } from '../web/host/WebWorkbenchHost';
 import {
+  bumpWebSurfaceDraftRev,
+  bumpWebSurfacePasteEpoch,
   getOrCreateWebTabMemory,
+  getWebSurfaceDraftRev,
   getWebTabCoord,
   isSessionMemoryDeleted,
   peekWebTabMemory,
@@ -27,15 +29,18 @@ import {
 import { BrandSpinner } from './brand';
 import { PastedImageTray } from './PastedImageTray';
 
-export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClose }: {
+export default function WebErrorReportReview({ sessionId, focusNonce = 0, docked = false, onClose }: {
   sessionId: string;
   focusNonce?: number;
+  docked?: boolean;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
-  const sendWebErrorReport = useChatStore((s) => s.sendWebErrorReport);
-  const webView = useChatStore((s) => s.webViews[sessionId]);
+  const host = useWebWorkbenchHost(sessionId);
+  const webView = useHostWebView(host);
   const { epoch, tabId } = resolveWebTabKey(webView);
+  const explicitTabId = webView?.activeTabId;
+  const explicitEpoch = webView?.epoch && webView.epoch > 0 ? webView.epoch : undefined;
   const initialTabMem = peekWebTabMemory(sessionId, epoch, tabId)?.errorReview;
   const [report, setReport] = useState<WebErrorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,6 +51,16 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
   const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  const epochRef = useRef(epoch);
+  epochRef.current = epoch;
+  const tabRef = useRef(tabId);
+  tabRef.current = tabId;
+  const opGenRef = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (focusNonce <= 0) return;
@@ -61,7 +76,10 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
       getPaths: () => peekWebTabMemory(sessionId, epoch, tabId)?.errorReview.pastedImagePaths ?? [],
       setPaths: (next: string[]) => {
         const m = getOrCreateWebTabMemory(sessionId, epoch, tabId);
-        if (m) m.errorReview.pastedImagePaths = next;
+        if (m) {
+          m.errorReview.pastedImagePaths = next;
+          bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'error-review');
+        }
       },
     }),
     [sessionId, epoch, tabId],
@@ -73,16 +91,19 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
       setNoteState(next);
       const m = getOrCreateWebTabMemory(sessionId, epoch, tabId);
       if (m) m.errorReview.draft = next;
+      bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'error-review');
     },
     [sessionId, epoch, tabId],
   );
 
-  // 切会话 / 切 tab 时从对应 (epoch, tabId) 恢复备注草稿，不清空已有内容。
+  // 切会话 / 切 tab 时从对应 (epoch, tabId) 恢复备注草稿，并复位发送锁防跨 tab 假死。
   const mountedKeyRef = useRef(`${sessionId}\0${epoch}\0${tabId}`);
   useLayoutEffect(() => {
     const k = `${sessionId}\0${epoch}\0${tabId}`;
     if (mountedKeyRef.current === k) return;
     mountedKeyRef.current = k;
+    opGenRef.current += 1;
+    setSending(false);
     const mem = peekWebTabMemory(sessionId, epoch, tabId)?.errorReview;
     setNoteState(mem?.draft ?? '');
   }, [sessionId, epoch, tabId]);
@@ -95,36 +116,50 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
       m.errorReview.pastedImagePaths = [];
       m.errorReview.scrollTop = 0;
     }
+    bumpWebSurfacePasteEpoch(sessionId, epoch, tabId, 'error-review');
     onClose();
   }, [paste, sessionId, epoch, tabId, onClose]);
 
-  useEscClose(!sending, () => { if (!sending) dismissAndReset(); });
+  useWorkbenchEsc(true, () => { if (!sending) dismissAndReset(); });
 
   useEffect(() => {
     let alive = true;
     const targetSession = sessionId;
-    const coord = getWebTabCoord(targetSession, epoch, tabId);
+    const targetEpoch = epoch;
+    const targetTabId = tabId;
+    const coord = getWebTabCoord(targetSession, targetEpoch, targetTabId);
     const gen = coord ? ++coord.errorReportGen : 0;
     setLoading(true);
     setFailed(false);
-    void window.cyberslots
-      .webErrorReport(targetSession)
+    void (
+      explicitEpoch
+        ? window.cyberslots.webErrorReport(targetSession, explicitTabId, explicitEpoch)
+        : explicitTabId
+          ? window.cyberslots.webErrorReport(targetSession, explicitTabId)
+          : window.cyberslots.webErrorReport(targetSession)
+    )
       .then((next) => {
         if (isSessionMemoryDeleted(targetSession)) return;
         if (coord && coord.errorReportGen !== gen) return;
-        if (!alive || sessionRef.current !== targetSession) return;
+        if (!alive || sessionRef.current !== targetSession || epochRef.current !== targetEpoch || tabRef.current !== targetTabId) return;
         setReport(next);
         setLoading(false);
       })
       .catch(() => {
         if (isSessionMemoryDeleted(targetSession)) return;
         if (coord && coord.errorReportGen !== gen) return;
-        if (!alive || sessionRef.current !== targetSession) return;
+        if (!alive || sessionRef.current !== targetSession || epochRef.current !== targetEpoch || tabRef.current !== targetTabId) return;
         setFailed(true);
         setLoading(false);
       });
     return () => { alive = false; };
-  }, [sessionId, epoch, tabId]);
+  }, [sessionId, epoch, tabId, explicitTabId, explicitEpoch]);
+
+  const dirty = noteState.length > 0 || paste.paths.length > 0;
+  useEffect(() => {
+    host.reportDirtyDraft?.('error-review', dirty);
+    return () => host.reportDirtyDraft?.('error-review', false);
+  }, [host, dirty]);
 
   const savedScroll = peekWebTabMemory(sessionId, epoch, tabId)?.errorReview.scrollTop ?? null;
   const bodyScroll = useScrollPositionRestore({
@@ -148,18 +183,43 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
     const targetSession = sessionId;
     const targetEpoch = epoch;
     const targetTabId = tabId;
+    const opGen = ++opGenRef.current;
+    const draftRev = getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'error-review');
     setSending(true);
-    const ok = await sendWebErrorReport(targetSession, {
-      note: note.trim() || undefined,
-      attachments: paste.paths,
-    });
-    if (sessionRef.current === targetSession) setSending(false);
-    // 脱敏闸取消时保留复核层与用户草稿；发送/入队成功才清理草稿与糊图并关闭。
-    if (!ok) return;
-    paste.clear();
-    const m = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
-    if (m) m.errorReview = { draft: '', pastedImagePaths: [], scrollTop: 0 };
-    if (sessionRef.current === targetSession) onClose();
+    try {
+      const ok = await host.sendErrorReport({
+        note: note.trim() || undefined,
+        attachments: paste.paths,
+        ...(explicitTabId ? { tabId: explicitTabId } : {}),
+        ...(explicitEpoch ? { epoch: explicitEpoch } : {}),
+      });
+      if (isSessionMemoryDeleted(targetSession)) return;
+      const isCurrent =
+        aliveRef.current &&
+        opGenRef.current === opGen &&
+        sessionRef.current === targetSession &&
+        epochRef.current === targetEpoch &&
+        tabRef.current === targetTabId;
+      // 脱敏闸取消时保留复核层与用户草稿；发送/入队成功才清理草稿与糊图并关闭。
+      if (!ok) return;
+      if (getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'error-review') === draftRev) {
+        bumpWebSurfacePasteEpoch(targetSession, targetEpoch, targetTabId, 'error-review');
+        if (isCurrent) paste.clear();
+        const m = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
+        if (m) m.errorReview = { draft: '', pastedImagePaths: [], scrollTop: 0 };
+      }
+      if (isCurrent) onClose();
+    } finally {
+      if (
+        aliveRef.current &&
+        opGenRef.current === opGen &&
+        sessionRef.current === targetSession &&
+        epochRef.current === targetEpoch &&
+        tabRef.current === targetTabId
+      ) {
+        setSending(false);
+      }
+    }
   };
   const onKeyDown = useSendKeyHandler<HTMLTextAreaElement>({
     mode: 'ctrl-enter',
@@ -167,12 +227,22 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, onClos
   });
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center modal-backdrop p-3">
+    <div
+      className={
+        docked
+          ? 'flex h-full min-h-0 flex-col bg-bg-panel'
+          : 'absolute inset-0 z-40 flex items-center justify-center modal-backdrop p-3'
+      }
+    >
       <div
-        role="dialog"
-        aria-modal="true"
+        role={docked ? 'region' : 'dialog'}
+        aria-modal={docked ? undefined : 'true'}
         aria-label={t('webErrReviewTitle')}
-        className="flex max-h-full w-[min(560px,100%)] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl"
+        className={
+          docked
+            ? 'flex h-full min-h-0 flex-col overflow-hidden bg-bg-panel'
+            : 'flex max-h-full w-[min(560px,100%)] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl'
+        }
       >
         <div className="flex shrink-0 items-center gap-2 px-4 pt-3.5 pb-2">
           <TriangleAlert size={15} className="shrink-0 text-err" />

@@ -235,20 +235,22 @@ describe('popupBookmarks', () => {
     expect(mockUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'React Docs', url: 'https://react.dev/learn' }),
     );
-    expect(mockOverlay).toHaveBeenLastCalledWith(SID, false);
+    expect(mockOverlay).toHaveBeenCalledWith(SID, false);
     expect(dom.overlayEl.classList.contains('show')).toBe(false);
 
-    // 主进程下发 open-manager 动作打开管理器，Esc 关闭恢复 WCV
+    // 主进程下发 open-manager 动作打开管理器，打开期间触发 popupOverlay(true) 阻断 Agent，关闭后恢复 false
+    mockOverlay.mockClear();
     await act(async () => {
       actionCb?.({ sessionId: SID, action: 'open-manager', folderId: 'bar' });
     });
     expect(ctl!.isModalOpen()).toBe(true);
     expect(dom.overlayEl.textContent).toContain(POPUP_BOOKMARKS_I18N.en.managerTitle);
+    expect(mockOverlay).toHaveBeenCalledWith(SID, true);
     await act(async () => {
       ctl!.closeModal();
     });
     expect(ctl!.isModalOpen()).toBe(false);
-    expect(mockOverlay).toHaveBeenLastCalledWith(SID, false);
+    expect(mockOverlay).toHaveBeenCalledWith(SID, false);
   });
 
   it('macOS 显示 Cmd+D 提示、内联建文件夹按 Enter 不提交外层表单、防双击重入与超限导入提示', async () => {
@@ -512,5 +514,126 @@ describe('popupBookmarks', () => {
     expect(mockShowHint).toHaveBeenCalledWith(POPUP_BOOKMARKS_I18N.zh.errLocked, dom.btnMore);
     expect(mockShowHint).toHaveBeenCalledWith(POPUP_BOOKMARKS_I18N.zh.importTooLarge, dom.btnMore);
     expect(mockShowHint).toHaveBeenCalledWith(POPUP_BOOKMARKS_I18N.zh.exportDone.replace('{n}', '3'), dom.btnMore);
+  });
+
+  it('handleEscapeKey closes folder dropdown first without discarding form and reports dirty draft changes', async () => {
+    const dom = setupDom();
+    const onDirty = vi.fn();
+    ctl = initPopupBookmarks({
+      sessionId: SID,
+      initialLang: 'zh',
+      btnStar: dom.btnStar,
+      btnMore: dom.btnMore,
+      barEl: dom.barEl,
+      overlayEl: dom.overlayEl,
+      onDirtyChange: onDirty,
+    });
+    ctl.updatePage('https://docs.example/', 'Docs');
+    await act(async () => {
+      await ctl!.handleStarOrShortcut();
+    });
+    expect(ctl.isModalOpen()).toBe(true);
+
+    const nameInput = dom.overlayEl.querySelector('input')!;
+    nameInput.value = 'Edited';
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(onDirty).toHaveBeenLastCalledWith(true);
+
+    const dropBtn = dom.overlayEl.querySelector<HTMLButtonElement>('.bm-select-btn')!;
+    const dropList = dom.overlayEl.querySelector<HTMLDivElement>('.bm-select-list')!;
+    dropBtn.click();
+    expect(dropList.hidden).toBe(false);
+
+    // First Esc closes dropdown only; form stays open and input preserved
+    expect(ctl.handleEscapeKey()).toBe(true);
+    expect(dropList.hidden).toBe(true);
+    expect(ctl.isModalOpen()).toBe(true);
+    expect(nameInput.value).toBe('Edited');
+
+    // Second Esc closes modal and resets dirty
+    expect(ctl.handleEscapeKey()).toBe(true);
+    expect(ctl.isModalOpen()).toBe(false);
+    expect(onDirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it('onModalLayout tracks form, manager, and null across modal open/close and onBarVisibleChange updates on toggleBar', async () => {
+    const dom = setupDom();
+    const layoutCalls: Array<'form' | 'manager' | null> = [];
+    const barVisCalls: boolean[] = [];
+    ctl = initPopupBookmarks({
+      sessionId: SID,
+      initialLang: 'zh',
+      btnStar: dom.btnStar,
+      btnMore: dom.btnMore,
+      barEl: dom.barEl,
+      overlayEl: dom.overlayEl,
+      onModalLayout: (mode) => layoutCalls.push(mode),
+      onBarVisibleChange: (vis) => barVisCalls.push(vis),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(barVisCalls.at(-1)).toBe(true);
+
+    ctl.updatePage('https://example.com', 'Ex');
+    await act(async () => {
+      await ctl!.handleStarOrShortcut();
+    });
+    expect(layoutCalls.at(-1)).toBe('form');
+
+    ctl.openManager('bar');
+    expect(layoutCalls.at(-1)).toBe('manager');
+
+    expect(ctl.handleEscapeKey()).toBe(true);
+    expect(layoutCalls.at(-1)).toBeNull();
+
+    await ctl.toggleBar();
+    expect(barVisCalls.at(-1)).toBe(false);
+  });
+
+  it('表单内联新建文件夹重建下拉框后，改选目录仍触发 onDirtyChange(true)', async () => {
+    const dom = setupDom();
+    const onDirty = vi.fn();
+    (window.cyberslots as unknown as { webBookmarkFolderCreate: ReturnType<typeof vi.fn> }).webBookmarkFolderCreate = vi.fn(
+      async ({ title, parentId }: { title: string; parentId?: string }) => {
+        const createdId = 'fld-new';
+        snap = {
+          ...snap,
+          folders: [...snap.folders, { id: createdId, parentId: parentId ?? 'bar', title, order: 1, createdAt: 10 }],
+        };
+        return { ok: true, snapshot: snap, createdId };
+      },
+    );
+    ctl = initPopupBookmarks({
+      sessionId: SID,
+      initialLang: 'zh',
+      btnStar: dom.btnStar,
+      btnMore: dom.btnMore,
+      barEl: dom.barEl,
+      overlayEl: dom.overlayEl,
+      onDirtyChange: onDirty,
+    });
+    ctl.updatePage('https://inline-dirty.test/', 'Inline');
+    await act(async () => {
+      await ctl!.handleStarOrShortcut();
+    });
+    onDirty.mockClear();
+
+    const addFolderBtn = dom.overlayEl.querySelector<HTMLButtonElement>('.bm-link')!;
+    addFolderBtn.click();
+    const inlineInput = dom.overlayEl.querySelector<HTMLInputElement>('.bm-inline-folder input')!;
+    const inlineConfirm = dom.overlayEl.querySelector<HTMLButtonElement>('.bm-inline-folder .bm-btn-small.primary')!;
+    inlineInput.value = 'SubFolder';
+    await act(async () => {
+      inlineConfirm.click();
+    });
+
+    // 切换重建后的目录选择下拉选项，必须继续报告脏草稿状态
+    onDirty.mockClear();
+    const rebuiltDropBtn = dom.overlayEl.querySelector<HTMLButtonElement>('.bm-select-btn')!;
+    rebuiltDropBtn.click();
+    const barOption = [...dom.overlayEl.querySelectorAll<HTMLButtonElement>('.bm-select-opt')].find(
+      (o) => !o.classList.contains('active'),
+    )!;
+    barOption.click();
+    expect(onDirty).toHaveBeenCalledWith(true);
   });
 });

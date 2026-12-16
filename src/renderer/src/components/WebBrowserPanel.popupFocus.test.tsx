@@ -15,7 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, SessionMeta } from '@shared/types';
 import type { WebViewState, WebUrlPoolEntry } from '@shared/webBrowser';
 import { translate } from '../i18n';
+import { useAirspaceStore } from '../store/airspaceStore';
 import { useChatStore } from '../store/chatStore';
+import { ensureSessionMemory } from '../store/rightPanelMemoryStore';
 import { resetUiPreferenceStoreForTest } from '../store/uiPreferenceStore';
 import WebBrowserPanel from './WebBrowserPanel';
 
@@ -531,5 +533,138 @@ describe('WebBrowserPanel 无地址空态工具栏按钮与去除控制态势条
     await act(async () => { buttonByText(translate('webCloseView'))?.click(); });
     expect(webClose).toHaveBeenCalledWith(SID);
     useChatStore.setState({ dockFocusBySession: {} });
+  });
+
+  it('弹出态屏蔽主窗录制复核弹层、调试抽屉与后台 webDebugWatch 覆盖', async () => {
+    const webRecordSnapshot = vi.fn(async () => ({
+      sessionId: SID,
+      tabId: 'tab-1',
+      active: false,
+      paused: false,
+      startedAt: 100,
+      steps: [
+        {
+          id: 'step-1',
+          createdAt: 100,
+          action: 'click' as const,
+          selector: '#btn',
+          url: 'https://example.com',
+          title: 'Example',
+          ownership: 'local' as const,
+        },
+      ],
+    }));
+    const webDebugWatch = vi.fn(async () => undefined);
+    window.cyberslots = {
+      ...window.cyberslots,
+      webRecordSnapshot,
+      webDebugWatch,
+    } as unknown as typeof window.cyberslots;
+
+    const mem = ensureSessionMemory(SID);
+    if (mem) mem.web.session.drawerOpen = true;
+
+    await act(async () => {
+      useChatStore.setState({
+        webRecordings: {
+          [SID]: [
+            {
+              id: 'step-1',
+              createdAt: 100,
+              action: 'click',
+              selector: '#btn',
+              url: 'https://example.com',
+              title: 'Example',
+              ownership: 'local',
+            },
+          ],
+        },
+      });
+    });
+
+    await mount(true, {
+      recording: { active: false, paused: false, stepCount: 1, stopSeq: 1, stopReason: 'user' },
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(webRecordSnapshot).not.toHaveBeenCalled();
+    expect(webDebugWatch).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(translate('webRecordReviewTitle'));
+    expect(document.body.textContent).not.toContain(translate('dbgEmpty'));
+
+    if (mem) mem.web.session.drawerOpen = false;
+  });
+
+  it('view 切回 status=off 时立即关掉残留 WebDebugDrawer 与 WebErrorReportReview', async () => {
+    const webDebugWatch = vi.fn(async () => undefined);
+    const webDebugSnapshot = vi.fn(async () => ({ console: [], network: [] }));
+    const webErrorReport = vi.fn(async () => ({
+      url: 'https://example.com',
+      title: 'Example',
+      ownership: 'local' as const,
+      viewport: { width: 1200, height: 800 },
+      consoleErrors: ['err'],
+      netErrors: [],
+    }));
+    window.cyberslots = {
+      ...window.cyberslots,
+      webDebugWatch,
+      webDebugSnapshot,
+      webErrorReport,
+    } as unknown as typeof window.cyberslots;
+
+    const mem = ensureSessionMemory(SID);
+    if (mem) {
+      mem.web.session.drawerOpen = true;
+      mem.web.session.errorReviewOpen = true;
+    }
+
+    await mount(false, { status: 'ready' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain(translate('dbgConsole'));
+    expect(document.body.textContent).toContain(translate('webErrReviewTitle'));
+
+    await act(async () => {
+      useChatStore.setState((s) => ({
+        webViews: { ...s.webViews, [SID]: { ...s.webViews[SID]!, status: 'off', epoch: 0 } },
+      }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(document.body.textContent).not.toContain(translate('dbgConsole'));
+    expect(document.body.textContent).not.toContain(translate('webErrReviewTitle'));
+    if (mem) {
+      mem.web.session.drawerOpen = false;
+      mem.web.session.errorReviewOpen = false;
+    }
+  });
+
+  it('popped 态即使残存 errorReviewOpen 也不登记 web.review airspace 锁，且忽略 popped 态 find 快捷键', async () => {
+    useAirspaceStore.getState().clear();
+    const mem = ensureSessionMemory(SID);
+    if (mem) mem.web.session.errorReviewOpen = true;
+
+    try {
+      await mount(true, { status: 'ready' });
+      const overlayReasons = [...useAirspaceStore.getState().reasons.values()].filter(
+        (r) => r.kind === 'overlay' && r.source === 'web.review',
+      );
+      expect(overlayReasons).toEqual([]);
+      expect(document.body.textContent).not.toContain(translate('webErrReviewTitle'));
+
+      await act(async () => {
+        useChatStore.setState({ webShortcut: { sessionId: SID, key: 'find', nonce: Date.now() + 1 } });
+      });
+      expect(document.querySelector('input[placeholder]')).toBeNull();
+    } finally {
+      if (mem) mem.web.session.errorReviewOpen = false;
+      useAirspaceStore.getState().clear();
+    }
   });
 });

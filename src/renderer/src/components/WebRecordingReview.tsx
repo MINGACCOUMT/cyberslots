@@ -17,19 +17,20 @@ import type { WebRecordingStep } from '@shared/webBrowser';
 import { generatePlaywrightScript } from '@shared/webRecordingDigest';
 import type { MsgKey } from '../i18n';
 import { useT } from '../i18n';
-import { useEscClose } from '../hooks/useEscClose';
 import { usePasteImages } from '../hooks/usePasteImages';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
-import { useChatStore } from '../store/chatStore';
+import { useHostWebView, useWebWorkbenchHost, useWorkbenchEsc } from '../web/host/WebWorkbenchHost';
 import {
-  bumpWebTabPasteEpoch,
+  bumpWebSurfaceDraftRev,
+  bumpWebSurfacePasteEpoch,
   getOrCreateWebTabMemory,
+  getWebSurfaceDraftRev,
   isSessionMemoryDeleted,
   peekWebTabMemory,
   resolveWebTabKey,
 } from '../store/rightPanelMemoryStore';
-import { formatShortcutText } from '../shortcuts';
+import { formatShortcutText } from '../web/shortcutFormat';
 import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
 
@@ -46,20 +47,23 @@ const REC_ACTION_KEY: Record<WebRecordingStep['action'], MsgKey> = {
   navigate: 'webRecNavigate',
 };
 
-export default function WebRecordingReview({ sessionId, steps, archived = false, focusNonce = 0, onClose }: {
+export default function WebRecordingReview({ sessionId, tabId: propTabId, steps, archived = false, focusNonce = 0, docked = false, onClose }: {
   sessionId: string;
+  tabId?: string;
   steps: WebRecordingStep[];
   archived?: boolean;
   focusNonce?: number;
+  docked?: boolean;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
-  const removeStep = useChatStore((s) => s.removeWebRecordingStep);
-  const moveStep = useChatStore((s) => s.moveWebRecordingStep);
-  const deliver = useChatStore((s) => s.deliverWebRecording);
-  const discard = useChatStore((s) => s.discardWebRecording);
-  const webView = useChatStore((s) => s.webViews[sessionId]);
-  const { epoch, tabId } = resolveWebTabKey(webView);
+  const host = useWebWorkbenchHost(sessionId);
+  const webView = useHostWebView(host);
+  const resolvedTabKey = resolveWebTabKey(webView);
+  const epoch = resolvedTabKey.epoch;
+  const tabId = propTabId ?? resolvedTabKey.tabId;
+  const explicitTabId = propTabId ?? webView?.activeTabId;
+  const explicitEpoch = webView?.epoch && webView.epoch > 0 ? webView.epoch : undefined;
   const startedAt = steps[0]?.createdAt ?? 1;
 
   const ensureRecMem = useCallback(() => {
@@ -81,13 +85,23 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
   const [noteState, setNoteState] = useState(() => initialRec?.draft ?? '');
   // 网络明细默认**不附**：它把整轮请求/响应体（脱敏后）落到本机临时文件，属于显式选择
   const [includeNetState, setIncludeNetState] = useState(() => initialRec?.includeNet ?? false);
-  const [busy, setBusy] = useState<'send' | 'tochat' | null>(null);
+  const [busy, setBusy] = useState<'send' | 'tochat' | 'discard' | null>(null);
   const [copiedPw, setCopiedPw] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stepsScrollRef = useRef<HTMLDivElement | null>(null);
   const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  const epochRef = useRef(epoch);
+  epochRef.current = epoch;
+  const tabIdRef = useRef(tabId);
+  tabIdRef.current = tabId;
+  const opGenRef = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const pasteOwner = useMemo(
     () => ({
@@ -97,8 +111,12 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
       surface: 'recording-review' as const,
       getPaths: () => peekWebTabMemory(sessionId, epoch, tabId)?.recordingReview?.pastedImagePaths ?? [],
       setPaths: (next: string[]) => {
+        if (next.length === 0 && !peekWebTabMemory(sessionId, epoch, tabId)?.recordingReview) return;
         const rec = ensureRecMem();
-        if (rec) rec.pastedImagePaths = next;
+        if (rec) {
+          rec.pastedImagePaths = next;
+          bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'recording-review');
+        }
       },
     }),
     [sessionId, epoch, tabId, ensureRecMem],
@@ -109,13 +127,15 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
     setNoteState(next);
     const rec = ensureRecMem();
     if (rec) rec.draft = next;
-  }, [ensureRecMem]);
+    bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'recording-review');
+  }, [sessionId, epoch, tabId, ensureRecMem]);
 
   const setIncludeNet = useCallback((next: boolean): void => {
     setIncludeNetState(next);
     const rec = ensureRecMem();
     if (rec) rec.includeNet = next;
-  }, [ensureRecMem]);
+    bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'recording-review');
+  }, [sessionId, epoch, tabId, ensureRecMem]);
 
   const mountedKeyRef = useRef('');
   useLayoutEffect(() => {
@@ -125,6 +145,8 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
     if (steps.length > 0) ensureRecMem();
     if (mountedKeyRef.current === nextKey) return;
     mountedKeyRef.current = nextKey;
+    opGenRef.current += 1;
+    setBusy(null);
     const rec = peekWebTabMemory(sessionId, epoch, tabId)?.recordingReview;
     setNoteState(rec?.draft ?? '');
     setIncludeNetState(rec?.includeNet ?? false);
@@ -152,6 +174,12 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
   const note = noteState;
   const includeNet = includeNetState;
 
+  const dirty = note.length > 0 || paste.paths.length > 0;
+  useEffect(() => {
+    host.reportDirtyDraft?.('recording-review', dirty);
+    return () => host.reportDirtyDraft?.('recording-review', false);
+  }, [host, dirty]);
+
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
   }, []);
@@ -165,31 +193,59 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
     copyTimerRef.current = setTimeout(() => setCopiedPw(false), 1800);
   };
 
-  useEscClose(true, () => { if (!busy) onClose(); });
+  useWorkbenchEsc(true, () => { if (!busy) onClose(); });
+
+  const isCurrentTarget = (s: string, e: number, tId: string): boolean =>
+    aliveRef.current && sessionRef.current === s && epochRef.current === e && tabIdRef.current === tId;
+
+  const clearDeliveredTab = (
+    targetSession: string,
+    targetEpoch: number,
+    targetTabId: string,
+    opGen: number,
+    capturedDraftRev: number,
+  ): void => {
+    const draftUnchanged =
+      getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'recording-review') === capturedDraftRev;
+    if (draftUnchanged) {
+      bumpWebSurfacePasteEpoch(targetSession, targetEpoch, targetTabId, 'recording-review');
+      const tm = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
+      if (tm) tm.recordingReview = null;
+      if (opGenRef.current === opGen && isCurrentTarget(targetSession, targetEpoch, targetTabId)) {
+        paste.clear();
+        setNoteState('');
+        setIncludeNetState(false);
+      }
+    }
+    if (opGenRef.current === opGen && isCurrentTarget(targetSession, targetEpoch, targetTabId)) {
+      onClose();
+    }
+  };
 
   const submit = async (mode: 'send' | 'tochat'): Promise<void> => {
     if (busy || archived || steps.length === 0 || paste.saving) return;
     const targetSession = sessionId;
     const targetEpoch = epoch;
     const targetTabId = tabId;
-    const hadStoreSteps = (useChatStore.getState().webRecordings[targetSession]?.length ?? 0) > 0;
+    const opGen = ++opGenRef.current;
+    const draftRev = getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'recording-review');
     setBusy(mode);
     try {
-      await deliver(targetSession, mode, { note, attachments: paste.paths, includeNetwork: includeNet });
+      const res = await host.deliverRecording(mode, {
+        note,
+        attachments: paste.paths,
+        includeNetwork: includeNet,
+        ...(explicitTabId ? { tabId: explicitTabId } : {}),
+        ...(explicitEpoch ? { epoch: explicitEpoch } : {}),
+      });
       if (isSessionMemoryDeleted(targetSession)) return;
-      const afterLen = useChatStore.getState().webRecordings[targetSession]?.length ?? 0;
-      if (hadStoreSteps && afterLen === 0) {
-        paste.clear();
-        const tm = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
-        if (tm) tm.recordingReview = null;
-        bumpWebTabPasteEpoch(targetSession, targetEpoch, targetTabId);
-        if (sessionRef.current === targetSession) {
-          setNoteState('');
-          setIncludeNetState(false);
-        }
+      const delivered =
+        res.cleared || res.outcome === 'sent' || res.outcome === 'queued' || res.outcome === 'tochat';
+      if (delivered) {
+        clearDeliveredTab(targetSession, targetEpoch, targetTabId, opGen, draftRev);
       }
     } finally {
-      if (sessionRef.current === targetSession) setBusy(null);
+      if (opGenRef.current === opGen && isCurrentTarget(targetSession, targetEpoch, targetTabId)) setBusy(null);
     }
   };
 
@@ -198,15 +254,19 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
     const targetSession = sessionId;
     const targetEpoch = epoch;
     const targetTabId = tabId;
-    await discard(targetSession);
-    if (isSessionMemoryDeleted(targetSession)) return;
-    paste.clear();
-    const tm = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
-    if (tm) tm.recordingReview = null;
-    bumpWebTabPasteEpoch(targetSession, targetEpoch, targetTabId);
-    if (sessionRef.current === targetSession) {
-      setNoteState('');
-      setIncludeNetState(false);
+    const opGen = ++opGenRef.current;
+    const draftRev = getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'recording-review');
+    setBusy('discard');
+    try {
+      const cleared = await (
+        explicitEpoch
+          ? host.discardRecording(explicitTabId, explicitEpoch)
+          : host.discardRecording(explicitTabId)
+      );
+      if (!cleared || isSessionMemoryDeleted(targetSession)) return;
+      clearDeliveredTab(targetSession, targetEpoch, targetTabId, opGen, draftRev);
+    } finally {
+      if (opGenRef.current === opGen && isCurrentTarget(targetSession, targetEpoch, targetTabId)) setBusy(null);
     }
   };
 
@@ -217,7 +277,16 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
 
   const shotCount = steps.filter((s) => s.thumbDataUrl).length;
   return (
-    <div className="absolute inset-0 z-40 flex flex-col bg-bg-panel/95 backdrop-blur-sm" role="dialog" aria-modal="true">
+    <div
+      className={
+        docked
+          ? 'flex h-full min-h-0 flex-col bg-bg-panel'
+          : 'absolute inset-0 z-40 flex flex-col bg-bg-panel/95 backdrop-blur-sm'
+      }
+      role={docked ? 'region' : 'dialog'}
+      aria-label={docked ? t('webRecordReviewTitle') : undefined}
+      aria-modal={docked ? undefined : 'true'}
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-line/60 px-3 py-2">
         <Circle size={9} className="shrink-0 text-warn" fill="currentColor" />
         <span className="shrink-0 text-[12px] font-medium text-ink">{t('webRecordReviewTitle')}</span>
@@ -272,22 +341,23 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
             <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover/step:opacity-100">
               <button
                 className="rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-ink disabled:opacity-30"
-                disabled={i === 0}
-                onClick={() => moveStep(sessionId, s.id, -1)}
+                disabled={busy !== null || i === 0}
+                onClick={() => host.moveRecordingStep(s.id, -1, explicitTabId)}
               >
                 <ChevronUp size={13} />
               </button>
               <button
                 className="rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-ink disabled:opacity-30"
-                disabled={i === steps.length - 1}
-                onClick={() => moveStep(sessionId, s.id, 1)}
+                disabled={busy !== null || i === steps.length - 1}
+                onClick={() => host.moveRecordingStep(s.id, 1, explicitTabId)}
               >
                 <ChevronDown size={13} />
               </button>
               <Tip content={t('webRecordRemoveStep')}>
                 <button
-                  className="rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-err"
-                  onClick={() => removeStep(sessionId, s.id)}
+                  className="rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-err disabled:opacity-30"
+                  disabled={busy !== null}
+                  onClick={() => host.removeRecordingStep(s.id, explicitTabId)}
                 >
                   <Trash2 size={13} />
                 </button>
@@ -335,7 +405,7 @@ export default function WebRecordingReview({ sessionId, steps, archived = false,
             onPaste={paste.paste}
             onKeyDown={onKeyDown}
           />
-          <div className="flex items-center gap-1.5 px-2 pb-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 px-2 pb-2">
             {archived ? (
               <span className="min-w-0 truncate pl-1 text-[10.5px] text-ink-faint">
                 {t('webRecordArchived')}

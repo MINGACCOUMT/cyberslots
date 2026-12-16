@@ -18,8 +18,7 @@ import {
  *   旧实现「只要 layer 栈非空就无条件让位」会让叠在 W 层之上的对话框丢 Esc、
  *   背景层反被关闭。
  * - 现在按挂载序号比较：本浮层比整个 layer 栈更晚挂载 → 它在上层，消费 Esc；
- *   否则让位给 layer dispatcher。多个 legacy 同时打开时只有最上层消费。
- * - 没有 layer 时保持旧行为（所有打开的 legacy handler 各自关闭）。
+ *   否则让位给 layer dispatcher。多个 legacy 同时打开时（无论有无 layer 栈）只有最上层消费。
  */
 export function useEscClose(open: boolean, onClose: () => void): void {
   const ref = useRef(onClose);
@@ -30,14 +29,9 @@ export function useEscClose(open: boolean, onClose: () => void): void {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       const layerTop = latestLayerEscapeOrder();
-      if (layerTop === null) {
-        // 无 layer：保持历史语义（不抢其它 legacy 的关闭）。
-        ref.current();
-        return;
-      }
       // layer 更晚挂载 = 在本次浮层之上，让位给全局 dispatcher。
-      if (layerTop > entry.order) return;
-      // 本浮层在 layer 之上：只允许最上层 legacy 消费，避免一次关多个。
+      if (layerTop !== null && layerTop > entry.order) return;
+      // 多个 legacy 同时打开时只有最上层消费，避免一次关多个（如弹窗盖在复核层之上）。
       if (!isLatestLegacyEscape(entry.order)) return;
       ref.current();
       e.preventDefault();

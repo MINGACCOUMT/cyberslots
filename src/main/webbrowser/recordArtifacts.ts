@@ -14,8 +14,197 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { WebNetworkEntry, WebRecordingNetDetails } from '../../shared/webBrowser';
+import type {
+  WebNetworkEntry,
+  WebRecaptureResult,
+  WebRecordingNetDetails,
+  WebViewportPreset,
+} from '../../shared/webBrowser';
+import { compareVisualBitmaps, VISUAL_COMPARE_MAX_PIXELS } from '../../shared/visualDiffCore';
 import { buildNetHar } from './netHar';
+
+export interface CropRectInput {
+  box: { x: number; y: number; width: number; height: number };
+  pad: number;
+  bounds: { width: number; height: number };
+  imageSize: { width: number; height: number };
+  zoomFactor?: number;
+}
+
+/** 计算本地裁剪矩形（CSS 视口坐标 + page zoom → 截图物理像素 + 回缩目标尺寸）。 */
+export function computeLocalCropRect(input: CropRectInput): {
+  crop: { x: number; y: number; width: number; height: number };
+  targetSize: { width: number; height: number };
+} | null {
+  const { box, pad, bounds, imageSize } = input;
+  if (bounds.width <= 0 || bounds.height <= 0 || imageSize.width <= 0 || imageSize.height <= 0) return null;
+  const zoom = input.zoomFactor && Number.isFinite(input.zoomFactor) && input.zoomFactor > 0 ? input.zoomFactor : 1;
+  const dipX = Math.max(0, Math.min(bounds.width, (box.x - pad) * zoom));
+  const dipY = Math.max(0, Math.min(bounds.height, (box.y - pad) * zoom));
+  const dipRight = Math.max(dipX, Math.min(bounds.width, (box.x + box.width + pad) * zoom));
+  const dipBottom = Math.max(dipY, Math.min(bounds.height, (box.y + box.height + pad) * zoom));
+  const dipW = dipRight - dipX;
+  const dipH = dipBottom - dipY;
+  if (dipW <= 0 || dipH <= 0) return null;
+  const scaleX = imageSize.width / bounds.width;
+  const scaleY = imageSize.height / bounds.height;
+  const x = Math.max(0, Math.min(imageSize.width - 1, Math.round(dipX * scaleX)));
+  const y = Math.max(0, Math.min(imageSize.height - 1, Math.round(dipY * scaleY)));
+  const width = Math.max(0, Math.min(imageSize.width - x, Math.round(dipW * scaleX)));
+  const height = Math.max(0, Math.min(imageSize.height - y, Math.round(dipH * scaleY)));
+  if (width <= 0 || height <= 0) return null;
+  return {
+    crop: { x, y, width, height },
+    targetSize: { width: Math.max(1, Math.round(dipW)), height: Math.max(1, Math.round(dipH)) },
+  };
+}
+
+export interface BitmapImageLike {
+  isEmpty(): boolean;
+  getSize(): { width: number; height: number };
+  toBitmap(): Buffer;
+}
+
+export function computeRecaptureDiffFields(
+  baselineImg: BitmapImageLike,
+  currentImg: BitmapImageLike,
+  encodeDiffDataUrl: (buf: Buffer, width: number, height: number) => string,
+): Pick<WebRecaptureResult, 'diffStatus' | 'diffRatio' | 'diffPixels' | 'totalPixels' | 'diffDataUrl'> {
+  if (baselineImg.isEmpty() || currentImg.isEmpty()) return {};
+  const baseSz = baselineImg.getSize();
+  const curSz = currentImg.getSize();
+  if (baseSz.width <= 0 || baseSz.height <= 0 || curSz.width <= 0 || curSz.height <= 0) return {};
+  if (
+    baseSz.width * baseSz.height > VISUAL_COMPARE_MAX_PIXELS ||
+    curSz.width * curSz.height > VISUAL_COMPARE_MAX_PIXELS
+  ) {
+    return {};
+  }
+  const cmp = compareVisualBitmaps(
+    { width: baseSz.width, height: baseSz.height, bitmap: baselineImg.toBitmap() },
+    { width: curSz.width, height: curSz.height, bitmap: currentImg.toBitmap() },
+    { threshold: 0.1, maxDiffRatio: 0, ignoreAntialiasing: true },
+  );
+  const diffDataUrl = cmp.diff
+    ? encodeDiffDataUrl(
+        Buffer.from(cmp.diff.bitmap.buffer, cmp.diff.bitmap.byteOffset, cmp.diff.bitmap.byteLength),
+        cmp.diff.width,
+        cmp.diff.height,
+      )
+    : undefined;
+  return {
+    diffStatus: cmp.status,
+    diffRatio: Number(cmp.diffRatio.toFixed(6)),
+    diffPixels: cmp.diffPixels,
+    totalPixels: cmp.totalPixels,
+    ...(diffDataUrl ? { diffDataUrl } : {}),
+  };
+}
+
+export interface RecordViewportSnapshot {
+  width: number;
+  height: number;
+  zoom?: number;
+  preset?: WebViewportPreset;
+}
+
+const tabRecordSerials = new WeakMap<object, Promise<void>>();
+const tabPendingSteps = new WeakMap<object, Set<Promise<void>>>();
+
+/** 同 tab 录制启停/切状态串行单飞（防并发停录双增 stopSeq 或用 'other' 覆盖 'user'）。 */
+export async function withTabRecordSerial<T>(tab: object, fn: () => Promise<T>): Promise<T> {
+  const prev = tabRecordSerials.get(tab) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((r) => { release = r; });
+  const chain = prev.then(() => current, () => current);
+  tabRecordSerials.set(tab, chain);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (tabRecordSerials.get(tab) === chain) tabRecordSerials.delete(tab);
+  }
+}
+
+export function trackTabRecordStep(tab: object, task: Promise<void>): void {
+  let set = tabPendingSteps.get(tab);
+  if (!set) {
+    set = new Set();
+    tabPendingSteps.set(tab, set);
+  }
+  const tracked = task.finally(() => {
+    set!.delete(tracked);
+  });
+  set.add(tracked);
+}
+
+export async function drainTabRecordSteps(tab: object): Promise<void> {
+  for (;;) {
+    const set = tabPendingSteps.get(tab);
+    if (!set || set.size === 0) return;
+    await Promise.allSettled([...set]);
+  }
+}
+
+export function resolveTargetRecordTab<T extends { id: string }>(
+  tabs: readonly T[],
+  activeTab: T,
+  tabId?: string,
+  groupEpoch?: number,
+  expectedEpoch?: number,
+): T | null {
+  if (expectedEpoch !== undefined && expectedEpoch > 0 && groupEpoch !== expectedEpoch) {
+    return null;
+  }
+  if (tabId !== undefined) return tabs.find((t) => t.id === tabId) ?? null;
+  return activeTab;
+}
+
+function readViewZoom(tab: { view?: { webContents?: { getZoomFactor?: () => number } } | null }): number {
+  try {
+    const z = tab.view?.webContents?.getZoomFactor?.();
+    return typeof z === 'number' && Number.isFinite(z) && z > 0 ? z : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * 采集录制视口快照：只在 `live` 为有效非零视口时更新；后台 `unmount`（0×0）
+ * 绝不用 `{ width: 0, height: 0 }` 覆盖原 tab 录制期间保存的有效视口。
+ */
+export function captureValidRecordViewport(
+  live: { width: number; height: number } | null | undefined,
+  prev: RecordViewportSnapshot | null | undefined,
+  preset?: WebViewportPreset,
+  tab?: { view?: { webContents?: { getZoomFactor?: () => number } } | null },
+): RecordViewportSnapshot | null {
+  if (live && live.width > 0 && live.height > 0) {
+    return {
+      width: live.width,
+      height: live.height,
+      zoom: tab ? readViewZoom(tab) : (prev?.zoom ?? 1),
+      preset: preset ?? prev?.preset,
+    };
+  }
+  return prev ?? null;
+}
+
+export function isRecordViewportShifted(
+  recVp: RecordViewportSnapshot | null | undefined,
+  live: { width: number; height: number } | null | undefined,
+  preset?: WebViewportPreset,
+  tab?: { view?: { webContents?: { getZoomFactor?: () => number } } | null },
+): boolean {
+  if (!recVp || !live) return false;
+  if (recVp.width <= 0 || recVp.height <= 0 || live.width <= 0 || live.height <= 0) return true;
+  if (Math.abs(recVp.width - live.width) > 2 || Math.abs(recVp.height - live.height) > 2) return true;
+  const liveZoom = tab ? readViewZoom(tab) : undefined;
+  if (recVp.zoom && liveZoom && Math.abs(recVp.zoom - liveZoom) > 0.01) return true;
+  if (recVp.preset && preset && recVp.preset !== preset) return true;
+  return false;
+}
 
 /** 注入层求值表达式：注入层未就绪时空串（大纲缺省，其余证据照常）。 */
 export const PAGE_OUTLINE_EXPR =
@@ -44,9 +233,14 @@ export function resetRecordState(tab: {
   recordNet?: WebRecordingNetDetails;
   recordNetPayload?: RecordNetPayload;
   recordSignals?: unknown[];
+  recordEvidence?: unknown;
   recordPaused?: boolean;
   recordPausedAt?: number;
   recordPausedMs?: number;
+  recordDrainUntil?: number;
+  recordGeneration?: number;
+  recordStopReason?: unknown;
+  recordViewport?: unknown;
 }, keepNet = false): void {
   if (tab.recordSteps) tab.recordSteps.length = 0;
   tab.recordOutline = undefined;
@@ -56,10 +250,15 @@ export function resetRecordState(tab: {
     tab.recordNet = undefined;
   }
   tab.recordNetPayload = undefined;
+  tab.recordEvidence = undefined;
   if (tab.recordSignals) tab.recordSignals.length = 0;
   tab.recordPaused = false;
   tab.recordPausedAt = 0;
   tab.recordPausedMs = 0;
+  tab.recordDrainUntil = 0;
+  tab.recordGeneration = (tab.recordGeneration ?? 0) + 1;
+  tab.recordStopReason = undefined;
+  tab.recordViewport = undefined;
 }
 
 /** 把一次求值结果写入 tab，顺带打上采集时刻 —— 交付时据此判断它属不属于**本轮**录制。 */

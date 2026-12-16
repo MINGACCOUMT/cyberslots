@@ -43,6 +43,7 @@ import {
 import { initXAgentSubscriptions } from './xagentStore';
 import { initSessionLinkSubscriptions } from './sessionLinkStore';
 import { captureInteractionRequestTime } from './interactionStateStore';
+import { attachWebMainActionBridge } from './webActionMainHandler';
 import {
   buildStorePatchForRemovedSessions,
   disposeRemovedSessionsEffects,
@@ -142,6 +143,7 @@ let webDownloadUnsubscribe: (() => void) | undefined;
 let webNotifyUnsubscribe: (() => void) | undefined;
 let webPasswordAskUnsubscribe: (() => void) | undefined;
 let webPermissionAskUnsubscribe: (() => void) | undefined;
+let webMainActionBridgeUnsubscribe: (() => void) | undefined;
 let activateUnsubscribe: (() => void) | undefined;
 let opencodeCatalogUnsubscribe: (() => void) | undefined;
 let opencodeIntegrationsUnsubscribe: (() => void) | undefined;
@@ -686,18 +688,57 @@ export function createChatCatalogInitActions(
           }
           const panel = s.rightPanels[state.sessionId];
           let rightPanels = s.rightPanels;
-          // 弹出/回嵌联动右侧面板：弹出时收起，回嵌后重新展开（仅 web tab）。
-          if (panel?.activeTab === 'web' && prev?.popped !== state.popped) {
+          let autoOpenedWeb = false;
+          // 弹出/回嵌联动右侧面板：弹出时收起，回嵌后重新展开（仅 web tab；若挂起密码保存提示则直接展开 web tab）。
+          const hasPendingPw = useWebPasswordStore.getState().pending?.sessionId === state.sessionId;
+          if (!state.popped && prev?.popped && state.status !== 'off' && hasPendingPw) {
+            rightPanels = {
+              ...rightPanels,
+              [state.sessionId]: { ...(panel ?? { open: false, activeTab: 'files' as const }), open: true, activeTab: 'web' },
+            };
+          } else if (panel?.activeTab === 'web' && prev?.popped !== state.popped) {
             if (state.popped && panel.open) {
               rightPanels = { ...rightPanels, [state.sessionId]: { ...panel, open: false } };
             } else if (!state.popped && !panel.open && state.status !== 'off') {
               rightPanels = { ...rightPanels, [state.sessionId]: { ...panel, open: true } };
             }
           }
+          // 内嵌态（!popped）发生新的「用户主动停录」且有步骤：展开右栏并切到 web tab（不依赖面板已挂载）。
+          if (
+            !state.popped &&
+            prev &&
+            prev.status !== 'off' &&
+            state.status !== 'off' &&
+            !state.recording.active &&
+            state.recording.stopReason === 'user' &&
+            (state.recording.stepCount ?? 0) > 0 &&
+            (state.recording.stopSeq ?? 0) > 0
+          ) {
+            const stopKey = `${state.epoch ?? 0}:${state.recording.stoppedTabId ?? state.activeTabId}:${state.recording.stopSeq}`;
+            const prevKey = `${prev.epoch ?? 0}:${prev.recording?.stoppedTabId ?? prev.activeTabId}:${prev.recording?.stopSeq ?? 0}`;
+            if (stopKey !== prevKey && (!panel?.open || panel.activeTab !== 'web')) {
+              rightPanels = {
+                ...rightPanels,
+                [state.sessionId]: {
+                  ...(panel ?? { open: false, activeTab: 'files' as const }),
+                  open: true,
+                  activeTab: 'web',
+                },
+              };
+              autoOpenedWeb = true;
+            }
+          }
           const clearAnns = state.status === 'off' && (s.webAnnotations[state.sessionId]?.length ?? 0) > 0;
           return {
             webViews: { ...s.webViews, [state.sessionId]: state },
             rightPanels,
+            ...(autoOpenedWeb
+              ? resolveDockFocusSidebarPatch(s, {
+                  activeSessionId: s.activeSessionId,
+                  dockFocusBySession: s.dockFocusBySession,
+                  rightPanels,
+                })
+              : {}),
             ...(clearAnns ? { webAnnotations: { ...s.webAnnotations, [state.sessionId]: [] } } : {}),
           };
         });
@@ -763,9 +804,10 @@ export function createChatCatalogInitActions(
           });
           return;
         }
-        // 「发送报错给 Agent」：与调试/下载同款分工——复核层只住主窗「网页」面板，
-        // 弹出态面板可能未挂载，故登记请求并展开面板，由面板消费后弹出复核层。
+        // 弹出态下录制复核、报错反馈、调试与下载抽屉已全部由弹出窗工作台自行承接，
+        // 绝不能再切回并打开主窗停靠面板或累加过期请求计数。
         if (e.key === 'weberrorreport') {
+          if (get().webViews[e.sessionId]?.popped) return;
           if (get().activeSessionId !== e.sessionId) {
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
@@ -794,76 +836,14 @@ export function createChatCatalogInitActions(
           });
           return;
         }
-        // 「调试数据」同理：弹出态面板已收起、WebBrowserPanel 未挂载，等组件消费会落空。
-        // 网页不回嵌——登记抽屉请求并展开右侧「网页」面板，面板重挂后消费打开调试抽屉。
         if (e.key === 'debugdrawer' && get().webViews[e.sessionId]?.popped) {
-          // 主窗停在别的会话时先切过去（不恢复停驻的赛马页），否则面板开了用户也看不见。
-          if (get().activeSessionId !== e.sessionId) {
-            // 跨窗入口同导航口径：设置页等覆盖层盖着时切过去也看不见。
-            get().closeNavigationOverlays();
-            get().selectSession(e.sessionId, { restoreRace: false });
-          }
-          set((s) => {
-            // 无论当前 rightPanels 记录停在哪个 tab，都确保「网页」面板展开，
-            // WebBrowserPanel 才有机会挂载并消费上面的抽屉请求。
-            const rightPanels = {
-              ...s.rightPanels,
-              [e.sessionId]: {
-                ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
-                open: true,
-                activeTab: 'web',
-              },
-            };
-            return {
-              webDebugDrawerRequests: {
-                ...s.webDebugDrawerRequests,
-                [e.sessionId]: (s.webDebugDrawerRequests[e.sessionId] ?? 0) + 1,
-              },
-              rightPanels,
-              ...resolveDockFocusSidebarPatch(s, {
-                activeSessionId: s.activeSessionId,
-                dockFocusBySession: s.dockFocusBySession,
-                rightPanels,
-              }),
-            };
-          });
           return;
         }
-        // 「下载」：与调试数据同款分工 —— 抽屉只住主窗「网页」面板。弹出态面板已收起，
-        // 登记抽屉请求并展开面板，面板重挂后消费（非弹出态面板已挂载，转发给组件即可）。
         if (e.key === 'downloaddrawer' && get().webViews[e.sessionId]?.popped) {
-          if (get().activeSessionId !== e.sessionId) {
-            get().closeNavigationOverlays();
-            get().selectSession(e.sessionId, { restoreRace: false });
-          }
-          set((s) => {
-            const rightPanels = {
-              ...s.rightPanels,
-              [e.sessionId]: {
-                ...(s.rightPanels[e.sessionId] ?? { open: false, activeTab: 'files' as const }),
-                open: true,
-                activeTab: 'web',
-              },
-            };
-            return {
-              webDownloadDrawerRequests: {
-                ...s.webDownloadDrawerRequests,
-                [e.sessionId]: (s.webDownloadDrawerRequests[e.sessionId] ?? 0) + 1,
-              },
-              rightPanels,
-              ...resolveDockFocusSidebarPatch(s, {
-                activeSessionId: s.activeSessionId,
-                dockFocusBySession: s.dockFocusBySession,
-                rightPanels,
-              }),
-            };
-          });
           return;
         }
-        // 「复核录制」：停录未交付时按快捷键 = 打开复核弹层（主进程在起录前分流）。
-        // 面板可能收起：展开右侧「网页」面板并把信号转发给组件；面板已挂载时由
-        // 组件直接消费（挂载瞬间的存量 nonce 会被跳过，靠待交付清单自动弹出兜底）。
         if (e.key === 'record-review') {
+          if (get().webViews[e.sessionId]?.popped) return;
           if (get().activeSessionId !== e.sessionId) {
             get().closeNavigationOverlays();
             get().selectSession(e.sessionId, { restoreRace: false });
@@ -895,12 +875,27 @@ export function createChatCatalogInitActions(
       webPasswordAskUnsubscribe?.();
       webPasswordAskUnsubscribe = window.cyberslots.onWebPasswordSaveAsk((ask) => {
         useWebPasswordStore.getState().setPending(ask);
+        if (ask?.sessionId) {
+          const st = get();
+          const view = st.webViews[ask.sessionId];
+          const panel = st.rightPanels[ask.sessionId];
+          if (view && !view.popped && view.status !== 'off' && (!panel?.open || panel.activeTab !== 'web')) {
+            set({
+              rightPanels: {
+                ...st.rightPanels,
+                [ask.sessionId]: { ...(panel ?? { open: false, activeTab: 'files' as const }), open: true, activeTab: 'web' },
+              },
+            });
+          }
+        }
       });
       // 网页权限统一闸：主进程拦截权限请求推送 → webPermissionStore 自绘确认闸。
       webPermissionAskUnsubscribe?.();
       webPermissionAskUnsubscribe = window.cyberslots.onWebPermissionAsk((ask) => {
         useWebPermissionStore.getState().setPending(ask);
       });
+      webMainActionBridgeUnsubscribe?.();
+      webMainActionBridgeUnsubscribe = attachWebMainActionBridge(get);
       // Antigravity 账号池全局更新监听：切默认槽/删槽/登出/重登/权益变化时按代次失效对应单槽与池级总集，
       // 避免设置页未挂载或手机端改号时桌面端残留陈旧目录。
       antigravityAccountsUnsubscribe?.();

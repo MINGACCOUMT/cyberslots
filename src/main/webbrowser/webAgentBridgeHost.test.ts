@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setMainLang } from "../i18n";
 
+import { markPopupPending, markPopupReady } from "./popupWindowSecurity";
 import { WebAgentBridgeHost, type WebAgentBridgeEnv } from "./webAgentBridgeHost";
 import { WebBrowserService } from "./WebBrowserService";
 import type { WebGroup, WebTab } from "./webBrowserTypes";
@@ -1043,5 +1044,93 @@ describe("WebAgentBridgeHost 目标页截图证据", () => {
 
     await expect(host.agentCloseTab("child-2", "tab-c2-live")).resolves.toBe(true);
     expect(tabCloseCalls.at(-1)).toEqual({ sessionId: "parent-1", tabId: "tab-c2-live" });
+  });
+
+  it("agentMountZeroBounds / ensureTabMountedForOffscreen：popup 未就绪 (!isPopupReady) 时绝不提前挂入或回漏主窗，就绪后单宿主挂载", () => {
+    const mainChildren: unknown[] = [];
+    const popupChildren: unknown[] = [];
+    const mainAdd = vi.fn((v: unknown) => {
+      if (!mainChildren.includes(v)) mainChildren.push(v);
+    });
+    const mainRemove = vi.fn((v: unknown) => {
+      const idx = mainChildren.indexOf(v);
+      if (idx >= 0) mainChildren.splice(idx, 1);
+    });
+    const popupAdd = vi.fn((v: unknown) => {
+      if (!popupChildren.includes(v)) popupChildren.push(v);
+    });
+    const popupRemove = vi.fn((v: unknown) => {
+      const idx = popupChildren.indexOf(v);
+      if (idx >= 0) popupChildren.splice(idx, 1);
+    });
+    const mainWin = {
+      isDestroyed: () => false,
+      contentView: { children: mainChildren, addChildView: mainAdd, removeChildView: mainRemove },
+    };
+    const popupWin = {
+      isDestroyed: () => false,
+      contentView: { children: popupChildren, addChildView: popupAdd, removeChildView: popupRemove },
+    };
+
+    const activeView = {
+      setBounds: vi.fn(),
+      webContents: { id: 801, isDestroyed: () => false, setBackgroundThrottling: vi.fn() },
+    };
+    const bgView = {
+      setBounds: vi.fn(),
+      webContents: { id: 802, isDestroyed: () => false, setBackgroundThrottling: vi.fn() },
+    };
+    mainChildren.push(bgView);
+
+    const g = {
+      sessionId: "s-off",
+      root: "/repo",
+      epoch: 1,
+      activeTabId: "tab-active",
+      popped: true,
+      popup: popupWin,
+      popupOverlayOpen: false,
+      tabs: [
+        { id: "tab-active", owner: "user", sessionId: "s-off", view: activeView, zeroMounted: false },
+        { id: "tab-bg", owner: "agent", sessionId: "s-off", view: bgView, zeroMounted: false },
+      ],
+    } as unknown as WebGroup;
+
+    const groups = new Map<string, WebGroup>([["s-off", g]]);
+    const host = new WebAgentBridgeHost({
+      groups,
+      getWin: () => mainWin as never,
+      tabLimit: () => 20,
+      activeTab: (grp: WebGroup) => grp.tabs[0]!,
+      createGroup: vi.fn() as never,
+      activateTab: vi.fn(),
+      tabClose: vi.fn(),
+      recreateTab: vi.fn(),
+      buildView: vi.fn() as never,
+      ensureDebugger: vi.fn() as never,
+      captureFlags: () => ({ captureReady: true, frameReady: true, mainFrameId: "f1" }),
+      markAgentInput: vi.fn(),
+      onLayerMessage: vi.fn(),
+      onNotifyMessage: vi.fn(),
+      pushState: vi.fn(),
+      send: vi.fn(),
+    } as unknown as WebAgentBridgeEnv);
+
+    // 1. popup 尚在加载中（pending）：绝不提前 addChildView 到 popup 或主窗，并把残留从主窗摘离
+    markPopupPending(popupWin);
+    host.agentMountZeroBounds("s-off", "tab-bg");
+    expect(popupAdd).not.toHaveBeenCalled();
+    expect(mainAdd).not.toHaveBeenCalled();
+    expect(mainRemove).toHaveBeenCalledWith(bgView);
+    expect(mainChildren).toEqual([]);
+    expect(g.tabs[1]!.zeroMounted).toBe(false);
+
+    // 2. popup 就绪后：仅挂入 popup 且 zeroMounted=true
+    markPopupReady(popupWin);
+    host.agentMountZeroBounds("s-off", "tab-bg");
+    expect(popupAdd).toHaveBeenCalledWith(bgView);
+    expect(mainAdd).not.toHaveBeenCalled();
+    expect(bgView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 0, height: 0 });
+    expect(g.tabs[1]!.zeroMounted).toBe(true);
   });
 });

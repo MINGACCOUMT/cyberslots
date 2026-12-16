@@ -5,7 +5,7 @@
  *   1. 下拉菜单（文件夹展开、» 溢出、右键、··· 更多）走主进程原生 Menu.popup（webPopupBookmarkMenu），
  *      避免被下方 WebContentsView airspace 遮挡且保持网页持续可见。
  *   2. 模态框（#bm-overlay：添加/修改书签、新建/重命名文件夹、删除文件夹确认、书签管理器）
- *      打开前调 webPopupOverlay(sessionId, true) 隐藏 WCV，关闭时调 webPopupOverlay(sessionId, false) 恢复。
+ *      停靠在右侧工作槽内，通过 onModalLayout 让主进程缩窄 WCV 保持网页永不 0×0 空白。
  *   3. 禁用原生 title 属性与原生 select 下拉（统一用 setPopupTip / unmountPopupTips 与自绘文件夹下拉列表）。
  *   4. 输入模态禁止点遮罩误关；纯确认框允许点遮罩取消。
  */
@@ -61,6 +61,7 @@ export interface PopupBookmarksController {
   handleShortcut(key: WebShortcutEvent['key'], focusAddress: () => void): void;
   isModalOpen(): boolean;
   closeModal(): void;
+  handleEscapeKey(): boolean;
   destroy(): void;
 }
 
@@ -72,8 +73,11 @@ export function initPopupBookmarks(params: {
   barEl: HTMLDivElement;
   overlayEl: HTMLDivElement;
   showHint?: (text: string, anchor: HTMLElement) => void;
+  onModalLayout?: (mode: 'form' | 'manager' | null) => void;
+  onBarVisibleChange?: (visible: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }): PopupBookmarksController {
-  const { sessionId, btnStar, btnMore, barEl, overlayEl, showHint } = params;
+  const { sessionId, btnStar, btnMore, barEl, overlayEl, showHint, onModalLayout, onBarVisibleChange, onDirtyChange } = params;
   let lang: 'zh' | 'en' = params.initialLang;
   let loc: PopupBookmarkMessages = popupBookmarkMessages(lang);
 
@@ -166,6 +170,7 @@ export function initPopupBookmarks(params: {
 
   const renderBar = (): void => {
     barEl.hidden = !snapshot.showBar;
+    onBarVisibleChange?.(snapshot.showBar);
     unmountPopupTips(barEl);
     barEl.replaceChildren();
     itemsWrapEl = null;
@@ -336,12 +341,28 @@ export function initPopupBookmarks(params: {
     recomputeOverflow();
   };
 
+  let activeDropdownClose: (() => boolean) | null = null;
+  let lastReportedDirty = false;
+  const setDirty = (dirty: boolean): void => {
+    if (lastReportedDirty === dirty) return;
+    lastReportedDirty = dirty;
+    onDirtyChange?.(dirty);
+  };
+
+  let lastOverlayOpen = false;
   const setOverlayVisible = (show: boolean): void => {
     overlayEl.classList.toggle('show', show);
-    void window.cyberslots.webPopupOverlay?.(sessionId, show);
+    const mode = show && modal ? (modal.kind === 'manager' ? 'manager' : 'form') : null;
+    onModalLayout?.(mode);
+    if (lastOverlayOpen !== show) {
+      lastOverlayOpen = show;
+      void window.cyberslots?.webPopupOverlay?.(sessionId, show)?.catch(() => undefined);
+    }
   };
 
   const closeModal = (): void => {
+    activeDropdownClose = null;
+    setDirty(false);
     if (!modal) return;
     modalToken += 1;
     starSeq += 1;
@@ -416,11 +437,19 @@ export function initPopupBookmarks(params: {
     });
 
     wrap.append(trigger, list);
+    const closeIfOpen = (): boolean => {
+      if (!openList) return false;
+      openList = false;
+      list.hidden = true;
+      return true;
+    };
+    activeDropdownClose = closeIfOpen;
     return {
       root: wrap,
       setSelected: (id: string) => {
         selectedId = id;
         syncLabel();
+        closeIfOpen();
       },
       getSelected: () => selectedId,
     };
@@ -473,6 +502,7 @@ export function initPopupBookmarks(params: {
           : m.kind === 'rename-folder'
             ? m.folder.title
             : '';
+    nameInput.addEventListener('input', () => setDirty(true));
     nameRow.append(nameLbl, nameInput);
     form.appendChild(nameRow);
 
@@ -486,6 +516,7 @@ export function initPopupBookmarks(params: {
       urlInput.type = 'text';
       urlInput.spellcheck = false;
       urlInput.value = m.kind === 'add-bookmark' ? m.url : m.bookmark.url;
+      urlInput.addEventListener('input', () => setDirty(true));
       urlRow.append(urlLbl, urlInput);
       form.appendChild(urlRow);
     }
@@ -510,6 +541,7 @@ export function initPopupBookmarks(params: {
       m.kind === 'rename-folder' ? m.folder.id : undefined,
       (id) => {
         selectedParentId = id;
+        setDirty(true);
       },
     );
 
@@ -584,6 +616,7 @@ export function initPopupBookmarks(params: {
         if (res.createdId) selectedParentId = res.createdId;
         const nextDrop = buildFolderDropdown(selectedParentId, undefined, (id) => {
           selectedParentId = id;
+          setDirty(true);
         });
         dropdown.root.replaceWith(nextDrop.root);
         dropdown = nextDrop;
@@ -1480,7 +1513,19 @@ export function initPopupBookmarks(params: {
     },
     isModalOpen: () => modal !== null,
     closeModal,
+    handleEscapeKey: () => {
+      if (activeDropdownClose?.()) return true;
+      if (modal !== null) {
+        closeModal();
+        return true;
+      }
+      return false;
+    },
     destroy: () => {
+      if (lastOverlayOpen) {
+        lastOverlayOpen = false;
+        void window.cyberslots?.webPopupOverlay?.(sessionId, false)?.catch(() => undefined);
+      }
       btnStar.removeEventListener('click', onStarClick);
       btnMore.removeEventListener('click', onMoreClick);
       barEl.removeEventListener('contextmenu', onBarContextMenu);

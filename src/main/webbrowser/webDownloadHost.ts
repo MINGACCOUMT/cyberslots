@@ -4,11 +4,11 @@
  *  - 进度节流与计数缓存推送
  *  - 打开/显示/暂停/继续/取消/断点重试动作执行
  */
-import { app, shell } from 'electron';
+import { app, shell, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
-import type { WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebDownloadState } from '../../shared/webBrowser';
+import type { WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebDownloadState, WebShortcutEvent } from '../../shared/webBrowser';
 import { log } from '../log/logger';
 import { noteRecordSignal } from './recordEvidence';
 import { WebDownloadStore, isTerminal, uniqueTargetPath, type DownloadRecord } from './downloadStore';
@@ -20,6 +20,8 @@ export interface WebDownloadEnv {
   send: (channel: string, payload: unknown) => void;
   pushState: (g: WebGroup) => void;
   findTabByWc: (webContentsId: number) => { g: WebGroup; tab: WebTab } | null;
+  focusMainWindow?: () => void;
+  sendPopupShortcut?: (popup: BrowserWindow, evt: WebShortcutEvent) => void;
 }
 
 function safeHost(url: string): string {
@@ -265,9 +267,16 @@ export class WebDownloadHost {
     return null;
   }
 
-  /** 弹出窗工具条「下载」：经 webShortcut 转发。 */
+  /** 工具条「下载」：弹出态原地展开下载页签，内嵌态唤回并转发主窗面板。 */
   downloadDrawerToggle(sessionId: string): void {
-    this.env.send(IPC.webShortcut, { sessionId, key: 'downloaddrawer' });
+    const g = this.env.groups.get(sessionId);
+    const evt: WebShortcutEvent = { sessionId, key: 'downloaddrawer' };
+    if (g?.popped && g.popup && !g.popup.isDestroyed() && this.env.sendPopupShortcut) {
+      this.env.sendPopupShortcut(g.popup, evt);
+      return;
+    }
+    this.env.focusMainWindow?.();
+    this.env.send(IPC.webShortcut, evt);
   }
 
   /** 打开浏览器默认下载目录（Downloads/CyberSlots；路径不出主进程）。 */

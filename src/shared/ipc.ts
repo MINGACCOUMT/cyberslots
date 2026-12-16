@@ -105,7 +105,7 @@ import type {
 import type { RaceViewModel } from './raceViewModel';
 import type { RemotePushDeviceView, RemoteQueueConsumedItem, RemoteQueuedItem, RemoteScreencastInputView, RemoteStatusView, SettingsWritePatch } from './remote';
 export type { RemoteStatusView, RemotePushDeviceView, RemoteScreencastInputView };
-import type { WebAnnotation, WebAnnotationEvent, WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput, WebBookmarkHtmlExportResult, WebBookmarkHtmlImportResult, WebBookmarkMoveInput, WebBookmarkMutationResult, WebBookmarkSnapshot, WebBookmarkUpdateInput, WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile, WebDebugEvent, WebDebugSnapshot, WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebErrorReport, WebExternalCapture, WebExternalWindow, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSnapshot, WebPermissionAsk, WebPermissionDecision, WebPopupBookmarkAction, WebPopupBookmarkMenuRequest, WebRecaptureRequest, WebRecaptureResult, WebRecordingEvent, WebRecordingAttachResult, WebRecordingSnapshot, WebShortcutEvent, WebSessionInfo, WebTabOpenResult, WebUrlPoolEntry, WebViewState, WebViewportPreset, WebNotifyEvent, WebWriteAck } from './webBrowser';
+import type { PopupLayoutInsets, WebAnnotation, WebAnnotationEvent, WebBookmark, WebBookmarkCreateInput, WebBookmarkFolderCreateInput, WebBookmarkFolderUpdateInput, WebBookmarkHtmlExportResult, WebBookmarkHtmlImportResult, WebBookmarkMoveInput, WebBookmarkMutationResult, WebBookmarkSnapshot, WebBookmarkUpdateInput, WebChromeHistoryEntry, WebChromeImportRequest, WebChromeImportResult, WebChromeProfile, WebDebugEvent, WebDebugSnapshot, WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebErrorReport, WebExternalCapture, WebExternalWindow, WebPasswordSaveAsk, WebPasswordSaveDecision, WebPasswordSaveResult, WebPasswordSnapshot, WebPermissionAsk, WebPermissionDecision, WebPopupActionRequest, WebPopupActionResponse, WebPopupBookmarkAction, WebPopupBookmarkMenuRequest, WebPopupZoomState, WebRecaptureRequest, WebRecaptureResult, WebRecordingEvent, WebRecordingAttachResult, WebRecordingSnapshot, WebRemoteSendGateRequest, WebShortcutEvent, WebSessionInfo, WebTabOpenResult, WebUrlPoolEntry, WebViewState, WebViewportPreset, WebNotifyEvent, WebWriteAck } from './webBrowser';
 export const IPC = {
   // renderer → main (invoke/handle)
   sessionCreate: 'session:create',
@@ -501,6 +501,17 @@ export const IPC = {
   webBookmarkExportHtml: 'web:bookmark-export-html',
   webBookmarkImportHtml: 'web:bookmark-import-html',
   webPopupOverlay: 'web:popup-overlay',
+  webPopupLayoutInsets: 'web:popup-layout-insets',
+  webPopupAction: 'web:popup-action',
+  webPopupActionCancel: 'web:popup-action-cancel',
+  webMainAction: 'web:main-action',
+  webMainBridgeReady: 'web:main-bridge-ready',
+  webMainActionAck: 'web:main-action-ack',
+  webMainActionCancel: 'web:main-action-cancel',
+  webMainActionResult: 'web:main-action-result',
+  webSendGateRelay: 'web:send-gate-relay',
+  webSendGatePopupAsk: 'web:send-gate-popup-ask',
+  webSendGatePopupAnswer: 'web:send-gate-popup-answer',
   webPopupBookmarkMenu: 'web:popup-bookmark-menu',
   // 下载（明细 SSOT 在主进程：快照拉取 + 增量事件；单条动作统一走 webDownloadCmd）
   webDownloadSnapshot: 'web:download-snapshot',
@@ -541,6 +552,7 @@ export const IPC = {
   webPasswordBlacklistRemove: 'web:password-blacklist-remove',
   webEvent: 'web:event',
   webTheme: 'web:theme',
+  webZoom: 'web:zoom',
   webChromeLocale: 'web:chrome-locale',
   webAnnotation: 'web:annotation',
   webAnnotationsSync: 'web:annotations-sync',
@@ -2510,25 +2522,25 @@ export interface CyberSlotsApi {
   /** 操作录制开关（`pause` 三态：undefined = 起/停，true/false = 暂停/继续）。 */
   webRecord(sessionId: string, active: boolean, pause?: boolean): Promise<void>;
   /** 录制权威快照（切会话/面板重挂时恢复清单）。 */
-  webRecordSnapshot(sessionId: string): Promise<WebRecordingSnapshot>;
+  webRecordSnapshot(sessionId: string, tabId?: string, epoch?: number): Promise<WebRecordingSnapshot>;
   /** 清空录制清单（丢弃 / 交付后）。keepCrops = 交付确认（裁图脱离登记永久保留）。 */
-  webRecordClear(sessionId: string, keepCrops?: boolean): Promise<void>;
+  webRecordClear(sessionId: string, keepCrops?: boolean, tabId?: string, epoch?: number): Promise<void>;
   /** 摘除单步（主进程权威清单；镜像同调，防快照拉齐时复活）。 */
-  webRecordRemoveStep(sessionId: string, stepId: string): Promise<void>;
+  webRecordRemoveStep(sessionId: string, stepId: string, tabId?: string, epoch?: number): Promise<void>;
   /** 上/下移单步（delta = ±1；交付顺序以主进程清单为准）。 */
-  webRecordMoveStep(sessionId: string, stepId: string, delta: number): Promise<void>;
+  webRecordMoveStep(sessionId: string, stepId: string, delta: number, tabId?: string, epoch?: number): Promise<void>;
   /** 交付前给选中步骤补齐全分辨率裁图（仅在真要发送时调用）；返回**全量**权威清单
    *  （stepIds 只决定补图范围，未请求的步骤原样带回，避免无 box 步骤在交付时消失）
    *  以及本轮**交付证据**（console/网络计数 + 每步 `effect`，随消息输出）。 */
-  webRecordAttach(sessionId: string, stepIds: string[], includeNetwork?: boolean): Promise<WebRecordingAttachResult>;
+  webRecordAttach(sessionId: string, stepIds: string[], includeNetwork?: boolean, tabId?: string, epoch?: number): Promise<WebRecordingAttachResult>;
   /** 弹出窗工具条「复核录制」：复核层住在主窗面板（页面不回嵌），经 webShortcut 转发。 */
   webRecordReview(sessionId: string): Promise<void>;
   /** 合并发送前逐条探活：selector 在 live DOM 是否仍命中。 */
   webAnnotateProbe(sessionId: string, selector: string, framePath?: string[], shadowPath?: string[]): Promise<boolean>;
   /** 验收闭环「复验」（§5.6）：活动 tab 重裁当前元素/区域图（external 禁 JS 退化为原 box 纯截图）。 */
   webRecapture(req: WebRecaptureRequest): Promise<WebRecaptureResult>;
-  /** 一键反馈报错：当前页面上下文 + console/网络错误缓冲快照（无视图返回 null）。 */
-  webErrorReport(sessionId: string): Promise<WebErrorReport | null>;
+  /** 一键反馈报错：当前页面（或指定 epoch+tabId）上下文 + console/网络错误缓冲快照（无视图或已跨代返回 null）。 */
+  webErrorReport(sessionId: string, tabId?: string, epoch?: number): Promise<WebErrorReport | null>;
   /** 弹出/回嵌切换（V1b）；title = 弹出窗口标题（对话名 + cwd，渲染层拼好传入）。 */
   webPopToggle(sessionId: string, title?: string): Promise<void>;
   /** 弹出窗置顶 pin 切换（V1.5；内存态存 BrowserWindow 实例，默认关、关窗即丢）。返回切换后的置顶态。 */
@@ -2577,6 +2589,31 @@ export interface CyberSlotsApi {
   webBookmarkExportHtml(): Promise<WebBookmarkHtmlExportResult>;
   webBookmarkImportHtml(): Promise<WebBookmarkHtmlImportResult>;
   webPopupOverlay(sessionId: string, open: boolean): Promise<void>;
+  /** 弹出窗工作台（右槽 / 底槽）上报几何让位尺寸（CSS px），驱动 WCV 不重叠重排（绝不 0×0 白屏）。 */
+  webPopupLayoutInsets(sessionId: string, insets: PopupLayoutInsets): Promise<void>;
+  /** 弹出窗发起交付/放弃/报错/调试/聚焦主窗等工作台动作（由主进程鉴权后转发主窗 chatStore 权威执行）。 */
+  webPopupAction(req: WebPopupActionRequest): Promise<WebPopupActionResponse>;
+  /** 弹出窗取消一条在途转发动作及对应远程确认闸。 */
+  webPopupActionCancel(sessionId: string, requestId: string): Promise<void>;
+  /** 主窗渲染层订阅：接收来自弹出窗的转发动作并回执。 */
+  onWebMainAction(listener: (req: WebPopupActionRequest) => void): () => void;
+  /** 主窗渲染层声明动作桥接已就绪（冷启动或重载恢复后通知主进程）。 */
+  webMainBridgeReady(): Promise<void>;
+  /** 主窗渲染层送达确认（避免重放/挂起期间动作丢失却无限等待）。 */
+  webMainActionAck(requestId: string, sessionId: string): Promise<void>;
+  /** 主窗渲染层订阅：弹出窗取消在途转发动作。 */
+  onWebMainActionCancel(listener: (info: { sessionId: string; requestId: string }) => void): () => void;
+  /** 主窗渲染层回执转发动作执行结果。 */
+  webMainActionResult(res: WebPopupActionResponse): Promise<void>;
+  /** 主窗渲染层向弹出窗请求远程渲染脱敏确认卡（返回用户决策）。 */
+  webSendGateRelay(
+    sessionId: string,
+    req: Omit<WebRemoteSendGateRequest, 'gateId' | 'sessionId'>,
+  ): Promise<boolean>;
+  /** 弹出窗订阅：展示/清除远程脱敏确认卡。 */
+  onWebSendGatePopupAsk(listener: (req: WebRemoteSendGateRequest | null) => void): () => void;
+  /** 弹出窗回传脱敏确认卡决策。 */
+  webSendGatePopupAnswer(gateId: string, ok: boolean): Promise<void>;
   webPopupBookmarkMenu(req: WebPopupBookmarkMenuRequest): Promise<void>;
   onWebBookmarksChanged(listener: (snapshot: WebBookmarkSnapshot) => void): () => void;
   onWebPopupBookmarkAction(listener: (action: WebPopupBookmarkAction) => void): () => void;
@@ -2597,6 +2634,8 @@ export interface CyberSlotsApi {
   onWebDownloadEvent(listener: (e: WebDownloadEvent) => void): () => void;
   /** 主题背景色同步（view 加载前/导航中空白区跟随主题）。 */
   webThemeSync(mode: ResolvedMode): Promise<void>;
+  /** 订阅弹出窗缩放与 DIP 尺寸同步事件（主 → popup）。 */
+  onWebZoom(listener: (state: WebPopupZoomState) => void): () => void;
   /** 调试抽屉：console/network 全量缓冲快照。 */
   webDebugSnapshot(sessionId: string): Promise<WebDebugSnapshot>;
   /** 调试增量推送开关（开 = 新增条目 300ms 节流推 webDebugEvent；preserve 见 F12 preserve log）。 */
@@ -2626,10 +2665,10 @@ export interface CyberSlotsApi {
   webPasswordClear(): Promise<WebPasswordSnapshot>;
   /** 从「永不保存」黑名单移除 origin（恢复保存提示）。 */
   webPasswordBlacklistRemove(origin: string): Promise<WebPasswordSnapshot>;
-  /** 「保存密码？」确认框答复。 */
-  webPasswordSaveAnswer(requestId: string, decision: WebPasswordSaveDecision): Promise<void>;
-  /** 订阅保存确认请求（捕获到新密码且需用户决策时主进程推送）。 */
-  onWebPasswordSaveAsk(listener: (ask: WebPasswordSaveAsk) => void): () => void;
+  /** 「保存密码？」确认框答复（结构化返回保存成败）。 */
+  webPasswordSaveAnswer(requestId: string, decision: WebPasswordSaveDecision): Promise<WebPasswordSaveResult>;
+  /** 订阅保存确认请求（捕获到新密码且需用户决策时主进程推送；null = 已过期或了结）。 */
+  onWebPasswordSaveAsk(listener: (ask: WebPasswordSaveAsk | null) => void): () => void;
   /** 网页权限确认框答复（allow/deny=仅本次；always-*=记忆 本对话×权限类型，openExternal 为 本对话×协议）。 */
   webPermissionAnswer(requestId: string, decision: WebPermissionDecision): Promise<void>;
   /** 订阅网页权限确认请求（统一自绘闸；null = 主进程已了结，渲染层收弹窗）。 */

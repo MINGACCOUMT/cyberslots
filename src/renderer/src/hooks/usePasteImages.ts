@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { extractClipboardImageFiles, saveClipboardImageFiles } from './useAttachmentDraftPipeline';
+import { extractClipboardImageFiles, saveClipboardImageFiles } from '../web/clipboardImageSave';
 import {
   appendSavedWebPasteImage,
   beginPasteSave,
@@ -90,23 +90,42 @@ export function usePasteImages(options: UsePasteImagesOptions = {}): UsePasteIma
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
 
+  const revokedPreviewsRef = useRef<Set<string>>(new Set());
+  const prevOwnerIdentityRef = useRef(ownerIdentity);
+
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       for (const x of imagesRef.current) {
-        if (x.preview && !x.preview.startsWith('data:')) URL.revokeObjectURL(x.preview);
+        if (x.preview && !x.preview.startsWith('data:') && !revokedPreviewsRef.current.has(x.preview)) {
+          revokedPreviewsRef.current.add(x.preview);
+          URL.revokeObjectURL(x.preview);
+        }
       }
       for (const p of inFlight.current) URL.revokeObjectURL(p);
       inFlight.current.clear();
     };
   }, []);
 
-  // 从已绑定的 Tier A 归属路径同步，并在 owner 切换时重置未绑定本地 savingCount，防止跨 tab 卡死。
+  // 从已绑定的 Tier A 归属路径同步，并在 owner 切换或归零时清理本地状态并释放废弃 blob URL。
   useEffect(() => {
+    const prevOwnerIdentity = prevOwnerIdentityRef.current;
+    prevOwnerIdentityRef.current = ownerIdentity;
     if (ownerIdentity) setSavingCount(0);
     if (!owner || !ownerKey) {
-      if (ownerIdentityRef.current === '') return;
+      if (prevOwnerIdentity === '') return;
+      setSavingCount(0);
+      setImages((prev) => {
+        if (prev.length === 0) return prev;
+        for (const x of prev) {
+          if (x.preview && !x.preview.startsWith('data:') && !revokedPreviewsRef.current.has(x.preview)) {
+            revokedPreviewsRef.current.add(x.preview);
+            URL.revokeObjectURL(x.preview);
+          }
+        }
+        return [];
+      });
       return;
     }
     const targetPaths = owner.getPaths().filter((p) => typeof p === 'string' && p.length > 0);
@@ -118,7 +137,15 @@ export function usePasteImages(options: UsePasteImagesOptions = {}): UsePasteIma
       ) {
         return prev;
       }
-      return targetPaths.map((p) => byPath.get(p) ?? { id: `restored-${Math.random().toString(36).slice(2)}`, path: p });
+      const next = targetPaths.map((p) => byPath.get(p) ?? { id: `restored-${Math.random().toString(36).slice(2)}`, path: p });
+      const kept = new Set(next.map((x) => x.preview).filter((u): u is string => Boolean(u)));
+      for (const x of prev) {
+        if (x.preview && !x.preview.startsWith('data:') && !kept.has(x.preview) && !revokedPreviewsRef.current.has(x.preview)) {
+          revokedPreviewsRef.current.add(x.preview);
+          URL.revokeObjectURL(x.preview);
+        }
+      }
+      return next;
     });
   }, [ownerIdentity, webSignalRev, pasteSignalRev]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -239,11 +266,13 @@ export function usePasteImages(options: UsePasteImagesOptions = {}): UsePasteIma
   };
 
   const clear = (): void => {
-    const bound = ownerRef.current;
-    if (bound && ownerKey) {
-      bumpPasteDraftEpoch(bound.sessionId, ownerKey);
-      bound.setPaths([]);
+    const capturedOwner = owner;
+    const capturedIdentity = ownerIdentity;
+    if (capturedOwner && ownerKey) {
+      bumpPasteDraftEpoch(capturedOwner.sessionId, ownerKey);
+      capturedOwner.setPaths([]);
     }
+    if (ownerIdentityRef.current !== capturedIdentity) return;
     setImages((prev) => {
       // 幂等：已空必须返回**同一个数组**，否则「依赖 hook 对象的 effect」会在
       // 每拍 clear 出新引用 → 无限重渲染（对话框关层 effect 实测会踩）。

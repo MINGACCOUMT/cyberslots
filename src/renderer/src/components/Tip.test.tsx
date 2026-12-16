@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Tip } from './Tip';
+import { setTipAvoidRectProvider, Tip } from './Tip';
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
@@ -840,6 +840,104 @@ describe('Tip 组件功能规格单测', () => {
     });
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it('setTipAvoidRectProvider clamps maxHeight so tall tooltips stay inside popup chrome zone above WCV', async () => {
+    let roCallback: (() => void) | null = null;
+    const observedEls: Element[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) { roCallback = cb; }
+        observe(el: Element) { observedEls.push(el); }
+        disconnect() {}
+      },
+    );
+    setTipAvoidRectProvider(() => ({ left: 0, top: 74, right: 900, bottom: 800 }));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        <Tip content="line1\nline2\nline3\nline4\nline5" side="bottom" delay={0}>
+          <button id="btn-chrome-tip">Chrome</button>
+        </Tip>,
+      );
+    });
+    const btn = host.querySelector('#btn-chrome-tip') as HTMLButtonElement;
+    vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({
+      x: 10,
+      y: 40,
+      left: 10,
+      top: 40,
+      right: 110,
+      bottom: 66,
+      width: 100,
+      height: 26,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    await act(async () => {
+      btn.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      await sleep(30);
+    });
+    const tooltip = document.body.querySelector('[role="tooltip"]') as HTMLDivElement;
+    expect(tooltip).not.toBeNull();
+    Object.defineProperty(tooltip, 'offsetWidth', { configurable: true, value: 200 });
+    Object.defineProperty(tooltip, 'offsetHeight', { configurable: true, value: 140 });
+    vi.spyOn(tooltip, 'getBoundingClientRect').mockReturnValue({
+      x: 10,
+      y: 8,
+      left: 10,
+      top: 8,
+      right: 210,
+      bottom: 148,
+      width: 200,
+      height: 140,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    // 内容变化触发 Tip 重新 calcPosition（测量 mock 的 140px 高浮层）
+    await act(async () => {
+      root.render(
+        <Tip content="line1\nline2\nline3\nline4\nline5\nextra" side="bottom" delay={0}>
+          <button id="btn-chrome-tip">Chrome</button>
+        </Tip>,
+      );
+      await sleep(20);
+    });
+
+    const topVal = parseFloat(tooltip.style.top || '0');
+    const maxH = parseFloat(tooltip.style.maxHeight || '0');
+    expect(topVal + maxH).toBeLessThanOrEqual(70.5);
+    expect(tooltip.style.overflowY).toBe('auto');
+    expect(tooltip.style.boxSizing).toBe('border-box');
+
+    // 验证 tipRef 自身 ResizeObserver 在动态增高后触发重算并继续钳制高度
+    await act(async () => {
+      root.render(
+        <Tip content={<span>live node</span>} side="bottom" delay={0}>
+          <button id="btn-chrome-tip">Chrome</button>
+        </Tip>,
+      );
+    });
+    expect(observedEls).toContain(tooltip);
+    Object.defineProperty(tooltip, 'offsetHeight', { configurable: true, value: 180 });
+    Object.defineProperty(tooltip, 'scrollHeight', { configurable: true, value: 180 });
+    await act(async () => {
+      roCallback?.();
+      await sleep(30);
+    });
+    expect(parseFloat(tooltip.style.maxHeight || '0')).toBeGreaterThan(0);
+    expect(parseFloat(tooltip.style.top || '0') + parseFloat(tooltip.style.maxHeight || '0')).toBeLessThanOrEqual(70.5);
+
+    vi.unstubAllGlobals();
+    setTipAvoidRectProvider(null);
     await act(async () => {
       root.unmount();
     });

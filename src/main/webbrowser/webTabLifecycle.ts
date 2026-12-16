@@ -21,6 +21,7 @@ import { sweepNetFiles } from './recordArtifacts';
 import { CAPTURE_WARMUP_MAX_MS, OFF, type WebGroup, type WebTab } from './webBrowserTypes';
 import { pickLruVictim, shouldEvictGroup } from './webLru';
 import { clearPartitionData } from './webSessionPartition';
+import { isPopupReady } from './popupWindowSecurity';
 import {
   attachChildView,
   detachExceptHost,
@@ -251,13 +252,15 @@ export function mountTabImpl(h: WebTabLifecycleHost, g: WebGroup, tab: WebTab): 
   if (!view) return;
   const mainWin = h.getWin();
   const popupHost = g.popped && g.popup && !g.popup.isDestroyed() ? g.popup : null;
-  const mainHost = mainWin && !mainWin.isDestroyed() ? mainWin : null;
+  const mainHost = !g.popped && mainWin && !mainWin.isDestroyed() ? mainWin : null;
   const targetHost = popupHost ?? mainHost;
   tab.zeroMounted = false;
   detachExceptHost(targetHost, mainWin, g.popup, view);
   if (popupHost) {
-    attachChildView(popupHost, view);
-    h.fitPopup(g);
+    if (isPopupReady(popupHost)) {
+      attachChildView(popupHost, view);
+      h.fitPopup(g);
+    }
   } else if (mainHost) {
     attachChildView(mainHost, view);
     view.setBounds(g.dockRect ?? OFF);
@@ -276,9 +279,10 @@ function unmountTabImpl(h: WebTabLifecycleHost, g: WebGroup, tab: WebTab): void 
   if (!view) return;
   const mainWin = h.getWin();
   const popupHost = g.popped && g.popup && !g.popup.isDestroyed() ? g.popup : null;
-  const mainHost = mainWin && !mainWin.isDestroyed() ? mainWin : null;
+  const mainHost = !g.popped && mainWin && !mainWin.isDestroyed() ? mainWin : null;
   const host = popupHost ?? mainHost;
-  if ((tab.keepAlive || tab.owner === 'agent') && host && !view.webContents.isDestroyed()) {
+  const hostReady = popupHost ? isPopupReady(popupHost) : Boolean(mainHost);
+  if ((tab.keepAlive || tab.owner === 'agent') && host && hostReady && !view.webContents.isDestroyed()) {
     detachExceptHost(host, mainWin, g.popup, view);
     try {
       ensureChildViewAttached(host, view);
@@ -318,9 +322,7 @@ export function destroyViewImpl(h: WebTabLifecycleHost, g: WebGroup, tab: WebTab
   tab.zeroMounted = false;
   if (!view) return;
   try { view.webContents.close(); } catch { /* noop */ }
-  const mainWin = h.getWin();
-  try { if (mainWin && !mainWin.isDestroyed()) mainWin.contentView.removeChildView(view); } catch { /* noop */ }
-  try { if (g.popup && !g.popup.isDestroyed()) g.popup.contentView.removeChildView(view); } catch { /* noop */ }
+  detachExceptHost(null, h.getWin(), g.popup, view);
 }
 
 /** 销毁整个会话 WebGroup：了结挂起权限、回收未交付裁图、销毁弹出窗与所有 view。 */

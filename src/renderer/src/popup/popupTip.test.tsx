@@ -110,4 +110,27 @@ describe('popupTip', () => {
     });
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Preserved');
   });
+
+  it('onlyOverflow 选项仅在内容溢出截断时弹出提示', async () => {
+    const button = makeButton();
+    Object.defineProperty(button, 'clientWidth', { configurable: true, value: 80 });
+    Object.defineProperty(button, 'scrollWidth', { configurable: true, value: 80 });
+
+    await act(async () => {
+      setPopupTip(button, 'Short title', { onlyOverflow: true });
+    });
+    await act(async () => {
+      pointerEnter(button);
+      vi.advanceTimersByTime(450);
+    });
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    Object.defineProperty(button, 'scrollWidth', { configurable: true, value: 140 });
+    await act(async () => {
+      button.dispatchEvent(new PointerEvent('pointerleave'));
+      pointerEnter(button);
+      vi.advanceTimersByTime(450);
+    });
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Short title');
+  });
 });

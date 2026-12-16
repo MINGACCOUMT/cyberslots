@@ -206,7 +206,7 @@ export function readExternalProjectTarget(): { cwd: string; name: string } | nul
   }
 }
 
-export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState>((set, get) => ({
+export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState>((set, get, store) => ({
   sessions: [],
   ui: {},
   pendingMessages: {},
@@ -965,7 +965,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     set((s) => ({ planPreview: { ...s.planPreview, [sessionId]: messageId } }));
   },
 
-  ...createChatWebActions(set, get),
+  ...createChatWebActions(set, get, store),
 
   snoozeDecision(sessionId, requestId) {
     set((s) => {

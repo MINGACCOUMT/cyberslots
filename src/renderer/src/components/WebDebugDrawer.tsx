@@ -12,28 +12,30 @@ import { Fragment, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo,
 
 import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, RotateCw, Search, Send } from 'lucide-react';
 
-import type { WebConsoleEntry, WebNetworkEntry } from '@shared/webBrowser';
+import type { WebConsoleEntry, WebNetworkEntry, WebViewState } from '@shared/webBrowser';
 import type { WebDebugCard } from '@shared/types';
 import { NET_BUCKETS, type NetBucket } from '@shared/uiPreferences';
-import { useChatStore } from '../store/chatStore';
 import {
-  bumpWebTabPasteEpoch,
+  bumpWebSurfaceDraftRev,
+  bumpWebSurfacePasteEpoch,
   getOrCreateWebTabMemory,
+  getWebSurfaceDraftRev,
   getWebTabCoord,
+  isPasteSavingForOwner,
   isSessionMemoryDeleted,
+  makeWebPasteOwnerKey,
   peekWebTabMemory,
   resolveWebTabKey,
 } from '../store/rightPanelMemoryStore';
-import { showToast } from '../store/toastStore';
-import { gateWebSend, scanNetworkSensitive, scanStorageSensitive, scanTextSensitive } from '../store/webSendGateStore';
+import { scanNetworkSensitive, scanStorageSensitive, scanTextSensitive } from '../store/webSendGateStore';
 import { readUiPreference, writeUiPreference } from '../store/uiPreferenceStore';
 import { useT } from '../i18n';
-import { useEscClose } from '../hooks/useEscClose';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { usePasteImages } from '../hooks/usePasteImages';
 import { useResizableDrawerHeight } from '../hooks/useResizableDrawerHeight';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
+import { useHostWebView, useWebWorkbenchHost, useWorkbenchEsc } from '../web/host/WebWorkbenchHost';
 import FadeScroll from './FadeScroll';
 import { PastedImageTray } from './PastedImageTray';
 import { Tip } from './Tip';
@@ -541,14 +543,22 @@ function netRowLabel(raw: string, pageUrl: string): { host: string; name: string
 }
 
 /** 当前页面归属（title/url）；发送时刻现取，避免拾取期间导航后用到旧值。 */
-function currentPage(sessionId: string): { title: string; url: string } {
-  const v = useChatStore.getState().webViews[sessionId];
+function currentPage(v: WebViewState | undefined): { title: string; url: string } {
   return { title: v?.title ?? '', url: v?.url ?? '' };
 }
 
-export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JSX.Element {
+export default function WebDebugDrawer({
+  sessionId,
+  dockedInTray = false,
+  hiddenInTray = false,
+}: {
+  sessionId: string;
+  dockedInTray?: boolean;
+  hiddenInTray?: boolean;
+}): JSX.Element {
   const t = useT();
-  const webView = useChatStore((s) => s.webViews[sessionId]);
+  const host = useWebWorkbenchHost(sessionId);
+  const webView = useHostWebView(host);
   // console/network/storage 对外站同样采集、可发送（发送前过脱敏确认闸）。
   const ownership = webView?.ownership;
   // 切 tab 时重初始化（debugWatch 主进程已跟随新活动 tab，这里重拉快照换数据源）。
@@ -556,6 +566,7 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
   // 页面 URL：网络行拿它比对请求 origin，只给跨域请求挂 host 前缀。
   const pageUrl = webView?.url ?? '';
   const { epoch, tabId } = resolveWebTabKey(webView);
+  const explicitEpoch = webView?.epoch && webView.epoch > 0 ? webView.epoch : undefined;
   const initialDbg = peekWebTabMemory(sessionId, epoch, tabId)?.debugDrawer;
 
   const [tab, setTabState] = useState<DbgTab>(() => initialDbg?.subTab ?? 'console');
@@ -605,7 +616,10 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
       getPaths: () => peekWebTabMemory(sessionId, epoch, tabId)?.debugDrawer.composePastedImagePaths ?? [],
       setPaths: (next: string[]) => {
         const tm = getOrCreateWebTabMemory(sessionId, epoch, tabId);
-        if (tm) tm.debugDrawer.composePastedImagePaths = next;
+        if (tm) {
+          tm.debugDrawer.composePastedImagePaths = next;
+          bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'debug-compose');
+        }
       },
     }),
     [sessionId, epoch, tabId],
@@ -669,6 +683,7 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
     setPromptDraftState(next);
     const tm = getOrCreateWebTabMemory(sessionId, epoch, tabId);
     if (tm) tm.debugDrawer.promptDraft = next;
+    bumpWebSurfaceDraftRev(sessionId, epoch, tabId, 'debug-compose');
   }, [sessionId, epoch, tabId]);
 
   const setNetDetailId = useCallback((next: string | null): void => {
@@ -744,42 +759,66 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
   // 浮层菜单位置/尺寸：按触发钮实际位置紧贴其下方左对齐弹出，并夹在抽屉矩形内（不碰网页区）。
   useLayoutEffect(() => {
     if (!moreOpen) return;
-    const rootRect = rootRef.current?.getBoundingClientRect();
-    if (!rootRect) return;
-    const headRect = headRowRef.current?.getBoundingClientRect();
-    const btnRect = moreBtnRef.current?.getBoundingClientRect();
-    const width = Math.max(168, Math.min(220, Math.round(rootRect.width) - 16));
-    const anchorBottom = btnRect && btnRect.height > 0 ? btnRect.bottom - rootRect.top : (headRect ? headRect.height : 32);
-    const top = Math.max(4, Math.round(anchorBottom + 4));
-    const rawLeft = btnRect ? Math.round(btnRect.left - rootRect.left) : 8;
-    const left = Math.max(8, Math.min(rawLeft, Math.max(8, Math.round(rootRect.width) - width - 8)));
-    setMenuBox({
-      width,
-      maxHeight: Math.max(96, Math.round(rootRect.height) - top - 8),
-      top,
-      left,
-    });
+    const measure = (): void => {
+      const rootRect = rootRef.current?.getBoundingClientRect();
+      if (!rootRect) return;
+      const headRect = headRowRef.current?.getBoundingClientRect();
+      const btnRect = moreBtnRef.current?.getBoundingClientRect();
+      const availW = Math.max(0, Math.round(rootRect.width) - 16);
+      const width = availW <= 168 ? availW : Math.min(220, availW);
+      const anchorBottom = btnRect && btnRect.height > 0 ? btnRect.bottom - rootRect.top : (headRect ? headRect.height : 32);
+      const rawTop = Math.max(4, Math.round(anchorBottom + 4));
+      const rootH = Math.round(rootRect.height);
+      const availBelow = Math.max(0, rootH - rawTop - 8);
+      const availTotal = Math.max(0, rootH - 12);
+      const useAbove = availBelow < 72 && availTotal > availBelow;
+      const maxHeight = Math.min(240, useAbove ? availTotal : availBelow);
+      const top = useAbove ? Math.max(4, rootH - maxHeight - 8) : rawTop;
+      const rawLeft = btnRect ? Math.round(btnRect.left - rootRect.left) : 8;
+      const left = Math.max(8, Math.min(rawLeft, Math.max(8, Math.round(rootRect.width) - width - 8)));
+      setMenuBox({
+        width,
+        maxHeight,
+        top,
+        left,
+      });
+    };
+    measure();
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [moreOpen, narrow, tab]);
 
-  // 切换会话或卸载时失效在途发送代次，避免异步回包误关新会话弹窗或清空新选择。
+  // 切换会话或卸载时失效在途发送代次，同时取消弹出窗中继挂起的转发动作，避免后台仍实际提交。
   useEffect(() => {
     sendGenRef.current += 1;
     composeSendingRef.current = false;
     setComposeSending(false);
     return () => {
       sendGenRef.current += 1;
+      if (composeSendingRef.current) host.cancelDebugSend?.();
       composeSendingRef.current = false;
     };
-  }, [sessionId, epoch, tabId]);
+  }, [host, sessionId, epoch, tabId]);
 
-  // 回到宽屏或离开网络 tab 时收起窄屏浮层，避免残留开启态。
+  // 回到宽屏、隐藏切换或离开网络 tab 时收起窄屏浮层，避免残留开启态。
   useEffect(() => {
-    if ((!narrow || tab !== 'network') && moreOpen) setMoreOpen(false);
-  }, [narrow, tab, moreOpen]);
+    if ((!narrow || tab !== 'network' || hiddenInTray) && moreOpen) setMoreOpen(false);
+  }, [narrow, tab, hiddenInTray, moreOpen]);
 
-  // 「更多」菜单 Esc 关闭。菜单是抽屉内的浮层（不占列表高度）：发送提示词弹窗开着时
-  // 不接管 Esc —— 否则 Esc 会关掉弹窗底下那一层、而弹窗本身毫无反应。
-  useEscClose(moreOpen && narrow && tab === 'network' && !composeOpen, () => setMoreOpen(false));
+  // 「更多」菜单与发送弹窗 Esc 关闭（panel 同级后注册先出栈，高于底层托盘且低于上层 overlay 确认弹窗）。
+  useWorkbenchEsc(!hiddenInTray && moreOpen && narrow && tab === 'network' && !composeOpen, () => setMoreOpen(false), 'panel');
+  useWorkbenchEsc(!hiddenInTray && composeOpen, () => {
+    if (!composeSending) setComposeOpen(false);
+  }, 'panel');
+
+  const dirtyCompose = composeOpen && (promptDraft.length > 0 || composePaste.paths.length > 0);
+  useEffect(() => {
+    host.reportDirtyDraft?.('debug-compose', dirtyCompose);
+    return () => host.reportDirtyDraft?.('debug-compose', false);
+  }, [host, dirtyCompose]);
   // 浮层进出场（pop-in / pop-out + overlay 淡入淡出），与全应用浮层同一动效口径。
   const { menuOpen, leaving } = useMenuAnimation(moreOpen && narrow && tab === 'network');
 
@@ -1001,12 +1040,16 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
   }, [n, selectedAnyCount, composePaste, setComposeOpen, setPromptDraft]);
 
   const doSend = useCallback((prompt: string): void => {
-    if (composeSendingRef.current) return;
-    if (useChatStore.getState().sessions.find((m) => m.id === sessionId)?.archived) {
-      showToast({ message: t('inputArchived'), kind: 'error' });
+    if (
+      composeSendingRef.current ||
+      composePaste.saving ||
+      isPasteSavingForOwner(sessionId, makeWebPasteOwnerKey(epoch, tabId, 'debug-compose'))
+    ) return;
+    if (host.isSessionArchived()) {
+      host.toast({ message: t('inputArchived'), kind: 'error' });
       return;
     }
-    const page = currentPage(sessionId);
+    const page = currentPage(host.getWebView());
     // 有任意勾选：优先只发勾选项（console/network/storage 可任意组合成一份报告）；
     // 无勾选：发送当前 tab 的过滤结果（保持原有整体发送语义）。
     const useSelection = hasCrossSelection;
@@ -1066,46 +1109,55 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
     const targetSession = sessionId;
     const targetEpoch = epoch;
     const targetTabId = tabId;
+    const explicitTargetTab = activeTabId;
+    const explicitTargetEpoch = explicitEpoch;
     const targetKey = `${targetSession}\0${targetEpoch}\0${targetTabId}`;
+    const draftRev = getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'debug-compose');
     const coord = getWebTabCoord(targetSession, targetEpoch, targetTabId);
     const sendTabGen = coord ? ++coord.debugSendGen : 0;
     const gen = ++sendGenRef.current;
     void (async () => {
       try {
-        const ok = await gateWebSend({
+        // 粘贴图随报告一起作为附件（托盘可见才发送，不做隐式夹带）
+        const attachments = composePaste.paths.length ? composePaste.paths : undefined;
+        const outcome = await host.sendDebugReport({
           kind,
           n: sendCount,
           url: page.url,
           ownership: ownership ?? 'local',
-          confirmEnabled: useChatStore.getState().settings?.browser.envAnnotateConfirm !== false,
           hits,
-        });
-        if (isSessionMemoryDeleted(targetSession)) return;
-        if (coord && coord.debugSendGen !== sendTabGen) return;
-        if (!ok || sendGenRef.current !== gen || currentKeyRef.current !== targetKey) return; // 取消或已失效：勾选保留，方便用户删改后再发
-        // 粘贴图随报告一起作为附件（托盘可见才发送，不做隐式夹带）
-        const attachments = composePaste.paths.length ? composePaste.paths : undefined;
-        const outcome = await useChatStore.getState().deliverOrQueuePrompt(targetSession, {
           text: finalText,
           attachments,
           webDebugCard: card,
+          ...(explicitTargetTab ? { tabId: explicitTargetTab } : {}),
+          ...(explicitTargetEpoch ? { epoch: explicitTargetEpoch } : {}),
+          shouldAbort: () =>
+            isSessionMemoryDeleted(targetSession)
+            || (coord ? coord.debugSendGen !== sendTabGen : false)
+            || sendGenRef.current !== gen
+            || currentKeyRef.current !== targetKey,
         });
         if (isSessionMemoryDeleted(targetSession)) return;
-        if (coord && coord.debugSendGen !== sendTabGen) return;
         if (outcome !== 'sent' && outcome !== 'queued') return;
-        bumpWebTabPasteEpoch(targetSession, targetEpoch, targetTabId);
-        const tm = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
-        if (tm) {
-          tm.debugDrawer.composeOpen = false;
-          tm.debugDrawer.promptDraft = '';
-          tm.debugDrawer.composePastedImagePaths = [];
-          tm.debugDrawer.selectedKeys = [];
-        }
-        if (sendGenRef.current === gen && currentKeyRef.current === targetKey) {
-          composePaste.clear();
-          setSelected(new Set());
-          setComposeOpen(false);
-          setPromptDraft('');
+        const stillSameView =
+          !(coord && coord.debugSendGen !== sendTabGen) &&
+          sendGenRef.current === gen &&
+          currentKeyRef.current === targetKey;
+        if (getWebSurfaceDraftRev(targetSession, targetEpoch, targetTabId, 'debug-compose') === draftRev) {
+          bumpWebSurfacePasteEpoch(targetSession, targetEpoch, targetTabId, 'debug-compose');
+          const tm = peekWebTabMemory(targetSession, targetEpoch, targetTabId);
+          if (tm) {
+            tm.debugDrawer.composeOpen = false;
+            tm.debugDrawer.promptDraft = '';
+            tm.debugDrawer.composePastedImagePaths = [];
+            tm.debugDrawer.selectedKeys = [];
+          }
+          if (stillSameView) {
+            composePaste.clear();
+            setSelected(new Set());
+            setComposeOpen(false);
+            setPromptDraft('');
+          }
         }
       } finally {
         if (sendGenRef.current === gen && sessionRef.current === targetSession) {
@@ -1114,12 +1166,16 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
         }
       }
     })();
-  }, [hasCrossSelection, selectedConsole, selectedNetwork, selectedStorage, tab, filteredConsole, filteredNetwork, filteredStorage, sessionId, epoch, tabId, ownership, composePaste, setComposeOpen, setPromptDraft, setSelected, t]);
+  }, [host, hasCrossSelection, selectedConsole, selectedNetwork, selectedStorage, tab, filteredConsole, filteredNetwork, filteredStorage, sessionId, epoch, tabId, activeTabId, explicitEpoch, ownership, composePaste, setComposeOpen, setPromptDraft, setSelected, t]);
 
   const onComposeKeyDown = useSendKeyHandler<HTMLTextAreaElement>({
     mode: 'ctrl-enter',
     onSend: () => {
-      if (!composeSendingRef.current) doSend(promptDraft);
+      if (
+        !composeSendingRef.current &&
+        !composePaste.saving &&
+        !isPasteSavingForOwner(sessionId, makeWebPasteOwnerKey(epoch, tabId, 'debug-compose'))
+      ) doSend(promptDraft);
     },
   });
 
@@ -1154,13 +1210,25 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
   );
 
   return (
-    <div ref={rootRef} className="relative flex shrink-0 flex-col border-t border-line" style={{ height: renderHeight }}>
+    <div
+      ref={rootRef}
+      className={
+        hiddenInTray
+          ? 'hidden'
+          : dockedInTray
+            ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden'
+            : 'relative flex shrink-0 flex-col border-t border-line'
+      }
+      style={dockedInTray ? undefined : { height: renderHeight }}
+    >
       {/* 顶部拖动条：调整抽屉高度（Chrome DevTools drawer 同款交互） */}
-      <div
-        className="absolute -top-1 left-0 right-0 z-20 h-2 cursor-ns-resize"
-        title={t('dbgResizeHint')}
-        {...dragHandleProps}
-      />
+      {!dockedInTray && (
+        <div
+          className="absolute -top-1 left-0 right-0 z-20 h-2 cursor-ns-resize"
+          aria-label={t('dbgResizeHint')}
+          {...dragHandleProps}
+        />
+      )}
       {/* 头部两行：第一行全局主控（Tab / 清空 / 关键词过滤 / 发送）；第二行当前 tab 筛选 + 保留日志/全选。 */}
       <div ref={headRowRef} className="shrink-0 border-b border-line px-2 py-1">
         <div className="flex items-center gap-1">
@@ -1381,10 +1449,12 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
         <div className="absolute inset-0 z-20 flex items-center justify-center modal-backdrop p-2">
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-full w-[min(520px,calc(100%-24px))] flex-col gap-2 overflow-hidden rounded-xl border border-line bg-bg p-3 shadow-2xl"
+            className={`flex max-h-full w-[min(520px,calc(100%-16px))] flex-col overflow-hidden rounded-xl border border-line bg-bg shadow-2xl ${
+              dockedInTray ? 'gap-1 p-2' : 'gap-2 p-3'
+            }`}
           >
-            <div className="shrink-0 text-[12.5px] font-semibold text-ink">{t('dbgPromptTitle')}</div>
-            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5">
+            <div className="shrink-0 truncate text-[12px] font-semibold text-ink">{t('dbgPromptTitle')}</div>
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
               <textarea
                 ref={composeInputRef}
                 value={promptDraft}
@@ -1392,7 +1462,11 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
                 onChange={(e) => setPromptDraft(e.target.value)}
                 onPaste={composePaste.paste}
                 onKeyDown={onComposeKeyDown}
-                className="h-16 min-h-[48px] shrink-0 resize-none rounded-lg border border-line bg-bg-input px-2.5 py-2 text-ui text-ink outline-none focus:border-accent"
+                className={
+                  dockedInTray
+                    ? 'h-12 min-h-[28px] shrink resize-none rounded-lg border border-line bg-bg-input px-2.5 py-1.5 text-ui text-ink outline-none focus:border-accent'
+                    : 'h-16 min-h-[48px] shrink-0 resize-none rounded-lg border border-line bg-bg-input px-2.5 py-2 text-ui text-ink outline-none focus:border-accent'
+                }
               />
               <PastedImageTray images={composePaste.images} onRemove={composePaste.remove} className="shrink-0" />
             </div>
@@ -1402,6 +1476,7 @@ export default function WebDebugDrawer({ sessionId }: { sessionId: string }): JS
                   sendGenRef.current += 1;
                   composeSendingRef.current = false;
                   setComposeSending(false);
+                  host.cancelDebugSend?.();
                   const coord = getWebTabCoord(sessionId, epoch, tabId);
                   if (coord) coord.debugSendGen += 1;
                   composePaste.clear();

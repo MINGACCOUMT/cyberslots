@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
 
-const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView, mockShowOpenDialog, mockShowSaveDialog, mockImportChromeData, fsHook, menuCapture } = vi.hoisted(() => {
+const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView, mockShowOpenDialog, mockShowSaveDialog, mockImportChromeData, mockOpenExternal, fsHook, menuCapture } = vi.hoisted(() => {
   type Listener = ((...args: unknown[]) => void) & { listener?: Listener };
 
   class MiniEmitter {
@@ -261,6 +261,7 @@ const { fakeWins, fakeViews, fakeDisplays, FakeWindow, FakeView, mockShowOpenDia
     mockShowOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
     mockShowSaveDialog: vi.fn(async () => ({ canceled: true })),
     mockImportChromeData: vi.fn(),
+    mockOpenExternal: vi.fn(async () => undefined),
     fsHook: { onWriteFile: null as ((filePath: string) => void | Promise<void>) | null },
     menuCapture: { lastTemplate: [] as Array<{ label?: string; click?: () => void }> },
   };
@@ -286,7 +287,12 @@ vi.mock('electron', () => ({
     showOpenDialog: mockShowOpenDialog,
     showSaveDialog: mockShowSaveDialog,
   },
-  shell: { openExternal: vi.fn(async () => undefined) },
+  shell: { openExternal: mockOpenExternal },
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s, 'utf8'),
+    decryptString: (b: Buffer) => b.toString('utf8'),
+  },
   ipcMain: { handle: () => undefined, on: () => undefined },
   clipboard: { writeText: () => undefined },
   Menu: {
@@ -533,16 +539,38 @@ describe('WebBrowserService · 弹出窗最小化/遮挡后打开链接唤回最
     expect(mainWin.calls).toEqual(['restore', 'moveTop', 'focus']);
   });
 
-  it('downloadDrawerToggle()：弹出窗点下载先唤回主窗，再转发下载抽屉请求', async () => {
+  it('downloadDrawerToggle() / debugDrawerToggle()：弹出态原地转发到 popup 且不唤回主窗；内嵌态才唤回主窗', async () => {
     const { service, mainWin } = createService();
-    await openAndPopOut(service);
+    const { popup } = await openAndPopOut(service);
 
+    mainWin.minimize();
+    mainWin.calls = [];
+    mainWin.webContents.send.mockClear();
+    popup.webContents.send.mockClear();
+
+    service.downloadDrawerToggle('s1');
+    service.debugDrawerToggle('s1');
+
+    // 弹出态原地切换底栏页签，不打扰主窗
+    expect(mainWin.isMinimized()).toBe(true);
+    expect(mainWin.calls).toEqual([]);
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webShortcut, {
+      sessionId: 's1',
+      key: 'downloaddrawer',
+    });
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webShortcut, {
+      sessionId: 's1',
+      key: 'debugdrawer',
+    });
+
+    // 回嵌后走主窗 Dock 并唤回主窗
+    service.popToggle('s1');
     mainWin.minimize();
     mainWin.calls = [];
     mainWin.webContents.send.mockClear();
 
     service.downloadDrawerToggle('s1');
-
     expect(mainWin.isMinimized()).toBe(false);
     expect(mainWin.calls).toEqual(['restore', 'moveTop', 'focus']);
     expect(mainWin.webContents.send).toHaveBeenCalledWith(IPC.webShortcut, {
@@ -971,16 +999,18 @@ describe('WebBrowserService · 弹出窗书签栏显隐高度联动与快捷键�
     );
   });
 
-  it('权限模态与书签模态交错开关时按来源计数，全部关闭后才恢复页面 view bounds', async () => {
+  it('权限/停靠浮层交错开关时按来源阻断 Agent，但绝不 0×0 遮蔽网页，let-insets 让位保持非零', async () => {
     const saved = { x: 100, y: 80, width: 1000, height: 700 };
     const { service } = createService(saved);
     const { popup, view } = await openAndPopOut(service);
     popup.unmaximize();
     expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
 
-    // 先开书签模态，再触发权限弹窗
+    // 先标记书签浮层，再触发权限弹窗并上报右侧槽让位
     service.popupOverlay('s1', true);
-    expect(view.currentBounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    service.setPopupLayoutInsets('s1', { rightCss: 400, bottomCss: 0 });
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 600, height: 700 - 102 });
+    expect(service.agentViewReady('s1')).toBe(false);
 
     const permPromise = new Promise<boolean>((resolve) => {
       void service['gatePermission'](
@@ -995,15 +1025,21 @@ describe('WebBrowserService · 弹出窗书签栏显隐高度联动与快捷键�
       requestId: string;
     };
     expect(askCall?.requestId).toBeTruthy();
+    // 网页保持 600px 非零可见，Agent 仍被阻断
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 600, height: 700 - 102 });
+    expect(service.agentViewReady('s1')).toBe(false);
 
-    // 答复权限后，因书签模态仍开启，页面 view 保持隐藏不盖住书签管理器
+    // 答复权限后，因书签浮层仍在，Agent 保持阻断、网页照常显示
     service.answerPermission(askCall.requestId, 'deny');
     await expect(permPromise).resolves.toBe(false);
-    expect(view.currentBounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 600, height: 700 - 102 });
+    expect(service.agentViewReady('s1')).toBe(false);
 
-    // 只有再关闭书签模态，页面 view 才恢复
+    // 全部浮层关闭后，Agent 恢复就绪、网页归位全宽
     service.popupOverlay('s1', false);
+    service.setPopupLayoutInsets('s1', { rightCss: 0, bottomCss: 0 });
     expect(view.currentBounds).toEqual({ x: 0, y: 102, width: 1000, height: 700 - 102 });
+    expect(service.agentViewReady('s1')).toBe(true);
   });
 
   it('只读锁定时拒绝导出 HTML 与切换书签栏广播，Chrome 导入仅变更标题时仍广播', async () => {
@@ -1156,5 +1192,220 @@ describe('WebBrowserService · 弹出窗书签栏显隐高度联动与快捷键�
       action: 'html-export-result',
       result: { ok: false, error: 'write-failed' },
     });
+  });
+});
+
+describe('WebBrowserService · 弹出窗安全守卫 / 1.5x 缩放布局 / 密码回嵌时序 / 调试租约生命周期', () => {
+  beforeEach(() => {
+    fakeWins.length = 0;
+    fakeViews.length = 0;
+    mockOpenExternal.mockClear();
+  });
+
+  it('popOut 真实挂载导航守卫与 window.open 拦截，外部跳转交 shell.openExternal', async () => {
+    const { service } = createService();
+    const { popup } = await openAndPopOut(service);
+
+    const preventDefault = vi.fn();
+    popup.webContents.emit('will-navigate', { preventDefault, url: 'https://evil.example/phish' });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://evil.example/phish');
+
+    mockOpenExternal.mockClear();
+    const openRes = popup.webContents.windowOpenHandler?.({
+      url: 'https://outside.example/',
+      features: '',
+      disposition: 'foreground-tab',
+    });
+    expect(openRes).toEqual({ action: 'deny' });
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://outside.example/');
+  });
+
+  it('fitPopup 与 refitPopups 在 zoomFactor=1.5 与书签栏/右底槽让位下同步精确 DIP 视口和 IPC.webZoom', async () => {
+    const { service } = createService({ x: 50, y: 50, width: 1000, height: 700 });
+    const { popup, view } = await openAndPopOut(service);
+    popup.unmaximize();
+    popup.bounds = { x: 50, y: 50, width: 1000, height: 700 };
+    popup.webContents.zoomFactor = 1.5;
+    popup.webContents.send.mockClear();
+
+    service.setPopupLayoutInsets('s1', { rightCss: 400, bottomCss: 200 });
+    // chrome 102*1.5=153 DIP；1.5x 下网页保底宽 280*1.5=420 DIP，right=400*1.5=600 被夹至 1000-420=580 => w=420；bottom=200*1.5=300 => h=700-153-300=247
+    expect(view.currentBounds).toEqual({ x: 0, y: 153, width: 420, height: 247 });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webZoom, {
+      zoom: 1.5,
+      contentWidthDip: 1000,
+      contentHeightDip: 700,
+    });
+  });
+
+  it('首帧 did-finish-load 仅迁移一次密码，popIn 严格先于 pushState(popped=false) 迁回待决密码', async () => {
+    const { service, mainWin } = createService();
+    const cfgObj = (service as unknown as { settings: { get: () => { browser: { passwordManager: boolean } } } }).settings.get();
+    cfgObj.browser.passwordManager = true;
+
+    await service.open('s1', 'https://login.example/', '/proj');
+    const migrateSpy = vi.spyOn(service.passwords, 'migrateSession');
+    const events: string[] = [];
+    migrateSpy.mockImplementation((sid) => {
+      events.push(`migrate:${sid}`);
+      return Object.getPrototypeOf(service.passwords).migrateSession.call(service.passwords, sid);
+    });
+    const origMainSend = mainWin.webContents.send;
+    mainWin.webContents.send = vi.fn((ch: string, payload: unknown) => {
+      const evt = payload as { sessionId?: string; popped?: boolean } | undefined;
+      if (ch === IPC.webEvent && evt?.sessionId === 's1') {
+        events.push(`webEvent:${String(evt.popped)}`);
+      }
+      return origMainSend(ch, payload);
+    });
+
+    // 1. 弹出后首次 did-finish-load 只触发一次 syncPopupOverlaysOnReady / migrateSession
+    events.length = 0;
+    service.popToggle('s1', '登录页');
+    const popup = fakeWins.at(-1)!;
+    events.length = 0;
+    popup.webContents.emit('did-finish-load');
+    expect(events.filter((x) => x === 'migrate:s1')).toHaveLength(1);
+
+    // 2. 弹出期间捕获待决密码 -> 回嵌 popIn 时必须先 migrateSession 再推 popped:false
+    service.passwords.capture({ origin: 'https://login.example', username: 'alice', password: 'pw' }, 's1');
+    events.length = 0;
+    popup.emit('close');
+    const migIdx = events.indexOf('migrate:s1');
+    const evtIdx = events.indexOf('webEvent:false');
+    expect(migIdx).toBeGreaterThanOrEqual(0);
+    expect(evtIdx).toBeGreaterThan(migIdx);
+  });
+
+  it('debugWatch 在弹出窗跨切新 tab 与 popIn 保持租约，popup 崩溃自动释放观察者并按当前宿主路由调试流', async () => {
+    const { service, mainWin } = createService();
+    const { popup } = await openAndPopOut(service);
+
+    await service.debugWatch('s1', true, true, popup.webContents.id, popup.webContents as never);
+    const groups = (service as unknown as { groups: Map<string, { debugWatchWanted: boolean; activeTabId: string; tabs: Array<{ id: string; debugWatch: boolean }> }> }).groups;
+    const g = groups.get('s1')!;
+    expect(g.debugWatchWanted).toBe(true);
+    expect(g.tabs[0]!.debugWatch).toBe(true);
+
+    // 弹出期间开新 tab：旧 tab 停采，新活动 tab 继承 debugWatchWanted
+    service.tabNew('s1', 'https://two.example/');
+    expect(g.tabs[0]!.debugWatch).toBe(false);
+    expect(g.tabs[1]!.debugWatch).toBe(true);
+
+    // 弹出期间调试事件路由给 popup 而非主窗
+    mainWin.webContents.send.mockClear();
+    popup.webContents.send.mockClear();
+    (service as unknown as { sendDebugAware: (ch: string, pl: unknown) => void }).sendDebugAware(
+      IPC.webDebugEvent,
+      { sessionId: 's1', console: [], network: [], reset: true },
+    );
+    expect(popup.webContents.send).toHaveBeenCalledWith(IPC.webDebugEvent, expect.objectContaining({ sessionId: 's1' }));
+    expect(mainWin.webContents.send).not.toHaveBeenCalledWith(IPC.webDebugEvent, expect.anything());
+
+    // popup 崩溃触发租约释放并清理 debugWatchWanted 与活动 tab debugWatch，回嵌后改推主窗
+    popup.webContents.emit('render-process-gone');
+    expect(g.debugWatchWanted).toBe(false);
+    expect(g.tabs[1]!.debugWatch).toBe(false);
+
+    service.popToggle('s1');
+    mainWin.webContents.send.mockClear();
+    (service as unknown as { sendDebugAware: (ch: string, pl: unknown) => void }).sendDebugAware(
+      IPC.webDebugEvent,
+      { sessionId: 's1', console: [], network: [], reset: true },
+    );
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(IPC.webDebugEvent, expect.objectContaining({ sessionId: 's1' }));
+  });
+
+  it('did-finish-load 与 800ms 兜底挂载都抛错时自动 popIn，且 errorReport 校验 epoch/tabId', async () => {
+    vi.useFakeTimers();
+    try {
+      const { service } = createService();
+      await service.open('s1', 'https://example.com', '/proj');
+      const groups = (service as unknown as { groups: Map<string, { epoch: number; activeTabId: string; popped: boolean; tabs: Array<{ consoleErrors: string[] }> }> }).groups;
+      const g = groups.get('s1')!;
+      g.tabs[0]!.consoleErrors.push('boom');
+
+      // epoch 校验：错误 epoch 拒绝，当前 epoch 放行
+      expect(await service.errorReport('s1', g.activeTabId, g.epoch + 99)).toBeNull();
+      const validRep = await service.errorReport('s1', g.activeTabId, g.epoch);
+      expect(validRep?.consoleErrors).toEqual(['boom']);
+
+      // 弹出后 contentView.addChildView 持续抛错 → 800ms 兜底失败触发 popIn 恢复 dock
+      service.popToggle('s1', 'Test');
+      const popup = fakeWins.at(-1)!;
+      popup.contentView.addChildView.mockImplementation(() => {
+        throw new Error('compositor attach failed');
+      });
+      popup.webContents.emit('did-finish-load');
+      expect(g.popped).toBe(true);
+      await vi.advanceTimersByTimeAsync(850);
+      expect(g.popped).toBe(false);
+
+      // 打开原生书签菜单后销毁组（模拟会话关闭/归档），再点击「打开/全部打开」绝不复活僵尸组
+      const bm = service.bookmarkCreate({ url: 'https://bm.example/', title: 'BM' });
+      expect(bm.ok).toBe(true);
+      service.popToggle('s1', 'Test');
+      const popup2 = fakeWins.at(-1)!;
+      expect(popup2).not.toBe(popup);
+      service.popupBookmarkMenu({ sessionId: 's1', kind: 'context', targetType: 'bookmark', targetId: bm.createdId!, x: 10, y: 10 });
+      const openItem = menuCapture.lastTemplate.find((item) => item.label === '打开');
+      expect(openItem?.click).toBeTypeOf('function');
+      service.close('s1');
+      expect(groups.has('s1')).toBe(false);
+      openItem!.click!();
+      expect(groups.has('s1')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('弹出窗最小化期间 resize/refitPopups/bookmarkSetBarVisible 不覆盖 0×0 bounds，did-start-navigation 清陈旧 insets/overlay，销毁窗答复权限仍通知 agentTargetsListener', async () => {
+    const { service } = createService({ x: 100, y: 80, width: 1000, height: 700 });
+    const { popup, view } = await openAndPopOut(service);
+    popup.unmaximize();
+    const settledBounds = { ...view.currentBounds };
+    expect(settledBounds.width).toBeGreaterThan(0);
+
+    // 1. 最小化期间 contentBounds 变 0×0，resize / refitPopups / bookmarkSetBarVisible 均不得改坏 bounds
+    const beforeMinBoundsCount = view.boundsHistory.length;
+    popup.minimize();
+    popup.contentBoundsOverride = { x: 0, y: 0, width: 0, height: 0 };
+    popup.emit('resize');
+    service.refitPopups();
+    service.bookmarkSetBarVisible(false);
+    expect(view.boundsHistory.length).toBe(beforeMinBoundsCount);
+    expect(view.currentBounds).toEqual(settledBounds);
+
+    // 2. 还原并启用右侧停靠让位与书签浮层，再发生主帧 navigation 重载时必须立即清掉陈旧 insets 与 overlay
+    popup.contentBoundsOverride = null;
+    popup.restore();
+    service.bookmarkSetBarVisible(true);
+    service.setPopupLayoutInsets('s1', { rightCss: 360, bottomCss: 180 });
+    service.popupOverlay('s1', true);
+    expect(view.currentBounds.width).toBe(640);
+    expect(service.agentViewReady('s1')).toBe(false);
+
+    popup.webContents.emit('did-start-navigation', {}, 'file:///popup.html', false, true);
+    expect(view.currentBounds.width).toBe(1000);
+    expect(service.agentViewReady('s1')).toBe(true);
+
+    // 3. 挂起权限期间 popup 被销毁后，answerPermission 走兜底分支仍清除 overlay 并触发 agentTargetsListener
+    const targetNotify = vi.fn();
+    service.setAgentTargetsListener(targetNotify);
+    const permP = new Promise<boolean>((resolve) => {
+      void service['gatePermission'](view.webContents as never, 'geolocation', (ok: boolean) => resolve(ok), {});
+    });
+    await Promise.resolve();
+    const askCall = popup.webContents.send.mock.calls.find((c) => c[0] === IPC.webPermissionAsk)?.[1] as { requestId: string };
+    expect(askCall?.requestId).toBeTruthy();
+
+    targetNotify.mockClear();
+    popup.destroyed = true;
+    service.answerPermission(askCall.requestId, 'deny');
+    await expect(permP).resolves.toBe(false);
+    expect(targetNotify).toHaveBeenCalled();
   });
 });
