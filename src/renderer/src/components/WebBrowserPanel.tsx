@@ -23,6 +23,7 @@ import { useEscClose } from '../hooks/useEscClose';
 import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
 import { revealHorizontalChild, useHorizontalWheelScroll } from '../hooks/useHorizontalWheelScroll';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
+import { useWebReloadControl } from '../web/useWebReloadControl';
 
 import type { SessionMeta } from '@shared/types';
 import {
@@ -727,6 +728,13 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
     runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webNavigate(sessionId, url));
   }, [sessionId, tabEpoch, memTabId, clearAddrBlurTimer, setAddrDropdownOpen, runWebTabWrite]);
 
+  const reloadCtl = useWebReloadControl({
+    sessionId,
+    loading: view?.status === 'loading',
+    listenShortcut: !popped,
+    onReload: (hard) => runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webReload(sessionId, hard)),
+  });
+
   const openNewTab = useCallback((url: string): void => {
     if (!hasView) {
       openUrl(url);
@@ -1141,9 +1149,14 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
           <Tip content={t('webReload')} side="bottom">
             <button
               className="rounded-lg p-1.5 text-ink-soft transition-all hover:bg-bg/60 hover:text-ink active:scale-95 disabled:opacity-30"
-              onClick={() => runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webReload(sessionId, false))}
+              onClick={reloadCtl.onReloadClick}
+              onAnimationEnd={reloadCtl.onAnimationEnd}
             >
-              {view?.status === 'loading' ? <BrandSpinner size={13} color="var(--accent)" /> : <RotateCw size={13} />}
+              {reloadCtl.showSpinner ? (
+                <BrandSpinner size={13} color="var(--accent)" />
+              ) : (
+                <RotateCw key={reloadCtl.iconKey} size={13} className={reloadCtl.spinClassName} />
+              )}
             </button>
           </Tip>
           {/* 苹果风格内嵌胶囊地址栏（无生硬灰色外边框，柔和微凹底槽）。
@@ -1490,7 +1503,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
                 className="block w-full px-2.5 py-1 text-left text-[12px] text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:opacity-40"
                 onClick={() => {
                   setMenuOpen(false);
-                  runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webReload(sessionId, true));
+                  reloadCtl.triggerReload(true);
                 }}
               >
                 {t('webHardReload')}
@@ -1663,7 +1676,7 @@ export default function WebBrowserPanel({ sessionId, meta, width, resizing = fal
             )}
             <button
               className="rounded-md border border-line px-2.5 py-1 text-[12px] text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-              onClick={() => runWebTabWrite(tabEpoch, memTabId, () => window.cyberslots.webReload(sessionId, true))}
+              onClick={() => reloadCtl.triggerReload(true)}
             >
               {t('webReload')}
             </button>

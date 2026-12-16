@@ -1147,3 +1147,27 @@ export function shapeOf(raw: string | undefined): string | undefined {
   if (form) return form;
   return '(unparsed)';
 }
+
+export interface WebReloadShortcutInput {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  isComposing?: boolean;
+}
+
+/**
+ * 匹配内置浏览器刷新快捷键：
+ * - `F5`（裸键常规刷新；叠加 `Ctrl` / `Cmd` / `Shift` 走清缓存硬刷新）；
+ * - `Ctrl+R` / `Cmd+R`（叠加 `Shift` 走清缓存硬刷新）。
+ * 含 `Alt` 或输入法合成态一律忽略。
+ */
+export function matchWebReloadShortcut(input: WebReloadShortcutInput): { hard: boolean } | null {
+  if (input.isComposing || input.altKey) return null;
+  const k = input.key.toLowerCase();
+  const mod = Boolean(input.ctrlKey || input.metaKey);
+  if (k === 'f5') return { hard: mod || Boolean(input.shiftKey) };
+  if (mod && k === 'r') return { hard: Boolean(input.shiftKey) };
+  return null;
+}

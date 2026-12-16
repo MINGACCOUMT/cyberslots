@@ -5,6 +5,7 @@
  */
 import './popupWorkbench.css';
 import {
+  matchWebReloadShortcut,
   WEB_TAB_LIMIT_DEFAULT,
   type WebDownloadItem,
   type WebPermissionAsk,
@@ -12,6 +13,7 @@ import {
   type WebTabOpenResult,
   type WebViewState,
 } from '@shared/webBrowser';
+import { starPath } from '@shared/starGlyphs';
 import { escapeHtml } from '@shared/text';
 import { setI18nLang } from '../i18nLang';
 import { initPopupBookmarks } from './popupBookmarks';
@@ -259,6 +261,72 @@ function showHint(text: string, _anchor?: HTMLElement): void {
 // 本地批注态镜像：以主进程推送为准，点击时用镜像取反发指令
 let annotating = false;
 
+// 刷新按钮态：loading 显示品牌三星脉冲，点击/F5 播一次 360° 旋转微交互（避免无视口反馈或快刷闪没）
+const RELOAD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.36 6.36L3 16"/><path d="M3 21v-5h5"/></svg>';
+const RELOAD_LOADING_SVG = (() => {
+  const delays = ['0s', '-0.8s', '-0.4s'];
+  const cx = 12;
+  const r = 24 * 0.28;
+  const starR = 24 * 0.16;
+  const stars = [0, 1, 2].map((i) => {
+    const angle = (-90 + i * 120) * (Math.PI / 180);
+    const x = cx + r * Math.cos(angle);
+    const y = cx + r * Math.sin(angle);
+    return `<g transform="translate(${x} ${y})"><path d="${starPath(starR)}" class="brand-sparkle" style="animation-delay:${delays[i]}"/></g>`;
+  }).join('');
+  return `<svg viewBox="0 0 24 24" fill="var(--accent)" aria-hidden="true">${stars}</svg>`;
+})();
+let reloadLoading = false;
+let reloadSpinning = false;
+let reloadIconKind: 'idle' | 'loading' = 'idle';
+let reloadSpinTimer: ReturnType<typeof setTimeout> | null = null;
+
+function renderReloadIcon(): void {
+  const nextKind = reloadLoading && !reloadSpinning ? 'loading' : 'idle';
+  if (nextKind === reloadIconKind) return;
+  reloadIconKind = nextKind;
+  btnReload.innerHTML = nextKind === 'loading' ? RELOAD_LOADING_SVG : RELOAD_SVG;
+}
+
+function stopReloadSpin(): void {
+  if (reloadSpinTimer) {
+    clearTimeout(reloadSpinTimer);
+    reloadSpinTimer = null;
+  }
+  reloadSpinning = false;
+  btnReload.classList.remove('is-spinning');
+  renderReloadIcon();
+}
+
+function pulseReloadSpin(): void {
+  if (reloadLoading && !reloadSpinning) return;
+  if (reloadSpinTimer) {
+    clearTimeout(reloadSpinTimer);
+    reloadSpinTimer = null;
+  }
+  reloadSpinning = true;
+  btnReload.classList.remove('is-spinning');
+  renderReloadIcon();
+  void btnReload.offsetWidth;
+  btnReload.classList.add('is-spinning');
+  reloadSpinTimer = setTimeout(stopReloadSpin, 450);
+}
+
+function applyReloadLoading(loading: boolean): void {
+  if (loading === reloadLoading) return;
+  reloadLoading = loading;
+  renderReloadIcon();
+}
+
+function triggerReload(hard: boolean): void {
+  pulseReloadSpin();
+  void window.cyberslots.webReload(sessionId, hard);
+}
+
+btnReload.addEventListener('animationend', (e) => {
+  if (e.animationName === 'btn-reload-spin') stopReloadSpin();
+});
+
 // 录制态镜像（同一份 WebViewState 推送）：工具条按「起录 → 停录 → 复核」三态切换（弹出窗停靠右槽直接复核）。
 let recActive = false;
 let recPaused = false;
@@ -477,6 +545,7 @@ function applyTabs(s: WebViewState): void {
 function applyState(s: WebViewState): void {
   lastState = s;
   applyDownloadState(s);
+  applyReloadLoading(s.status === 'loading');
   btnBack.disabled = !s.canBack;
   btnForward.disabled = !s.canForward;
   annotating = s.annotating;
@@ -515,7 +584,7 @@ function applyState(s: WebViewState): void {
 
 btnBack.addEventListener('click', () => void window.cyberslots.webGoBack(sessionId));
 btnForward.addEventListener('click', () => void window.cyberslots.webGoForward(sessionId));
-btnReload.addEventListener('click', () => void window.cyberslots.webReload(sessionId, false));
+btnReload.addEventListener('click', () => triggerReload(false));
 btnAnnotate.addEventListener('click', () => void window.cyberslots.webAnnotate(sessionId, !annotating));
 btnAnnList.addEventListener('click', () => void window.cyberslots.webAnnotateListToggle(sessionId));
 btnRecord.addEventListener('click', () => {
@@ -745,6 +814,14 @@ function isPopupModalBlockingShortcuts(): boolean {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (!isPopupModalBlockingShortcuts()) {
+    const reload = matchWebReloadShortcut(e);
+    if (reload) {
+      e.preventDefault();
+      if (!e.repeat) triggerReload(reload.hard);
+      return;
+    }
+  }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !e.altKey) {
     if (isPopupModalBlockingShortcuts()) return;

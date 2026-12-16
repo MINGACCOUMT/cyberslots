@@ -836,3 +836,148 @@ describe('快捷键与 legacy 菜单 / Popover 隔离（K2）', () => {
     }
   });
 });
+
+describe('快捷键 F5 / Ctrl+R / Cmd+R · 内置浏览器刷新', () => {
+  it('右侧「网页」面板展开且未弹出时，F5 / Shift+F5 / Ctrl+R / Ctrl+Shift+R 触发 webReload（含地址栏聚焦态）', () => {
+    const prevCyberslots = window.cyberslots;
+    const prevChat = useChatStore.getState();
+    const prevRace = useRaceStore.getState();
+    const sid = 's-web-f5';
+    const webReloadSpy = vi.fn(async () => ({ ok: true, sessionId: sid }));
+    window.cyberslots = {
+      ...(prevCyberslots ?? {}),
+      platform: 'linux',
+      webReload: webReloadSpy,
+    } as typeof window.cyberslots;
+
+    resetLayerStore();
+    useRaceStore.setState({ activeRaceId: null, setupOpen: false, tuneOpen: false });
+    useChatStore.setState({
+      sessions: [meta(sid)],
+      activeSessionId: sid,
+      rightPanels: { [sid]: { open: true, activeTab: 'web' } },
+      webViews: { [sid]: { popped: false } as never },
+      settingsOpen: false,
+      usageOpen: false,
+      cronOpen: false,
+      archivedOpen: false,
+      sidebarSearchOpen: false,
+    });
+
+    const addrInput = document.createElement('input');
+    document.body.appendChild(addrInput);
+    const uninstall = installGlobalShortcuts();
+    try {
+      const f5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      addrInput.dispatchEvent(f5);
+      expect(f5.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenLastCalledWith(sid, false);
+
+      const shiftF5 = new KeyboardEvent('keydown', { key: 'F5', shiftKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(shiftF5);
+      expect(shiftF5.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenLastCalledWith(sid, true);
+
+      const ctrlR = new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, cancelable: true });
+      addrInput.dispatchEvent(ctrlR);
+      expect(ctrlR.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenLastCalledWith(sid, false);
+
+      const ctrlShiftR = new KeyboardEvent('keydown', { key: 'R', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(ctrlShiftR);
+      expect(ctrlShiftR.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenLastCalledWith(sid, true);
+
+      // repeat 防连刷，但仍拦截默认刷新
+      const countBefore = webReloadSpy.mock.calls.length;
+      const repeatF5 = new KeyboardEvent('keydown', { key: 'F5', repeat: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(repeatF5);
+      expect(repeatF5.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenCalledTimes(countBefore);
+    } finally {
+      uninstall();
+      addrInput.remove();
+      window.cyberslots = prevCyberslots;
+      useChatStore.setState(prevChat);
+      useRaceStore.setState(prevRace);
+    }
+  });
+
+  it('macOS 支持 Cmd+R / Cmd+Shift+R；面板未开、非 web tab、已弹出、终端/编辑器或覆盖层打开时让位', () => {
+    const prevCyberslots = window.cyberslots;
+    const prevChat = useChatStore.getState();
+    const prevRace = useRaceStore.getState();
+    const sid = 's-web-mac';
+    const webReloadSpy = vi.fn(async () => ({ ok: true, sessionId: sid }));
+    window.cyberslots = {
+      ...(prevCyberslots ?? {}),
+      platform: 'darwin',
+      webReload: webReloadSpy,
+    } as typeof window.cyberslots;
+
+    resetLayerStore();
+    useRaceStore.setState({ activeRaceId: null, setupOpen: false, tuneOpen: false });
+    useChatStore.setState({
+      sessions: [meta(sid)],
+      activeSessionId: sid,
+      rightPanels: { [sid]: { open: true, activeTab: 'web' } },
+      webViews: { [sid]: { popped: false } as never },
+      settingsOpen: false,
+      usageOpen: false,
+      cronOpen: false,
+      archivedOpen: false,
+      sidebarSearchOpen: false,
+    });
+
+    const term = document.createElement('div');
+    term.className = 'xterm';
+    document.body.appendChild(term);
+    const uninstall = installGlobalShortcuts();
+    try {
+      const cmdR = new KeyboardEvent('keydown', { key: 'r', metaKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(cmdR);
+      expect(cmdR.defaultPrevented).toBe(true);
+      expect(webReloadSpy).toHaveBeenLastCalledWith(sid, false);
+
+      // 终端内让位
+      const termF5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      term.dispatchEvent(termF5);
+      expect(termF5.defaultPrevented).toBe(false);
+
+      // 弹出独立窗时不从主窗拦截
+      useChatStore.setState({ webViews: { [sid]: { popped: true } as never } });
+      const poppedF5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      window.dispatchEvent(poppedF5);
+      expect(poppedF5.defaultPrevented).toBe(false);
+
+      // 非 web tab / 折叠时让位
+      useChatStore.setState({
+        webViews: { [sid]: { popped: false } as never },
+        rightPanels: { [sid]: { open: true, activeTab: 'files' } },
+      });
+      const filesF5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      window.dispatchEvent(filesF5);
+      expect(filesF5.defaultPrevented).toBe(false);
+
+      useChatStore.setState({ rightPanels: { [sid]: { open: false, activeTab: 'web' } } });
+      const closedF5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      window.dispatchEvent(closedF5);
+      expect(closedF5.defaultPrevented).toBe(false);
+
+      // 覆盖层打开时让位
+      useChatStore.setState({
+        rightPanels: { [sid]: { open: true, activeTab: 'web' } },
+        settingsOpen: true,
+      });
+      const overlayF5 = new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true });
+      window.dispatchEvent(overlayF5);
+      expect(overlayF5.defaultPrevented).toBe(false);
+    } finally {
+      uninstall();
+      term.remove();
+      window.cyberslots = prevCyberslots;
+      useChatStore.setState(prevChat);
+      useRaceStore.setState(prevRace);
+    }
+  });
+});

@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { IPC } from '../../shared/ipc';
-import type {
-  WebBrowserSettings, WebConsoleEntry, WebOwnershipRule, WebPermission, WebShortcutEvent,
+import {
+  matchWebReloadShortcut,
+  type WebBrowserSettings, type WebConsoleEntry, type WebOwnershipRule, type WebPermission, type WebShortcutEvent,
 } from '../../shared/webBrowser';
 import { SCROLLBAR_INK_PROBE, appScrollbarCss, isLocalFileUrl, sanitizeScrollbarInk } from '@shared/appScrollbar';
 import { maskSensitiveInlineText } from '@shared/sensitiveText';
@@ -771,9 +772,23 @@ export function handleBeforeInputEvent(params: {
   toggleDevtools: (id: string) => void;
   annotate: (id: string, active: boolean) => Promise<void>;
   setRecord: (id: string, active: boolean) => Promise<void>;
+  reload?: (id: string, hard: boolean) => void;
 }): void {
   const { id, tab, event, input } = params;
   if (input.type !== 'keyDown') return;
+  const reloadHit = matchWebReloadShortcut({
+    key: input.key,
+    ctrlKey: input.control,
+    metaKey: input.meta,
+    shiftKey: input.shift,
+    altKey: input.alt,
+    isComposing: input.isComposing,
+  });
+  if (reloadHit) {
+    event.preventDefault();
+    if (!input.isAutoRepeat) params.reload?.(id, reloadHit.hard);
+    return;
+  }
   const mod = input.control || input.meta;
   const key = input.key.toLowerCase();
   if (mod) log.debug('web.key', 'mod keydown', { sessionId: id, key, shift: !!input.shift });
@@ -794,4 +809,38 @@ export function handleBeforeInputEvent(params: {
   if (mod && input.shift && !input.alt && key === 'o') { event.preventDefault(); emit('bookmark-manager'); return; }
   if (mod && !input.shift && key === 'f') { event.preventDefault(); emit('find'); return; }
   if (mod && !input.shift && key === ',') { event.preventDefault(); emit('settings'); return; }
+}
+
+/**
+ * 重载当前激活 WebContents：若停在 chrome-error 错误页且记录有 pendingUrl，则重新加载原目标 URL。
+ */
+export function reloadActiveWebContents(params: {
+  g: WebGroup;
+  tab: WebTab;
+  wc: Electron.WebContents;
+  hard: boolean;
+  loadTabUrl: (g: WebGroup, tab: WebTab, url: string) => void;
+}): void {
+  const { g, tab, wc, hard, loadTabUrl } = params;
+  const wcUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+  const shouldRetryPending =
+    tab.status === 'error'
+    && Boolean(tab.pendingUrl)
+    && (!wcUrl || wcUrl.toLowerCase().startsWith('chrome-error://'));
+  const target = shouldRetryPending ? tab.pendingUrl : undefined;
+  const run = (): void => {
+    if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) return;
+    if (target) {
+      loadTabUrl(g, tab, target);
+    } else if (hard) {
+      wc.reloadIgnoringCache();
+    } else {
+      wc.reload();
+    }
+  };
+  if (hard) {
+    void wc.session.clearCache().finally(run);
+  } else {
+    run();
+  }
 }

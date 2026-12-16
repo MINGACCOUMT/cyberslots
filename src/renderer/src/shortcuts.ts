@@ -13,6 +13,7 @@
  */
 
 import type { UnifiedMessage } from '@shared/types';
+import { matchWebReloadShortcut } from '@shared/webBrowser';
 import { isMacPlatform } from './web/shortcutFormat';
 import { useChatStore } from './store/chatStore';
 import { useSidebarLayoutStore } from './store/sidebarLayoutStore';
@@ -331,6 +332,35 @@ export function installGlobalShortcuts(): () => void {
       if (!view?.annotateSupported) return;
       e.preventDefault();
       void window.cyberslots.webAnnotate(id, !view.annotating).catch(() => undefined);
+      return;
+    }
+
+    // F5 / Ctrl+R（macOS Cmd+R）：刷新当前内置浏览器页面（右侧「网页」tab 展开且未弹出独立窗时）。
+    // 终端/CodeMirror/覆盖层/赛马全屏让位；允许在地址栏或页内查找框按下并阻止默认整窗刷新。
+    const webReloadHit = matchWebReloadShortcut({
+      key: e.key,
+      ctrlKey: !isMacPlatform() && e.ctrlKey && !e.metaKey,
+      metaKey: isMacPlatform() && e.metaKey && !e.ctrlKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      isComposing: e.isComposing,
+    });
+    if (webReloadHit) {
+      if (inTerminal(target) || inCodeMirror(target)) return;
+      if (anyOverlayOpen() || useRaceStore.getState().activeRaceId) return;
+      const s = useChatStore.getState();
+      const id = s.activeSessionId;
+      if (!id) return;
+      const rp = s.rightPanels[id];
+      if (!rp?.open || rp.activeTab !== 'web') return;
+      if (s.webViews[id]?.popped) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const detail = { sessionId: id, hard: webReloadHit.hard, handled: false };
+      window.dispatchEvent(new CustomEvent('cs:web-reload', { detail }));
+      if (!detail.handled) {
+        void window.cyberslots?.webReload?.(id, webReloadHit.hard)?.catch?.(() => undefined);
+      }
       return;
     }
 

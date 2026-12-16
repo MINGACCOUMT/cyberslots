@@ -105,7 +105,7 @@ import {
   applyLocalFileScrollbar, clearAllPartitionsData, clearPartitionData, confirmFallbackPermission,
   dispatchWindowOpen, displaySnapshot, ensurePartitionSession, executeWindowOpen, existingPopupRects,
   handleBeforeInputEvent, handleCertificateError, handleConsoleMessage, handleDidFailNavigation, handleDidNavigate, handleDidStartNavigation,
-  isClipboardPermission, partitionFor, projectPartition, syncTabNavigation, trackGuestPopup,
+  isClipboardPermission, partitionFor, projectPartition, reloadActiveWebContents, syncTabNavigation, trackGuestPopup,
 } from './webSessionPartition';
 import {
   activateTabImpl,
@@ -1015,6 +1015,7 @@ export class WebBrowserService {
         toggleDevtools: (sid) => this.toggleDevtools(sid),
         annotate: (sid, active) => this.annotate(sid, active),
         setRecord: (sid, active) => this.setRecord(sid, active),
+        reload: (sid, hard) => this.reload(sid, hard),
       });
     });
 
@@ -1226,8 +1227,13 @@ export class WebBrowserService {
     if (tab.frozen) return this.activateTab(sessionId, tab.id);
     const wc = tab.view?.webContents;
     if (!wc) return { ok: false, sessionId, epoch: g.epoch, tabId: tab.id, reason: 'unavailable' };
-    if (hard) void wc.session.clearCache().finally(() => wc.reloadIgnoringCache());
-    else wc.reload();
+    reloadActiveWebContents({
+      g,
+      tab,
+      wc,
+      hard,
+      loadTabUrl: (group, t, url) => this.loadTabUrl(group, t, url),
+    });
     return { ok: true, sessionId, epoch: g.epoch, tabId: tab.id };
   }
 

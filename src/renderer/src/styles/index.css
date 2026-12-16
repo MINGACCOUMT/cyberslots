@@ -1896,6 +1896,10 @@ input[type='number']::-webkit-inner-spin-button {
   .race-repair-loop--live {
     animation: none;
   }
+
+  .web-reload-spin {
+    animation-duration: 1ms;
+  }
 }
 
 @keyframes race-stage-toast {
@@ -2892,6 +2896,17 @@ input[type='number']::-webkit-inner-spin-button {
 @keyframes tip-out {
   from { opacity: 1; transform: scale(1) translate(0, 0); }
   to   { opacity: 0; transform: scale(0.96) translate(var(--tip-dx, 0), var(--tip-dy, 0)); }
+}
+
+/* ============ 内置浏览器刷新按钮单次 360° 旋转微交互 ============
+   点击或 F5/Ctrl+R 时先播一次 420ms 顺时针旋转；页面进入持续加载后由 BrandSpinner 接管。 */
+@keyframes web-reload-spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+.web-reload-spin {
+  animation: web-reload-spin 420ms var(--ease-spring);
 }
 
 /* ============ 输入框原地上浮与收起过渡（ComposerExpandShell） ============

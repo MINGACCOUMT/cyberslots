@@ -77,6 +77,7 @@ function makeView(overrides: Partial<WebViewState> = {}): WebViewState {
 
 const roots: Root[] = [];
 const mockTabNew = vi.fn(async () => ({ ok: true, tabId: 'tab-new' }));
+const mockReload = vi.fn(async () => ({ ok: true }));
 const mockUrlPool = vi.fn<() => Promise<WebUrlPoolEntry[]>>(async () => [
   { url: 'https://pool-a.example/', sessionId: SID, lastSeen: 10 },
   { url: 'https://pool-b.example/', sessionId: SID, lastSeen: 9 },
@@ -119,6 +120,13 @@ function getNewTabButton(): HTMLButtonElement {
   return btn;
 }
 
+function getReloadButton(): HTMLButtonElement {
+  const btns = [...document.querySelectorAll('button')];
+  const btn = btns.find((b) => b.querySelector('.lucide-rotate-cw, .brand-sparkle'));
+  if (!btn) throw new Error('Expected reload button to be rendered');
+  return btn;
+}
+
 function getTabStrip(): HTMLDivElement {
   const strip = document.querySelector<HTMLDivElement>('[data-web-tab-strip]');
   if (!strip) throw new Error('Expected tab strip container');
@@ -142,11 +150,13 @@ beforeEach(() => {
   resetUiPreferenceStoreForTest();
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   mockTabNew.mockClear();
+  mockReload.mockClear();
   mockUrlPool.mockClear();
   mockChromeHistory.mockClear();
   window.cyberslots = {
     ...window.cyberslots,
     webTabNew: mockTabNew,
+    webReload: mockReload,
     webSetBounds: vi.fn(async () => undefined),
     webPopToggle: vi.fn(async () => undefined),
     webRecordSnapshot: vi.fn(async () => ({ sessionId: SID, tabId: 'tab-1', steps: [], active: false, paused: false, startedAt: 0 })),
@@ -405,5 +415,87 @@ describe('WebBrowserPanel 新建页签地址栏聚焦与联想下拉时序（Chr
     });
     expect(document.activeElement).not.toBe(input);
     expect(document.body.textContent).not.toContain('https://pool-a.example/');
+  });
+});
+
+describe('WebBrowserPanel 刷新按钮动画与快捷键联动', () => {
+  it('点击刷新按钮给图标挂 web-reload-spin 旋转动画；动画完成后若仍在加载则切到 BrandSpinner', async () => {
+    vi.useFakeTimers();
+    try {
+      await mountPanel(makeView());
+      const reloadBtn = getReloadButton();
+
+      await act(async () => {
+        reloadBtn.click();
+        await Promise.resolve();
+      });
+      expect(mockReload).toHaveBeenCalledWith(SID, false);
+      const spinningIcon = reloadBtn.querySelector('svg');
+      expect(spinningIcon?.getAttribute('class')).toContain('web-reload-spin');
+      expect(reloadBtn.querySelector('.brand-sparkle')).toBeNull();
+
+      // 旋转进行中收到 loading 推送：先保完整 360° 旋转不闪断
+      await act(async () => {
+        const prev = useChatStore.getState().webViews[SID]!;
+        useChatStore.setState({ webViews: { [SID]: { ...prev, status: 'loading' } } });
+      });
+      expect(reloadBtn.querySelector('svg')?.getAttribute('class')).toContain('web-reload-spin');
+      expect(reloadBtn.querySelector('.brand-sparkle')).toBeNull();
+
+      // 旋转动画结束后仍在 loading -> 平滑切换 BrandSpinner；回到 ready -> 恢复静态 RotateCw
+      await act(async () => {
+        const eventType = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd';
+        const ev = new Event(eventType, { bubbles: true }) as Event & { animationName: string };
+        Object.defineProperty(ev, 'animationName', { value: 'web-reload-spin' });
+        reloadBtn.dispatchEvent(ev);
+      });
+      expect(reloadBtn.querySelector('.brand-sparkle')).not.toBeNull();
+
+      await act(async () => {
+        const prev = useChatStore.getState().webViews[SID]!;
+        useChatStore.setState({ webViews: { [SID]: { ...prev, status: 'ready' } } });
+      });
+      expect(reloadBtn.querySelector('.brand-sparkle')).toBeNull();
+      expect(reloadBtn.querySelector('svg')?.getAttribute('class') ?? '').not.toContain('web-reload-spin');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('空态（无 view）点击刷新或触发 cs:web-reload 快捷键仍播放旋转动画并调用 webReload', async () => {
+    vi.useFakeTimers();
+    try {
+      await mountPanel(undefined);
+      const reloadBtn = getReloadButton();
+
+      await act(async () => {
+        reloadBtn.click();
+        await Promise.resolve();
+      });
+      expect(mockReload).toHaveBeenCalledWith(SID, false);
+      expect(reloadBtn.querySelector('svg')?.getAttribute('class')).toContain('web-reload-spin');
+
+      await act(async () => {
+        vi.advanceTimersByTime(460);
+      });
+      expect(reloadBtn.querySelector('svg')?.getAttribute('class') ?? '').not.toContain('web-reload-spin');
+
+      const detail = { sessionId: SID, hard: true, handled: false };
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('cs:web-reload', { detail }));
+        await Promise.resolve();
+      });
+      expect(detail.handled).toBe(true);
+      expect(mockReload).toHaveBeenLastCalledWith(SID, true);
+      expect(reloadBtn.querySelector('svg')?.getAttribute('class')).toContain('web-reload-spin');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('外部导航直接进入 loading 时立即显示 BrandSpinner', async () => {
+    await mountPanel(makeView({ status: 'loading' }));
+    const reloadBtn = getReloadButton();
+    expect(reloadBtn.querySelector('.brand-sparkle')).not.toBeNull();
   });
 });
