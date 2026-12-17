@@ -161,6 +161,7 @@ function PopupWorkbenchView({
   const passwordSlotRef = useRef<HTMLDivElement | null>(null);
   const copy = WORKBENCH_COPY[snap.lang];
   const toast = snap.toast;
+  const bottomOpen = snap.bottomPanels.debug.open || snap.bottomPanels.downloads.open;
 
   useEffect(() => {
     const active = !!snap.remoteSendGate;
@@ -187,7 +188,7 @@ function PopupWorkbenchView({
         if (el) (el as HTMLElement & { inert?: boolean }).inert = false;
       }
     };
-  }, [snap.remoteSendGate, snap.permissionOpen, snap.passwordAsk, snap.bottomTab]);
+  }, [snap.remoteSendGate, snap.permissionOpen, snap.passwordAsk, bottomOpen]);
 
   const toastNode = toast && toastHost
     ? createPortal(
@@ -293,17 +294,14 @@ function PopupWorkbenchView({
       )
     : null;
 
-  const bottomNode = bottomHost && snap.bottomTab
+  const bottomNode = bottomHost && bottomOpen
     ? createPortal(
         <PopupBottomWorkbench
           controller={controller}
           sessionId={snap.sessionId}
           lang={snap.lang}
-          activeTab={snap.bottomTab}
-          heightCss={snap.effectiveBottomCss || snap.bottomHeightCss}
+          panels={snap.bottomPanels}
           debugHasError={(snap.webView?.consoleErrorCount ?? 0) + (snap.webView?.netErrorCount ?? 0) > 0}
-          downloadActiveCount={snap.webView?.downloadActive ?? 0}
-          downloadUnreadCount={snap.webView?.downloadUnread ?? 0}
         />,
         bottomHost,
       )

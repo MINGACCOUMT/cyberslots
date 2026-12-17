@@ -600,13 +600,13 @@ btnRecord.addEventListener('click', () => {
 });
 btnDevtools.addEventListener('click', () => void window.cyberslots.webOpenDevtools(sessionId));
 btnDevtoolsMode.addEventListener('click', () => void window.cyberslots.webDevtoolsModeMenu(sessionId));
-btnDebug.addEventListener('click', () => workbench.toggleBottomTab('debug'));
-btnDownload.addEventListener('click', () => workbench.toggleBottomTab('downloads'));
+btnDebug.addEventListener('click', () => workbench.toggleBottomPanel('debug'));
+btnDownload.addEventListener('click', () => workbench.toggleBottomPanel('downloads'));
 
 workbench.subscribe(() => {
   const s = workbench.getSnapshot();
-  btnDebug.classList.toggle('active', s.bottomTab === 'debug');
-  btnDownload.classList.toggle('active', s.bottomTab === 'downloads');
+  btnDebug.classList.toggle('active', s.bottomPanels.debug.open);
+  btnDownload.classList.toggle('active', s.bottomPanels.downloads.open);
 });
 btnError.addEventListener('click', () => workbench.openErrorReview());
 // 置顶 pin（V1.5）：状态存主进程 BrowserWindow 实例（isAlwaysOnTop），默认关、关窗即丢；
@@ -869,11 +869,11 @@ window.cyberslots.onWebShortcut?.((evt) => {
     return;
   }
   if (evt.key === 'debugdrawer') {
-    workbench.toggleBottomTab('debug');
+    workbench.toggleBottomPanel('debug');
     return;
   }
   if (evt.key === 'downloaddrawer') {
-    workbench.toggleBottomTab('downloads');
+    workbench.toggleBottomPanel('downloads');
     return;
   }
   bookmarksCtl.handleShortcut(evt.key, () => {

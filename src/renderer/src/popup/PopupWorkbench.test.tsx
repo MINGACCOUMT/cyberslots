@@ -500,69 +500,118 @@ describe('PopupWorkbench S4 error review & docked password interrupt', () => {
   });
 });
 
-describe('PopupWorkbench S5 bottom mutual tray (Debug / Downloads)', () => {
-  it('switches between Debug and Downloads preserving debug filters/watch until tray closed', async () => {
+describe('PopupWorkbench S5 independent bottom panels (Debug / Downloads)', () => {
+  function installBottomPanelApis(): { webDebugWatch: ReturnType<typeof vi.fn> } {
     const webDebugWatch = vi.fn(async () => undefined);
-    const webDebugSnapshot = vi.fn(async () => ({ console: [], network: [] }));
-    const webDownloadMarkRead = vi.fn(async () => undefined);
-    const webDownloadSnapshot = vi.fn(async () => []);
     window.cyberslots = {
       ...(window.cyberslots ?? {}),
       webPopupLayoutInsets: layoutInsetsMock,
       webDebugWatch,
-      webDebugSnapshot,
+      webDebugSnapshot: vi.fn(async () => ({ console: [], network: [] })),
       onWebDebugEvent: () => () => undefined,
       webLocalStorage: vi.fn(async () => ({ entries: [] })),
-      webDownloadMarkRead,
-      webDownloadSnapshot,
+      webDownloadMarkRead: vi.fn(async () => undefined),
+      webDownloadSnapshot: vi.fn(async () => []),
     } as unknown as typeof window.cyberslots;
+    return { webDebugWatch };
+  }
 
+  it('shows only the selected panel, preserves hidden Debug and keeps independent heights', async () => {
+    const { webDebugWatch } = installBottomPanelApis();
     const controller = makeController('s-popup', 'en');
     mountWorkbench(controller);
 
     await act(async () => {
-      controller.toggleBottomTab('debug');
+      controller.toggleBottomPanel('debug');
       await Promise.resolve();
     });
     const bottomHost = document.getElementById('workbench-bottom')!;
     expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 260 });
     expect(webDebugWatch).toHaveBeenCalledWith('s-popup', true, false);
 
-    // Type search filter in Debug tab
     const searchInput = bottomHost.querySelector('input')!;
-    expect(searchInput).not.toBeNull();
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       setter?.call(searchInput, 'api/v2');
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      controller.setBottomPanelHeightCss('debug', 300);
     });
-    expect(searchInput.value).toBe('api/v2');
 
-    // Switch to Downloads tab: WebDebugDrawer stays mounted-hidden (no watch(false)!)
     await act(async () => {
-      controller.toggleBottomTab('downloads');
+      controller.toggleBottomPanel('downloads');
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(webDownloadMarkRead).toHaveBeenCalledWith('s-popup');
-    expect(webDownloadSnapshot).toHaveBeenCalledWith('s-popup');
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]:not([hidden])')).toHaveLength(1);
+    expect(bottomHost.querySelector('[data-bottom-panel="downloads"]')!).not.toBeNull();
+    expect(bottomHost.querySelector<HTMLElement>('[data-bottom-panel="debug"]')!.hidden).toBe(true);
+    expect(bottomHost.querySelector<HTMLInputElement>('[data-bottom-panel="debug"] input')!.value).toBe('api/v2');
+    expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 240 });
     expect(webDebugWatch).not.toHaveBeenCalledWith('s-popup', false);
 
-    // Resize bottom height updates insets
-    act(() => controller.setBottomHeightCss(340));
-    expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 340 });
+    act(() => controller.setBottomPanelHeightCss('downloads', 220));
+    expect(controller.getSnapshot().bottomPanels.debug.heightCss).toBe(300);
+    expect(controller.getSnapshot().bottomPanels.downloads.heightCss).toBe(220);
+    expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 220 });
 
-    // Switch back to Debug: search filter preserved intact!
-    act(() => controller.openBottomTab('debug'));
-    expect(bottomHost.querySelector('input')!.value).toBe('api/v2');
-
-    // Close entire bottom tray releases debug watch cleanly & restores 0 bottom inset
     await act(async () => {
-      controller.closeBottomTray();
+      controller.toggleBottomPanel('debug');
       await Promise.resolve();
     });
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]:not([hidden])')).toHaveLength(1);
+    expect(bottomHost.querySelector('[data-bottom-panel="downloads"]')).toBeNull();
+    expect(bottomHost.querySelector<HTMLElement>('[data-bottom-panel="debug"]')!.hidden).toBe(false);
+    expect(bottomHost.querySelector<HTMLInputElement>('[data-bottom-panel="debug"] input')!.value).toBe('api/v2');
+    expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 300 });
+    expect(webDebugWatch).not.toHaveBeenCalledWith('s-popup', false);
+
+    await act(async () => {
+      controller.toggleBottomPanel('downloads');
+      await Promise.resolve();
+    });
+    const closeDownloads = bottomHost.querySelector<HTMLButtonElement>(
+      '[data-bottom-panel="downloads"] button[aria-label="Collapse downloads"]',
+    )!;
+    await act(async () => {
+      closeDownloads.click();
+      await Promise.resolve();
+    });
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]')).toHaveLength(0);
     expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 0 });
     expect(webDebugWatch).toHaveBeenLastCalledWith('s-popup', false);
+  });
+
+  it('closes Debug through its own button and closes the visible Downloads panel on Esc', async () => {
+    const { webDebugWatch } = installBottomPanelApis();
+    const controller = makeController('s-popup', 'en');
+    mountWorkbench(controller);
+    const bottomHost = document.getElementById('workbench-bottom')!;
+
+    await act(async () => {
+      controller.toggleBottomPanel('debug');
+      await Promise.resolve();
+    });
+    const closeDebug = bottomHost.querySelector<HTMLButtonElement>('button[aria-label="Close debug panel"]')!;
+    await act(async () => {
+      closeDebug.click();
+      await Promise.resolve();
+    });
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]')).toHaveLength(0);
+    expect(webDebugWatch).toHaveBeenLastCalledWith('s-popup', false);
+
+    await act(async () => {
+      controller.toggleBottomPanel('debug');
+      controller.toggleBottomPanel('downloads');
+      await Promise.resolve();
+    });
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]:not([hidden])')).toHaveLength(1);
+    expect(bottomHost.querySelector('[data-bottom-panel="downloads"]')!).not.toBeNull();
+
+    act(() => {
+      expect(controller.runTopEsc()).toBe(true);
+    });
+    expect(bottomHost.querySelectorAll('[data-bottom-panel]')).toHaveLength(0);
+    expect(layoutInsetsMock).toHaveBeenLastCalledWith('s-popup', { rightCss: 0, bottomCss: 0 });
   });
 });
 

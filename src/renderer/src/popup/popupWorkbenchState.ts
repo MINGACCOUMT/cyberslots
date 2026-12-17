@@ -44,7 +44,11 @@ const EMPTY_DOWNLOADS: WebDownloadItem[] = [];
 
 export type PopupLang = 'zh' | 'en';
 export type PopupRightPanel = 'none' | 'toast-detail' | 'recording-review' | 'error-review';
-export type PopupBottomTab = 'debug' | 'downloads' | null;
+export type PopupBottomPanel = 'debug' | 'downloads';
+export interface PopupBottomPanelState {
+  open: boolean;
+  heightCss: number;
+}
 export type PopupBookmarkModalKind = 'form' | 'manager' | null;
 
 export interface PopupToastItem {
@@ -64,8 +68,7 @@ export interface PopupWorkbenchSnapshot {
   toast: PopupToastItem | null;
   toastDetail: { message: string; kind: 'info' | 'warn' | 'error' } | null;
   rightPanel: PopupRightPanel;
-  bottomTab: PopupBottomTab;
-  bottomHeightCss: number;
+  bottomPanels: Record<PopupBottomPanel, PopupBottomPanelState>;
   bookmarkModal: PopupBookmarkModalKind;
   permissionOpen: boolean;
   remoteSendGate: WebRemoteSendGateRequest | null;
@@ -113,8 +116,10 @@ export class PopupWorkbenchController {
       toast: null,
       toastDetail: null,
       rightPanel: 'none',
-      bottomTab: null,
-      bottomHeightCss: 260,
+      bottomPanels: {
+        debug: { open: false, heightCss: 260 },
+        downloads: { open: false, heightCss: 240 },
+      },
       bookmarkModal: null,
       permissionOpen: false,
       remoteSendGate: null,
@@ -288,7 +293,12 @@ export class PopupWorkbenchController {
         if (this.snap.permissionOpen) patch.permissionOpen = false;
         if (this.snap.remoteSendGate) patch.remoteSendGate = null;
         if (prevPanel === 'error-review') patch.rightPanel = 'none';
-        if (this.snap.bottomTab !== null) patch.bottomTab = null;
+        if (this.snap.bottomPanels.debug.open || this.snap.bottomPanels.downloads.open) {
+          patch.bottomPanels = {
+            debug: { ...this.snap.bottomPanels.debug, open: false },
+            downloads: { ...this.snap.bottomPanels.downloads, open: false },
+          };
+        }
         this.dirtyKeys.delete('error-review');
         this.dirtyKeys.delete('debug-compose');
       }
@@ -311,7 +321,7 @@ export class PopupWorkbenchController {
 
     const layoutAffected =
       patch.rightPanel !== undefined ||
-      patch.bottomTab !== undefined ||
+      patch.bottomPanels !== undefined ||
       patch.passwordAsk !== undefined ||
       patch.permissionOpen !== undefined ||
       patch.remoteSendGate !== undefined;
@@ -465,30 +475,29 @@ export class PopupWorkbenchController {
     this.setDownloads(list);
   }
 
-  toggleBottomTab(tab: 'debug' | 'downloads'): void {
-    const next = this.snap.bottomTab === tab ? null : tab;
-    if (next === null) {
+  toggleBottomPanel(panel: PopupBottomPanel): void {
+    this.setBottomPanelOpen(panel, !this.snap.bottomPanels[panel].open);
+  }
+
+  closeBottomPanel(panel: PopupBottomPanel): void {
+    this.setBottomPanelOpen(panel, false);
+  }
+
+  private setBottomPanelOpen(panel: PopupBottomPanel, open: boolean): void {
+    const current = this.snap.bottomPanels[panel];
+    if (current.open === open) return;
+    if (panel === 'debug' && !open) {
       this.dirtyKeys.delete('debug-compose');
       this.abortActiveDebugSend();
     }
-    this.patch({ bottomTab: next });
+    this.patch({
+      bottomPanels: {
+        debug: { ...this.snap.bottomPanels.debug, open: panel === 'debug' ? open : false },
+        downloads: { ...this.snap.bottomPanels.downloads, open: panel === 'downloads' ? open : false },
+      },
+    });
     this.syncLayoutNow();
-    this.maybeFlushLocale();
-  }
-
-  openBottomTab(tab: 'debug' | 'downloads'): void {
-    if (this.snap.bottomTab === tab) return;
-    this.patch({ bottomTab: tab });
-    this.syncLayoutNow();
-  }
-
-  closeBottomTray(): void {
-    if (this.snap.bottomTab === null) return;
-    this.dirtyKeys.delete('debug-compose');
-    this.abortActiveDebugSend();
-    this.patch({ bottomTab: null });
-    this.syncLayoutNow();
-    this.maybeFlushLocale();
+    if (panel === 'debug' && !open) this.maybeFlushLocale();
   }
 
   private abortActiveDebugSend(): void {
@@ -498,10 +507,16 @@ export class PopupWorkbenchController {
     void window.cyberslots?.webPopupActionCancel?.(this.snap.sessionId, reqId)?.catch(() => undefined);
   }
 
-  setBottomHeightCss(nextHeight: number): void {
+  setBottomPanelHeightCss(panel: PopupBottomPanel, nextHeight: number): void {
     const clamped = Math.max(160, Math.min(560, Math.round(nextHeight)));
-    if (this.snap.bottomHeightCss === clamped) return;
-    this.patch({ bottomHeightCss: clamped });
+    const current = this.snap.bottomPanels[panel];
+    if (current.heightCss === clamped) return;
+    this.patch({
+      bottomPanels: {
+        ...this.snap.bottomPanels,
+        [panel]: { ...current, heightCss: clamped },
+      },
+    });
     this.syncLayoutNow();
   }
 
@@ -779,7 +794,9 @@ export class PopupWorkbenchController {
     if ((this.snap.remoteSendGate || this.snap.passwordAsk || this.snap.permissionOpen) && reqRight < 400) {
       reqRight = 400;
     }
-    const reqBottom = this.snap.bottomTab ? Math.max(160, Math.round(this.snap.bottomHeightCss)) : 0;
+    const reqBottom =
+      (this.snap.bottomPanels.debug.open ? Math.max(160, Math.round(this.snap.bottomPanels.debug.heightCss)) : 0) +
+      (this.snap.bottomPanels.downloads.open ? Math.max(160, Math.round(this.snap.bottomPanels.downloads.heightCss)) : 0);
 
     const sol = resolvePopupLayout({
       contentWidthDip: useMainDip ? vp!.contentWidthDip : winW,
