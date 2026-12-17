@@ -174,24 +174,6 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   } | null>(null);
   const [menuShown, setMenuShown] = useState(false);
 
-  const [animatingDirs, setAnimatingDirs] = useState<ReadonlySet<string>>(() => new Set());
-  const markDirAnimating = useCallback((dk: string): void => {
-    setAnimatingDirs((prev) => {
-      if (prev.has(dk)) return prev;
-      const next = new Set(prev);
-      next.add(dk);
-      return next;
-    });
-  }, []);
-  const clearDirAnimating = useCallback((dk: string): void => {
-    setAnimatingDirs((prev) => {
-      if (!prev.has(dk)) return prev;
-      const next = new Set(prev);
-      next.delete(dk);
-      return next;
-    });
-  }, []);
-
   const lastSessionRef = useRef(sessionId);
   if (lastSessionRef.current !== sessionId) {
     lastSessionRef.current = sessionId;
@@ -208,7 +190,6 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
     setMenuShown(false);
     setRefreshing(false);
     setFlashPath(null);
-    if (animatingDirs.size > 0) setAnimatingDirs(new Set());
     lastRevealNonceRef.current = 0;
   }
 
@@ -634,20 +615,16 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   const toggle = (dir: string): void => {
     const dk = keyOf(dir);
     let shouldLoad = false;
-    let expanding = false;
     updateExpanded((prev) => {
       const next = { ...prev };
       if (next[dk] !== undefined) {
         delete next[dk];
       } else {
-        expanding = true;
         next[dk] = dir;
         if (!children[dir]) shouldLoad = true;
       }
       return next;
     });
-    if (expanding) markDirAnimating(dk);
-    else clearDirAnimating(dk);
     if (shouldLoad) void loadDir(dir);
   };
 
@@ -942,7 +919,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
               <>
                 <ChevronRight
                   size={12}
-                  className={`shrink-0 transition-transform duration-200 ease-spring ${isExpanded ? 'rotate-90' : ''}`}
+                  className={`shrink-0 ${isExpanded ? 'rotate-90' : ''}`}
                 />
                 {isExpanded ? <FolderOpen size={13} className={`shrink-0 ${nodeIgnored ? 'text-ink-faint' : 'text-accent/80'}`} /> : <Folder size={13} className={`shrink-0 ${nodeIgnored ? 'text-ink-faint' : 'text-accent/80'}`} />}
               </>
@@ -1024,14 +1001,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
             )}
           </button>
           </Tip>
-          {n.dir && isExpanded && (
-            <div
-              className={animatingDirs.has(nKey) ? 'pane-in' : undefined}
-              onAnimationEnd={() => clearDirAnimating(nKey)}
-            >
-              {renderNodes(n.path, depth + 1)}
-            </div>
-          )}
+          {n.dir && isExpanded && renderNodes(n.path, depth + 1)}
         </div>
       );
     }),
@@ -1211,19 +1181,15 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                     onClick={() => {
                       if (flashPath) setFlashPath(null);
                       setSelectedAndFocused(rootNode);
-                      let unfolding = false;
                       updateCollapsedRoots((prev) => {
                         const next = { ...prev };
                         if (next[rKey] !== undefined) {
-                          unfolding = true;
                           delete next[rKey];
                         } else {
                           next[rKey] = r;
                         }
                         return next;
                       });
-                      if (unfolding) markDirAnimating(rKey);
-                      else clearDirAnimating(rKey);
                     }}
                     onContextMenu={(e) => {
                       setSelectedAndFocused(rootNode);
@@ -1239,7 +1205,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                   >
                   <ChevronRight
                     size={12}
-                    className={`shrink-0 transition-transform duration-200 ease-spring ${!folded ? 'rotate-90' : ''}`}
+                    className={`shrink-0 ${!folded ? 'rotate-90' : ''}`}
                   />
                   <span className="min-w-0 flex-1 truncate leading-4">{rootName}</span>
                   {r === primary && <span className="shrink-0 rounded bg-accent-soft px-1 text-[9px] font-normal text-accent">active</span>}
@@ -1252,14 +1218,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                   )}
                 </button>
                 </Tip>
-                {!folded && (
-                  <div
-                    className={animatingDirs.has(rKey) ? 'pane-in' : undefined}
-                    onAnimationEnd={() => clearDirAnimating(rKey)}
-                  >
-                    {renderNodes(r, 0)}
-                  </div>
-                )}
+                {!folded && renderNodes(r, 0)}
               </div>
             );
           })

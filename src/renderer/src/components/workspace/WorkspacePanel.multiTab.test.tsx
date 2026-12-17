@@ -1174,7 +1174,7 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
     }
   });
 
-  it('FileTree 目录展开/折叠：箭头平滑旋转且仅交互展开的子树播放 pane-in 动画', async () => {
+  it('FileTree 目录展开/折叠：直接切换箭头方向并立即渲染子树，不播放过渡或 pane-in 动画', async () => {
     const ANIM_SID = 's-tree-anim';
     const srcPath = `${ROOT}/src`;
     useChatStore.setState({
@@ -1202,34 +1202,28 @@ describe('WorkspacePanel 左树 + 右多标签编辑区与主动收起/展开', 
       const srcBtn = () => host.querySelector<HTMLButtonElement>(`button[data-tree-path="${srcPath}"]`)!;
       const chevronClass = () => srcBtn().querySelector('svg')!.getAttribute('class') ?? '';
 
-      // 初始收起态：箭头带 transition-transform 但未旋转，无子项也没有 pane-in 包装
-      expect(chevronClass()).toContain('transition-transform');
-      expect(chevronClass()).toContain('duration-200');
+      // 初始收起态：无过渡动画类、未旋转，无子项也没有 pane-in 包装
+      expect(chevronClass()).not.toContain('transition-transform');
+      expect(chevronClass()).not.toContain('ease-spring');
       expect(chevronClass()).not.toContain('rotate-90');
       expect(host.querySelector(`[data-tree-path^="${srcPath}/"]`)).toBeNull();
       expect(host.querySelector('.pane-in')).toBeNull();
 
-      // 交互点击展开：箭头 rotate-90，子树包裹器挂 pane-in
+      // 交互点击展开：箭头立即 rotate-90，子树直接渲染、无 pane-in 包装
       await act(async () => srcBtn().click());
       await flush();
 
       expect(chevronClass()).toContain('rotate-90');
+      expect(chevronClass()).not.toContain('transition-transform');
       const childNode = host.querySelector<HTMLElement>(`[data-tree-path^="${srcPath}/"]`)!;
       expect(childNode).toBeTruthy();
-      const paneInWrap = childNode.closest('.pane-in') as HTMLElement | null;
-      expect(paneInWrap).toBeTruthy();
-
-      // 动画结束后清理 animatingDirs 状态（jsdom 无 window.AnimationEvent 时 React 18 回落绑定 webkitAnimationEnd）；再点折叠箭头恢复不带 rotate-90
-      await act(async () => {
-        paneInWrap!.dispatchEvent(new Event('animationend', { bubbles: true }));
-        paneInWrap!.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }));
-      });
-      await flush();
       expect(childNode.closest('.pane-in')).toBeNull();
 
+      // 再次点击折叠：立即收起且不带 rotate-90
       await act(async () => srcBtn().click());
       await flush();
       expect(chevronClass()).not.toContain('rotate-90');
+      expect(host.querySelector(`[data-tree-path^="${srcPath}/"]`)).toBeNull();
     } finally {
       disposeRightPanelSession(ANIM_SID);
     }
