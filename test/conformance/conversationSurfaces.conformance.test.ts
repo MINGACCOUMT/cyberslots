@@ -739,7 +739,16 @@ export function scanPortalResetOwner(sourceText: string, fileName: string): stri
         if (ts.isJsxText(c)) return c.text.trim().length > 0;
         return !(ts.isJsxExpression(c) && !c.expression);
       });
-      return meaningful.length > 0 && meaningful.every((c) => !ts.isJsxText(c) && isStrictResetWrapped(c as unknown as ts.Expression, scopeMap, seen));
+      return (
+        meaningful.length > 0 &&
+        meaningful.every((c) => {
+          if (ts.isJsxText(c)) return false;
+          if (ts.isJsxExpression(c)) {
+            return c.expression !== undefined && isStrictResetWrapped(c.expression, scopeMap, seen);
+          }
+          return isStrictResetWrapped(c, scopeMap, seen);
+        })
+      );
     }
     if (ts.isConditionalExpression(expr)) {
       return (

@@ -64,6 +64,7 @@ function makeManager(
   );
   const sessions = {
     list: () => [{ id: 'host', raceId: undefined }],
+    metaOf: () => undefined,
     linkRaceRoleFamilies: vi.fn(),
     setRaceLookup: vi.fn(),
     ...sessionOverrides,

@@ -551,7 +551,7 @@ describe('8 引擎只读 Canary（L1/L2 独立于提示词；无审批卡/无 aw
 
     // 断言生效 8ms 后迟到的锁定前 yolo/plan 回声（profile_revision < locked）及随后 refreshStatus：不触发漂移
     await session.pushAgentFeed({ permission_mode: 'yolo', plan_mode: true, profile_revision: 100 });
-    await (session.adapter as unknown as { refreshStatus(): Promise<void> }).refreshStatus();
+    await Reflect.get(session.adapter, 'refreshStatus').call(session.adapter);
     await wait(30);
     expect(of(session.events, 'modes.update').some((e) => e.current !== 'default' || e.planMode === true)).toBe(false);
     expect((await session.adapter.assertReadOnlyEnforced()).active).toBe(true);

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { CompatAuditSnapshot, EngineCliVersionsSnapshot } from './types';
+import { latestTestedVersion } from './engineCertification';
 import {
   compatWarningDismissKey,
   findNewCompatAuditFingerprints,
   selectEngineCompatWarning,
 } from './engineCompatBanner';
+
+const CLAUDE_CERTIFIED = latestTestedVersion('claude')!;
 
 const mkVersions = (
   current: string | undefined,
@@ -27,7 +30,7 @@ describe('engineCompatBanner', () => {
       selectEngineCompatWarning({
         engine: 'claude',
         compatAudit: { engines: {}, logFile: '/tmp/compat.jsonl' },
-        cliVersions: mkVersions('2.1.331'),
+        cliVersions: mkVersions(CLAUDE_CERTIFIED),
       }),
     ).toBeNull();
 
@@ -51,7 +54,7 @@ describe('engineCompatBanner', () => {
       reasons: ['uncertified-version'],
       auditCount: 0,
       installedVersion: '9.9.9-untested',
-      certifiedList: ['2.1.331'],
+      certifiedList: [CLAUDE_CERTIFIED],
     });
   });
 
@@ -68,7 +71,7 @@ describe('engineCompatBanner', () => {
     const warning = selectEngineCompatWarning({
       engine: 'claude',
       compatAudit: audit,
-      cliVersions: mkVersions('2.1.331'),
+      cliVersions: mkVersions(CLAUDE_CERTIFIED),
     });
     expect(warning?.reasons).toEqual(['compat-audit']);
     expect(warning?.auditCount).toBe(4);

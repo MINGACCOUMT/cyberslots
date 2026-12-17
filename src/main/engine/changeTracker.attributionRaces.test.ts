@@ -29,7 +29,7 @@ import { trackToolUpsertAttribution } from './fileMutationRisk';
 import { handleEngineStreamEvent } from './session/sessionEventHandlers';
 import type { EventRouterHost } from './session/sessionRouterTypes';
 import type { LiveSession } from './session/sessionTypes';
-import { changeTrackerSeam } from '../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { changeTrackerSeam, makeTestSessionMeta } from '../../../test/helpers/engineCompatibility/adapterTestSeams';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -3472,7 +3472,7 @@ describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终
     writeFileSync(file, 'updated\n');
     await tracker.scanTurnEnd('a1-A', dir);
     expect((await tracker.list('a1-A', dir)).map((e) => e.path)).toContain(file);
-    const turns = (tracker as unknown as { sessions: Map<string, { turns: Array<{ files: string[] }> }> }).sessions.get('a1-A')!.turns;
+    const turns = changeTrackerSeam(tracker).sessions.get('a1-A')!.turns;
     expect(turns[0]?.files).toContain('x.ts');
   }, 60000);
 
@@ -3508,8 +3508,7 @@ describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终
     expect(await tracker.list('a3-A', dir)).toEqual([]);
     const audit = await tracker.auditList('a3-A', dir);
     expect(audit.entries.map((e) => e.path)).toContain(file);
-    const internal = tracker as unknown as { sessions: Map<string, { suspectTurns: Array<{ files: string[] }> }> };
-    expect(internal.sessions.get('a3-A')!.suspectTurns.some((t) => t.files.includes('x.ts'))).toBe(true);
+    expect(changeTrackerSeam(tracker).sessions.get('a3-A')!.suspectTurns.some((t) => t.files.includes('x.ts'))).toBe(true);
   }, 60000);
 
   it('④ 陈旧未归档旧会话持有 x：A 本回合工具级具名写入实时记 E3 可看 diff，普通 revert 仍报 conflicts', async () => {
@@ -3534,8 +3533,7 @@ describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终
     const diff = await tracker.diff('a4-A', dir, file);
     expect(diff.before).toBe('old-owned\n');
     expect(diff.after).toBe('realtime-mine\n');
-    const internal = tracker as unknown as { sessions: Map<string, { turns: Array<{ files: string[] }> }> };
-    expect(internal.sessions.get('a4-A')!.turns.some((t) => t.files.includes('x.ts'))).toBe(true);
+    expect(changeTrackerSeam(tracker).sessions.get('a4-A')!.turns.some((t) => t.files.includes('x.ts'))).toBe(true);
     const rev = await tracker.revert('a4-A', dir, file);
     expect(rev.reverted).toEqual([]);
     expect(rev.conflicts).toContain(file);
@@ -3592,9 +3590,6 @@ describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终
     const file = join(dir, 'nested.ts');
     writeFileSync(file, 'before\n');
     const tracker = new ChangeTracker();
-    const internal = tracker as unknown as {
-      sessions: Map<string, { baselineGitHead?: string }>;
-    };
     await tracker.onTurnStart('a7-host', dir);
     await tracker.onTurnStart('a7-builder', dir);
     await tracker.onTurnStart('a7-xagent', dir);
@@ -3608,7 +3603,7 @@ describe('ChangeTracker 实时强 E3 / 同家族 / 多层 linked 回归（最终
     const diff = await tracker.diffMerged('a7-host', dir, file);
     expect(diff.before).toBe('before\n');
     expect(diff.after).toBe('after\n');
-    internal.sessions.get('a7-xagent')!.baselineGitHead = 'nested-head-sha';
+    changeTrackerSeam(tracker).sessions.get('a7-xagent')!.baselineGitHead = 'nested-head-sha';
     expect(tracker.baselineGitHeadForPath('a7-host', file, dir)).toBe('nested-head-sha');
     await tracker.acceptMerged('a7-host', dir, file);
     expect((await tracker.listMerged('a7-host', dir)).find((e) => e.path === file)?.status).toBe('accepted');
@@ -3625,21 +3620,7 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
 
   function makeBackgroundHarness(sid: string, engine: 'codex' | 'kimi', dir: string) {
     const tracker = new ChangeTracker();
-    const meta = {
-      id: sid,
-      title: sid,
-      engine,
-      chatMode: 'work',
-      modelId: 'm',
-      mode: 'default',
-      permissionMode: 'default',
-      planMode: false,
-      pinned: false,
-      cwd: dir,
-      createdAt: 1,
-      updatedAt: 1,
-      status: 'idle',
-    } as unknown as import('@shared/types').SessionMeta;
+    const meta = makeTestSessionMeta(sid, engine, { chatMode: 'work', modelId: 'm', cwd: dir });
     const session: LiveSession = {
       meta,
       adapter: undefined,
@@ -3649,25 +3630,47 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       bgPending: 0,
     };
     const forwarded: unknown[] = [];
-    const host = {
+    const host: EventRouterHost = {
       sessions: new Map([[sid, session]]),
       changes: tracker,
       turnOpen: new Set<string>(),
       deferredCompletion: new Set<string>([sid]),
       scanSettle: new Map<string, Promise<void>>(),
       turnOrdering: {
-        dispatchOwnersFor: () => undefined,
+        dropRetiredEvent: () => undefined,
+        beforeEngineEvent: () => undefined,
+        retireTurn: () => undefined,
         dispatchOwnerFor: () => undefined,
-        bindTurnStarted: () => undefined,
+        dispatchOwnersFor: () => [],
+        completeTurnStart: () => ({ source: 'self-resumed' }),
       },
-      commandCausality: { bindTurnStarted: () => undefined },
       userStopPending: new Set<string>(),
       userStopPendingOpenTurn: new Set<string>(),
       retryChains: new Map(),
+      retryPromptMarkers: new Map(),
+      foldPrevPlanMode: new Map(),
+      runtimeSnaps: new Map(),
+      lastUsageSnapshot: new Map(),
+      usageSeedCache: new Map(),
+      seedPreserve: new Set(),
+      seedErroredTurns: new Set(),
+      seedInflight: new Map(),
+      goalDispatchInFlight: new Set(),
+      goalStatus: new Map(),
+      goalClocks: new Map(),
+      pendingGoalDoneMsg: new Map(),
+      steerCancelInFlight: new Map(),
+      turnText: new Map(),
+      turnFresh: new Set(),
+      turnFallback: new Map(),
+      turnPlanDoc: new Map(),
+      liveSnippets: new Map(),
+      turnError: new Map(),
+      batchWindowMs: 50,
       stampTurnClock: () => undefined,
       clearTurnClock: () => undefined,
       persistMetas: () => undefined,
-      forward: (sid: string, ev: unknown) => {
+      forward: (sid, ev) => {
         forwarded.push({ sid, ev });
         return undefined;
       },
@@ -3675,24 +3678,19 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       scheduleDeferredRealize: () => undefined,
       flushEngineSubagentApply: () => undefined,
       sweepIdleAdapters: () => undefined,
-      queueCoordinator: undefined,
       markRetiredEpoch: () => undefined,
       bumpAdapterEpoch: () => 0,
       onIncidentTrigger: () => undefined,
       notifyEngineIdleListeners: () => undefined,
       queueBgNotice: () => undefined,
       cancelBgNotice: () => undefined,
-      goalStatus: new Map(),
-      goalClocks: new Map(),
-      goalDispatchInFlight: new Set(),
-      turnText: new Map(),
-      turnFallback: new Map(),
-      turnPlanDoc: new Map(),
-      liveSnippets: new Map(),
-      turnError: new Map(),
-      retryPromptMarkers: new Map(),
-      inFlightTurn: { set: () => undefined, delete: () => undefined },
-      settings: { get: () => ({ errorRetry: {}, notifications: {}, language: 'zh' }) },
+      settings: {
+        get: () => ({
+          errorRetry: { enabled: false, maxAttempts: 0, initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 },
+          notifications: { taskComplete: false, question: false, error: false },
+          language: 'zh',
+        }),
+      },
       messageStore: { fold: () => [], append: () => undefined, flush: () => undefined, snapshot: async () => undefined, digestOf: () => '' },
       turnInvariants: { observe: () => undefined },
       emitLiveSnippet: () => undefined,
@@ -3706,7 +3704,9 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       deliverSessionSystemNote: () => undefined,
       dropTowerSnapshot: () => undefined,
       refreshTowerSnapshot: async () => ({
-        status: 'unreadable',
+        status: 'ok',
+        base: 'main',
+        mode: 'branch',
         missions: [],
         roster: [],
         reviewGate: [],
@@ -3716,7 +3716,7 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       }),
       observeAgyRecovery: () => undefined,
       unattendedAutoForAccountRecovery: () => false,
-      trackTurnOutputDuration: (ev: unknown) => ev,
+      trackTurnOutputDuration: (_sid, ev) => ev,
       trackUsageCheckpoint: () => undefined,
       noteAdapterUse: () => undefined,
       recordSubagentApplyEvidence: () => undefined,
@@ -3738,16 +3738,9 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       getBatchTimer: () => null,
       setBatchTimer: () => undefined,
       bgTasksFor: () => undefined,
-      withSessionTurnId: (_sid: string, ev: unknown) => ev,
+      withSessionTurnId: (_sid, ev) => ev,
       refreshSwarmSnapshot: async () => null,
-      getOnEngineIdleForCliUpdate: () => undefined,
-      dispatchPermissionRoute: () => false,
-      singleActiveSessionForEngine: () => undefined,
-      replaySeedBudgetFor: async () => 0,
-      ensureRuntime: async () => undefined,
-      startRuntime: async () => undefined,
-      produceSeed: undefined,
-    } as unknown as EventRouterHost;
+    };
     const deps = {
       host,
       handleTurnEndedRetry: () => undefined,
@@ -3801,13 +3794,9 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
             ],
           },
         },
-      } as never,
+      },
     );
-    const internal = h.tracker as unknown as {
-      pendingTurns: Map<string, unknown>;
-      inFlightTurnStarts: Map<string, unknown>;
-      closedPendings: Map<string, unknown[]>;
-    };
+    const internal = changeTrackerSeam(h.tracker);
     await vi.waitFor(() => {
       expect(internal.pendingTurns.has(sid)).toBe(true);
     });
@@ -3819,7 +3808,7 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       h.deps,
       sid,
       h.session,
-      { type: 'background.status', change: 'terminated', alive: 0, pending: 0 } as never,
+      { type: 'background.status', change: 'terminated', alive: 0, pending: 0 },
     );
     await h.host.scanSettle.get(sid);
     expect(await h.tracker.list(sid, dir)).toHaveLength(1);
@@ -3865,13 +3854,9 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
             ],
           },
         },
-      } as never,
+      },
     );
-    const internal2 = h2.tracker as unknown as {
-      pendingTurns: Map<string, unknown>;
-      inFlightTurnStarts: Map<string, unknown>;
-      closedPendings: Map<string, unknown[]>;
-    };
+    const internal2 = changeTrackerSeam(h2.tracker);
     await vi.waitFor(() => {
       expect(internal2.pendingTurns.has(sid2)).toBe(true);
     });
@@ -3880,7 +3865,7 @@ describe('后台原生子代理跨回合归因段（最终方案验收 ⑧）', 
       h2.deps,
       sid2,
       h2.session,
-      { type: 'session.status', status: 'error', detail: 'engine-exited' } as never,
+      { type: 'session.status', status: 'error', detail: 'engine-exited' },
     );
     await h2.host.scanSettle.get(sid2);
     expect(internal2.pendingTurns.has(sid2)).toBe(false);

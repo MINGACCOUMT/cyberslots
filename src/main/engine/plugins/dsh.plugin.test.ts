@@ -15,7 +15,14 @@ vi.mock('../dsh/DshAdapter', () => ({
 }));
 
 import type { AppSettings } from '@shared/types';
-import { makeTestSessionMeta } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import {
+  FakeDshCatalogService,
+  FakeDshHost,
+  FakeKapHost,
+  FakeOpencodeHost,
+  makeTestSessionMeta,
+} from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { OpencodeEventHub } from '../opencode/OpencodeEventHub';
 import { DSH_PLUGIN } from './dsh.plugin';
 import type { EngineHostRefs } from './types';
 
@@ -30,15 +37,20 @@ describe('DSH_PLUGIN.createAdapter', () => {
   it('ensure 携带 presetPatchDir，与 host/catalog 共用同一输入形状', async () => {
     const userDataDir = mkdtempSync(join(tmpdir(), 'cs-dsh-plugin-'));
     dirs.push(userDataDir);
-    const ensure = vi.fn(async () => ({ origin: 'http://127.0.0.1:1', gen: 1 }));
+    const dshHost = new FakeDshHost();
+    const ensure = vi.spyOn(dshHost, 'ensure');
     const settings = {
       dshCliPath: '/opt/dsh/bin',
       dshSourceDir: '/src/dsh',
     } as AppSettings;
-    const hosts = {
-      dshHost: { ensure },
-      dshCatalog: {},
-    } as unknown as EngineHostRefs;
+    const opencodeHost = new FakeOpencodeHost();
+    const hosts: EngineHostRefs = {
+      kapHost: new FakeKapHost(),
+      opencodeHost,
+      opencodeHub: new OpencodeEventHub(opencodeHost),
+      dshHost,
+      dshCatalog: new FakeDshCatalogService(dshHost),
+    };
     const builtinMcp = {
       active: [],
       hintFlags: { browser: false, computer: false, agents: false },

@@ -312,8 +312,7 @@ describe('KimiKapAdapter 只读分支启动锁序与 profile_revision 滞后回�
     expect(firstLockIdx).toBeGreaterThanOrEqual(0);
     expect(subIdx).toBeGreaterThan(firstLockIdx);
     expect(modelIdx).toBeGreaterThan(subIdx);
-    const internals = adapter as unknown as AdapterInternals;
-    expect(internals.readOnlyLockedRevision).toBeGreaterThanOrEqual(200);
+    expect(Reflect.get(adapter, 'readOnlyLockedRevision')).toBeGreaterThanOrEqual(200);
     expect(events.some((e) => e.type === 'modes.update' && (e.current !== 'default' || e.planMode))).toBe(false);
     await adapter.dispose();
   });

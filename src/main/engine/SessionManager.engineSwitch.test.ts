@@ -1645,7 +1645,7 @@ describe('forkToEngine · error 父会话状态收口', () => {
     const sm = makeSM({ omp: { modelId: 'claude-sonnet-4-5' } });
     injectSession(sm, metaOf('err-idle', 'dsh', { status: 'error' }));
     const live = liveSessions(sm).get('err-idle')!;
-    live.adapter = { isBusy: () => false, stop: async () => {} } as unknown as LiveSession['adapter'];
+    live.adapter = makeFakeEngineAdapter();
     seedMessages(sm, 'err-idle', [
       { kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 1 },
       { kind: 'error', id: 'e1', turnId: 1, message: 'err', createdAt: 2 },

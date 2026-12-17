@@ -3031,7 +3031,7 @@
         "subagent",
         "todowrite"
       ],
-      "evidenceSha256": "6d4614c743fa47bde38b85bd6fc998a6843627b1336d5c8c5eea1df8b6f87fbb",
+      "evidenceSha256": "9bfd4850458e1b8bdcefeea3558d88ed35237331280f21a730c35aacafa464a0",
       "recordedAt": "2026-12-15T11:33:52.338Z",
       "engineVersionSource": "probe",
       "sanitizerPolicy": "wire-sanitize-v2",
