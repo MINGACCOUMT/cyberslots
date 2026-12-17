@@ -83,10 +83,10 @@ export function ApprovalCard({
     const rank = (kind: string): number => (kind === 'allow_once' ? 2 : kind === 'allow_always' ? 1 : 0);
     return rank(a.kind) - rank(b.kind);
   });
-  // 四枚以上动作（电脑控制的「本会话允许全部」档加入后）按两列网格排布：
-  // 单行四枚在手机宽度下会把中文标签挤成竖排两行（约 45px 文本宽），
+  // 统一按字宽预算分派网格列数与跨列：避免 3 等分塞进长标签（如「本会话允许该域 network 正文」）
+  // 时被迫折成 4 行，再被 flex stretch + rounded-full 一起撑成三个正圆球；
   // DOM 顺序不变（仍按 allow_once > allow_always > 其余稳定排序）。
-  const denseActions = actionOptions.length > 3;
+  const actionLayout = resolveActionLayout(actionOptions);
   const isPlan = isPlanReviewSurface(card);
   const canFreeText = cardSupportsAskUserFreeText({
     engine: host?.engine,
@@ -825,26 +825,27 @@ export function ApprovalCard({
             </div>
           )}
 
-          <div
-            className={`mt-2 shrink-0 ${
-              denseActions ? 'grid grid-cols-2 gap-1.5' : 'flex flex-wrap gap-1.5'
-            }`}
-          >
+          <div className={`mt-2.5 shrink-0 ${actionLayout.containerClass}`}>
             {actionOptions.map((o) => {
-              const main = Boolean(KIND_MAIN[o.kind]);
+              const isAllowOnce = Boolean(KIND_MAIN[o.kind]) && o.kind !== 'allow_always';
+              const isAllowAlways = o.kind === 'allow_always';
+              const spanFull = actionLayout.spanFullIds.has(o.optionId);
+              const orderFirst = actionLayout.orderFirstIds.has(o.optionId);
               return (
                 <button
                   key={o.optionId}
                   disabled={busy}
                   onClick={() => void respond(o.optionId)}
-                  className={`${denseActions ? '' : 'flex-1'} rounded-full px-3 py-1.5 text-[12.5px] font-medium shadow-sm transition active:scale-[0.99] ${
-                    main ? 'text-white' : 'border border-line bg-bg-panel text-ink-soft hover:bg-bg-hover'
+                  className={`flex min-h-[38px] items-center justify-center rounded-xl border px-3 py-2 text-center text-[12.5px] font-medium leading-snug transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 ${
+                    spanFull ? 'col-span-2' : ''
+                  } ${orderFirst ? 'order-first' : ''} ${
+                    isAllowOnce
+                      ? 'border-transparent text-white shadow-sm'
+                      : isAllowAlways
+                        ? 'border-accent/35 bg-accent/10 text-accent hover:bg-accent/15'
+                        : 'border-line bg-bg-panel text-ink-soft hover:bg-bg-hover'
                   }`}
-                  style={
-                    main
-                      ? { background: o.kind === 'allow_always' ? '#8a7a52' : 'var(--accent)', opacity: busy ? 0.5 : 1 }
-                      : undefined
-                  }
+                  style={isAllowOnce ? { background: 'var(--accent)', opacity: busy ? 0.5 : 1 } : undefined}
                 >
                   {o.name}
                 </button>
@@ -915,4 +916,73 @@ function ActionPreview({ card }: { card: PendingApproval }): JSX.Element {
       <Lightbox srcs={zoom ? [zoom] : []} index={zoom ? 0 : null} onIndexChange={() => {}} onClose={() => setZoom(null)} />
     </div>
   );
+}
+
+/** 估算标签在手机窄宽下的视觉字符宽度（全角=1，半角=0.55）。 */
+function visualLabelUnits(label: string): number {
+  let units = 0;
+  for (const ch of label) {
+    units += ch.charCodeAt(0) <= 0x7f ? 0.55 : 1;
+  }
+  return units;
+}
+
+/** 为审批动作区计算网格列数及跨列/置顶项，防止长标签在等分列下撑高兄弟按钮。 */
+function resolveActionLayout(options: PendingApproval['options']): {
+  containerClass: string;
+  spanFullIds: Set<string>;
+  orderFirstIds: Set<string>;
+} {
+  const ROW_LABEL_LIMIT = 5.5;
+  const HALF_LABEL_LIMIT = 9.5;
+  const spanFullIds = new Set<string>();
+  const orderFirstIds = new Set<string>();
+  const count = options.length;
+
+  if (count <= 1) {
+    return { containerClass: 'grid grid-cols-1 gap-1.5', spanFullIds, orderFirstIds };
+  }
+
+  if (count > 3) {
+    for (const o of options) {
+      if (visualLabelUnits(o.name) > HALF_LABEL_LIMIT) spanFullIds.add(o.optionId);
+    }
+    return { containerClass: 'grid grid-cols-2 gap-1.5', spanFullIds, orderFirstIds };
+  }
+
+  if (count === 2) {
+    if (options.some((o) => visualLabelUnits(o.name) > HALF_LABEL_LIMIT)) {
+      for (const o of options) spanFullIds.add(o.optionId);
+    }
+    return { containerClass: 'grid grid-cols-2 gap-1.5', spanFullIds, orderFirstIds };
+  }
+
+  // count === 3：全部短文案走三等分单行；存在长标签时切 2 列并将扩展授权项置顶通栏，保留底行对称二元操作。
+  const hasLongRowLabel = options.some((o) => visualLabelUnits(o.name) > ROW_LABEL_LIMIT);
+  if (!hasLongRowLabel) {
+    return { containerClass: 'grid grid-cols-3 gap-1.5', spanFullIds, orderFirstIds };
+  }
+
+  const overHalf = options.filter((o) => visualLabelUnits(o.name) > HALF_LABEL_LIMIT);
+  if (overHalf.length >= 2) {
+    for (const o of options) spanFullIds.add(o.optionId);
+    return { containerClass: 'grid grid-cols-2 gap-1.5', spanFullIds, orderFirstIds };
+  }
+
+  const featured =
+    overHalf[0] ??
+    [...options]
+      .sort((a, b) => {
+        const alwaysScore = (o: PendingApproval['options'][number]) => (o.kind === 'allow_always' ? 1 : 0);
+        return alwaysScore(b) - alwaysScore(a) || visualLabelUnits(b.name) - visualLabelUnits(a.name);
+      })[0];
+
+  if (featured) {
+    spanFullIds.add(featured.optionId);
+    if (featured.kind !== 'allow_once') {
+      orderFirstIds.add(featured.optionId);
+    }
+  }
+
+  return { containerClass: 'grid grid-cols-2 gap-1.5', spanFullIds, orderFirstIds };
 }

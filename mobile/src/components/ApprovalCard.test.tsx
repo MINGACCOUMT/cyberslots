@@ -974,6 +974,89 @@ describe('OMP 原生审批结算与按钮顺序', () => {
     expect(actionsBox.className).not.toContain('flex-wrap');
     for (const btn of actionBtns) {
       expect(btn.className).not.toContain('flex-1');
+      expect(btn.className).toContain('rounded-xl');
+      expect(btn.className).not.toContain('rounded-full');
+    }
+
+    root.unmount();
+    host.remove();
+  });
+
+  it('三枚动作含长标签（如「本会话允许该域 network 正文」）：切两列网格，长扩展授权置顶通栏，拒绝/本次允许底行并排且去 rounded-full', async () => {
+    const card: PendingApproval = {
+      sessionId: 'ses-browser',
+      requestId: 'browser:net-1',
+      isQuestion: false,
+      dangerous: true,
+      origin: 'browser',
+      title: '[浏览器] 读取 network 缓冲（最近 6 条，含 body）',
+      createdAt: 1000,
+      options: [
+        { optionId: 'allow_once', name: '本次允许', kind: 'allow_once' },
+        { optionId: 'allow_session', name: '本会话允许该域 network 正文', kind: 'allow_always' },
+        { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+      ],
+    };
+    const { host, root } = await mount(card);
+
+    const actionBtns = Array.from(host.querySelectorAll('button')).filter((b) =>
+      ['拒绝', '本会话允许该域 network 正文', '本次允许'].includes(b.textContent ?? ''),
+    );
+    expect(actionBtns.map((b) => b.textContent)).toEqual([
+      '拒绝',
+      '本会话允许该域 network 正文',
+      '本次允许',
+    ]);
+
+    const actionsBox = actionBtns[0]!.parentElement as HTMLElement;
+    expect(actionsBox.className).toContain('grid');
+    expect(actionsBox.className).toContain('grid-cols-2');
+    expect(actionsBox.className).not.toContain('flex-wrap');
+
+    const [rejectBtn, sessionBtn, allowBtn] = actionBtns;
+    expect(sessionBtn!.className).toContain('col-span-2');
+    expect(sessionBtn!.className).toContain('order-first');
+    expect(sessionBtn!.className).toContain('bg-accent/10');
+    expect(sessionBtn!.style.background).toBe('');
+
+    expect(rejectBtn!.className).not.toContain('col-span-2');
+    expect(allowBtn!.className).not.toContain('col-span-2');
+    expect(allowBtn!.style.background).toBe('var(--accent)');
+
+    for (const btn of actionBtns) {
+      expect(btn.className).toContain('rounded-xl');
+      expect(btn.className).not.toContain('rounded-full');
+      expect(btn.className).not.toContain('flex-1');
+    }
+
+    root.unmount();
+    host.remove();
+  });
+
+  it('三枚短标签动作（拒绝 / 本会话允许 / 允许）：走 grid-cols-3 单行并排', async () => {
+    const card: PendingApproval = {
+      sessionId: 'ses-short-3',
+      requestId: 'req-short-3',
+      isQuestion: false,
+      dangerous: false,
+      title: '允许执行命令？',
+      createdAt: 1000,
+      options: [
+        { optionId: 'allow', name: '允许', kind: 'allow_once' },
+        { optionId: 'allow_session', name: '本会话允许', kind: 'allow_always' },
+        { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+      ],
+    };
+    const { host, root } = await mount(card);
+
+    const actionBtns = Array.from(host.querySelectorAll('button')).filter((b) =>
+      ['拒绝', '本会话允许', '允许'].includes(b.textContent ?? ''),
+    );
+    const actionsBox = actionBtns[0]!.parentElement as HTMLElement;
+    expect(actionsBox.className).toContain('grid-cols-3');
+    for (const btn of actionBtns) {
+      expect(btn.className).toContain('rounded-xl');
+      expect(btn.className).not.toContain('col-span-2');
     }
 
     root.unmount();
