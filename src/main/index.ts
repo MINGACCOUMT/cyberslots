@@ -129,7 +129,7 @@ import {
   readExternalFolderTarget,
   type ExternalFolderSource,
 } from './externalFolderGate';
-import { ExternalFolderDeliveryQueue } from './externalFolderDelivery';
+import { ExternalFolderDeliveryQueue, ExternalFolderWindowDelivery } from './externalFolderDelivery';
 import { executableDir, pickExternalFolder, resolveSecondInstanceFolder } from './externalFolderTarget';
 import {
   TITLEBAR_HEIGHT,
@@ -349,6 +349,8 @@ function createWindow(appSettings: AppSettings): void {
     setTimeout(() => revealMainWindow('did-finish-load-fallback'), 500);
   });
 
+  externalFolderWindow.attachWindow(mainWindow);
+
   if (settingsStore && mainWindow) {
     const win = mainWindow;
     const store = settingsStore;
@@ -362,9 +364,6 @@ function createWindow(appSettings: AppSettings): void {
       applyWindowTheme(win, { mode: resolved });
       if (currentThemeMode === 'system') {
         win.webContents.send(IPC.systemThemeChanged, resolved === 'dark');
-      }
-      if (externalFolderDelivery.size > 0 || pendingShowExternalFolder) {
-        queueMicrotask(() => replayPendingExternalFolders());
       }
     });
     // 窗口重开/重载后回放子代理配置的待生效状态：主进程内存态不主动推，
@@ -569,10 +568,19 @@ const externalFolderDelivery = new ExternalFolderDeliveryQueue((folder, reason, 
     fallbackWindowMs: EXTERNAL_FOLDER_FALLBACK_WINDOW_MS,
   });
 });
-let pendingShowExternalFolder = false;
+const externalFolderWindow = new ExternalFolderWindowDelivery(externalFolderDelivery, {
+  getWindow: () => mainWindow,
+  showWindow: showMainWindow,
+  sendDelivery: (win, delivery) => {
+    if (win !== mainWindow || !mainWindow) throw new Error('main window unavailable');
+    if (!sendToRenderer(mainWindow, IPC.appOpenExternalFolder, delivery, { mode: 'ordered-stream' })) {
+      throw new Error('main window webContents unavailable');
+    }
+  },
+});
 
 function enqueueExternalFolder(folder: string, source: ExternalFolderSource | null): void {
-  externalFolderDelivery.enqueue(folder, source);
+  externalFolderWindow.enqueue(folder, source);
 }
 
 /**
@@ -602,39 +610,12 @@ const SELF_COLD_LAUNCH_SOURCE: ExternalFolderSource = { bootId: BOOT_ID, sweptDe
  * 击穿，重复投递 openExternalFolder 会把用户已创建并进入的新会话硬拉回新建会话页
  * （activeSessionId 被重置为 null）。窗口聚焦（showMainWindow）不去重。
  */
-function flushPendingExternalFolders(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
-  if (pendingShowExternalFolder) {
-    pendingShowExternalFolder = false;
-    showMainWindow();
-  }
-  externalFolderDelivery.flush((delivery) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.appOpenExternalFolder, delivery);
-  });
-}
-
-function replayPendingExternalFolders(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
-  if (pendingShowExternalFolder) {
-    pendingShowExternalFolder = false;
-    showMainWindow();
-  }
-  externalFolderDelivery.replayPending((delivery) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.appOpenExternalFolder, delivery);
-  });
-}
-
 function queueOrSendExternalFolder(folder: string, source: ExternalFolderSource | null = null): void {
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.isLoading()) pendingShowExternalFolder = true;
-  enqueueExternalFolder(folder, source);
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
-  showMainWindow();
-  flushPendingExternalFolders();
+  externalFolderWindow.queueOrSend(folder, source);
 }
 
 ipcMain.on(IPC.appOpenExternalFolderAck, (event, id: unknown) => {
-  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
-  if (typeof id === 'number') externalFolderDelivery.ack(id);
+  externalFolderWindow.ack(event.sender, id);
 });
 ipcMain.on(IPC.appSelectAllFallback, (event) => {
   if (!event.sender.isDestroyed()) event.sender.selectAll();

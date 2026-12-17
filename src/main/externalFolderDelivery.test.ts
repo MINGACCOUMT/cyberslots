@@ -1,6 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExternalFolderDeliveryQueue } from './externalFolderDelivery';
+import {
+  ExternalFolderDeliveryQueue,
+  ExternalFolderWindowDelivery,
+  type ExternalFolderTargetWindow,
+} from './externalFolderDelivery';
 
 const source = { bootId: 'boot-test', sweptDescendant: false };
 
@@ -112,5 +117,212 @@ describe('ExternalFolderDelivery', () => {
     expect(delivery.ack(1.5)).toBe(false);
     expect(delivery.ack(Number.NaN)).toBe(false);
     expect(delivery.ack(999)).toBe(false);
+  });
+});
+
+interface FakeWindowHandle {
+  win: ExternalFolderTargetWindow;
+  send: ReturnType<typeof vi.fn>;
+  setLoading: (loading: boolean, mainFrameLoading?: boolean) => void;
+  setDestroyed: (destroyed: boolean) => void;
+  emitStartNav: (opts?: { isMainFrame?: boolean; isSameDocument?: boolean }) => void;
+  emitFinishLoad: () => void;
+  emitStopLoading: () => void;
+}
+
+function createFakeWindow(): FakeWindowHandle {
+  const emitter = new EventEmitter();
+  const send = vi.fn();
+  let loading = true;
+  let mainFrameLoading = true;
+  let destroyed = false;
+  const webContents = {
+    isLoading: () => loading,
+    isLoadingMainFrame: () => mainFrameLoading,
+    send,
+    on: (event: string, listener: (...args: unknown[]) => void) => emitter.on(event, listener),
+  };
+  const win: ExternalFolderTargetWindow = {
+    isDestroyed: () => destroyed,
+    webContents: webContents as unknown as ExternalFolderTargetWindow['webContents'],
+  };
+  return {
+    win,
+    send,
+    setLoading: (nextLoading: boolean, nextMainFrameLoading: boolean = nextLoading) => {
+      loading = nextLoading;
+      mainFrameLoading = nextMainFrameLoading;
+    },
+    setDestroyed: (nextDestroyed: boolean) => {
+      destroyed = nextDestroyed;
+    },
+    emitStartNav: ({ isMainFrame = true, isSameDocument = false } = {}) => {
+      emitter.emit('did-start-navigation', { isMainFrame, isSameDocument }, 'file:///index.html', isSameDocument, isMainFrame);
+    },
+    emitFinishLoad: () => {
+      emitter.emit('did-finish-load');
+    },
+    emitStopLoading: () => {
+      emitter.emit('did-stop-loading');
+    },
+  };
+}
+
+describe('ExternalFolderWindowDelivery（冷启动与加载竞态）', () => {
+  it('冷启动时 did-finish-load 阶段 isLoading 仍为 true，必须在 did-stop-loading 时投递并校验 sender ACK', async () => {
+    const queue = new ExternalFolderDeliveryQueue();
+    let currentWin: ExternalFolderTargetWindow | undefined;
+    const showWindow = vi.fn();
+    const coordinator = new ExternalFolderWindowDelivery(queue, {
+      getWindow: () => currentWin,
+      showWindow,
+      sendDelivery: (win, delivery) => win.webContents.send('app:open-external-folder', delivery),
+    });
+
+    // 冷启动建窗前已从 process.argv 入队
+    coordinator.enqueue('/cold-project', source);
+
+    const fake = createFakeWindow();
+    currentWin = fake.win;
+    coordinator.attachWindow(fake.win);
+
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    // Electron 44 实测：did-finish-load 及其微任务内 isLoading/isLoadingMainFrame 仍为 true
+    fake.emitFinishLoad();
+    await Promise.resolve();
+    expect(fake.send).not.toHaveBeenCalled();
+
+    // did-stop-loading 前夕主框架才结束加载
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(fake.send).toHaveBeenCalledWith('app:open-external-folder', { id: 1, folder: '/cold-project' });
+    // 冷启动由窗口自身的 revealMainWindow 负责展示，未设置 pendingShow 不额外触发 showWindow
+    expect(showWindow).not.toHaveBeenCalled();
+
+    // 校验 ACK 来源：非当前主窗 sender 不可出队
+    expect(coordinator.ack({}, 1)).toBe(false);
+    expect(queue.size).toBe(1);
+    expect(coordinator.ack(fake.win.webContents, 1)).toBe(true);
+    expect(queue.size).toBe(0);
+  });
+
+  it('主框架加载失败（未触发 did-finish-load 直接 did-stop-loading）不提前投递，重载完成后投递', async () => {
+    const queue = new ExternalFolderDeliveryQueue();
+    const fake = createFakeWindow();
+    const coordinator = new ExternalFolderWindowDelivery(queue, {
+      getWindow: () => fake.win,
+      showWindow: vi.fn(),
+      sendDelivery: (win, delivery) => win.webContents.send('app:open-external-folder', delivery),
+    });
+
+    coordinator.enqueue('/recover-project', source);
+    coordinator.attachWindow(fake.win);
+
+    // 模拟 did-fail-load → did-stop-loading（无 did-finish-load）
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+    expect(fake.send).not.toHaveBeenCalled();
+
+    // 恢复重载成功
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.emitFinishLoad();
+    await Promise.resolve();
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(fake.send).toHaveBeenCalledWith('app:open-external-folder', { id: 1, folder: '/recover-project' });
+  });
+
+  it('在 did-finish-load 与 did-stop-loading 之间到达的 second-instance 在加载结束后拉起窗口并投递', async () => {
+    const queue = new ExternalFolderDeliveryQueue();
+    const fake = createFakeWindow();
+    const showWindow = vi.fn();
+    const coordinator = new ExternalFolderWindowDelivery(queue, {
+      getWindow: () => fake.win,
+      showWindow,
+      sendDelivery: (win, delivery) => win.webContents.send('app:open-external-folder', delivery),
+    });
+
+    coordinator.attachWindow(fake.win);
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.emitFinishLoad();
+    await Promise.resolve();
+
+    // 此时 mainFrameLoaded 已为 true 但 isLoadingMainFrame 仍为 true
+    coordinator.queueOrSend('/mid-load', source);
+    expect(showWindow).not.toHaveBeenCalled();
+    expect(fake.send).not.toHaveBeenCalled();
+
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+    expect(showWindow).toHaveBeenCalledTimes(1);
+    expect(fake.send).toHaveBeenCalledWith('app:open-external-folder', { id: 1, folder: '/mid-load' });
+  });
+
+  it('主框架就绪后若子帧 iframe 正在加载（isLoading=true 但 isLoadingMainFrame=false），second-instance 立即投递', async () => {
+    const queue = new ExternalFolderDeliveryQueue();
+    const fake = createFakeWindow();
+    const showWindow = vi.fn();
+    const coordinator = new ExternalFolderWindowDelivery(queue, {
+      getWindow: () => fake.win,
+      showWindow,
+      sendDelivery: (win, delivery) => win.webContents.send('app:open-external-folder', delivery),
+    });
+
+    coordinator.attachWindow(fake.win);
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.emitFinishLoad();
+    await Promise.resolve();
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+
+    // 后续预览 iframe 导航中：webContents.isLoading() 为 true，但主框架已空闲
+    fake.setLoading(true, false);
+    fake.emitStartNav({ isMainFrame: false, isSameDocument: false });
+
+    coordinator.queueOrSend('/while-iframe', source);
+    expect(showWindow).toHaveBeenCalledTimes(1);
+    expect(fake.send).toHaveBeenCalledWith('app:open-external-folder', { id: 1, folder: '/while-iframe' });
+  });
+
+  it('未 ACK 投递在页面重载后于新页面 did-stop-loading 时重放', async () => {
+    const queue = new ExternalFolderDeliveryQueue();
+    const fake = createFakeWindow();
+    const coordinator = new ExternalFolderWindowDelivery(queue, {
+      getWindow: () => fake.win,
+      showWindow: vi.fn(),
+      sendDelivery: (win, delivery) => win.webContents.send('app:open-external-folder', delivery),
+    });
+
+    coordinator.attachWindow(fake.win);
+    fake.setLoading(false, false);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.emitFinishLoad();
+    await Promise.resolve();
+    fake.emitStopLoading();
+
+    coordinator.queueOrSend('/reload-project', source);
+    expect(fake.send).toHaveBeenCalledTimes(1);
+
+    // 未收到 ACK 即发生页面重载
+    fake.setLoading(true, true);
+    fake.emitStartNav({ isMainFrame: true, isSameDocument: false });
+    fake.emitFinishLoad();
+    await Promise.resolve();
+    expect(fake.send).toHaveBeenCalledTimes(1);
+
+    fake.setLoading(false, false);
+    fake.emitStopLoading();
+    expect(fake.send).toHaveBeenCalledTimes(2);
+    expect(fake.send).toHaveBeenLastCalledWith('app:open-external-folder', { id: 1, folder: '/reload-project' });
   });
 });
