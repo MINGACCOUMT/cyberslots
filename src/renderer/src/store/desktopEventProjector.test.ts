@@ -363,6 +363,49 @@ describe('desktopEventProjector', () => {
     });
     expect(useChatStore.getState().sessions[0]?.completedAt).toEqual(expect.any(Number));
   });
+
+  it('marks turn.ended and session.meta(unread:true) as read with keepInterrupted when Quick Zoom is actively viewing the session', () => {
+    const markReadSpy = vi.fn(async () => {});
+    const win = window as unknown as { cyberslots: Record<string, unknown> };
+    win.cyberslots.sessionMarkRead = markReadSpy;
+
+    const feed = (env: Partial<EngineEventEnvelope> & Pick<EngineEventEnvelope, 'event'>) => {
+      applyEnvelope((fn) => useChatStore.setState(fn), useChatStore.getState, {
+        sessionId: SID,
+        ts: Date.now(),
+        ...env,
+      });
+    };
+
+    useChatStore.setState({
+      dashboardOpen: true,
+      activeSessionId: null,
+      missionZoomSessionId: SID,
+      settingsOpen: false,
+      usageOpen: false,
+      cronOpen: false,
+      archivedOpen: false,
+      sidebarSearchOpen: false,
+      sessions: [baseSession({ status: 'running', unread: false, interrupted: { at: 500 } })],
+    });
+
+    feed({ event: { type: 'turn.ended', turnId: 1, stopReason: 'end_turn' } });
+    expect(useChatStore.getState().sessions[0]?.unread).toBe(false);
+    expect(useChatStore.getState().sessions[0]?.interrupted).toEqual({ at: 500 });
+    expect(markReadSpy).toHaveBeenCalledWith(SID, { keepInterrupted: true });
+
+    markReadSpy.mockClear();
+    feed({ event: { type: 'session.meta', patch: { unread: true } } });
+    expect(useChatStore.getState().sessions[0]?.unread).toBe(false);
+    expect(markReadSpy).toHaveBeenCalledWith(SID, { keepInterrupted: true });
+
+    // When a top-level overlay (e.g. settingsOpen) covers Quick Zoom, turn.ended preserves unread=true.
+    markReadSpy.mockClear();
+    useChatStore.setState({ settingsOpen: true });
+    feed({ event: { type: 'turn.ended', turnId: 2, stopReason: 'end_turn' } });
+    expect(useChatStore.getState().sessions[0]?.unread).toBe(true);
+    expect(markReadSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('coalesceEngineEventEnvelopes metadata preservation', () => {

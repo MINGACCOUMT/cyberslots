@@ -195,6 +195,15 @@ export function partitionBoardSessions(
   return { running, inbox, interrupted, done };
 }
 
+/** 若目标会话仍标有 unread，在保留 interrupted 标记的前提下同步消未读。 */
+function markMissionSessionReadIfUnread(sessionId: string): void {
+  const cs = useChatStore.getState();
+  const meta = cs.sessions.find((m) => m.id === sessionId);
+  if (meta?.unread) {
+    void cs.markSessionRead(sessionId, { keepInterrupted: true });
+  }
+}
+
 export default function MissionControl(): JSX.Element {
   const t = useT();
   const sessions = useChatStore((s) => s.sessions);
@@ -441,11 +450,7 @@ export default function MissionControl(): JSX.Element {
   }, []);
 
   const handleSentSuccess = useCallback((sessionId: string): void => {
-    const cs = useChatStore.getState();
-    const meta = cs.sessions.find((m) => m.id === sessionId);
-    if (meta?.unread) {
-      void cs.markSessionRead(sessionId, { keepInterrupted: true });
-    }
+    markMissionSessionReadIfUnread(sessionId);
   }, []);
 
   const handleActivateGridComposer = useCallback((sessionId: string): void => {
@@ -473,6 +478,7 @@ export default function MissionControl(): JSX.Element {
   const handleOpenQuickZoom = useCallback((sessionId: string, explicitHandover?: ComposerHandoverState): void => {
     const cs = useChatStore.getState();
     cs.warmUpSessionDebounced?.(sessionId);
+    markMissionSessionReadIfUnread(sessionId);
     const curOwner = composerOwnerRef.current;
     const sameSessionFromGrid = curOwner?.sessionId === sessionId && curOwner.host === 'grid';
     const captured = explicitHandover ?? (curOwner ? (handoverRef.current?.() ?? undefined) : undefined);

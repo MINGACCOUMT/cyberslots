@@ -92,22 +92,45 @@ export interface DesktopProjectorHost {
   flushDeferredEvictHistories?: (set: DesktopSetFn, get: DesktopGetFn) => void;
 }
 
-function isSessionActivelyViewed(
+type ActiveSessionViewMode = 'chat' | 'zoom';
+
+function resolveActiveSessionViewMode(
   get: DesktopGetFn,
   host: DesktopProjectorHost,
   sessionId: string,
-): boolean {
-  if (host.isRaceViewOpen?.()) return false;
+): ActiveSessionViewMode | null {
+  if (host.isRaceViewOpen?.()) return null;
   const s = get();
   const meta = s.sessions.find((m) => m.id === sessionId);
   if (meta?.sidechat) {
     const parentId = meta.parentId;
-    if (!parentId || s.activeSessionId !== parentId) return false;
-    if (!s.sidechats?.[parentId]?.includes(sessionId)) return false;
+    if (!parentId || s.activeSessionId !== parentId) return null;
+    if (!s.sidechats?.[parentId]?.includes(sessionId)) return null;
     const rp = s.rightPanels?.[parentId];
-    return Boolean(rp?.open && rp.activeTab === `side:${sessionId}`);
+    return rp?.open && rp.activeTab === `side:${sessionId}` ? 'chat' : null;
   }
-  return s.activeSessionId === sessionId;
+  if (s.activeSessionId === sessionId) return 'chat';
+  if (
+    s.dashboardOpen &&
+    !s.activeSessionId &&
+    s.missionZoomSessionId === sessionId &&
+    !s.settingsOpen &&
+    !s.usageOpen &&
+    !s.cronOpen &&
+    !s.archivedOpen &&
+    !s.sidebarSearchOpen
+  ) {
+    return 'zoom';
+  }
+  return null;
+}
+
+function markActiveSessionRead(sessionId: string, viewMode: ActiveSessionViewMode): void {
+  if (viewMode === 'zoom') {
+    void window.cyberslots?.sessionMarkRead?.(sessionId, { keepInterrupted: true });
+    return;
+  }
+  void window.cyberslots?.sessionMarkRead?.(sessionId);
 }
 
 const envelopeCursors = new Map<string, EnvelopeCursor>();
@@ -539,10 +562,12 @@ function handleTurnEnded(
         bgPending: ui?.bgPending?.pending,
         tasks: ui?.backgroundTasks?.tasks,
       }));
-  const active = isSessionActivelyViewed(get, host, sessionId);
+  const activeView = resolveActiveSessionViewMode(get, host, sessionId);
+  const active = activeView !== null;
+  const clearInterrupted = activeView === 'chat';
   const prevMeta = get().sessions.find((m) => m.id === sessionId);
-  if (active && (!deferCompletion || prevMeta?.unread || prevMeta?.interrupted)) {
-    void window.cyberslots?.sessionMarkRead?.(sessionId);
+  if (activeView && (!deferCompletion || prevMeta?.unread || (clearInterrupted && prevMeta?.interrupted))) {
+    markActiveSessionRead(sessionId, activeView);
   }
   const retryInFlight = host.turnErrorRetryInFlight(event.stopReason, get().turnRetry[sessionId]);
   const unread = retryInFlight ? false : deferCompletion && event.stopReason !== 'error' ? false : !active;
@@ -557,7 +582,7 @@ function handleTurnEnded(
             ? {
                 ...m,
                 unread,
-                interrupted: active ? undefined : m.interrupted,
+                interrupted: clearInterrupted ? undefined : m.interrupted,
                 ...(completedAt !== undefined ? { completedAt } : {}),
               }
             : m,
@@ -1063,8 +1088,9 @@ function processDesktopEnvelope(
     }
     case 'session.meta': {
       let patch = event.patch;
-      if (patch.unread === true && isSessionActivelyViewed(get, host, sessionId)) {
-        void window.cyberslots?.sessionMarkRead?.(sessionId);
+      const activeView = patch.unread === true ? resolveActiveSessionViewMode(get, host, sessionId) : null;
+      if (activeView) {
+        markActiveSessionRead(sessionId, activeView);
         patch = { ...patch, unread: false };
       }
       if ('engine' in patch || 'antigravityAccountSlot' in patch || patch.engineSessionId === '') {

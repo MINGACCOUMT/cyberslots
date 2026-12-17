@@ -3743,4 +3743,141 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     expect(windowRoot.querySelector('[data-layer-source="mission.quickZoom"]')).toBeNull();
     expect(visibleSheets()).toHaveLength(1);
   });
+
+  it('点击未读实况/概览卡片放大视图时同步标为已读，并保留 interrupted 状态不跨栏', async () => {
+    const markReadSpy = vi.fn().mockResolvedValue(undefined);
+    (window.cyberslots as unknown as Record<string, unknown>).sessionMarkRead = markReadSpy;
+
+    useChatStore.setState({
+      sessions: [
+        mockMeta('s-live-unread', { status: 'idle', completedAt: 5000, updatedAt: 5000, unread: true }),
+        mockMeta('s-overview-unread', { status: 'idle', completedAt: 4000, updatedAt: 4000, unread: true }),
+        mockMeta('s-int-unread', { status: 'idle', interrupted: { at: 3000 }, unread: true, updatedAt: 3000 }),
+      ],
+      ui: {
+        's-live-unread': makeUi([textMsg('t-live', 1, '实况未读回复')]),
+        's-overview-unread': makeUi([textMsg('t-ov', 1, '概览未读回复')]),
+        's-int-unread': makeUi([]),
+      },
+    });
+
+    const { container } = await mount(
+      <>
+        <LayerRoot scope="window" />
+        <MissionControl />
+      </>,
+    );
+
+    const rightZone = container.querySelector('[data-mc-board]')!.children[1]!;
+    expect(rightZone.textContent).toContain('2 未读');
+    expect(container.querySelector('[data-mc-card="s-live-unread"] [data-mc-unread-dot]')).not.toBeNull();
+
+    // 1. 实况卡点击 [放大视图] → 立即标为已读（keepInterrupted: true），卡面/右区/Zoom 均消未读
+    const liveZoomBtn = container.querySelector<HTMLButtonElement>(
+      '[data-mc-card="s-live-unread"] button[aria-label="放大视图"]',
+    )!;
+    await act(async () => {
+      liveZoomBtn.click();
+    });
+
+    expect(markReadSpy).toHaveBeenCalledWith('s-live-unread', { keepInterrupted: true });
+    expect(useChatStore.getState().missionZoomSessionId).toBe('s-live-unread');
+    expect(useChatStore.getState().sessions.find((s) => s.id === 's-live-unread')?.unread).toBe(false);
+    expect(container.querySelector('[data-mc-card="s-live-unread"] [data-mc-unread-dot]')).toBeNull();
+    expect(rightZone.textContent).toContain('1 未读');
+
+    const zoomSurface = document.body.querySelector<HTMLElement>('[data-layer-source="mission.quickZoom"]')!;
+    expect(zoomSurface).not.toBeNull();
+    expect(zoomSurface.querySelector('[data-mc-unread-dot]')).toBeNull();
+    expect(zoomSurface.querySelector('button[aria-label="标记已读"]')).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(useChatStore.getState().missionZoomSessionId).toBeNull();
+    expect(useChatStore.getState().sessions.find((s) => s.id === 's-live-unread')?.unread).toBe(false);
+
+    // 2. 被打断且带未读的卡片点击 [放大视图] → 仅清 unread，保留 interrupted 且留在被打断泳道
+    markReadSpy.mockClear();
+    const intZoomBtn = container.querySelector<HTMLButtonElement>(
+      '[data-mc-card="s-int-unread"] button[aria-label="放大视图"]',
+    )!;
+    await act(async () => {
+      intZoomBtn.click();
+    });
+    expect(markReadSpy).toHaveBeenCalledWith('s-int-unread', { keepInterrupted: true });
+    const intAfter = useChatStore.getState().sessions.find((s) => s.id === 's-int-unread');
+    expect(intAfter?.unread).toBe(false);
+    expect(intAfter?.interrupted).toEqual({ at: 3000 });
+    expect(container.querySelector('[data-mc-interrupted-grid] [data-mc-card="s-int-unread"]')).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+
+    // 3. 概览卡点击 [放大视图] → 同样标为已读
+    markReadSpy.mockClear();
+    const viewGroup = container.querySelector('[role="group"][aria-label="视图模式"]')!;
+    const overviewBtn = Array.from(viewGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('概览'),
+    )!;
+    await act(async () => {
+      overviewBtn.click();
+    });
+    const ovZoomBtn = container.querySelector<HTMLButtonElement>(
+      '[data-mc-card="s-overview-unread"] button[aria-label="放大视图"]',
+    )!;
+    await act(async () => {
+      ovZoomBtn.click();
+    });
+    expect(markReadSpy).toHaveBeenCalledWith('s-overview-unread', { keepInterrupted: true });
+    expect(useChatStore.getState().sessions.find((s) => s.id === 's-overview-unread')?.unread).toBe(false);
+    expect(container.querySelector('[data-mc-card="s-overview-unread"] [data-mc-unread-dot]')).toBeNull();
+    expect(rightZone.textContent).not.toContain('1 未读');
+    expect(rightZone.textContent).not.toContain('全部标为已读');
+
+    // 4. 实况卡内嵌 Composer 升格放大（onPromoteZoom）同样标为已读
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    const liveBtn = Array.from(viewGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('实况'),
+    )!;
+    await act(async () => {
+      liveBtn.click();
+    });
+    await act(async () => {
+      useChatStore.setState((s) => ({
+        sessions: s.sessions.map((m) =>
+          m.id === 's-live-unread' ? { ...m, unread: true } : m,
+        ),
+      }));
+    });
+    expect(container.querySelector('[data-mc-card="s-live-unread"] [data-mc-unread-dot]')).not.toBeNull();
+
+    const replyBtn = container.querySelector<HTMLButtonElement>(
+      '[data-mc-card="s-live-unread"] button[aria-label="回复或追问"]',
+    )!;
+    await act(async () => {
+      replyBtn.click();
+    });
+    const cardEditor = container.querySelector<HTMLElement>(
+      '[data-mc-card="s-live-unread"] [contenteditable="true"]',
+    )!;
+    Object.defineProperty(cardEditor, 'scrollHeight', { value: 120, configurable: true });
+    await act(async () => {
+      setEditorTextAndCaret(cardEditor, '草稿内容触发放大');
+    });
+    const promoteBtn = container.querySelector<HTMLButtonElement>(
+      '[data-mc-card="s-live-unread"] button[aria-label="放大输入框"]',
+    )!;
+    markReadSpy.mockClear();
+    await act(async () => {
+      promoteBtn.click();
+    });
+    expect(markReadSpy).toHaveBeenCalledWith('s-live-unread', { keepInterrupted: true });
+    expect(useChatStore.getState().missionZoomSessionId).toBe('s-live-unread');
+    expect(useChatStore.getState().sessions.find((s) => s.id === 's-live-unread')?.unread).toBe(false);
+    expect(container.querySelector('[data-mc-card="s-live-unread"] [data-mc-unread-dot]')).toBeNull();
+  });
 });
