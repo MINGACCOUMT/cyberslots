@@ -569,7 +569,7 @@ function EditorTabItem({
               e.stopPropagation();
               onClose();
             }}
-            className={`h-4 w-4 items-center justify-center rounded text-ink-faint transition hover:bg-bg-active hover:text-ink ${
+            className={`relative h-4 w-4 items-center justify-center rounded text-ink-faint transition before:absolute before:-inset-1 before:content-[''] hover:bg-bg-active hover:text-ink ${
               dirty
                 ? 'hidden group-hover:flex group-focus-within:flex focus:flex'
                 : active
