@@ -90,7 +90,7 @@
 ### 11. 文件树收展滑轨与目录展开动效（2026-12-15 追加，`WorkspacePanel.tsx` / `FileTree.tsx` / `RightDock.tsx`）
 
 * 列表内层 `[data-workspace-list-inner]` 锁定 `expandedListWidth`（`split` / `collapsed-list` 下固定 `splitLayout.listWidth`，`single` 下锁定 `Math.max(0, treeWidth)`）并保留 `border-r border-line` 与收起/展开按钮，收起/展开 `transition-[width]` 过程中文字行与头部不实时挤压换行或首帧跳位；`single` 模式下预览 / Diff 内层同步固定宽度。
-* 目录与多根折叠箭头改用 `ChevronRight`（`transition-transform duration-200 ease-spring`，展开态 `rotate-90`）；仅交互点击展开的新增子目录包裹 `pane-in` 动画并由 `onAnimationEnd` / 切会话清理 `animatingDirs`，不影响非交互揭示滚动几何。
+* 目录与多根折叠箭头统一用 `ChevronRight`（展开态 `rotate-90`）。2026-12-15 曾为交互展开加 `transition-transform duration-200 ease-spring` 与 `pane-in` / `animatingDirs` 动画，**2026-12-17 已按用户反馈全部移除**（见第 14 节，目录展开/折叠改即时切换、不影响非交互揭示滚动几何）。
 
 ### 12. HTML 空脚本 SPA 默认直进编辑与显式预览偏好（2026-12-16 追加，`filePreviewHelpers.ts` / `filePreviewMemory.ts` / `FilePreview.tsx` / `chatStoreTypes.ts` / `rightPanelMemoryStore.ts`）
 
@@ -107,6 +107,18 @@
 * **中缝与色阶统一**：左栏内胆 `border-r border-line/45`，拖拽把手 `bg-bg` 与两侧融接并以 `before:-left-0.5` 外扩热区（保持 `PANE_DIVIDER_W = 4` 与 `files` 384px / `changes` 404px 单栏阈值契约 751 不变）；编辑区 CodeMirror 容器与 `.cm-gutters` 统一 `bg-bg` / `var(--bg)`，Sticky Bar 与 `EditorStatusBar`（新增 `data-editor-status-bar` 锚点）统一 `bg-bg` + `border-line/45` / `border-line/40`，消除面包屑到首行代码的隐形色差边缘；`DiffView` 顶栏、两栏中缝、提示条与布局切换钮同步柔化去框。
 * **回归与验证**：`WorkspacePanel.multiTab.test.tsx` 新增「方案 A 极简去线收口」用例锁定去 `border-b` / 无边框搜索框 / 胶囊标签 / 统一 `bg-bg` / 状态栏 `border-line/40`（临时恢复 `FileTree` 头 `border-b` 可精确判红）；`WorkspacePanel.committed.test.tsx` 头部定位由 `.border-b.border-line` 改为语义锚点 `[data-changes-header]`。定向 Vitest 18 文件 **174 例全绿**，`npm run typecheck`（node / web 全套守卫 / mobile / tests）与 `npm run lint`（90 / 基线 105）通过，按契约 417 **未跑全量**。**待用户实测**：打开多标签文件面板，确认树头与搜索框无外框线、标签为胶囊浮片无底部金线、中缝仅 1 条极淡竖线且可拖拽、面包屑与代码区同底色无缝、深浅两肤及 Sticky Scroll 下无多层横线堆叠。
 
+### 14. 文件树目录展开/折叠去动画（2026-12-17 追加，`FileTree.tsx` / `WorkspacePanel.multiTab.test.tsx`）
+
+* **背景与判据**：用户反馈「文件树展开文件夹就不要动画了，现在那种果冻动画太难看了」。判据为 **UI 交互收口（用户裁决）**：第 11 节为交互展开引入的 `pane-in`（淡入 + `translateY(6px)` 上浮）与箭头 `ease-spring` 旋转在文件树上呈现果冻拖影，与 VS Code 式列表即时响应预期不符，予以移除。
+* **去动画实现**：`FileTree.tsx` 删除 `animatingDirs` 状态机（`markDirAnimating` / `clearDirAnimating` / 切会话清理）与目录 / 多根分组的 `pane-in` 包裹容器及 `onAnimationEnd` 回调，展开直接递归渲染 `renderNodes`；目录行与多根分组行 `ChevronRight` 去掉 `transition-transform duration-200 ease-spring`，仅保留 `rotate-90` 即时换向（不切 `ChevronDown`）。列表内层固定内宽滑轨（第 11 节首条）与 `pane-in` 无关，保持不变。
+* **回归与验证**：`WorkspacePanel.multiTab.test.tsx` 更新「FileTree 目录展开/折叠」用例，断言箭头不含 `transition-transform` / `ease-spring`、子树无 `.pane-in` 且点击后即时显隐；定向 Vitest `src/renderer/src/components/workspace` 18 文件 **178 例全绿**（含 `WorkspacePanel.multiTab.test.tsx` 19 例），`npm run typecheck` 四段（node / web 含全链静态守卫 / mobile / tests）与 `oxlint`（2 文件 0/0）通过，按契约 417 **未跑全量**。**待用户实测**：点击任意文件夹及多根分组，箭头与子目录列表立即切换，无上浮淡入或旋转拖影。
+
+### 15. 标签关闭按钮热区微微外扩（2026-12-17 追加，`EditorTabBar.tsx` / `EditorTabBar.test.tsx`）
+
+* **背景与判据**：用户要求「关闭按钮热区稍稍扩大一点，就一点」。判据为 **UI 交互微调**：桌面端文件多标签页关闭按钮 `×` 视觉槽位仅 `16×16px`，密集标签下略难点中，只扩热区、不改视觉尺寸与布局。
+* **透明热区外扩**：`EditorTabItem` 的 `button[data-close-tab]` 保持 `h-4 w-4`（16×16）视觉槽位与脏点/关闭原地互换的定宽 16px 防抖槽位不变，新增 `relative` + `before:absolute before:-inset-1 before:content-['']` 将点击/悬停命中面积向四周各扩 4px（16×16 → 24×24）；标签 `h-8` 高度与宽度不变，hover 不引发标签抖动。
+* **回归与验证**：新增 `EditorTabBar.test.tsx` 锁定关闭按钮保留 `h-4 w-4` 视觉槽位与 `relative` / `before:absolute` / `before:-inset-1` / `before:content-['']` 热区类，并断言点击关闭调用 `onRequestClose([path])` 且不冒泡触发 `onSelectTab`；定向 Vitest 2 文件 **20 例全绿**（`EditorTabBar.test.tsx` 1 + `WorkspacePanel.multiTab.test.tsx` 19），`npm run typecheck` 四段（含 `ui-guard` / `hooks-guard` 等静态守卫链）与 `oxlint` 2 文件 0/0 通过，按契约 417 **未跑全量**。**待用户实测**：鼠标移到标签 `×` 图标外缘约 3–4px 处仍见 hover 高亮并可关闭该标签（未保存圆点标签悬停时同样命中）。
+
 ## 四、验证与待实测
 
 * **定向单测（按契约 417 未跑全量）**：15 个相关文件 / **170 例全绿**（`workspaceTabs` / `panelPaneWidths` / `fsEventPlan` / `fileSaveCoordinator` / `WorkspacePanel.multiTab` / `WorkspacePanel.committed` / `FilePreview.switchSave` / `FilePreview.toolbarAndDiffOverview` / `FilePreview.deleted` / `FilePreview.gitBase` / `WebBrowserPanel.popupFocus` / `sessionMemoryLifecycle` / i18n parity & purity / `packGate.smoke` 基建自检），零 unhandled error。
@@ -115,7 +127,9 @@
 * **只读交叉审核**：原生子代理 + Kimi XAgent 双路共 4 轮（每轮列出 P0/P1/P2 后修复再复审），最终 **VERDICT: PASS**，无残留缺陷。
 * **2026-12-15 后续收口验证**：HTML 空白引导轮定向 Vitest 26 文件 305 例、首帧缓存轮 17 文件 192 例、放大态会话隔离轮 12 文件 126 例、宽度过渡轮 12 文件 78 例、文件树动效轮 7 文件 72 例、英文弹窗轮 6 文件 73 例全绿；各轮四端 `tsc`、`oxlint` 与 9 项渲染层静态守卫全通过；按契约 417 **未跑全量**。
 * **2026-12-16 极简去线轮验证**：定向 Vitest 18 文件 **174 例全绿**；`npm run typecheck`（node / web 全套守卫 / mobile / tests）与 `npm run lint`（90 / 基线 105）通过，按契约 417 **未跑全量**。**待用户实测**：同第 13 节。
-* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。⑧ 首次打开 Vue/Vite `index.html` 直接进编辑并保留警告图标，主动点回 Preview 展示禁用脚本降级卡且关闭重开仍停留 Preview；纯静态 HTML 默认预览正常渲染；连续切多标签首帧即出内容、无 loading 闪烁。⑨ 会话 A 放大 → 切会话 B / 新建对话 / 切总控台 / 归档删除 A 不串放大态且侧栏自动恢复；点放大/缩小右侧面板与左侧栏同步 300ms 过渡、拖拽仍跟手；文件树收起/展开与目录箭头动画顺滑。
+* **2026-12-17 文件树去动画轮验证**：定向 Vitest `src/renderer/src/components/workspace` 18 文件 **178 例全绿**（含 `WorkspacePanel.multiTab.test.tsx` 19 例）；`npm run typecheck` 四段与 `oxlint`（2 文件 0/0）通过，按契约 417 **未跑全量**。**待用户实测**：同第 14 节。
+* **2026-12-17 关闭热区轮验证**：定向 Vitest 2 文件 **20 例全绿**（`EditorTabBar.test.tsx` 1 + `WorkspacePanel.multiTab.test.tsx` 19）；`npm run typecheck` 四段与 `oxlint`（2 文件 0/0）通过，按契约 417 **未跑全量**。**待用户实测**：同第 15 节。
+* **待用户实测**：① 点开多个文件（含两个同名 `index.ts`）→ 左树右多标签、同名标签显示父目录；切标签草稿与滚动位不丢。② `Ctrl+B` 或点列表收起按钮 → 树原地收起、编辑区铺满；再按恢复；关掉最后一个标签树自动展开。③ 拖分隔条调宽、双击复位。④ 代码文件打开即可改，`Ctrl+S` 保存后仍在编辑态；焦点在标签栏 / Markdown 预览区按 `Ctrl+S` 只保存不建 Sidechat；焦点回聊天框 `Ctrl+S` 仍建 Sidechat。⑤ Markdown 默认预览 → 编辑改内容 → 切回预览看到草稿实时渲染。⑥ 改两个标签后右键「关闭全部」→ 汇总确认；磁盘被外部改过的文件点「保存并关闭」被跳过并自动激活展示冲突。⑦ 顶栏 `⤢` 在文件 / 变更 / 网页 Tab 都可放大还原，网页工具栏不再有第二个放大按钮。⑧ 首次打开 Vue/Vite `index.html` 直接进编辑并保留警告图标，主动点回 Preview 展示禁用脚本降级卡且关闭重开仍停留 Preview；纯静态 HTML 默认预览正常渲染；连续切多标签首帧即出内容、无 loading 闪烁。⑨ 会话 A 放大 → 切会话 B / 新建对话 / 切总控台 / 归档删除 A 不串放大态且侧栏自动恢复；点放大/缩小右侧面板与左侧栏同步 300ms 过渡、拖拽仍跟手；文件树收起/展开顺滑；目录展开/折叠即时切换、无动画；标签关闭按钮 `×` 视觉大小不变，外缘 3–4px 内仍可 hover 命中并关闭。
 
 ## 五、行为口诀
 
@@ -124,5 +138,7 @@
 > **「HTML 静态预览脚本永远锁死、空 SPA 给引导不白屏；文件正文进 LRU、首帧水合后台对账；放大态是会话私产，宽度过渡只给点击收展，拖拽 1:1 跟手」**
 
 > **「同一处边界只用一种语言：有底色差就不画线、留了热区就不留沟；编辑器与面包屑同底色，搜索框聚焦才亮框，标签走胶囊不挂下划线」**
+
+> **「关闭热区要扩就透明扩（`::before:-inset-1` 四周各 4px）：视觉槽位与定宽防抖槽位不动，标签宽度与 hover 零抖动」**
 
 > [← 返回总览](../index.md)

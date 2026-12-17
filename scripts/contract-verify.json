@@ -5758,6 +5758,27 @@
         "src/renderer/src/hooks/useDrawerMaxHeight.ts",
         "src/renderer/src/components/WebBrowserPanel.tsx"
       ]
+    },
+    "844": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/externalFolderDelivery.test.ts"
+      ],
+      "owner": [
+        "src/main/externalFolderDelivery.ts",
+        "src/main/index.ts"
+      ]
+    },
+    "845": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/mission/MissionControl.live.test.tsx",
+        "src/renderer/src/store/desktopEventProjector.test.ts"
+      ],
+      "owner": [
+        "src/renderer/src/components/mission/MissionControl.tsx",
+        "src/renderer/src/store/desktopEventProjector.ts"
+      ]
     }
   }
 }

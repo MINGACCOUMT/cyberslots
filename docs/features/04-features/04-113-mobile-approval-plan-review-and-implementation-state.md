@@ -188,6 +188,14 @@ export function PermissionWaitRow({
 - **验证** —— 定向 `npx vitest run` **11 文件 / 106 例全绿**：新增 `mobile/src/pages/SessionPage.approvalRecovery.test.tsx`（点流内卡正文对账弹卡 / 缺失自愈 / 已失效 toast）、扩充 `mobile/src/store/remoteStore.approvalsReconcile.test.ts`（并发 `refreshSessions` 不丢 `approvals`、`session.list` 失败不连坐四域）与 `mobile/src/components/ApprovalCard.test.tsx`（全卡热区）；`npm run typecheck` 四段（node / web 含全链静态守卫 / mobile / tests）**exit 0**；涉改 11 文件 `oxlint` 0 警告 0 错误；按契约 417 **未跑全量**。**待用户实测**：桌面留一条未答提问 → 手机端回前台看首页横幅是否出现、进会话是否自动弹卡、点问题正文与「等待回答」行是否都能弹出选项并可作答。
 - **行为口诀** —— **「一个域被抢先，就只让位那一个域 —— 代次不许跨域共用；卡片弹不出来先去问宿主，别再静默 return；卡片能看见的地方，就都该点得动」**。
 
+### 后续演进（2026-12-17 权限审批动作区网格分派与主次色阶收口）
+
+- **背景与判据**：用户附截图报「这按钮这么大？怎么设计」—— 手机端浏览器权限审批卡（`拒绝 / 本会话允许该域 network 正文 / 本次允许`）三枚按钮鼓成三个巨型圆球。根因：`mobile/src/components/ApprovalCard.tsx` 原先只对 >3 枚动作切 `grid-cols-2`，3 枚仍走 `flex flex-wrap` + `flex-1` 三等分，手机弹窗宽度下每列仅约 95px，长标签（`BrowserService.ts` 下发的「本会话允许该域 network 正文」）折成 4 行；`flex` 默认 `align-items: stretch` 把两侧按钮一并拉高，再叠加 `rounded-full` 形成 1:1 宽高的正圆。判据为 **UI 设计收口**（动作区未按标签字宽预算规划布局 + 会话级授权视觉权重抢主操作焦点）。
+- **① 字宽预算网格分派（`resolveActionLayout`）**：按全角 1 / 半角 0.55 估算标签视觉宽度并分派 CSS Grid：1 枚 `grid-cols-1`；2 枚 `grid-cols-2`（任一超半行阈值则全跨通栏）；3 枚全短标签走 `grid-cols-3` 单行，含长标签时切 `grid-cols-2` 并把超半行 / 最长扩展授权项 `col-span-2 order-first` 置顶通栏，底层保留「拒绝 / 本次允许」对称并排；>3 枚 `grid-cols-2` 且超长项 `col-span-2`。DOM 顺序仍维持 `allow_once > allow_always > 其余` 稳定排序（`order-first` 只改视觉位次）。
+- **② 圆角与主次色阶**：动作按钮统一 `rounded-xl` + `min-h-[38px]`（杜绝 `rounded-full` 在折行 / 等比下退化成球）；仅 `allow_once` 保留 `var(--accent)` 金色实心主操作；`allow_always` 去掉 `#8a7a52` 泥棕实心，降为 `border-accent/35 bg-accent/10 text-accent` 浅金底衬；拒绝类保持中性描边。
+- **③ 验证与待实测**：`mobile/src/components/ApprovalCard.test.tsx` 新增 2 例（三枚含长标签：`grid-cols-2` / 长项 `col-span-2 order-first` / 浅金底衬 / `rounded-xl`；三枚短标签：`grid-cols-3` 单行），并为既有四档电脑控制用例补 `rounded-xl` 与去 `flex-1` 断言；定向 Vitest `ApprovalCard.test.tsx` **33/33 全绿**（按契约 417 **未跑全量**），`npm run typecheck` 四段 exit 0、`oxlint` 2 文件 0/0。**待用户实测**：手机端触发含 body 的 `get_network` 审批 → 顶部通栏浅金「本会话允许该域 network 正文」，底行左右等高圆角矩形「拒绝 / 本次允许」，点击均可正常应答收起。
+- **行为口诀** —— **「动作区按标签字宽算网格：长授权置顶通栏、二元决策守底行；圆角矩形不用全胶囊，实心金只留一次性允许」**。
+
 ---
 
 

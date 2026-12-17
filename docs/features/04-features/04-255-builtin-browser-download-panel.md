@@ -94,7 +94,7 @@
 
 ### 6. 弹出窗（`popup.html` + `popup/main.ts`）
 
-只做**图标 + 徽标 + 进度条 + 轻提示**，抽屉本体住主窗「网页」面板 —— 与「调试数据」同款分工。点击 → `webDownloadDrawerToggle` → 主进程经 `webShortcut('downloaddrawer')` 转发：弹出态由 store 拦截（登记 `webDownloadDrawerRequests` nonce + 展开面板 + 必要时先切会话），面板重挂后消费并开抽屉；弹出窗本地给「下载面板已在主窗「浏览器」面板打开」提示（`showHint` 锚定按钮下方，2.4s）。**不抢主窗焦点**（与调试数据同款；静默后台优先是既定取向）。
+弹出窗完整工作台自 2026-12-16 起本机承接下载抽屉：工具栏下载按钮（及 `downloaddrawer` 快捷键）调用 `toggleBottomPanel('downloads')`，在 `#workbench-bottom` 经 `WebDownloadDrawer dockedInTray` 呈现列表与头部关闭钮，同时保留工具条**图标 + 徽标 + 进度条 + 轻提示**；主窗处于弹出态时不重复挂载下载抽屉，避免双窗同弹（工作台基建见 [04-389](04-389-builtin-browser-popup-workbench-and-cross-window-relay.md) §2）。2026-12-17 起下载与调试为两块结构独立但互斥显示的面板：各自标题栏 / 关闭钮 / 拖柄与高度，点击任一面板入口只显示对应面板，切离 Debug 仅隐藏保活，关闭当前面板后网页视口恢复（详见 [04-389](04-389-builtin-browser-popup-workbench-and-cross-window-relay.md) §7）。
 
 ### 7. 隐私与安全红线
 

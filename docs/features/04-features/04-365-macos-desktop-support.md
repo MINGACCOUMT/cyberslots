@@ -26,8 +26,8 @@
 
 ## 三、外部目录投递：open-file / 命令行 / 右键菜单同一条队列
 
-- **`src/main/externalFolderDelivery.ts`**（新）：「待投递队列 + 序号 ACK」。去重判据仍只走 `externalFolderGate.decideExternalFolderDelivery` 单一真源；队列只负责**顺序与重放** —— 渲染层未 ACK 的条目在下一次 `did-finish-load` 重放（窗口重载、首帧竞态都不会丢），已 ACK 的不重复投递。
-- **`src/main/index.ts`**：`app.on('open-file')`（macOS 主入口，含 `event.preventDefault()`）、命令行 argv、`second-instance` 三条来源统一 `enqueueExternalFolder`；窗口还在加载时只置 `pendingShowExternalFolder`，加载完成再 `flush`；ACK 走 `IPC.appOpenExternalFolderAck`（校验 `event.sender === mainWindow.webContents`）。
+- **`src/main/externalFolderDelivery.ts`**（新）：「待投递队列 + 序号 ACK」+ 主窗口协调器 `ExternalFolderWindowDelivery`。去重判据仍只走 `externalFolderGate.decideExternalFolderDelivery` 单一真源；队列只负责**顺序与重放** —— 渲染层未 ACK 的条目在加载就绪后重放（`did-finish-load` 微任务尝试 + `did-stop-loading` 收口重放，窗口重载、首帧竞态都不会丢），已 ACK 的不重复投递；协调器跟踪主框架加载态（`did-start-navigation` 主框架跨文档复位、`did-finish-load` 置位）并以 `isLoadingMainFrame()` 判定就绪，避免 `did-finish-load` 时 `isLoading()` 仍为 `true` 把冷启动投递永久短路，也避免子帧加载阻塞后续 `second-instance` 投递。
+- **`src/main/index.ts`**：`app.on('open-file')`（macOS 主入口，含 `event.preventDefault()`）、命令行 argv、`second-instance` 三条来源统一 `externalFolderWindow.queueOrSend` / 入队；窗口还在加载时只入队等待（协调器置待显示标记），加载收口后再 `flush` / 重放并唤回主窗；ACK 走 `IPC.appOpenExternalFolderAck`（校验 `event.sender === mainWindow.webContents`）。
 - **`src/preload/index.ts`**：`onAppOpenExternalFolder` 支持**监听器注册前**到达的投递（早期缓冲 ≤64 条），投递后回 ACK；`deliveredExternalFolderIds` 去重，避免重放把用户已进入的会话硬拉回新建会话页。
 - **单实例自愈链**：`isSweptArgv` / `readExternalFolderSource` / `readExternalFolderTarget` 从 argv 解析来源与目标（`bootId` 每次启动唯一），`decideLockFailureAction` 区分「正常让位」与「swept 自我重启不再二次抢锁」。
 - **渲染层落点**：`chatStore.openExternalFolder` 落 `externalProjectTarget` 并写 `sessionStorage`，reload 后自动恢复；只有显式新建 / 取消才清除。命中同项目已有工作会话时定位侧栏而不新建。
