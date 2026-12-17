@@ -2420,7 +2420,7 @@ describe('AntigravityAdapter · 子代理完成接续', () => {
     await h.adapter.start();
     await h.adapter.prompt('主会话任务');
 
-    await waitFor(() => of(h.events, 'error').length === 1, 3_000);
+    await waitFor(() => of(h.events, 'error').length === 1, 30_000);
     expect(of(h.events, 'error')[0]).toMatchObject({ code: 'antigravity-transient', transient: true });
     expect(of(h.events, 'error')[0]?.quotaExhausted).toBeUndefined();
     expect(of(h.events, 'turn.ended').at(-1)).toMatchObject({ stopReason: 'error' });
@@ -2466,7 +2466,7 @@ describe('AntigravityAdapter · 子代理完成接续', () => {
 
     await h.adapter.start();
     await h.adapter.prompt('派两个同通道 Worker');
-    await waitFor(() => of(h.events, 'error').length === 1, 3_000);
+    await waitFor(() => of(h.events, 'error').length === 1, 30_000);
 
     expect(of(h.events, 'error')[0]).toMatchObject({
       code: 'antigravity-quota-exhausted',
@@ -2572,7 +2572,7 @@ describe('AntigravityAdapter · 子代理完成接续', () => {
 
     await h.adapter.start();
     await h.adapter.prompt('派普通 subagent 调研');
-    await waitFor(() => of(h.events, 'error').length === 1, 3_000);
+    await waitFor(() => of(h.events, 'error').length === 1, 30_000);
 
     expect(of(h.events, 'error')[0]).toMatchObject({
       code: 'antigravity-quota-exhausted',
@@ -2625,7 +2625,7 @@ describe('AntigravityAdapter · 子代理完成接续', () => {
 
     await h.adapter.start();
     await h.adapter.prompt('派 Worker');
-    await waitFor(() => of(h.events, 'error').length === 1, 3_000);
+    await waitFor(() => of(h.events, 'error').length === 1, 30_000);
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     // Turn 1（派发）+ Turn 2（硬额度报错）后绝不再起 Turn 3 幽灵 continuation

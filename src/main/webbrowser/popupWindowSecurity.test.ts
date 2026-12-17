@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { log } from '../log/logger';
 import {
@@ -24,7 +25,9 @@ describe('popupWindowSecurity', () => {
     expect(isAllowedPopupNavUrl('http://localhost:5173/index.html', devOpts)).toBe(false);
 
     const prodOpts = { popupHtmlPath: '/app/dist/renderer/popup.html' };
-    expect(isAllowedPopupNavUrl('file:///app/dist/renderer/popup.html?lang=zh', prodOpts)).toBe(true);
+    const prodPopupUrl = pathToFileURL(prodOpts.popupHtmlPath);
+    prodPopupUrl.searchParams.set('lang', 'zh');
+    expect(isAllowedPopupNavUrl(prodPopupUrl.href, prodOpts)).toBe(true);
     expect(isAllowedPopupNavUrl('file:///etc/passwd', prodOpts)).toBe(false);
     expect(isAllowedPopupNavUrl('https://evil.test/', prodOpts)).toBe(false);
   });
