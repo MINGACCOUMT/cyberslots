@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
+import { ChevronRight } from 'lucide-react';
 
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { dshPresetLabel } from '@shared/dshPresets';
@@ -29,6 +30,7 @@ export interface XAgentPopoverProps {
   activeEngine?: EngineId;
   onActiveEngine: (engine?: EngineId) => void;
   anchorRef: RefObject<HTMLButtonElement>;
+  /** @deprecated 参数区现默认直接展开，保留可选签名兼容调用方。 */
   autoExpandParams?: boolean;
 }
 
@@ -39,7 +41,6 @@ export function XAgentPopover({
   activeEngine,
   onActiveEngine,
   anchorRef,
-  autoExpandParams = false,
 }: XAgentPopoverProps): JSX.Element {
   const t = useT();
   const lang = useLang();
@@ -54,7 +55,6 @@ export function XAgentPopover({
   const { modelOptions } = catalogs;
   usePiCatalogLazyLoad(open, concrete.map((target) => target.engine));
   const [view, setView] = useState<'root' | 'models'>('root');
-  const [paramsOpen, setParamsOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const close = useCallback(() => {
     if (view === 'models') setView('root');
@@ -70,9 +70,6 @@ export function XAgentPopover({
     setView('root');
     setModelQuery('');
   }, [activeEngine, open]);
-  useEffect(() => {
-    if (open && autoExpandParams) setParamsOpen(true);
-  }, [autoExpandParams, open]);
 
   const activeEngineId = activeTarget?.engine;
   const dshPresets = catalogs.dshCatalog?.presets ?? [];
@@ -97,19 +94,6 @@ export function XAgentPopover({
   const activeModelLabel = resolved?.effectiveModelId
     ? (modelChoices.find((m) => m.value === resolved.effectiveModelId)?.label ?? resolved.effectiveModelId)
     : '';
-  const activePresetLabel = resolved?.effectiveAgentPreset
-    ? dshPresetLabel(
-        dshPresets.find((p) => p.id === resolved.effectiveAgentPreset) ?? {
-          id: resolved.effectiveAgentPreset,
-          label: resolved.effectiveAgentPreset,
-        },
-        lang,
-      )
-    : '';
-  const activeEffortLabel = resolved?.effectiveEffort ? effortLabelOf(resolved.effectiveEffort) : '';
-  const paramSummary = [activeModelLabel, activeEffortLabel, activePresetLabel]
-    .filter((value): value is string => Boolean(value))
-    .join(' · ');
 
   return (
     <PopoverSurface
@@ -124,7 +108,7 @@ export function XAgentPopover({
       onDismiss={dismiss}
       source="composer.xagent"
     >
-      <div className="flex w-[312px] max-w-[calc(100vw-24px)] max-h-[min(420px,calc(100vh-120px))] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input shadow-xl">
+      <div className="flex w-[348px] max-w-[calc(100vw-24px)] max-h-[min(420px,calc(100vh-120px))] flex-col overflow-hidden rounded-[20px] border border-line/70 bg-bg-input shadow-xl">
         {view === 'models' && activeEngineId && activeTarget ? (
           <ModelCatalogView
             choices={modelChoices}
@@ -158,7 +142,7 @@ export function XAgentPopover({
               ) : null}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-quiet p-2 pt-0">
-              <div className="grid grid-cols-2 gap-0.5 rounded-2xl border border-line/65 bg-bg-panel p-1">
+              <div className="grid grid-cols-3 gap-0.5 rounded-xl bg-bg-panel p-1">
                 {engineOrder.map((engine) => {
                   const selected = concrete.some((target) => target.engine === engine);
                   const unavailable = availability?.[engine] === false;
@@ -168,23 +152,26 @@ export function XAgentPopover({
                     <button
                       type="button"
                       disabled={disabled}
+                      aria-pressed={selected}
                       onClick={() => {
                         controller.toggleEngine(engine);
                         if (!selected && !atLimit) onActiveEngine(engine);
                       }}
-                      className={`flex h-8 w-full items-center gap-1.5 rounded-xl px-2 text-left text-[12px] transition active:scale-[0.98] ${selected ? 'bg-bg font-medium text-ink shadow-sm' : 'text-ink-soft hover:bg-bg-hover hover:text-ink'} ${disabled ? 'opacity-40 cursor-not-allowed text-ink-faint' : ''}`}
+                      className={`flex h-8 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg px-1.5 text-[12px] transition active:scale-[0.98] ${selected ? 'bg-bg font-medium text-ink shadow-sm' : 'text-ink-soft hover:bg-bg-hover hover:text-ink'} ${disabled ? 'opacity-40 cursor-not-allowed text-ink-faint' : ''}`}
                     >
-                      <EngineIcon engine={engine} size={14} />
-                      <span className="min-w-0 flex-1 truncate">{engineLabel(engine, { short: true })}</span>
+                      <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                        <EngineIcon engine={engine} size={14} />
+                      </span>
+                      <span className="min-w-0 truncate">{engineLabel(engine, { short: true })}</span>
                     </button>
                   );
                   return unavailable ? <Tip key={engine} content={t('engineNotDetectedTitle')}>{button}</Tip> : <div key={engine}>{button}</div>;
                 })}
               </div>
               <CollapsibleGroup expanded={concrete.length > 0}>
-                <div className="mt-1.5 border-t border-line/50 pt-1.5">
+                <div className="mt-2.5">
                   {concrete.length > 1 && activeEngineId ? (
-                    <div className="mb-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar">
+                    <div className="mb-2 flex items-center gap-1 overflow-x-auto no-scrollbar">
                       {concrete.map((target) => (
                         <button
                           key={target.engine}
@@ -197,49 +184,47 @@ export function XAgentPopover({
                       ))}
                     </div>
                   ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setParamsOpen((value) => !value)}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-[11.5px] text-ink-soft transition hover:bg-bg-hover"
-                  >
-                    <span className="min-w-0 truncate">{paramSummary || t('xagentModelEffortDefault')}</span>
-                    <span className="shrink-0">{paramsOpen ? '▴' : '▾'}</span>
-                  </button>
-                  {paramsOpen && activeEngineId && activeTarget ? (
-                    <div className="mt-1 space-y-1.5">
+                  {activeEngineId && activeTarget ? (
+                    <div className="overflow-hidden rounded-xl bg-bg-panel divide-y divide-line/40">
                       <button
                         type="button"
                         onClick={() => setView('models')}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-[11.5px] text-ink-soft transition hover:bg-bg-hover"
+                        className="flex min-h-[38px] w-full items-center justify-between gap-3 px-3 py-2 text-left text-[12px] transition hover:bg-bg-hover"
                       >
-                        <span>{t('model')}</span>
-                        <span className="min-w-0 truncate text-ink">{activeModelLabel || '—'}</span>
+                        <span className="shrink-0 whitespace-nowrap text-ink-soft">{t('model')}</span>
+                        <span className="flex min-w-0 items-center gap-1 text-ink">
+                          <span className="min-w-0 truncate">{activeModelLabel || '—'}</span>
+                          <ChevronRight size={13} className="shrink-0 text-ink-faint" />
+                        </span>
                       </button>
                       {efforts.length > 0 ? (
-                        <div className="px-1">
-                          <div className="px-1 pb-1 text-[11.5px] text-ink-soft">{t('effort')}</div>
-                          <div className="flex flex-wrap gap-1">
-                            {efforts.map((effort) => (
-                              <button
-                                key={effort}
-                                type="button"
-                                aria-pressed={resolved?.effectiveEffort === effort}
-                                onClick={() =>
-                                  controller.updateTarget(activeEngineId, {
-                                    effort: effort === resolved?.defaultEffort ? undefined : effort,
-                                  })
-                                }
-                                className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${resolved?.effectiveEffort === effort ? 'bg-bg-hover text-ink' : 'text-ink-faint hover:bg-bg-hover/60 hover:text-ink-soft'}`}
-                              >
-                                {effortLabelOf(effort)}
-                              </button>
-                            ))}
+                        <div className="flex min-h-[38px] items-center justify-between gap-2 px-3 py-1.5 text-[12px]">
+                          <span className="shrink-0 whitespace-nowrap text-ink-soft">{t('effort')}</span>
+                          <div className="flex min-w-0 flex-wrap justify-end gap-0.5">
+                            {efforts.map((effort) => {
+                              const active = resolved?.effectiveEffort === effort;
+                              return (
+                                <button
+                                  key={effort}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    controller.updateTarget(activeEngineId, {
+                                      effort: effort === resolved?.defaultEffort ? undefined : effort,
+                                    })
+                                  }
+                                  className={`shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] transition ${active ? 'bg-bg font-medium text-ink shadow-sm' : 'text-ink-faint hover:bg-bg-hover hover:text-ink-soft'}`}
+                                >
+                                  {effortLabelOf(effort)}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       ) : null}
                       {engineSupportsAgentPreset(activeEngineId) && dshPresets.length > 0 ? (
-                        <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11.5px] text-ink-soft">
-                          <span className="shrink-0">{t('agentPreset')}</span>
+                        <div className="flex min-h-[38px] items-center justify-between gap-3 pl-3 pr-1.5 py-1.5 text-[12px]">
+                          <span className="shrink-0 whitespace-nowrap text-ink-soft">{t('agentPreset')}</span>
                           <Select
                             value={resolved?.effectiveAgentPreset ?? ''}
                             onChange={(agentPreset) =>
@@ -248,7 +233,7 @@ export function XAgentPopover({
                               })
                             }
                             aria-label={t('agentPreset')}
-                            className="min-w-0 max-w-[176px] flex-1"
+                            className="min-w-0 max-w-[200px] justify-end rounded-lg px-1.5 py-1 text-right text-[12px] text-ink transition hover:bg-bg-hover"
                           >
                             {dshPresets.map((preset) => <option key={preset.id} value={preset.id}>{dshPresetLabel(preset, lang)}</option>)}
                           </Select>

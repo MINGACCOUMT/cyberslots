@@ -149,7 +149,7 @@ describe('Desktop XAgent UI components & store guards', () => {
     const triggerBtn = el.querySelector('button[aria-label="跨引擎子代理"]');
     expect(triggerBtn?.textContent).toContain('2');
 
-    // Popover renders short engine labels in document.body portal, omits auto-select, and disables unavailable Pi
+    // Popover renders short engine labels in a borderless 3-column grid, omits auto-select, and disables unavailable Pi
     expect(document.body.textContent).toContain(engineLabel('codex', { short: true }));
     expect(document.body.textContent).toContain(engineLabel('dsh', { short: true }));
     expect(document.body.textContent).not.toContain('自动选引擎');
@@ -158,12 +158,16 @@ describe('Desktop XAgent UI components & store guards', () => {
     expect(piBtn).toBeDefined();
     expect(piBtn?.disabled).toBe(true);
 
-    // 已选引擎网格按钮仅保留白底阴影高亮，右侧不渲染对号图标
+    // 引擎网格去 Box-in-Box 嵌套边框并采用 3 列居中布局，选中态仅保留白底阴影高亮（无对号）且带 aria-pressed
+    const gridEl = piBtn?.closest('.grid');
+    expect(gridEl?.className).toContain('grid-cols-3');
+    expect(gridEl?.className).not.toMatch(/\bborder\b/);
     const selectedGridBtns = [...document.body.querySelectorAll('button')].filter(
       (b) => b.classList.contains('bg-bg') && ['Codex', 'Claude Code'].includes((b.textContent ?? '').trim()),
     );
     expect(selectedGridBtns).toHaveLength(2);
     for (const btn of selectedGridBtns) {
+      expect(btn.getAttribute('aria-pressed')).toBe('true');
       expect(btn.querySelectorAll('svg')).toHaveLength(1);
       expect(btn.querySelector('.lucide-check')).toBeNull();
     }
@@ -355,16 +359,21 @@ describe('Desktop XAgent UI components & store guards', () => {
     roots.push(root);
 
     await act(async () => {
-      root.render(<TriggerHarness initialActive="codex" autoExpandParams />);
+      root.render(<TriggerHarness initialActive="codex" />);
     });
     await act(async () => {});
 
-    expect(document.body.textContent).toContain('GPT-5.4 · High');
+    // 参数区无需 autoExpandParams 或点击折叠条，直接呈现在单一无框分组卡内
+    expect(document.body.textContent).not.toContain('GPT-5.4 · High');
     expect(document.body.textContent).not.toContain('跟随引擎默认');
     expect(document.body.textContent).not.toContain('Follow engine default');
 
     const highBtn = [...document.body.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'High');
     expect(highBtn?.getAttribute('aria-pressed')).toBe('true');
+    const paramsCard = highBtn?.closest('.divide-y');
+    expect(paramsCard).toBeTruthy();
+    expect(paramsCard?.className).not.toMatch(/\bborder\b/);
+    expect(paramsCard?.textContent).toContain('GPT-5.4');
 
     // Clicking active default effort keeps it pressed and does not store redundant override
     await act(async () => {
@@ -413,14 +422,18 @@ describe('Desktop XAgent UI components & store guards', () => {
     });
     expect(useChatStore.getState().composerDrafts[SID]?.xagentDispatch?.targets[0]?.modelId).toBeUndefined();
 
-    // Switch to DSH tab: preset Select shows configured default without 跟随引擎默认
+    // Switch to DSH tab: pills sit outside divide-y card and preset Select shows configured default without 跟随引擎默认
     const dshPill = [...document.body.querySelectorAll('button')].find(
       (b) => (b.textContent ?? '').trim() === 'DSH' && b.className.includes('rounded-full'),
     );
+    expect(dshPill?.closest('.divide-y')).toBeNull();
     await act(async () => {
       dshPill!.click();
     });
-    expect(document.body.textContent).toContain('DeepSeek Chat · Max · 极简模式');
+    expect(document.body.textContent).not.toContain('DeepSeek Chat · Max · 极简模式');
+    expect(document.body.textContent).toContain('DeepSeek Chat');
+    expect(document.body.textContent).toContain('Max');
+    expect(document.body.textContent).toContain('极简模式');
 
     const presetSelectBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="模式"]');
     expect(presetSelectBtn?.textContent).toContain('极简模式');
