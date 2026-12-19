@@ -11,7 +11,7 @@
 import { act, createRef, type RefObject } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ChipInput, { type ChipInputHandle } from './ChipInput';
 
@@ -151,5 +151,104 @@ describe('ChipInput.caretTextOffset', () => {
     expect(window.getSelection()!.rangeCount).toBe(0);
     expect(h.ref.current?.caretTextOffset()).toBeNull();
     act(() => h.root.unmount());
+  });
+
+  it('completeAtMentionSession：清理空文本节点并把光标落入尾随 nbsp 文本节点末尾', () => {
+    const h = mount();
+    const el = inputEl(h);
+    el.textContent = '@@';
+    const text = el.firstChild as Text;
+    setRange(text, 2);
+
+    const focusSpy = vi.spyOn(el, 'focus');
+    let ok = false;
+    act(() => {
+      ok =
+        h.ref.current?.completeAtMentionSession({
+          id: 'sl_1',
+          targetSessionId: 's2',
+          targetTitle: '宣发',
+          mode: 'dispatch',
+          readScope: 'recent_3',
+        }) ?? false;
+    });
+    expect(ok).toBe(true);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    const children = Array.from(el.childNodes);
+    expect(children.some((n) => n.nodeType === Node.TEXT_NODE && !n.nodeValue)).toBe(false);
+    expect(children).toHaveLength(2);
+    const space = children[1] as Text;
+    expect(space.nodeType).toBe(Node.TEXT_NODE);
+    expect(space.nodeValue).toBe('\u00A0');
+
+    const sel = window.getSelection()!;
+    expect(sel.isCollapsed).toBe(true);
+    expect(sel.anchorNode).toBe(space);
+    expect(sel.anchorOffset).toBe(1);
+    expect(h.ref.current?.caretTextOffset()).toBe(1);
+
+    act(() => h.root.unmount());
+  });
+
+  it('completeAtMentionSession：句中替换 @@query 保留前后非空文本且无空文本节点', () => {
+    const h = mount();
+    const el = inputEl(h);
+    el.textContent = '先看 @@xf 再继续';
+    const text = el.firstChild as Text;
+    setRange(text, 7);
+
+    let ok = false;
+    act(() => {
+      ok =
+        h.ref.current?.completeAtMentionSession({
+          id: 'sl_2',
+          targetSessionId: 's3',
+          targetTitle: '宣发',
+          mode: 'read',
+          readScope: 'recent_3',
+        }) ?? false;
+    });
+    expect(ok).toBe(true);
+
+    const children = Array.from(el.childNodes);
+    expect(children.some((n) => n.nodeType === Node.TEXT_NODE && !n.nodeValue)).toBe(false);
+    expect(children[0]?.textContent).toBe('先看 ');
+    expect((children[1] as HTMLElement).dataset.slid).toBe('sl_2');
+    expect(children[2]?.textContent).toBe('\u00A0');
+    expect(children[3]?.textContent).toBe(' 再继续');
+
+    const sel = window.getSelection()!;
+    expect(sel.anchorNode).toBe(children[2]);
+    expect(sel.anchorOffset).toBe(1);
+
+    act(() => h.root.unmount());
+  });
+
+  it('IME 组合态下外部 value 变化不覆盖 DOM，compositionend 后同步最新文本', () => {
+    const changes: string[] = [];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const ref = createRef<ChipInputHandle>();
+    act(() => {
+      root.render(<ChipInput ref={ref} value="" onChange={(v) => changes.push(v)} />);
+    });
+    const el = container.querySelector<HTMLElement>('[data-composer-input]')!;
+
+    act(() => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      el.textContent = 'zhuo';
+      root.render(<ChipInput ref={ref} value="stale" onChange={(v) => changes.push(v)} />);
+    });
+    expect(el.textContent).toBe('zhuo');
+
+    act(() => {
+      el.textContent = '桌';
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '桌' }));
+    });
+    expect(changes[changes.length - 1]).toBe('桌');
+
+    act(() => root.unmount());
   });
 });

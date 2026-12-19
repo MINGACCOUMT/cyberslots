@@ -455,6 +455,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
   ref,
 ) {
   const elRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
   const onSessionLinkPasteRef = useRef(onSessionLinkPaste);
   onSessionLinkPasteRef.current = onSessionLinkPaste;
   const onSelectionChangeRef = useRef(onSelectionChange);
@@ -530,18 +531,25 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
     return range;
   };
 
-  /** 把胶囊插到插入点，光标落在胶囊后的空格之后。 */
-  const insertChipNode = (chip: HTMLElement, silent = false): void => {
+  /** 把胶囊插到插入点，清除拆分残留的空文本节点并把光标落入尾随空格文本节点末尾，避免元素边界触发 IME 错位。 */
+  const insertChipNode = (chip: HTMLElement, silent = false, targetRange?: Range): void => {
     const el = elRef.current;
     if (!el || disabled) return;
     // 先解析插入点再 focus — focus 可能把光标重置到开头。
-    const range = resolveInsertRange();
+    const range = targetRange ?? resolveInsertRange();
     el.focus();
     range.deleteContents();
     const space = document.createTextNode('\u00A0');
     range.insertNode(space);
     range.insertNode(chip);
-    range.setStartAfter(space);
+    const removeIfEmptyText = (n: ChildNode | null): void => {
+      if (n && n.nodeType === Node.TEXT_NODE && !n.nodeValue) n.parentNode?.removeChild(n);
+    };
+    removeIfEmptyText(chip.previousSibling);
+    removeIfEmptyText(chip.nextSibling);
+    removeIfEmptyText(space.previousSibling);
+    removeIfEmptyText(space.nextSibling);
+    range.setStart(space, space.length);
     range.collapse(true);
     const sel = window.getSelection();
     sel?.removeAllRanges();
@@ -560,7 +568,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
   // 二者同口径比较才不会误触发重写。
   useEffect(() => {
     const el = elRef.current;
-    if (!el) return;
+    if (!el || composingRef.current) return;
     if (serialize(el, false) !== value) {
       // 文件胶囊是独立数据通道：先把存活清单暂存，回填正文后再插回末尾，
       // 避免回退/队列回填/切会话时把行内文件引用清掉。
@@ -812,12 +820,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       range.setEnd(node, offset);
       range.deleteContents();
       range.collapse(true);
-      el.focus();
-      const nextSel = window.getSelection();
-      nextSel?.removeAllRanges();
-      nextSel?.addRange(range);
-      lastRange.current = range.cloneRange();
-      insertChipNode(createFileChipElement(name, path, dir));
+      insertChipNode(createFileChipElement(name, path, dir), false, range);
       return true;
     },
     atSessionQuery: () => {
@@ -846,12 +849,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       range.setEnd(node, offset);
       range.deleteContents();
       range.collapse(true);
-      el.focus();
-      const nextSel = window.getSelection();
-      nextSel?.removeAllRanges();
-      nextSel?.addRange(range);
-      lastRange.current = range.cloneRange();
-      insertChipNode(createSessionLinkChipElement(item));
+      insertChipNode(createSessionLinkChipElement(item), false, range);
       return true;
     },
     insertSessionLinkChip: (item, silent) => {
@@ -976,6 +974,15 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
   }));
 
   const onInput = (): void => {
+    emit();
+  };
+
+  const onCompositionStart = (): void => {
+    composingRef.current = true;
+  };
+
+  const onCompositionEnd = (): void => {
+    composingRef.current = false;
     emit();
   };
 
@@ -1249,6 +1256,8 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       data-empty="true"
       data-placeholder={placeholder}
       onInput={onInput}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onCopy={onCopyCut}
