@@ -12,6 +12,7 @@
     <img src="https://img.shields.io/badge/Mobile-PWA%20Full%20Client-d97706?style=flat-square" alt="Mobile PWA" />
     <img src="https://img.shields.io/badge/Engines-8%20Local%20CLIs-2563eb?style=flat-square" alt="8 Local CLIs" />
     <img src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" alt="MIT License" />
+    <a href="https://linux.do" alt="LINUX DO"><img src="https://img.shields.io/badge/Community-LINUX%20DO-FFB003?style=flat-square" alt="LINUX DO" /></a>
   </p>
 
   </div>
