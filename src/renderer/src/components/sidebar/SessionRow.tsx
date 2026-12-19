@@ -5,7 +5,7 @@
  * 几何红线（契约 157 / 291）原封不动：
  *   · 行首图标一律走 `SidebarLeadSlot` / `LEAD_SLOT_CLS` 单一真源（15px 定宽 +
  *     18px 定高），图标中心恒在 23.5px、文字首字恒在 39px；
- *   · 分支导轨 `RAIL_BASE_X=15 / RAIL_STEP=24 / RAIL_LEAD_W=9` 常量与绘制顺序不动；
+ *   · 分支导轨 `RAIL_BASE_X=15 / RAIL_STEP=22 / RAIL_LEAD_W=7` 常量与绘制顺序不动；
  *   · 行尾维持 `w-6` 定宽**单槽位**原位置换（状态/时间 ↔ 归档按钮），不做行尾多元素共存。
  */
 
@@ -136,26 +136,26 @@ export function SessionBranchRail({ lines }: { lines: RailLine[] }): JSX.Element
           );
         }
 
-        // 分支接入引线（带 9px 饱满流线大圆角与平直引线平齐对接缩进卡片左边缘）
+        // 分支接入引线（带 7px 饱满圆角弧线与平直引线平齐对接缩进卡片左边缘）
         return (
           <Fragment key={`branch-${line.level}`}>
-            {/* 上半段垂直线：自上一行/父行垂下至拐角上端 (y = 8px) */}
+            {/* 上半段垂直线：自上一行/父行垂下至拐角上端 (y = 10px，与 top: 9px 重叠 1px 防微缝) */}
             <span
               className="absolute top-0 w-px"
               style={{
                 left: x,
-                height: 8,
+                height: 10,
                 background: RAIL_LINE_COLOR,
               }}
             />
-            {/* 拐弯圆角弧线与横向引线：自 y=7px 至 y=16px（行中心，精准平齐对接缩进卡片左边缘，9px 饱满流线弧角） */}
+            {/* 拐弯圆角弧线与横向引线：自 y=9px 至 y=16px（行中心，精准平齐对接缩进卡片左边缘，7px 四分之一圆弧） */}
             <span
-              className="absolute rounded-bl-[9px]"
+              className="absolute rounded-bl-[7px]"
               style={{
                 left: x,
-                top: 7,
+                top: 9,
                 width: RAIL_LEAD_W,
-                height: 9,
+                height: 7,
                 borderLeft: `1px solid ${RAIL_LINE_COLOR}`,
                 borderBottom: `1px solid ${RAIL_LINE_COLOR}`,
               }}
@@ -651,8 +651,9 @@ export function SessionRow({
           有子分支的行展示折叠按钮；无子分支的根会话保留 15px 占位槽使标题与有分支的根行对齐；
           而无子分支的分支会话（isBranch=true）直接省略空白占位槽，将引擎图标直接放入
           15px 首列居中插槽（左侧仅留 8px 内边距），实现导轨引线与引擎图标紧密咬合，并与
-          有子分支行中后置的引擎图标（15px 槽 + gap-2 + ml-px = 24px 步长）及下一级折叠箭头
-          严格共线（X_center = 15.5 + col * RAIL_STEP）。 */}
+          有子分支行中后置的引擎图标（15px 槽 + gap-2 - ml-px = 22px 步长）及下一级折叠箭头
+          严格共线（X_center = 15.5 + col * RAIL_STEP），且第 1 列中心 37.5px 对齐根行
+          13px 汉字首字中线（31 + 13/2 = 37.5px）。 */}
       {hasChildren ? (
         <SessionBranchChevron
           collapsed={Boolean(childrenCollapsed)}
@@ -667,10 +668,11 @@ export function SessionRow({
       {/* 发生过分叉的会话家族（子分支或有分支的父会话）：默认常态常驻展示引擎图标，
           一眼看清整棵分支树（父与子）多引擎接力脉络；普通无分支会话平时纯净无图标，
           鼠标悬浮时在左侧 15px 占位槽原位平滑淡入（文字 0 抖动）。
-          统一使用 SidebarLeadSlot（15px 定宽居中插槽），并在前置折叠箭头时追加 ml-px
-          使槽位步长 = 15 + 8(gap-2) + 1 = 24px = RAIL_STEP，保证跨层级折叠箭头与引擎图标同轴对齐。 */}
+          统一使用 SidebarLeadSlot（15px 定宽居中插槽），并在前置折叠箭头时追加 -ml-px
+          使槽位步长 = 15 + 8(gap-2) - 1 = 22px = RAIL_STEP，保证第 1 列图标中线 37.5px
+          与普通根行 13px 汉字首字中线（31 + 6.5 = 37.5px）对齐，且跨层级折叠箭头与引擎图标同轴。 */}
       {(isBranch || hasChildren) && (
-        <SidebarLeadSlot className={hasChildren ? 'ml-px' : undefined}>
+        <SidebarLeadSlot className={hasChildren ? '-ml-px' : undefined}>
           <EngineIcon engine={meta.engine} size={12} className="shrink-0 text-ink-soft" />
         </SidebarLeadSlot>
       )}

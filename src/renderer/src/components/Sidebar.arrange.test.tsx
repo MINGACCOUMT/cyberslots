@@ -328,7 +328,7 @@ describe('SessionRow · 根会话不缩进', () => {
   });
 });
 describe('SessionRow · 分支导轨流线弧度与图标紧密咬合契约', () => {
-  it('SessionBranchRail 渲染 9px 饱满流线大圆角与无缝融合垂直线', async () => {
+  it('SessionBranchRail 渲染 7px 圆角弧线与无缝融合垂直线', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -349,16 +349,16 @@ describe('SessionRow · 分支导轨流线弧度与图标紧密咬合契约', ()
     const rails = row.querySelector(':scope > div[aria-hidden="true"]') as HTMLElement;
     expect(rails).toBeTruthy();
 
-    // 1. 拐弯弧线为 9px 饱满圆角，高 9px、宽 RAIL_LEAD_W (9px)，自 y=7px 至 y=16px
-    const curve = rails.querySelector('.rounded-bl-\\[9px\\]') as HTMLElement;
+    // 1. 拐弯弧线为 7px 四分之一圆角，高 7px、宽 RAIL_LEAD_W (7px)，自 y=9px 至 y=16px（行中心）
+    const curve = rails.querySelector('.rounded-bl-\\[7px\\]') as HTMLElement;
     expect(curve).toBeTruthy();
-    expect(curve.style.top).toBe('7px');
-    expect(curve.style.height).toBe('9px');
+    expect(curve.style.top).toBe('9px');
+    expect(curve.style.height).toBe('7px');
     expect(curve.style.width).toBe(`${RAIL_LEAD_W}px`);
 
-    // 2. 上半段垂直进线高 8px，与 top: 7px 拐角盒子有 1px 重叠，消除渲染微缝
+    // 2. 上半段垂直进线高 10px，与 top: 9px 拐角盒子有 1px 重叠，消除渲染微缝
     const spans = Array.from(rails.querySelectorAll<HTMLElement>(':scope > span'));
-    const topLead = spans.find((s) => s.style.height === '8px');
+    const topLead = spans.find((s) => s.style.height === '10px');
     expect(topLead).toBeTruthy();
     expect(topLead!.classList.contains('top-0')).toBe(true);
 
@@ -498,12 +498,12 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     expect(chevronBtn).toBeTruthy();
     expect(card.querySelector('span.w-\\[15px\\].opacity-0')).toBeNull();
 
-    // 紧随折叠箭头常驻呈现 15px 引擎图标槽（带 ml-px 使 15 + 8(gap-2) + 1 = 24px = RAIL_STEP）
+    // 紧随折叠箭头常驻呈现 15px 引擎图标槽（带 -ml-px 使 15 + 8(gap-2) - 1 = 22px = RAIL_STEP）
     const chevronTip = chevronBtn?.closest('span') ?? chevronBtn;
     const engineSlot = chevronTip?.nextElementSibling as HTMLElement | null;
     expect(engineSlot?.tagName.toLowerCase()).toBe('span');
     expect(engineSlot?.className ?? '').toContain('w-[15px]');
-    expect(engineSlot?.className ?? '').toContain('ml-px');
+    expect(engineSlot?.className.split(/\s+/) ?? []).toContain('-ml-px');
     expect(engineSlot?.className ?? '').not.toContain('opacity-0');
     const engineIcon = engineSlot?.querySelector('svg');
     expect(engineIcon?.getAttribute('class') ?? '').toContain('text-ink-soft');
@@ -566,12 +566,12 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     const chevronBtn = card.querySelector('button.w-\\[15px\\]');
     expect(chevronBtn).toBeTruthy();
 
-    // 紧随其后呈现常驻 15px 引擎图标槽（带 ml-px 对齐 depth=2 列轴线）
+    // 紧随其后呈现常驻 15px 引擎图标槽（带 -ml-px 对齐 depth=2 列轴线）
     const chevronTip = chevronBtn?.closest('span') ?? chevronBtn;
     const engineSlot = chevronTip?.nextElementSibling as HTMLElement | null;
     expect(engineSlot?.tagName.toLowerCase()).toBe('span');
     expect(engineSlot?.className ?? '').toContain('w-[15px]');
-    expect(engineSlot?.className ?? '').toContain('ml-px');
+    expect(engineSlot?.className.split(/\s+/) ?? []).toContain('-ml-px');
     expect(engineSlot?.className ?? '').not.toContain('opacity-0');
     const engineIcon = engineSlot?.querySelector('svg');
     expect(engineIcon?.getAttribute('class') ?? '').toContain('text-ink-soft');
@@ -581,17 +581,21 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
     host.remove();
   });
 
-  it('跨层级轴线几何：父行引擎图标、子级折叠箭头、子级叶子引擎图标与导轨干线共用同一垂直轴线', async () => {
-    // 列几何：cardLeft = depth * RAIL_STEP(24), pl-2(8), slot=15, gap-2(8), ml-px(1)
-    // → 任意列 k 的图标/箭头中心均为 15.5 + k * 24；父行与下一级叶子行标题左缘均为 55 + depth * 24。
+  it('跨层级轴线几何：第 1 列引擎图标对齐普通根行 13px 汉字首字中线，且跨层箭头/图标/导轨共线', async () => {
+    // 列几何：cardLeft = depth * RAIL_STEP(22), pl-2(8), slot=15, gap-2(8), -ml-px(-1)
+    // → 任意列 k 的图标/箭头中心均为 15.5 + k * 22；
+    // → 普通根行标题起始 31px，13px 汉字首字中线 = 31 + 6.5 = 37.5px === Col 1 轴线；
+    // → 父行与下一级叶子行标题左缘均为 53 + depth * 22。
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
+    const plainRoot = meta('R', { engine: 'codex' });
     const bLeaf = meta('B2', { parentId: 'A', engine: 'codex' });
     const cMeta = meta('C', { parentId: 'B', engine: 'codex' });
     await act(async () => {
       root.render(
         <>
+          <SessionRow meta={plainRoot} depth={0} isBranch={false} hasChildren={false} active={false} onClick={() => undefined} />
           <SessionRow meta={A} depth={0} isBranch={false} hasChildren active={false} onClick={() => undefined} />
           <SessionRow meta={B} depth={1} isBranch hasChildren active={false} onClick={() => undefined} />
           <SessionRow meta={cMeta} depth={2} isBranch hasChildren={false} active={false} onClick={() => undefined} />
@@ -610,7 +614,7 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
       const centers: number[] = [];
       for (const s of slots) {
         if (centers.length > 0) x += 8;
-        if (s.className.split(/\s+/).includes('ml-px')) x += 1;
+        if (s.className.split(/\s+/).includes('-ml-px')) x -= 1;
         centers.push(x + 15 / 2);
         x += 15;
       }
@@ -618,24 +622,28 @@ describe('SessionRow · 引擎图标呈现契约（有分支默认常驻，无�
       return { centers, titleLeft };
     };
 
+    const rowPlain = measureDomSlots('R');
     const row0 = measureDomSlots('A');
     const row1Parent = measureDomSlots('B');
     const row2Leaf = measureDomSlots('C');
     const row1Leaf = measureDomSlots('B2');
+    const plainFirstCjkCenter = rowPlain.titleLeft + 13 / 2;
 
     // Col 0 轴线（15.5px）：depth=0 折叠箭头 == level 1 导轨干线中心
     expect(row0.centers[0]).toBe(15.5);
     expect(RAIL_BASE_X + 0.5).toBe(15.5);
 
-    // Col 1 轴线（39.5px）：depth=0 父行引擎图标 == depth=1 子行折叠箭头 == depth=1 叶子行引擎图标 == level 2 导轨干线中心
-    expect(row0.centers[1]).toBe(39.5);
+    // Col 1 轴线（37.5px）：普通根行 13px 汉字首字中线 == depth=0 父行引擎图标 == depth=1 子行折叠箭头 == depth=1 叶子行引擎图标 == level 2 导轨干线中心
+    expect(plainFirstCjkCenter).toBe(37.5);
+    expect(row0.centers[1]).toBe(37.5);
+    expect(row0.centers[1]).toBe(plainFirstCjkCenter);
     expect(row1Parent.centers[0]).toBe(row0.centers[1]);
     expect(row1Leaf.centers[0]).toBe(row0.centers[1]);
     expect(RAIL_BASE_X + RAIL_STEP + 0.5).toBe(row0.centers[1]);
     expect(row0.titleLeft).toBe(row1Leaf.titleLeft);
 
-    // Col 2 轴线（63.5px）：depth=1 父行引擎图标 == depth=2 叶子行引擎图标 == level 3 导轨干线中心
-    expect(row1Parent.centers[1]).toBe(63.5);
+    // Col 2 轴线（59.5px）：depth=1 父行引擎图标 == depth=2 叶子行引擎图标 == level 3 导轨干线中心
+    expect(row1Parent.centers[1]).toBe(59.5);
     expect(row2Leaf.centers[0]).toBe(row1Parent.centers[1]);
     expect(RAIL_BASE_X + 2 * RAIL_STEP + 0.5).toBe(row1Parent.centers[1]);
     expect(row1Parent.titleLeft).toBe(row2Leaf.titleLeft);

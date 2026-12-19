@@ -2,7 +2,7 @@
  * layout-lint — 离屏 Electron 几何 Lint 门禁（Tier 2，复用 layoutLintCore.mjs 唯一真源）。
  *
  * 在 Electron 离屏窗口（dpr=1）中构建并渲染真实桌面 Tailwind CSS + PoC-A（工作区顶栏/Rail/
- * 活动流 22px 纵轴/24px 树步长）与 PoC-B（桌面弹窗静动分流/对称三列头行/光学偏移/.card-sweep），
+ * 活动流 22px 纵轴/22px 树步长）与 PoC-B（桌面弹窗静动分流/对称三列头行/光学偏移/.card-sweep），
  * 用同一份 `layoutLintCore.mjs` 验收：
  *   1. 交付态：0 几何违规（DOM 盒容差 ≤ 0.5px）、0 陈旧豁免；
  *   2. `--selftest`：在活 DOM 上注入 6 类真实回归反例（card-sweep::after 叠 border-t、

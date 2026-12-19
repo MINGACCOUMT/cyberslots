@@ -184,7 +184,7 @@ export function CronSessionEngineBadge({
 
 /**
  * 定时任务会话树通用单行骨架：直接复用 Sidebar `SessionTreeRowShell` +
- * `SessionBranchChevron` + `SidebarLeadSlot`，保持零像素对齐与 24px 步进。
+ * `SessionBranchChevron` + `SidebarLeadSlot`，保持零像素对齐与 22px 步进。
  */
 export function CronSessionRowFrame({
   node,

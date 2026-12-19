@@ -27,7 +27,7 @@ const COMPACT_LABELS = {
 function LayoutLintHarness(): JSX.Element {
   return (
     <div className="mx-auto flex w-[920px] flex-col gap-6 p-6 text-ink">
-      {/* ── PoC-A：工作区顶栏 + 右侧 Rail 内容轴（A3）+ 活动流 22px 纵轴（A4）+ 树 24px 步长 ── */}
+      {/* ── PoC-A：工作区顶栏 + 右侧 Rail 内容轴（A3）+ 活动流 22px 纵轴（A4）+ 树 22px 步长 ── */}
       <section data-testid="poc-a-workspace" className="overflow-hidden rounded-2xl border border-line bg-bg">
         <div className="flex w-full items-stretch">
           {/* 模拟 FileTree 顶栏（契约 832：h-10 items-end + h-8 items-center） */}
@@ -121,13 +121,13 @@ function LayoutLintHarness(): JSX.Element {
             wrapMetrics={false}
           />
 
-          {/* 树形 24px 步长缩进组（A4 + data-align-step） */}
+          {/* 树形 22px 步长缩进组（A4 + data-align-step） */}
           <div className="space-y-1">
             <div className="flex items-center px-2">
               <span
                 data-testid="poc-tree-root"
                 data-align-group="sidebar-tree"
-                data-align-step="24"
+                data-align-step="22"
                 data-align-base=""
                 className="inline-flex h-[18px] w-[15px] items-center justify-center text-[11px]"
               >
@@ -135,7 +135,7 @@ function LayoutLintHarness(): JSX.Element {
               </span>
               <span className="ml-2 text-[12px]">主会话</span>
             </div>
-            <div className="flex items-center px-2" style={{ marginLeft: 24 }}>
+            <div className="flex items-center px-2" style={{ marginLeft: 22 }}>
               <span
                 data-testid="poc-tree-child"
                 data-align-group="sidebar-tree"

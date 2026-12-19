@@ -2,7 +2,7 @@
  * sessionTree — 双端会话树形编排、折叠过滤、导轨线与位置分组的纯函数真源（SSOT）。
  *
  * 契约依据：
- *  - 契约 157 / 291：桌面端树形导轨线几何（`RAIL_BASE_X=15`、`RAIL_STEP=24`、`RAIL_LEAD_W=9`）
+ *  - 契约 157 / 291：桌面端树形导轨线几何（`RAIL_BASE_X=15`、`RAIL_STEP=22`、`RAIL_LEAD_W=7`）
  *    与双端祖先穿透防断线（`pass` / `hasAncestorSibling`）。
  *  - 契约 183：全量家族宇宙装配（`mergeSessionUniverse`）+ 沿 `parentId` 链穿透归档/隐藏父级
  *    自动挂靠最近存活祖先。
@@ -206,9 +206,9 @@ export interface RailLine {
 }
 
 export const RAIL_BASE_X = 15;
-export const RAIL_STEP = 24;
-/** 拐弯横向引线宽度：精准衔接缩进卡片左边缘（RAIL_BASE_X + RAIL_LEAD_W === RAIL_STEP = 24px） */
-export const RAIL_LEAD_W = 9;
+export const RAIL_STEP = 22;
+/** 拐弯横向引线宽度：精准衔接缩进卡片左边缘（RAIL_BASE_X + RAIL_LEAD_W === RAIL_STEP = 22px） */
+export const RAIL_LEAD_W = 7;
 export const RAIL_LINE_COLOR = 'color-mix(in srgb, var(--ink) 12%, transparent)';
 
 /**
