@@ -16,7 +16,7 @@
   </p>
 
   </div>
-  <video src="https://github.com/user-attachments/assets/1628185c-dd68-4d61-9f0f-5722f619d1ce" controls></video>
+  <video src="https://github.com/user-attachments/assets/284051e9-80cd-47ea-81bb-8c53b9e28dea" controls></video>
   <div align="center">
     <img src="docs/images/desktop-en-new-session.png" alt="CyberSlots 8-engine launcher and worktree isolation" width="100%" />
 </div>
