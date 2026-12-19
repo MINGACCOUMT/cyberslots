@@ -18,10 +18,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setMainLang } from '../i18n';
 
 import {
+  AUTO_BODY_MAX_BYTES_ASSET,
+  AUTO_BODY_MAX_BYTES_DATA,
   NET_BODY_BUDGET_MS,
   NET_BODY_CONCURRENCY,
   NET_BODY_MAX_ERROR_CHARS,
   NET_BODY_TIMEOUT_MS,
+  autoBodyMaxBytesForType,
   bodyFailureText,
   classifyNetBodyFailure,
   isTextMime,
@@ -116,6 +119,27 @@ describe('isTextMime / shouldAutoFetchBody · 自动取体准入的单一真源'
     expect(shouldAutoFetchBody('Media', 'text/plain')).toBe(false);
     expect(shouldAutoFetchBody('WebSocket', 'text/plain')).toBe(false);
     expect(shouldAutoFetchBody('Preflight', 'text/plain')).toBe(false);
+  });
+
+  it('已知原始体积超上限时不自动取体（Script/Stylesheet ≤256KiB，XHR/Fetch/Document ≤1MiB），且显式取体仍走 viaCdp', () => {
+    expect(autoBodyMaxBytesForType('Script')).toBe(AUTO_BODY_MAX_BYTES_ASSET);
+    expect(autoBodyMaxBytesForType('Stylesheet')).toBe(AUTO_BODY_MAX_BYTES_ASSET);
+    expect(autoBodyMaxBytesForType('XHR')).toBe(AUTO_BODY_MAX_BYTES_DATA);
+    expect(autoBodyMaxBytesForType('Fetch')).toBe(AUTO_BODY_MAX_BYTES_DATA);
+    expect(autoBodyMaxBytesForType('Document')).toBe(AUTO_BODY_MAX_BYTES_DATA);
+
+    expect(shouldAutoFetchBody('Script', 'application/javascript', AUTO_BODY_MAX_BYTES_ASSET)).toBe(true);
+    expect(shouldAutoFetchBody('Script', 'application/javascript', AUTO_BODY_MAX_BYTES_ASSET + 1)).toBe(false);
+    expect(shouldAutoFetchBody('Stylesheet', 'text/css', 41_300_000)).toBe(false);
+    expect(shouldAutoFetchBody('XHR', 'application/json', AUTO_BODY_MAX_BYTES_DATA)).toBe(true);
+    expect(shouldAutoFetchBody('XHR', 'application/json', AUTO_BODY_MAX_BYTES_DATA + 1)).toBe(false);
+    expect(shouldAutoFetchBody('Document', 'text/html', AUTO_BODY_MAX_BYTES_DATA + 1)).toBe(false);
+
+    // 跳过自动取体后，条目不写 body / bodyTruncated，显式 planNetBodyFetch 仍路由到 viaCdp
+    const skipped = entry({ id: 'big-js', type: 'Script' });
+    const plan = planNetBodyFetch([skipped], ctx({ isFinished: finishedIds(['big-js']), mimeOf: () => 'application/javascript' }));
+    expect(plan.items[0]).toEqual({ id: 'big-js', source: 'cdp' });
+    expect(plan.viaCdp.map((e) => e.id)).toEqual(['big-js']);
   });
 });
 

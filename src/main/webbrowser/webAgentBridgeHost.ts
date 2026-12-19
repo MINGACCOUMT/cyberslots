@@ -21,7 +21,7 @@ import {
   clearNetBuffers, collectNetworkBodies, markNetTombstone, onAttachedToTarget, onNetEventSourceMessage, onNetExtraInfo,
   onNetFailed, onNetFinished, onNetRequest, onNetResponse, onNetWebSocketClosed, onNetWebSocketCreated,
   onNetWebSocketFrame, onNetWebSocketFrameError, onNetWebSocketHandshakeRequest,
-  onNetWebSocketHandshakeResponse, purgeNetEntryMeta, type NetBodyOutcome, type NetEntryPush,
+  onNetWebSocketHandshakeResponse, purgeNetEntryMeta, trimGlobalGroupsNetBodies, type NetBodyOutcome, type NetEntryPush,
 } from './netCapture';
 import { noteRecordSignal } from './recordEvidence';
 import { OFF, type WebGroup, type WebTab } from './webBrowserTypes';
@@ -411,16 +411,16 @@ export class WebAgentBridgeHost {
       if (method === 'Network.responseReceivedExtraInfo') { onNetExtraInfo(tab, params, 'res', push); return; }
       if (method === 'Network.requestWillBeSent') { onNetRequest(tab, params, push); return; }
       if (method === 'Network.responseReceived') { onNetResponse(tab, params, push); return; }
-      if (method === 'Network.loadingFinished') { void onNetFinished(tab, params, push); return; }
+      if (method === 'Network.loadingFinished') { void onNetFinished(tab, params, push, () => this.trimGlobalBodies(tab)); return; }
       if (method === 'Network.loadingFailed') { onNetFailed(tab, params, push); return; }
       if (method === 'Network.webSocketCreated') { onNetWebSocketCreated(tab, params, push); return; }
       if (method === 'Network.webSocketWillSendHandshakeRequest') { onNetWebSocketHandshakeRequest(tab, params, push); return; }
       if (method === 'Network.webSocketHandshakeResponseReceived') { onNetWebSocketHandshakeResponse(tab, params, push); return; }
-      if (method === 'Network.webSocketFrameSent') { onNetWebSocketFrame(tab, params, 'sent', push); return; }
-      if (method === 'Network.webSocketFrameReceived') { onNetWebSocketFrame(tab, params, 'received', push); return; }
+      if (method === 'Network.webSocketFrameSent') { onNetWebSocketFrame(tab, params, 'sent', push); this.trimGlobalBodies(tab); return; }
+      if (method === 'Network.webSocketFrameReceived') { onNetWebSocketFrame(tab, params, 'received', push); this.trimGlobalBodies(tab); return; }
       if (method === 'Network.webSocketFrameError') { onNetWebSocketFrameError(tab, params, push); return; }
       if (method === 'Network.webSocketClosed') { onNetWebSocketClosed(tab, params, push); return; }
-      if (method === 'Network.eventSourceMessageReceived') { onNetEventSourceMessage(tab, params, push); return; }
+      if (method === 'Network.eventSourceMessageReceived') { onNetEventSourceMessage(tab, params, push); this.trimGlobalBodies(tab); return; }
     }
   }
 
@@ -1266,6 +1266,10 @@ export class WebAgentBridgeHost {
       reset: true,
     });
     return { ok: true, sessionId, epoch: g.epoch, tabId: tab.id };
+  }
+
+  private trimGlobalBodies(tab: WebTab): void {
+    trimGlobalGroupsNetBodies(this.env.groups.values(), tab);
   }
 
   debugDrawerToggle(sessionId: string): void {

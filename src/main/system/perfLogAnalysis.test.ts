@@ -117,4 +117,14 @@ describe('perfLogAnalysis', () => {
     expect(result.mainHealth.firstWindow?.count).toBe(1);
     expect(result.mainHealth.lastWindow?.count).toBe(1);
   });
+
+  it('maps memory pressure relief events to main-memory-budget rather than unmapped', () => {
+    const result = analyzePerfEvents([
+      event('2026-12-08T00:00:00.000Z', 'perf.main', 'memory pressure relief', { level: 'warn', heapUsedMb: 550, largeObjectMb: 140 }),
+      event('2026-12-08T00:00:01.000Z', 'perf.main', 'memory pressure reclaimer failed', { reclaimer: 'browser' }),
+    ]);
+    expect(result.unmappedSignatures).toEqual([]);
+    expect(result.hotPaths.recurrent.every((item) => item.scenario === 'main-memory-budget')).toBe(true);
+    expect(result.incidents.some((incident) => incident.labels.includes('v8-heap-oom-risk'))).toBe(true);
+  });
 });

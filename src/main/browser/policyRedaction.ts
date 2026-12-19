@@ -32,6 +32,28 @@ export function isSensitiveStorageKey(key: string): boolean {
   return SENSITIVE_KEY_RE.test(key);
 }
 
+/** 补齐 `maskSensitiveInlineText` 未覆盖的 `SENSITIVE_KEY_RE` 扩展键名（防超长 postData 绕开 JSON/urlencoded 解析后漏脱敏）。 */
+const EXTRA_SENSITIVE_POST_KEY_SRC = 'card|cc[-_]|cvv|cvc|iban|account|pay(?:ment)?';
+const EXTRA_POST_JSON_STR_RE = new RegExp(
+  `("(?:[A-Za-z0-9_.-]{0,64}(?:${EXTRA_SENSITIVE_POST_KEY_SRC})[A-Za-z0-9_.-]{0,64})"\\s*:\\s*")([^"]*)("|$)`,
+  'gi',
+);
+const EXTRA_POST_JSON_SCALAR_RE = new RegExp(
+  `("(?:[A-Za-z0-9_.-]{0,64}(?:${EXTRA_SENSITIVE_POST_KEY_SRC})[A-Za-z0-9_.-]{0,64})"\\s*:\\s*)(-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false)\\b`,
+  'gi',
+);
+const EXTRA_POST_KV_RE = new RegExp(
+  `((?:^|[&;\\s,])(?:[A-Za-z0-9_.-]{0,64}(?:${EXTRA_SENSITIVE_POST_KEY_SRC})[A-Za-z0-9_.-]{0,64})\\s*=\\s*)([^&;\\s"']+)`,
+  'gi',
+);
+
+export function maskExtraSensitivePostKeys(text: string): string {
+  return text
+    .replace(EXTRA_POST_JSON_STR_RE, (_m, p1: string, p2: string, p3: string) => (p2 ? `${p1}***${p3}` : `${p1}${p3}`))
+    .replace(EXTRA_POST_JSON_SCALAR_RE, (_m, p1: string) => `${p1}"***"`)
+    .replace(EXTRA_POST_KV_RE, (_m, p1: string, p2: string) => (p2 ? `${p1}***` : p1));
+}
+
 /** 敏感头名的**段**判据（按 `-` / `_` 切段后任一段命中）：
  *  `Authorization` / `Cookie` / `Set-Cookie` / `X-Api-Key` / `Proxy-Authorization` /
  *  `X-Auth-Token` / `X-CSRF-Token` / `X-Amz-Security-Token` / `X-Goog-Api-Key` …

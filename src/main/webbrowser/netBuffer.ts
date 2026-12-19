@@ -12,14 +12,18 @@
  * 预算实际装进 24~32MB 正文。
  */
 
-import { maskSensitiveInlineText } from '@shared/sensitiveText';
-import { cutText, cutTail } from '../../shared/text';
-import { redactTextUrls } from '../util/urlRedact';
+import { cutTail, detachDisplayText } from '../../shared/text';
+import { redactAndCutDetached } from '../util/urlRedact';
 
 /** 网络条目上限（原 100 条）。 */
 export const NET_LOG_CAP = 1000;
 /** 网络正文（响应体 / WS 帧 / SSE 事件）总预算。 */
 export const NET_BODY_BUDGET = 8 * 1024 * 1024;
+/** agent 标签页正文预算（控制自动调试捕获常驻上限）。 */
+export const AGENT_NET_BODY_BUDGET = 2 * 1024 * 1024;
+/** 跨组跨标签页正文总高/低水位线。 */
+export const GLOBAL_NET_BODY_BUDGET = 24 * 1024 * 1024;
+export const GLOBAL_NET_BODY_TARGET = 16 * 1024 * 1024;
 /** 单条请求体（postData）保留上限：只是展示/排障用，不占正文预算。 */
 export const POST_DATA_MAX = 8192;
 
@@ -56,9 +60,17 @@ export function appendBodyLine(
   maxLen: number,
 ): number {
   const prev = bodyBytesOf(e.body);
-  const full = `${e.body ?? ''}${line}\n`;
+  const incoming = `${line}\n`;
+  if (incoming.length >= maxLen) {
+    const truncated = incoming.length > maxLen || Boolean(e.body);
+    e.body = maxLen > 0 ? detachDisplayText(cutTail(incoming, maxLen)) : '';
+    e.bodyTruncated = e.bodyTruncated || truncated;
+    return Math.max(0, prevTotal - prev + bodyBytesOf(e.body));
+  }
+  const safeIncoming = detachDisplayText(incoming);
+  const full = `${e.body ?? ''}${safeIncoming}`;
   const truncated = full.length > maxLen;
-  e.body = truncated ? cutTail(full, maxLen) : full;
+  e.body = truncated ? detachDisplayText(cutTail(full, maxLen)) : full;
   e.bodyTruncated = e.bodyTruncated || truncated;
   return Math.max(0, prevTotal - prev + bodyBytesOf(e.body));
 }
@@ -73,14 +85,9 @@ export function appendBodyLine(
  * 淘汰场景双向漂移，且陈旧字节没有条目可扣 → 永久虚高 → 累计越过预算后该 tab
  * 所有后续正文都被误判超预算丢掉。把判断做成参数，调用方就没有"忘记检查"的机会。
  */
-/** 先脱敏后截断：避免超长载荷截断闭合引号导致掩码正则被绕过（B2）。 */
+/** 先有界预截断并脱敏再切片剥离父串：避免超长载荷截断漏掩码或 SlicedString 钉死大父串（B2）。 */
 export function redactAndCapText(text: string, maxLen: number): { text: string; truncated: boolean } {
-  const masked = maskSensitiveInlineText(redactTextUrls(text, 'full'));
-  const truncated = masked.length > maxLen || text.length > maxLen;
-  return {
-    text: masked.length > maxLen ? cutText(masked, maxLen) : masked,
-    truncated,
-  };
+  return redactAndCutDetached(text, maxLen, 'full');
 }
 
 export function redactAndCapPostData(postData: string | undefined): string | undefined {
@@ -162,4 +169,27 @@ export function trimNetBuffer(
     e.bodyTruncated = true;
   }
   return { evicted, bodyBytes: Math.max(0, bytes) };
+}
+
+/**
+ * 按条件就地丢弃条目的正文并同步扣减总字节数（条目元数据保留、标 `bodyTruncated=true`）。
+ */
+export function dropNetBodiesWhere<T extends NetBudgetEntry>(
+  entries: readonly T[],
+  bodyBytes: number,
+  predicate: (entry: T) => boolean,
+): { bodyBytes: number; droppedCount: number; reclaimedBytes: number } {
+  let bytes = bodyBytes;
+  let droppedCount = 0;
+  let reclaimedBytes = 0;
+  for (const e of entries) {
+    if (e.body === undefined || !predicate(e)) continue;
+    const removed = bodyBytesOf(e.body);
+    bytes -= removed;
+    reclaimedBytes += removed;
+    droppedCount++;
+    e.body = undefined;
+    e.bodyTruncated = true;
+  }
+  return { bodyBytes: Math.max(0, bytes), droppedCount, reclaimedBytes };
 }

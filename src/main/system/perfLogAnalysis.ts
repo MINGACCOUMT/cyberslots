@@ -110,6 +110,7 @@ function scenarioOf(entry: PerfLogEntry): string {
   if (entry.msg === 'resident thrash') return 'resident-cap-and-cold-load';
   if (entry.msg === 'event loop stall') return 'main-event-loop-budget';
   if (entry.msg === 'memory pressure') return 'main-memory-budget';
+  if (entry.msg === 'memory pressure relief' || entry.msg === 'memory pressure reclaimer failed') return 'main-memory-budget';
   if (entry.msg === 'process bloat') return 'managed-runtime-resources';
   if (entry.scope === 'perf.ipc' && entry.msg === 'ipc slow') return 'slow-ipc-budget';
   if (entry.scope === 'remote' && /slow|backpressure|rate limit/iu.test(entry.msg)) return 'slow-rpc-budget';

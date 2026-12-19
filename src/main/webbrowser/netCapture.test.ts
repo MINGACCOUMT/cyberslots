@@ -8,11 +8,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WebNetworkEntry } from '../../shared/webBrowser';
-import { NET_LOG_CAP, POST_DATA_MAX } from './netBuffer';
+import { CDP_NET_ENABLE_PARAMS } from './captureDebugger';
+import {
+  AGENT_NET_BODY_BUDGET,
+  GLOBAL_NET_BODY_BUDGET,
+  GLOBAL_NET_BODY_TARGET,
+  NET_LOG_CAP,
+  POST_DATA_MAX,
+} from './netBuffer';
 import {
   SUBTARGET_ENABLE_TIMEOUT_MS,
   clearNetBuffers,
   collectNetworkBodies,
+  dropPreviousDocumentNetBodies,
   finishedKey,
   onAttachedToTarget,
   onNetExtraInfo,
@@ -23,6 +31,9 @@ import {
   onNetWebSocketClosed,
   onNetWebSocketFrame,
   purgeNetEntryMeta,
+  reclaimTabNetBodies,
+  reclaimWebGroupsMemory,
+  trimGlobalGroupsNetBodies,
   trimNetLog,
   type NetCaptureTab,
 } from './netCapture';
@@ -934,9 +945,214 @@ describe('collectNetworkBodies · 缓冲优先与失败分类', () => {
     await onAttachedToTarget(t, { sessionId: 'sub-iframe-1', targetInfo: { type: 'iframe' } });
     expect(t.netSessions.get('sub-iframe-1')).toBe('iframe');
     expect(t.netDisabledSessions.has('sub-iframe-1')).toBe(false);
-    expect(d.sendCommand).toHaveBeenCalledWith('Network.enable', {}, 'sub-iframe-1');
+    expect(d.sendCommand).toHaveBeenCalledWith('Network.enable', CDP_NET_ENABLE_PARAMS, 'sub-iframe-1');
     expect(d.sendCommand).toHaveBeenCalledWith('Runtime.enable', {}, 'sub-iframe-1');
     expect(d.sendCommand).toHaveBeenCalledWith('Log.enable', {}, 'sub-iframe-1');
     expect(d.sendCommand).toHaveBeenCalledWith('Runtime.runIfWaitingForDebugger', {}, 'sub-iframe-1');
+  });
+});
+
+describe('超大响应自动抓取闸门、agent 预算与内存回收', () => {
+  it('onNetFinished：encodedDataLength 或 Content-Length 超限时跳过自动取体，显式 collectNetworkBodies 仍可走 CDP 现取', async () => {
+    const t = tab();
+    const bigBundle = entry({ id: 'js-41mb', type: 'Script' });
+    const bigXhr = entry({
+      id: 'xhr-2mb',
+      type: 'XHR',
+      resHeaders: { 'Content-Length': String(2 * 1024 * 1024) },
+    });
+    t.netLog.push(bigBundle, bigXhr);
+    t.netMime.set('js-41mb', 'application/javascript');
+    t.netMime.set('xhr-2mb', 'application/json');
+    const d = fakeDbg((method, params) => {
+      if (method === 'Network.getResponseBody') return { body: `body:${String(params.requestId)}` };
+      return undefined;
+    });
+    attach(t, d);
+
+    await onNetFinished(t, { requestId: 'js-41mb', encodedDataLength: 41_300_000 }, () => undefined);
+    await onNetFinished(t, { requestId: 'xhr-2mb' }, () => undefined);
+
+    expect(d.sendCommand).not.toHaveBeenCalled();
+    expect(bigBundle.body).toBeUndefined();
+    expect(bigBundle.bodyTruncated).toBeUndefined();
+    expect(bigXhr.body).toBeUndefined();
+    expect(bigXhr.bodyTruncated).toBeUndefined();
+
+    // 显式按需取体仍可直接走 CDP 获取
+    const out = await collectNetworkBodies(t, ['js-41mb', 'xhr-2mb']);
+    expect(d.sendCommand).toHaveBeenCalledTimes(2);
+    expect(out.get('js-41mb')).toEqual({ body: 'body:js-41mb', base64Encoded: false });
+    expect(out.get('xhr-2mb')).toEqual({ body: 'body:xhr-2mb', base64Encoded: false });
+  });
+
+  it('onNetFinished：非 preserve 非录制下，仅严格早于当前文档的旧请求跳过自动取体（待提交与 navId=0 不误伤）', async () => {
+    const t = tab({ debugDocumentSeq: 2, debugPreserve: false, recording: false });
+    const oldEntry = Object.assign(entry({ id: 'old-doc-req', type: 'XHR' }), { navigationId: 1 });
+    const pendingEntry = Object.assign(entry({ id: 'pending-doc-req', type: 'XHR' }), { navigationId: 3 });
+    const stubEntry = Object.assign(entry({ id: 'stub-doc-req', type: 'XHR' }), { navigationId: 0 });
+    t.netLog.push(oldEntry, pendingEntry, stubEntry);
+    t.netMime.set('old-doc-req', 'application/json');
+    t.netMime.set('pending-doc-req', 'application/json');
+    t.netMime.set('stub-doc-req', 'application/json');
+    const d = fakeDbg((method, params) => {
+      if (method === 'Network.getResponseBody') return { body: `ok:${String(params.requestId)}` };
+      return undefined;
+    });
+    attach(t, d);
+
+    await onNetFinished(t, { requestId: 'old-doc-req' }, () => undefined);
+    expect(d.sendCommand).not.toHaveBeenCalled();
+    expect(oldEntry.body).toBeUndefined();
+
+    await onNetFinished(t, { requestId: 'pending-doc-req' }, () => undefined);
+    await onNetFinished(t, { requestId: 'stub-doc-req' }, () => undefined);
+    expect(pendingEntry.body).toBe('ok:pending-doc-req');
+    expect(stubEntry.body).toBe('ok:stub-doc-req');
+  });
+
+  it('onNetFinished：gzip 压缩响应按解压估算体积拦截自动取体（50KB gzip Script 预估 300KB > 256KiB）', async () => {
+    const t = tab();
+    const gzScript = entry({
+      id: 'gz-js',
+      type: 'Script',
+      resHeaders: { 'Content-Encoding': 'gzip', 'Content-Length': '50000' },
+    });
+    const gzJson = entry({
+      id: 'gz-api',
+      type: 'XHR',
+      resHeaders: { 'Content-Encoding': 'br', 'Content-Length': '10000' },
+    });
+    t.netLog.push(gzScript, gzJson);
+    t.netMime.set('gz-js', 'application/javascript');
+    t.netMime.set('gz-api', 'application/json');
+    const d = fakeDbg(() => ({ body: 'x' }));
+    attach(t, d);
+
+    await onNetFinished(t, { requestId: 'gz-js', encodedDataLength: 50_000 }, () => undefined);
+    expect(d.sendCommand).not.toHaveBeenCalled();
+    expect(gzScript.body).toBeUndefined();
+
+    await onNetFinished(t, { requestId: 'gz-api', encodedDataLength: 10_000 }, () => undefined);
+    expect(d.sendCommand).toHaveBeenCalledTimes(1);
+    expect(gzJson.body).toBe('x');
+  });
+
+  it('agent tab 使用更紧的 2MiB AGENT_NET_BODY_BUDGET 淘汰最旧正文', () => {
+    const t = tab({ owner: 'agent' });
+    const chunk = 'x'.repeat(600 * 1024);
+    for (let i = 0; i < 4; i++) {
+      const item = entry({ id: `a-${i}`, body: chunk });
+      t.netLog.push(item);
+      t.netBodyBytes += chunk.length;
+    }
+    trimNetLog(t);
+    expect(t.netBodyBytes).toBeLessThanOrEqual(AGENT_NET_BODY_BUDGET);
+    expect(t.netLog[0]?.body).toBeUndefined();
+    expect(t.netLog[0]?.bodyTruncated).toBe(true);
+    expect(t.netLog[3]?.body).toBe(chunk);
+  });
+
+  it('dropPreviousDocumentNetBodies / reclaimTabNetBodies 回收正文与流帧并保留元数据及 capturedFrames', async () => {
+    const t = tab({ debugDocumentSeq: 2 });
+    const oldHttp = Object.assign(entry({ id: 'old-http', body: 'old-http-body' }), { navigationId: 1 });
+    const currHttp = Object.assign(entry({ id: 'curr-http', body: 'curr-http-body' }), { navigationId: 2 });
+    const oldWs = Object.assign(entry({ id: 'old-ws', type: 'WebSocket', method: 'WS' }), { navigationId: 1 });
+    t.netLog.push(oldHttp, currHttp, oldWs);
+    t.netBodyBytes = 'old-http-body'.length + 'curr-http-body'.length;
+    onNetWebSocketFrame(t, { requestId: 'old-ws', response: { opcode: 1, payloadData: 'ws-frame-1' } }, 'received', () => undefined);
+
+    const dropOld = dropPreviousDocumentNetBodies(t, 2);
+    expect(dropOld.droppedEntries).toBeGreaterThanOrEqual(2);
+    expect(oldHttp.body).toBeUndefined();
+    expect(oldHttp.bodyTruncated).toBe(true);
+    expect(currHttp.body).toBe('curr-http-body');
+    expect(t.netAgentStreams?.get('old-ws')?.capturedFrames).toBe(1);
+    expect(t.netAgentStreams?.get('old-ws')?.frames).toEqual([]);
+    expect(t.netAgentStreamBytes).toBe(0);
+
+    const full = reclaimTabNetBodies(t);
+    expect(full.droppedEntries).toBe(1);
+    expect(currHttp.body).toBeUndefined();
+    expect(t.netBodyBytes).toBe(0);
+    expect(t.netLog).toHaveLength(3);
+  });
+
+  it('trimGlobalGroupsNetBodies：超 24MiB 高水位淘汰至 ≤16MiB，优先保护录制页与当前活跃 tab', () => {
+    const oldChunk = 'a'.repeat(5 * 1024 * 1024);
+    const tabIdle = tab({ lastActiveAt: 100, debugDocumentSeq: 2 });
+    for (let i = 0; i < 3; i++) {
+      tabIdle.netLog.push(Object.assign(entry({ id: `i-${i}`, body: oldChunk }), { navigationId: i === 2 ? 2 : 1 }));
+      tabIdle.netBodyBytes += oldChunk.length;
+    }
+    const tabRec = tab({ lastActiveAt: 50, recording: true });
+    tabRec.netLog.push(entry({ id: 'rec-1', body: oldChunk }));
+    tabRec.netBodyBytes = oldChunk.length;
+
+    const tabActive = tab({ lastActiveAt: 500, debugDocumentSeq: 1 });
+    tabActive.netLog.push(Object.assign(entry({ id: 'act-1', body: oldChunk }), { navigationId: 1 }));
+    tabActive.netBodyBytes = oldChunk.length;
+
+    // 总计 25MiB > 24MiB 高水位
+    expect(tabIdle.netBodyBytes + tabRec.netBodyBytes + tabActive.netBodyBytes).toBeGreaterThan(GLOBAL_NET_BODY_BUDGET);
+
+    const res = trimGlobalGroupsNetBodies([{ tabs: [tabIdle, tabRec, tabActive] }], tabActive);
+    expect(res.reclaimedBytes).toBeGreaterThan(0);
+    expect(tabIdle.netBodyBytes + tabRec.netBodyBytes + tabActive.netBodyBytes).toBeLessThanOrEqual(GLOBAL_NET_BODY_TARGET);
+    // 录制页与受保护当前页仍保留
+    expect(tabRec.netLog[0]?.body).toBe(oldChunk);
+    expect(tabActive.netLog[0]?.body).toBe(oldChunk);
+  });
+
+  it('reclaimWebGroupsMemory：warn 只清旧文档并在总缓冲超 8MiB 时才压至 4MiB；severe 全量回收并裁剪 console', () => {
+    const normalTab = Object.assign(tab({ debugDocumentSeq: 2 }), { debugWatch: false });
+    normalTab.netLog.push(
+      Object.assign(entry({ id: 'n-old', body: 'old-n' }), { navigationId: 1 }),
+      Object.assign(entry({ id: 'n-curr', body: 'abc' }), { navigationId: 2 }),
+    );
+    normalTab.netBodyBytes = 'old-n'.length + 'abc'.length;
+    const recTab = tab({ recording: true, debugDocumentSeq: 2 });
+    recTab.netLog.push(
+      Object.assign(entry({ id: 'r-old', body: 'old' }), { navigationId: 1 }),
+      Object.assign(entry({ id: 'r-new', body: 'new' }), { navigationId: 2 }),
+    );
+    recTab.netBodyBytes = 6;
+    const fullRec = Object.assign(recTab, {
+      consoleLog: Array.from({ length: 80 }, (_, i) => ({ id: i, level: 'log', text: `m${i}`, ts: i })),
+      recentConsoleFingerprints: new Map([['k', [1]]]),
+      debugWatch: false,
+      debugPending: { console: [{ id: 1 }], network: [] },
+    });
+
+    // 小于 8MiB 水位：warn 只清非录制页的旧文档正文，保留当前文档与录制页
+    const warnSmall = reclaimWebGroupsMemory([{ tabs: [normalTab, fullRec] }], false);
+    expect(warnSmall.reclaimedBodyBytes).toBe('old-n'.length);
+    expect(normalTab.netLog[0]?.body).toBeUndefined();
+    expect(normalTab.netLog[1]?.body).toBe('abc');
+    expect(fullRec.netLog[0]?.body).toBe('old');
+    expect(fullRec.consoleLog).toHaveLength(80);
+    expect(fullRec.debugPending.console).toEqual([]);
+    expect(fullRec.recentConsoleFingerprints.size).toBe(0);
+
+    // 超过 8MiB 水位：warn 把非录制页当前文档压至 ≤4MiB
+    const bigBody = 'x'.repeat(5 * 1024 * 1024);
+    const heavyTab = tab({ debugDocumentSeq: 1 });
+    heavyTab.netLog.push(
+      Object.assign(entry({ id: 'h1', body: bigBody }), { navigationId: 1 }),
+      Object.assign(entry({ id: 'h2', body: bigBody }), { navigationId: 1 }),
+    );
+    heavyTab.netBodyBytes = bigBody.length * 2;
+    const warnHeavy = reclaimWebGroupsMemory([{ tabs: [heavyTab, fullRec] }], false);
+    expect(warnHeavy.reclaimedBodyBytes).toBeGreaterThan(0);
+    expect(heavyTab.netBodyBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(fullRec.netLog[0]?.body).toBe('old');
+
+    const critRes = reclaimWebGroupsMemory([{ tabs: [normalTab, fullRec] }], true);
+    expect(critRes.reclaimedBodyBytes).toBe('abc'.length + 'old'.length);
+    expect(critRes.trimmedConsoleEntries).toBe(30);
+    expect(normalTab.netLog[1]?.body).toBeUndefined();
+    expect(fullRec.netLog[0]?.body).toBeUndefined();
+    expect(fullRec.netLog[1]?.body).toBe('new');
+    expect(fullRec.consoleLog).toHaveLength(50);
   });
 });

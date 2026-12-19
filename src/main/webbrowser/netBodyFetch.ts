@@ -82,6 +82,17 @@ const UNSUPPORTED_TYPES = new Set(['image', 'font', 'media', 'preflight', 'webso
 /** 会自动缓冲响应正文的类型（`onNetFinished` 的取体准入面）。 */
 const AUTO_BODY_TYPES = new Set(['xhr', 'fetch', 'document', 'stylesheet', 'script']);
 
+/** 自动抓取响应正文的原始体积上限：数据/文档 1 MiB，脚本/样式 256 KiB（超限只留元数据，显式 includeBody 仍可按需现取）。 */
+export const AUTO_BODY_MAX_BYTES_DATA = 1 * 1024 * 1024;
+export const AUTO_BODY_MAX_BYTES_ASSET = 256 * 1024;
+
+export function autoBodyMaxBytesForType(type: string): number {
+  const t = type.toLowerCase();
+  if (t === 'script' || t === 'stylesheet') return AUTO_BODY_MAX_BYTES_ASSET;
+  if (t === 'xhr' || t === 'fetch' || t === 'document') return AUTO_BODY_MAX_BYTES_DATA;
+  return 0;
+}
+
 /** 文本类 mime 判据（与 onNetFinished 既有口径同源：json/text/html/xml/js/css…）。 */
 const TEXT_MIME_RE = /(json|text|html|xml|javascript|ecmascript|css|csv|graphql|yaml|x-www-form-urlencoded)/i;
 
@@ -95,16 +106,20 @@ export function isTextMime(mime: string): boolean {
  *
  * 规则：
  *  1. 类型不在 `AUTO_BODY_TYPES`（图片/字体/媒体/WS/SSE/预检…）→ 不取；
- *  2. **mime 已知且非文本** → 不取（已知二进制还发一次 `Network.getResponseBody`
+ *  2. 已知原始大小（`Content-Length` / `encodedDataLength`）超过该类型的自动抓取上限 → 不取；
+ *  3. **mime 已知且非文本** → 不取（已知二进制还发一次 `Network.getResponseBody`
  *     只是白跑一趟 CDP，还会把 64KB 二进制读进主进程再丢掉）；
- *  3. **mime 缺失** 时只有 XHR/Fetch 才探取（responseReceived 漏采时仍可能拿到正文），
+ *  4. **mime 缺失** 时只有 XHR/Fetch 才探取（responseReceived 漏采时仍可能拿到正文），
  *     其余类型缺 mime 无法证明是文本，按二进制处理（与 `classifyNetBodyFailure` 同口径）。
  *
  * mime 判定一律走 `isTextMime`，**不得**在调用方再写一份正则。
  */
-export function shouldAutoFetchBody(type: string, mime: string): boolean {
+export function shouldAutoFetchBody(type: string, mime: string, knownSizeBytes?: number): boolean {
   const t = type.toLowerCase();
   if (!AUTO_BODY_TYPES.has(t)) return false;
+  if (typeof knownSizeBytes === 'number' && Number.isFinite(knownSizeBytes) && knownSizeBytes > autoBodyMaxBytesForType(t)) {
+    return false;
+  }
   if (mime.length > 0) return isTextMime(mime);
   return t === 'xhr' || t === 'fetch';
 }

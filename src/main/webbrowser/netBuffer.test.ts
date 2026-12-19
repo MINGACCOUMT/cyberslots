@@ -7,9 +7,15 @@
  *   5. 正文总量按**真实 UTF-8 字节**记账（Buffer.byteLength），中文/emoji 不会
  *      按 UTF-16 码元被低估而突破预算。
  */
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { buildSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 
-import { appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, POST_DATA_MAX, trimNetBuffer } from './netBuffer';
+import {
+  appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, dropNetBodiesWhere,
+  POST_DATA_MAX, redactAndCapText, trimNetBuffer,
+} from './netBuffer';
 
 const e = (id: string, body?: string): { id: string; body?: string; bodyTruncated?: boolean } => ({ id, body });
 
@@ -215,5 +221,71 @@ describe('UTF-8 字节账（中文 / emoji 不按 UTF-16 码元计数）', () =>
     const r = trimNetBuffer(entries, 9, 1, 1_000);
     expect(r.evicted).toEqual(['a']);
     expect(r.bodyBytes).toBe(1);
+  });
+});
+
+describe('父串剥离与按条件释放正文', () => {
+  it('redactAndCapText：2MB 载荷仍触发掩码且结果长度不超过上限', () => {
+    const huge = `${'a'.repeat(60_000)}{"token":"SECRET_NEAR_EDGE"}${'b'.repeat(2_000_000)}`;
+    const res = redactAndCapText(huge, 65_536);
+    expect(res.truncated).toBe(true);
+    expect(res.text.length).toBeLessThanOrEqual(65_536);
+    expect(res.text).not.toContain('SECRET_NEAR_EDGE');
+  });
+
+  it('dropNetBodiesWhere：只清理命中条目的正文并按 UTF-8 字节扣净（保留条目元数据）', () => {
+    const entries = [e('a', '中文'), e('b', '😀'), e('c', 'keep')]; // 6 + 4 + 4 = 14
+    const res = dropNetBodiesWhere(entries, 14, (x) => x.id !== 'c');
+    expect(res).toEqual({ bodyBytes: 4, droppedCount: 2, reclaimedBytes: 10 });
+    expect(entries[0]?.body).toBeUndefined();
+    expect(entries[0]?.bodyTruncated).toBe(true);
+    expect(entries[1]?.body).toBeUndefined();
+    expect(entries[1]?.bodyTruncated).toBe(true);
+    expect(entries[2]?.body).toBe('keep');
+    expect(entries[2]?.bodyTruncated).toBeUndefined();
+  });
+
+  it('applyResponseBody / appendBodyLine 在真实 --expose-gc V8 堆下释放 SlicedString 父串引用', () => {
+    const bundled = buildSync({
+      stdin: {
+        contents: `
+          import v8 from 'node:v8';
+          import { applyResponseBody, appendBodyLine } from './src/main/webbrowser/netBuffer.ts';
+          const kept = [];
+          for (let i = 0; i < 60; i++) {
+            const big = (String(i % 10) + 'X').repeat(1_000_000);
+            const e1 = { id: 'r' + i };
+            applyResponseBody(e1, big, 0, 65_536, true);
+            kept.push(e1);
+            const e2 = { id: 's' + i };
+            appendBodyLine(e2, big, 0, 65_536);
+            kept.push(e2);
+          }
+          global.gc();
+          global.gc();
+          const lo = v8.getHeapSpaceStatistics().find((s) => s.space_name === 'large_object_space')?.space_used_size ?? 0;
+          process.stdout.write(JSON.stringify({
+            heapMb: process.memoryUsage().heapUsed / 1048576,
+            loMb: lo / 1048576,
+            n: kept.length,
+          }));
+        `,
+        resolveDir: process.cwd(),
+        loader: 'ts',
+      },
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      write: false,
+      alias: { '@shared': resolve(process.cwd(), 'src/shared') },
+    });
+    const raw = execFileSync(process.execPath, ['--expose-gc', '--input-type=module'], {
+      input: bundled.outputFiles[0]!.text,
+      encoding: 'utf8',
+    });
+    const stats = JSON.parse(raw) as { heapMb: number; loMb: number; n: number };
+    expect(stats.n).toBe(120);
+    expect(stats.loMb).toBeLessThan(20);
+    expect(stats.heapMb).toBeLessThan(45);
   });
 });

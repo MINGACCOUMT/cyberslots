@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { build } from "esbuild";
 import { describe, expect, it, vi } from "vitest";
 import type { Frame, Page } from "playwright-core";
 
@@ -543,5 +546,205 @@ describe("PwDebugCollector 文档代次", () => {
     expect(net!.netErrorEntries.map((entry) => entry.navigationId)).toEqual([1]);
     const con = await collector.consoleSnapshot(page as unknown as Page);
     expect(con!.console.at(-1)).toMatchObject({ navigationId: 2, text: "current-route-error" });
+  });
+
+  it("reclaimMemory：warn 回收 WS 帧与旧文档 Response 并保留当前文档；severe 全清响应并裁剪 console", async () => {
+    const collector = new PwDebugCollector();
+    const page = new FakePage("reclaim", { url: "https://a.example/one" });
+    collector.ensureAttached(page as unknown as Page);
+    const { EventEmitter } = await import("node:events");
+
+    const oldReq = fakeReq({ url: "https://a.example/api/old", type: "xhr" });
+    page.emitTestEvent("request", oldReq);
+    page.emitTestEvent("response", {
+      request: () => oldReq,
+      url: () => oldReq.url(),
+      status: () => 200,
+      headers: () => ({ "content-type": "application/json" }),
+      body: async () => Buffer.from('{"doc":1}'),
+    });
+    page.emitTestEvent("requestfinished", oldReq);
+
+    const ws = new EventEmitter() as import("node:events").EventEmitter & { url: () => string };
+    ws.url = () => "wss://a.example/live";
+    page.emitTestEvent("websocket", ws);
+    ws.emit("framesent", { payload: "hello-ws" });
+
+    page.emitTestEvent("request", fakeReq({ url: "https://a.example/two", type: "document", frame: page.mainFrame() }));
+    page.emitNavigate("https://a.example/two");
+
+    const currReq = fakeReq({ url: "https://a.example/api/curr", type: "xhr" });
+    page.emitTestEvent("request", currReq);
+    page.emitTestEvent("response", {
+      request: () => currReq,
+      url: () => currReq.url(),
+      status: () => 200,
+      headers: () => ({ "content-type": "application/json" }),
+      body: async () => Buffer.from('{"doc":2}'),
+    });
+    page.emitTestEvent("requestfinished", currReq);
+
+    for (let i = 0; i < 80; i++) {
+      page.emitTestEvent("console", { type: () => "log", text: () => `line-${i}`, location: () => ({}) });
+    }
+
+    const warnRes = collector.reclaimMemory(false);
+    expect(warnRes.pagesTouched).toBe(1);
+    expect(warnRes.reclaimedWsBytes).toBeGreaterThan(0);
+    expect(warnRes.droppedResponses).toBe(1);
+
+    const snap = await collector.networkSnapshot(page as unknown as Page);
+    const oldEntry = snap!.network.find((e) => e.url.endsWith("/api/old"))!;
+    const currEntry = snap!.network.find((e) => e.url.endsWith("/api/curr"))!;
+    const wsEntry = snap!.network.find((e) => e.type === "WebSocket")!;
+    const bodiesWarn = await collector.networkBodies(page as unknown as Page, [oldEntry.id, currEntry.id, wsEntry.id]);
+    expect(bodiesWarn.get(oldEntry.id)).toMatchObject({ code: "body-dropped" });
+    expect(bodiesWarn.get(currEntry.id)).toEqual({ body: '{"doc":2}', base64Encoded: false });
+    expect(bodiesWarn.get(wsEntry.id)).toMatchObject({ code: "body-dropped" });
+
+    const severeRes = collector.reclaimMemory(true);
+    expect(severeRes.droppedResponses).toBe(1);
+    const bodiesSevere = await collector.networkBodies(page as unknown as Page, [currEntry.id]);
+    expect(bodiesSevere.get(currEntry.id)).toMatchObject({ code: "body-dropped" });
+    const conSnap = await collector.consoleSnapshot(page as unknown as Page);
+    expect(conSnap!.console).toHaveLength(50);
+  });
+
+  it("PwDebugCollector 在真实 --expose-gc V8 堆下释放 2MB console 与 postData 父串引用", async () => {
+    const bundled = await build({
+      stdin: {
+        contents: `
+          import v8 from 'node:v8';
+          import { EventEmitter } from 'node:events';
+          import { PwDebugCollector } from './src/main/browser/pwDebugCollector.ts';
+          const emitter = new EventEmitter();
+          const page = Object.assign(emitter, {
+            isClosed: () => false,
+            url: () => 'https://a.example/',
+            title: async () => 'T',
+            mainFrame: () => ({}),
+          });
+          const collector = new PwDebugCollector();
+          collector.ensureAttached(page);
+          for (let i = 0; i < 60; i++) {
+            const big = 'msg-' + i + '-' + (String(i % 10) + 'Q').repeat(1_000_000);
+            emitter.emit('console', {
+              type: () => (i % 2 === 0 ? 'error' : 'log'),
+              text: () => big,
+              location: () => ({ url: 'https://a.example/app.js', lineNumber: 1, columnNumber: 1 }),
+            });
+            emitter.emit('request', {
+              url: () => 'https://a.example/post/' + i,
+              method: () => 'POST',
+              resourceType: () => 'xhr',
+              headers: () => ({}),
+              postData: () => big,
+              frame: () => null,
+            });
+          }
+          const conSnap = await collector.consoleSnapshot(page);
+          const netSnap = await collector.networkSnapshot(page);
+          global.gc();
+          global.gc();
+          const lo = v8.getHeapSpaceStatistics().find((s) => s.space_name === 'large_object_space')?.space_used_size ?? 0;
+          process.stdout.write(JSON.stringify({
+            heapMb: process.memoryUsage().heapUsed / 1048576,
+            loMb: lo / 1048576,
+            conCount: conSnap?.console.length ?? 0,
+            netCount: netSnap?.network.length ?? 0,
+          }));
+        `,
+        resolveDir: process.cwd(),
+        loader: "ts",
+      },
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      write: false,
+      alias: { "@shared": resolve(process.cwd(), "src/shared") },
+      plugins: [
+        {
+          name: "stub-electron",
+          setup(build) {
+            build.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "electron-stub" }));
+            build.onLoad({ filter: /.*/, namespace: "electron-stub" }, () => ({
+              contents: "export const app = { getPath: () => '/tmp' };",
+              loader: "js",
+            }));
+          },
+        },
+      ],
+    });
+    const raw = execFileSync(process.execPath, ["--expose-gc", "--input-type=module"], {
+      input: bundled.outputFiles[0]!.text,
+      encoding: "utf8",
+    });
+    const stats = JSON.parse(raw) as { heapMb: number; loMb: number; conCount: number; netCount: number };
+    expect(stats.conCount).toBe(60);
+    expect(stats.netCount).toBe(60);
+    expect(stats.loMb).toBeLessThan(20);
+    expect(stats.heapMb).toBeLessThan(40);
+  });
+
+  it("超长 JSON postData 仍掩码 card/cvv/iban/account/payment 扩展敏感键名且限制超大 data: source 长度", async () => {
+    const collector = new PwDebugCollector();
+    const page = new FakePage("extra-redact", { url: "https://a.example/pay" });
+    collector.ensureAttached(page as unknown as Page);
+
+    const hugePost = JSON.stringify({
+      card_number: "4111222233334444",
+      cvv: 987,
+      iban: "DE89370400440532013000",
+      account: "9876543210",
+      payment_id: "pay_secret_xyz",
+      pad: "p".repeat(80_000),
+    });
+    const req = fakeReq({ url: "https://a.example/api/pay", method: "POST", type: "xhr", postData: hugePost });
+    page.emitTestEvent("request", req);
+    page.emitTestEvent("console", {
+      type: () => "log",
+      text: () => "hi",
+      location: () => ({ url: `data:text/javascript,${"z".repeat(5_000)}`, lineNumber: 0, columnNumber: 0 }),
+    });
+
+    const netSnap = await collector.networkSnapshot(page as unknown as Page);
+    const pd = netSnap!.network[0]?.postData ?? "";
+    expect(pd.length).toBeLessThanOrEqual(8192);
+    expect(pd).not.toContain("4111222233334444");
+    expect(pd).not.toContain("987");
+    expect(pd).not.toContain("DE89370400440532013000");
+    expect(pd).not.toContain("9876543210");
+    expect(pd).not.toContain("pay_secret_xyz");
+
+    const conSnap = await collector.consoleSnapshot(page as unknown as Page);
+    expect(conSnap!.console[0]?.source?.length).toBeLessThanOrEqual(520);
+  });
+
+  it("reclaimMemory warn 档保留当前文档 WebSocket 流（≤2MiB），仅清理旧文档流", async () => {
+    const collector = new PwDebugCollector();
+    const page = new FakePage("ws-warn", { url: "https://a.example/one" });
+    collector.ensureAttached(page as unknown as Page);
+    const { EventEmitter } = await import("node:events");
+
+    const oldWs = new EventEmitter() as import("node:events").EventEmitter & { url: () => string };
+    oldWs.url = () => "wss://a.example/old";
+    page.emitTestEvent("websocket", oldWs);
+    oldWs.emit("framesent", { payload: "old-frame" });
+
+    page.emitTestEvent("request", fakeReq({ url: "https://a.example/two", type: "document", frame: page.mainFrame() }));
+    page.emitNavigate("https://a.example/two");
+
+    const currWs = new EventEmitter() as import("node:events").EventEmitter & { url: () => string };
+    currWs.url = () => "wss://a.example/curr";
+    page.emitTestEvent("websocket", currWs);
+    currWs.emit("framesent", { payload: "curr-frame" });
+
+    collector.reclaimMemory(false);
+    const snap = await collector.networkSnapshot(page as unknown as Page);
+    const oldEntry = snap!.network.find((e) => e.url.endsWith("/old"))!;
+    const currEntry = snap!.network.find((e) => e.url.endsWith("/curr"))!;
+    const bodies = await collector.networkBodies(page as unknown as Page, [oldEntry.id, currEntry.id]);
+    expect(bodies.get(oldEntry.id)).toMatchObject({ code: "body-dropped" });
+    expect(bodies.get(currEntry.id)).toMatchObject({ body: expect.stringContaining("curr-frame") });
   });
 });

@@ -3017,6 +3017,10 @@ export class BrowserService {
     );
   }
 
+  reclaimMemory(severe = false): { pagesTouched: number; reclaimedWsBytes: number; droppedResponses: number } {
+    return this.pwDebug.reclaimMemory(severe);
+  }
+
   // ------------------------------------------------------------ 审计
 
   /** 动作历史：实现在 actionHistory.ts 叶子，门面签名不变。 */

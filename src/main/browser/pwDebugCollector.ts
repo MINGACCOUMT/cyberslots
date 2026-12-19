@@ -16,13 +16,13 @@
 import type { ConsoleMessage, Frame, Page, Request, Response, WebSocket } from "playwright-core";
 import { fmtBytes, fmtSeconds } from "@shared/format";
 import { maskSensitiveInlineText } from "@shared/sensitiveText";
-import { cutTail } from "@shared/text";
+import { cutDetachedText, cutTail, cutText, detachDisplayText } from "@shared/text";
 import type { WebConsoleEntry, WebNetworkEntry } from "@shared/webBrowser";
 
 import type { NetBodyFailure } from "../webbrowser/netBodyFetch";
 import { withDeadline } from "../util/async";
 import type { DocumentScoped } from "../util/documentEvidence";
-import { redactTextUrls, redactUrlForTool, stripUrlSensitive } from "../util/urlRedact";
+import { redactAndCutDetached, redactTextUrls, redactUrlForTool, stripUrlSensitive } from "../util/urlRedact";
 import type {
   ConsoleBufferSnapshot,
   ErrorEntryInput,
@@ -30,7 +30,8 @@ import type {
   NetworkBufferSnapshot,
   NetworkRequestTiming,
 } from "./dataTools";
-import { BUDGET, cutText, redactPostDataLike } from "./policy";
+import { BUDGET, redactPostDataLike } from "./policy";
+import { maskExtraSensitivePostKeys } from "./policyRedaction";
 import { L } from "../i18n";
 
 const NET_BODY_TIMEOUT_MS = 2_000;
@@ -212,7 +213,7 @@ function recordPwTiming(bucket: PageDebugBucket, id: string, req: Request): void
 }
 
 function trimMaskedTailUtf8(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return detachDisplayText(text);
   let lo = 0;
   let hi = Math.min(text.length, maxBytes);
   let best = "";
@@ -226,7 +227,7 @@ function trimMaskedTailUtf8(text: string, maxBytes: number): string {
       hi = mid - 1;
     }
   }
-  return best;
+  return detachDisplayText(best);
 }
 
 function formatPwWsPayload(dir: "sent" | "received", payload: string | Buffer): string {
@@ -269,6 +270,8 @@ function appendPwWsLine(
     bytes = Buffer.byteLength(frameText, "utf8");
     st.truncated = true;
     entry.bodyTruncated = true;
+  } else {
+    frameText = detachDisplayText(frameText);
   }
 
   st.frames.push({ text: frameText, bytes, isDataFrame });
@@ -336,9 +339,13 @@ function safePostData(req: Request): string | undefined {
   try {
     const raw = req.postData();
     if (typeof raw !== "string" || raw.length === 0) return undefined;
-    // 先脱敏再截断，避免长载荷切掉闭合引号导致凭据逃逸（B2）
+    // 先有界预截断并补齐扩展敏感键名掩码再切片剥离父串，避免超长载荷跳过 JSON 解析漏脱敏或 SlicedString 钉住大父串（B2）
+    if (raw.length > POST_DATA_MAX_CHARS + 65_536) {
+      const pre = cutText(raw, POST_DATA_MAX_CHARS + 65_536);
+      return redactAndCutDetached(maskExtraSensitivePostKeys(pre), POST_DATA_MAX_CHARS, "full").text;
+    }
     const masked = redactPostDataLike(raw) ?? raw;
-    return cutText(masked, POST_DATA_MAX_CHARS);
+    return cutDetachedText(masked, POST_DATA_MAX_CHARS);
   } catch {
     return undefined;
   }
@@ -400,15 +407,17 @@ export class PwDebugCollector implements PwDebugCollectorLike {
       if (bucket.detached) return;
       try {
         const level = mapConsoleLevel(msg.type());
-        // 先脱敏后截断：避免截去闭合引号后泄漏长秘密前缀（B2）
-        const masked = maskSensitiveInlineText(redactTextUrls(msg.text(), "full"));
-        const text = cutText(masked, CONSOLE_TEXT_MAX_CHARS);
+        // 先有界预截断并脱敏再切片剥离父串：避免截去闭合引号后泄漏长秘密前缀或钉住父串（B2）
+        const text = redactAndCutDetached(msg.text(), CONSOLE_TEXT_MAX_CHARS, "full").text;
         const loc = msg.location();
         const locUrl = loc?.url;
         const sourceLoc = locUrl
-          ? typeof loc.lineNumber === "number"
-            ? `${redactUrlForTool(locUrl)}:${loc.lineNumber + 1}:${(typeof loc.columnNumber === "number" ? loc.columnNumber : 0) + 1}`
-            : redactUrlForTool(locUrl)
+          ? cutDetachedText(
+              typeof loc.lineNumber === "number"
+                ? `${redactUrlForTool(locUrl)}:${loc.lineNumber + 1}:${(typeof loc.columnNumber === "number" ? loc.columnNumber : 0) + 1}`
+                : redactUrlForTool(locUrl),
+              512,
+            )
           : undefined;
         const ts = Date.now();
         pushBounded(
@@ -424,7 +433,7 @@ export class PwDebugCollector implements PwDebugCollectorLike {
           CONSOLE_LOG_CAP,
         );
         if (level === "error") {
-          const errText = cutText(text, ERROR_TEXT_MAX_CHARS);
+          const errText = cutDetachedText(text, ERROR_TEXT_MAX_CHARS);
           pushBounded(bucket.consoleErrors, errText, CONSOLE_ERROR_SUMMARY_CAP);
           pushBounded(
             bucket.consoleErrorEntries,
@@ -446,8 +455,8 @@ export class PwDebugCollector implements PwDebugCollectorLike {
       if (bucket.detached) return;
       try {
         const raw = formatPageError(err);
-        const text = cutText(maskSensitiveInlineText(redactTextUrls(raw, "full")), CONSOLE_TEXT_MAX_CHARS);
-        const errText = cutText(maskSensitiveInlineText(redactTextUrls(raw, "error")), ERROR_TEXT_MAX_CHARS);
+        const text = redactAndCutDetached(raw, CONSOLE_TEXT_MAX_CHARS, "full").text;
+        const errText = redactAndCutDetached(raw, ERROR_TEXT_MAX_CHARS, "error").text;
         const ts = Date.now();
         pushBounded(
           bucket.consoleLog,
@@ -526,7 +535,7 @@ export class PwDebugCollector implements PwDebugCollectorLike {
         recordPwTiming(bucket, entry.id, req);
         if (status >= 400) {
           const cleanUrl = stripUrlSensitive(entry.url);
-          const text = cutText(`${entry.method} ${status} ${cleanUrl}`, ERROR_TEXT_MAX_CHARS);
+          const text = cutDetachedText(`${entry.method} ${status} ${cleanUrl}`, ERROR_TEXT_MAX_CHARS);
           pushBounded(bucket.netErrors, text, NET_ERROR_SUMMARY_CAP);
           pushBounded(
             bucket.netErrorEntries,
@@ -578,7 +587,7 @@ export class PwDebugCollector implements PwDebugCollectorLike {
           entry.error = reason;
         }
         const cleanUrl = stripUrlSensitive(entry.url);
-        const text = cutText(`${entry.method} FAILED (${reason}) ${cleanUrl}`, ERROR_TEXT_MAX_CHARS);
+        const text = cutDetachedText(`${entry.method} FAILED (${reason}) ${cleanUrl}`, ERROR_TEXT_MAX_CHARS);
         pushBounded(bucket.netErrors, text, NET_ERROR_SUMMARY_CAP);
         pushBounded(
           bucket.netErrorEntries,
@@ -616,13 +625,14 @@ export class PwDebugCollector implements PwDebugCollectorLike {
       if (bucket.detached) return;
       try {
         const createdAt = Date.now();
-        const entry: WebNetworkEntry = {
+        const entry: DocumentScoped<WebNetworkEntry> = {
           id: `pw-net-${++bucket.netSeq}`,
           method: "WS",
           url: ws.url(),
           type: "WebSocket",
           reqHeaders: {},
           ts: createdAt,
+          navigationId: eventDocumentSeq(bucket),
         };
         this.pushNetEntry(bucket, entry);
         const onSent = (ev?: { payload?: string | Buffer }): void => {
@@ -911,9 +921,11 @@ export class PwDebugCollector implements PwDebugCollectorLike {
             out.set(id, { code: "binary", unavailable: bodyFailureText({ code: "binary", detail: "application/octet-stream" }) });
             continue;
           }
-          // 先全量脱敏再截断，避免长响应切掉闭合引号后漏出秘密前缀（B2）
-          const masked = maskSensitiveInlineText(redactTextUrls(str, "full"));
-          out.set(id, { body: cutText(masked, BUDGET.networkBodyMaxChars * 4), base64Encoded: false });
+          // 先有界预截断并脱敏再切片剥离父串，避免长响应切掉闭合引号后漏出秘密前缀或钉住父串（B2）
+          out.set(id, {
+            body: redactAndCutDetached(str, BUDGET.networkBodyMaxChars * 4, "full").text,
+            base64Encoded: false,
+          });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const timedOut = msg.includes("timed out");
@@ -979,5 +991,59 @@ export class PwDebugCollector implements PwDebugCollectorLike {
       }
     }
     return true;
+  }
+
+  reclaimMemory(severe = false): { pagesTouched: number; reclaimedWsBytes: number; droppedResponses: number } {
+    let pagesTouched = 0;
+    let reclaimedWsBytes = 0;
+    let droppedResponses = 0;
+    const SEVERE_CONSOLE_KEEP = 50;
+    for (const page of this.activePages) {
+      const bucket = this.buckets.get(page);
+      if (!bucket || bucket.detached) continue;
+      let touched = false;
+      if (bucket.wsStreams.size > 0) {
+        const byId = new Map(bucket.netLog.map((e) => [e.id, e]));
+        const clearAllWs = severe || bucket.wsBodyBytes > 2 * 1024 * 1024;
+        for (const [id, st] of bucket.wsStreams) {
+          if (st.frames.length === 0) continue;
+          const entry = byId.get(id);
+          const isOldDoc = !entry || (entry.navigationId !== undefined && entry.navigationId !== bucket.documentSeq);
+          if (!clearAllWs && !isOldDoc) continue;
+          reclaimedWsBytes += st.totalBytes;
+          bucket.wsBodyBytes = Math.max(0, bucket.wsBodyBytes - st.totalBytes);
+          st.frames = [];
+          st.totalBytes = 0;
+          st.retainedDataFrames = 0;
+          st.truncated = true;
+          if (entry) entry.bodyTruncated = true;
+          touched = true;
+        }
+        if (clearAllWs) bucket.wsBodyBytes = 0;
+      }
+      if (bucket.responses.size > 0) {
+        if (severe) {
+          droppedResponses += bucket.responses.size;
+          bucket.responses.clear();
+          touched = true;
+        } else {
+          const byId = new Map(bucket.netLog.map((e) => [e.id, e]));
+          for (const id of [...bucket.responses.keys()]) {
+            const entry = byId.get(id);
+            if (!entry || (entry.navigationId !== undefined && entry.navigationId !== bucket.documentSeq)) {
+              bucket.responses.delete(id);
+              droppedResponses++;
+              touched = true;
+            }
+          }
+        }
+      }
+      if (severe && bucket.consoleLog.length > SEVERE_CONSOLE_KEEP) {
+        bucket.consoleLog.splice(0, bucket.consoleLog.length - SEVERE_CONSOLE_KEEP);
+        touched = true;
+      }
+      if (touched) pagesTouched++;
+    }
+    return { pagesTouched, reclaimedWsBytes, droppedResponses };
   }
 }

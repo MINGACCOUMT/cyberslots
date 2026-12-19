@@ -89,6 +89,7 @@ import { removeChromeHistory } from './chromeHistoryStore';
 import { WebPasswordStore } from './passwordStore';
 import { lookupProtocolName, schemeOfExternalUrl } from './protocolName';
 import type { NetBodyFetchOptions } from './netBodyFetch';
+import { reclaimWebGroupsMemory, type WebMemoryReclaimResult } from './netCapture';
 import { CAPTURE_INIT_TOTAL_MS, CAPTURE_STAGE_TIMEOUT_MS, captureFlagsOf, clearedCaptureState, createCaptureInitDriver, ensureCaptureInit, initCaptureForTab, isCaptureReady, type CaptureFlags } from './captureDebugger';
 import { stripWrapperTokens } from './userAgent';
 import { currentDocumentErrorTexts } from '../util/documentEvidence';
@@ -947,6 +948,9 @@ export class WebBrowserService {
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title;
       this.pushState(g);
+    });
+    wc.on('did-fail-provisional-load', (_e, _code, _desc, _url, isMainFrame) => {
+      handleDidFailNavigation(tab, isMainFrame);
     });
     wc.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
       handleDidFailNavigation(tab, isMainFrame);
@@ -2360,6 +2364,10 @@ export class WebBrowserService {
   }
   annotateProbe(sessionId: string, selector: string, framePath?: string[], shadowPath?: string[]): Promise<boolean> { return this.annotator.annotateProbe(sessionId, selector, framePath, shadowPath); }
   recapture(sessionId: string, req: WebRecaptureRequest): Promise<WebRecaptureResult> { return this.annotator.recapture(sessionId, req); }
+
+  reclaimMemory(severe = false): WebMemoryReclaimResult {
+    return reclaimWebGroupsMemory(this.groups.values(), severe);
+  }
 
   dispose(): void {
     clearTimeout(this.popupSaveTimer ?? undefined);

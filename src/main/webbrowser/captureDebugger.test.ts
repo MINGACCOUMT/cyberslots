@@ -25,6 +25,7 @@ import {
   CAPTURE_INIT_STAGE_BUDGET_MS,
   CAPTURE_INIT_TOTAL_MS,
   CAPTURE_STAGE_TIMEOUT_MS,
+  CDP_NET_ENABLE_PARAMS,
   agentNetworkEntries,
   captureFlagsOf,
   clearedCaptureState,
@@ -170,6 +171,8 @@ describe('runCaptureInit · 全序列', () => {
     expect(isTargetExposed(flags)).toBe(true);
     expect(frames).toEqual(['F1']);
     expect(counts.bound).toBe(1);
+    const netIdx = dbg.calls.filter((c) => c !== 'attach' && c !== 'detach').indexOf('Network.enable');
+    expect(dbg.params[netIdx]).toEqual(CDP_NET_ENABLE_PARAMS);
   });
 
   it('已就绪（四真）时不发任何命令、不重复绑监听', async () => {

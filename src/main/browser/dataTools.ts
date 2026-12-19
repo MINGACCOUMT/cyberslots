@@ -15,6 +15,7 @@
  */
 
 import type { WebConsoleEntry, WebNetworkEntry } from "@shared/webBrowser";
+import { cutDetachedText, cutText } from "@shared/text";
 import { L, truncateMain } from "../i18n";
 import { isPreviousDocument } from "../util/documentEvidence";
 import { shapeOf } from "@shared/webBrowser";
@@ -545,10 +546,20 @@ export function formatNetworkResult(
         const text = outcome.base64Encoded
           ? Buffer.from(outcome.body, "base64").toString("utf8")
           : outcome.body;
-        // 脱敏必须**先于**截断：否则密钥/URL query 可能落在截断点之后被原样漏出；
-        // bodyTruncated 仍按原文真实长度（脱敏会缩短正文，不能用脱敏后的长度判）。
-        const redacted = redactTextUrls(maskSensitiveInlineText(text), "full");
-        entry.body = truncateMain(redacted, BUDGET.networkBodyMaxChars);
+        // 脱敏必须**先于**截断（防密钥/URL query 落在截断点之后漏出），
+        // 同时对超大全文先做有界预截断（防 40MB 正文正则阻塞主线程，P1-5）；
+        // bodyTruncated 仍按原文真实长度。
+        const preCap = Math.max(BUDGET.networkBodyMaxChars * 2, BUDGET.networkBodyMaxChars + 65_536);
+        const preTruncated = text.length > preCap;
+        const preInput = preTruncated ? cutText(text, preCap) : text;
+        const redacted = redactTextUrls(maskSensitiveInlineText(preInput), "full");
+        if (preTruncated) {
+          const head = cutDetachedText(redacted, BUDGET.networkBodyMaxChars);
+          const removed = Math.max(0, text.length - head.length);
+          entry.body = `${head}…${L(`[已截断 ${removed} 字符]`, `[truncated ${removed} chars]`)}`;
+        } else {
+          entry.body = truncateMain(redacted, BUDGET.networkBodyMaxChars);
+        }
         entry.bodyTruncated =
           text.length > BUDGET.networkBodyMaxChars ||
           e.bodyTruncated === true ||
@@ -556,7 +567,7 @@ export function formatNetworkResult(
         if (meta?.includeShape) {
           const reqShape = shapeOf(e.postData);
           if (reqShape) entry.reqShape = reqShape;
-          const resShape = shapeOf(text);
+          const resShape = text.length > 512 * 1024 ? "(unparsed)" : shapeOf(text);
           if (resShape) entry.resShape = resShape;
         }
         if (e.type.toLowerCase() === "websocket") {
@@ -588,7 +599,7 @@ export function formatNetworkResult(
         const text = outcome.base64Encoded
           ? Buffer.from(outcome.body, "base64").toString("utf8")
           : outcome.body;
-        const resShape = shapeOf(text);
+        const resShape = text.length > 512 * 1024 ? "(unparsed)" : shapeOf(text);
         if (resShape) entry.resShape = resShape;
       } else if (outcome && "unavailable" in outcome) {
         entry.resShapeUnavailable = redactErrorEntry(outcome.unavailable);

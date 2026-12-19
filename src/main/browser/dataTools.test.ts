@@ -413,6 +413,29 @@ describe('formatNetworkResult：正文脱敏（断言最终 JSON）', () => {
     expect(e.body).not.toContain('…[已截断'); // 脱敏后长度已回到预算内
   });
 
+  it('P1-5 超大响应正文（1MB）有界预截断后再脱敏，仍掩码截断边缘秘密并避免对全文解析 shapeOf', () => {
+    const huge = `{"token":"EDGE_SECRET_VALUE_${'S'.repeat(200)}","pad":"${'y'.repeat(1_000_000)}"}`;
+    const bodies = new Map<string, NetworkBodyOutcome>([
+      ['n1', { body: huge, base64Encoded: false }],
+    ]);
+    const out = formatNetworkResult(
+      { url: 'https://a.example/', title: 't', network: [netEntry()] },
+      10,
+      true,
+      bodies,
+      undefined,
+      undefined,
+      { includeShape: true },
+    );
+    const e = (JSON.parse(out.text) as {
+      entries: Array<{ body: string; bodyTruncated: boolean; resShape?: string }>;
+    }).entries[0]!;
+    expect(e.bodyTruncated).toBe(true);
+    expect(e.body).not.toContain('EDGE_SECRET_VALUE_');
+    expect(e.body).toContain('…[已截断');
+    expect(e.resShape).toBe('(unparsed)');
+  });
+
   it('error 与 bodyUnavailable 同走 redactErrorEntry 出口（行内掩码 + 剥 query/hash + 限长）', () => {
     // 变异点：error 原样透传 → ERRSECRET / hunter2 / Bearer 全量出现 → 预期红；
     // 变异点：bodyUnavailable 只做 redactTextUrls → Bearer 全量出现 → 预期红。

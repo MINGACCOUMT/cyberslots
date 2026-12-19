@@ -98,6 +98,7 @@ import { disposeAntigravityWarmupService, initAntigravityWarmupService } from '.
 
 import { getDeviceMonitor } from './system/deviceMonitor';
 import { createDiagnosisTrigger } from './system/diagnostics';
+import { createMemoryPressureRelief } from './system/memoryPressureRelief';
 import { MainPerfMonitor } from './system/perfMonitor';
 import { disposeManagedRuntime } from './system/managedRuntime';
 import { deviceMonitorConfigFromUser } from '@shared/deviceMetrics';
@@ -1457,8 +1458,15 @@ function startApp(): void {
     // （桌面 IPC.settingsSet 与手机 settings.update）都要能即时热更新阈值。
     const deviceMonitor = getDeviceMonitor();
     const diagnosisTrigger = createDiagnosisTrigger();
+    const memoryPressureRelief = createMemoryPressureRelief({
+      reclaimers: [
+        { name: 'webBrowser', reclaim: (level) => webBrowser?.reclaimMemory(level === 'critical') },
+        { name: 'browser', reclaim: (level) => browser?.reclaimMemory(level === 'critical') },
+      ],
+    });
     mainPerfMonitor = new MainPerfMonitor({
-      onPressure: () => {
+      onPressure: (pressure) => {
+        memoryPressureRelief.handlePressure(pressure);
         const latest = deviceMonitor.getLatestMetrics();
         if (!latest) return;
         diagnosisTrigger.onAppPressure({
@@ -1471,6 +1479,7 @@ function startApp(): void {
       },
     });
     mainPerfMonitor.start();
+    memoryPressureRelief.startFallbackIfPerfLogOff();
     const applyDeviceThresholds = (s: AppSettings): void => {
       deviceMonitor.setConfig(
         deviceMonitorConfigFromUser(s.deviceMonitor.thresholdPercent, s.deviceMonitor.minDurationSec),

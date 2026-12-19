@@ -22,14 +22,17 @@
  */
 
 import { maskSensitiveInlineText } from '@shared/sensitiveText';
-import { cutTail } from '../../shared/text';
+import { cutTail, detachDisplayText } from '../../shared/text';
 import { L } from '../i18n';
 import type { WebNetworkEntry } from '../../shared/webBrowser';
 import { withDeadline } from '../util/async';
-import { eventNavigationId, type DocumentScoped } from '../util/documentEvidence';
+import { eventNavigationId, isPreviousDocument, type DocumentScoped } from '../util/documentEvidence';
 import { redactTextUrls, redactUrlForTool } from '../util/urlRedact';
+import { CDP_NET_ENABLE_PARAMS } from './captureDebugger';
 import {
-  NET_LOG_CAP, appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, redactAndCapPostData, trimNetBuffer,
+  AGENT_NET_BODY_BUDGET, GLOBAL_NET_BODY_BUDGET, GLOBAL_NET_BODY_TARGET, NET_BODY_BUDGET, NET_LOG_CAP,
+  appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, dropNetBodiesWhere, redactAndCapPostData,
+  trimNetBuffer,
 } from './netBuffer';
 import { cdpRefOf, entryScope } from './netEntryId';
 import {
@@ -39,7 +42,7 @@ import {
 import { wsClosedText, wsFrameErrorText, wsFrameText } from './wsFrameFormat';
 
 /** WebSocket/SSE 单条目正文缓冲上限：完整保存最新数据，超限丢最旧。 */
-const STREAM_BODY_MAX = 2 * 1024 * 1024;
+const STREAM_BODY_MAX = 512 * 1024;
 /** 响应正文单条上限（与既有口径一致：64KB）。 */
 const RESPONSE_BODY_MAX = 65536;
 /** 子 target `Network.enable` / 放行的等待上限：CDP 命令悬挂时也必须走到 finally 放行
@@ -131,6 +134,10 @@ export interface NetCaptureTab {
   debugDocumentSeq?: number;
   debugPendingDocumentSeq?: number;
   netRequestDocuments?: Map<string, number>;
+  owner?: 'user' | 'agent';
+  debugPreserve?: boolean;
+  recording?: boolean;
+  lastActiveAt?: number;
   captureReady: boolean;
   dbg: Electron.Debugger | null;
 }
@@ -269,7 +276,8 @@ export function markNetTombstone(tab: NetCaptureTab, id: string): void {
  *  被丢 id 的附属登记（mime / ExtraInfo 暂存 / 结束标记 / hop）一并摘除 —— 漏删会让 preserve
  *  长挂的会话里这些 Map/Set 单调增长。 */
 export function trimNetLog(tab: NetCaptureTab): void {
-  const r = trimNetBuffer(tab.netLog, tab.netBodyBytes);
+  const budget = tab.owner === 'agent' ? AGENT_NET_BODY_BUDGET : NET_BODY_BUDGET;
+  const r = trimNetBuffer(tab.netLog, tab.netBodyBytes, NET_LOG_CAP, budget);
   for (const id of r.evicted) {
     purgeNetEntryMeta(tab, id);
     markNetTombstone(tab, id);
@@ -559,16 +567,16 @@ export async function onAttachedToTarget(tab: NetCaptureTab, params: Record<stri
   const isWorker =
     targetType === 'worker' || targetType === 'service_worker' || targetType === 'shared_worker';
   const enableConsoleDomains = isWorker || targetType === 'iframe';
-  const safeEnable = (method: string): Promise<unknown> =>
+  const safeEnable = (method: string, cmdParams: Record<string, unknown> = {}): Promise<unknown> =>
     withDeadline(
-      Promise.resolve().then(() => dbg.sendCommand(method, {}, sid)),
+      Promise.resolve().then(() => dbg.sendCommand(method, cmdParams, sid)),
       SUBTARGET_ENABLE_TIMEOUT_MS,
       () => new Error(L(`${method} 超时`, `${method} timed out`)),
     );
   try {
     if (enableConsoleDomains) {
       const [netRes] = await Promise.allSettled([
-        safeEnable('Network.enable'),
+        safeEnable('Network.enable', CDP_NET_ENABLE_PARAMS),
         safeEnable('Runtime.enable').catch(() => undefined),
         safeEnable('Log.enable').catch(() => undefined),
       ]);
@@ -578,7 +586,7 @@ export async function onAttachedToTarget(tab: NetCaptureTab, params: Record<stri
         tab.netDisabledSessions.add(sid);
       }
     } else {
-      await safeEnable('Network.enable');
+      await safeEnable('Network.enable', CDP_NET_ENABLE_PARAMS);
       tab.netDisabledSessions.delete(sid);
     }
   } catch {
@@ -648,10 +656,39 @@ export function onNetResponse(tab: NetCaptureTab, params: Record<string, unknown
   push({ ...e });
 }
 
+const COMPRESSED_SIZE_FACTOR = 6;
+
+function knownResponseSizeBytes(entry: WebNetworkEntry, encodedDataLength?: number): number | undefined {
+  let headerBytes = 0;
+  let compressed = false;
+  if (entry.resHeaders) {
+    for (const [k, v] of Object.entries(entry.resHeaders)) {
+      const lower = k.toLowerCase();
+      if (lower === 'content-length') {
+        const trimmed = v.trim();
+        if (/^\d+$/.test(trimmed)) {
+          const parsed = Number(trimmed);
+          if (Number.isSafeInteger(parsed) && parsed >= 0) headerBytes = parsed;
+        }
+      } else if (lower === 'content-encoding') {
+        const enc = v.trim().toLowerCase();
+        if (enc && enc !== 'identity') compressed = true;
+      }
+    }
+  }
+  const encodedBytes = typeof encodedDataLength === 'number' && Number.isFinite(encodedDataLength) && encodedDataLength > 0
+    ? encodedDataLength
+    : 0;
+  const raw = Math.max(headerBytes, encodedBytes);
+  if (raw <= 0) return undefined;
+  return compressed ? raw * COMPRESSED_SIZE_FACTOR : raw;
+}
+
 export async function onNetFinished(
   tab: NetCaptureTab,
   params: Record<string, unknown>,
   push: NetEntryPush,
+  onBodyUpdated?: () => void,
 ): Promise<void> {
   const p = params as { requestId?: string; timestamp?: number; encodedDataLength?: number };
   const id = p.requestId;
@@ -704,11 +741,26 @@ export async function onNetFinished(
   }
   // 统一复核（postData 成功/失败之后、响应取体之前）：条目必须仍在缓冲里、hop 未变。
   if (hopOf(tab, id) !== hop || !tab.netLog.includes(e)) return;
+  // 仅跳过严格早于当前已提交文档的旧请求：待提交导航（navId > debugDocumentSeq）
+  // 与响应先到的 stub（navId === 0）不得误伤。
+  const reqNavId = (e as DocumentScoped<WebNetworkEntry>).navigationId;
+  if (
+    !tab.debugPreserve &&
+    !tab.recording &&
+    reqNavId !== undefined &&
+    reqNavId > 0 &&
+    tab.debugDocumentSeq !== undefined &&
+    reqNavId < tab.debugDocumentSeq
+  ) {
+    return;
+  }
   // 不删 netMime：取体分类（binary / 文本）还要用；交 trimNetLog / clearNetBuffers 统一回收。
   const mime = tab.netMime.get(id) ?? '';
   // 自动取体准入是 netBodyFetch.shouldAutoFetchBody 的单一真源：类型不在取体面、
-  // 或**mime 已知非文本**时，一条 getResponseBody 都不发；只有缺 mime 的 XHR/Fetch 才探取。
-  if (!shouldAutoFetchBody(e.type, mime)) return;
+  // 或**mime 已知非文本**、或已知原始体积超过自动抓取上限时，一条 getResponseBody 都不发；
+  // 只有缺 mime 的 XHR/Fetch 才探取。
+  const knownSize = knownResponseSizeBytes(e, p.encodedDataLength);
+  if (!shouldAutoFetchBody(e.type, mime, knownSize)) return;
   try {
     const ref = cdpRefOf(e);
     const res = await tab.dbg?.sendCommand('Network.getResponseBody', { requestId: ref.requestId }, ref.sessionId) as
@@ -724,12 +776,15 @@ export async function onNetFinished(
     // base64 只在**文本 mime** 时解码；缺失 mime + base64 视为二进制，绝不按 UTF-8
     // 解码（与 netBodyFetch.classify 的判据同源）。
     if (res.base64Encoded && !isTextMime(mime)) return;
+    const base64PreTruncated = Boolean(res.base64Encoded && res.body.length > RESPONSE_BODY_MAX * 2);
     const encoded = res.base64Encoded ? res.body.slice(0, RESPONSE_BODY_MAX * 2) : res.body;
     const text = res.base64Encoded ? Buffer.from(encoded, 'base64').toString('utf8') : encoded;
     // 守卫内建在 applyResponseBody 里（stillBuffered=false 时一个字节都不动）。
     tab.netBodyBytes = applyResponseBody(e, text, tab.netBodyBytes, RESPONSE_BODY_MAX, tab.netLog.includes(e));
     if (!tab.netLog.includes(e)) return; // 条目已消失：不推事件（快照口径里它已经不该存在）
+    if (base64PreTruncated) e.bodyTruncated = true;
     trimNetLog(tab);
+    onBodyUpdated?.();
     push({ ...e });
   } catch { /* body 已不可取（缓存淘汰/导航）静默 */ }
 }
@@ -744,7 +799,7 @@ export function onNetFailed(tab: NetCaptureTab, params: Record<string, unknown>,
   if (p.errorText === 'net::ERR_ABORTED') return;
   // 失败正文可能夹带完整 URL（含 query token）与行内凭据（Authorization/Bearer/token=…）：
   // 与取体出口（netBodyFetch 的 cdp-error）同一套真源 —— 先剥 URL query/hash，再掩码密钥。
-  e.error = maskSensitiveInlineText(redactTextUrls(p.errorText ?? 'failed', 'error'));
+  e.error = detachDisplayText(maskSensitiveInlineText(redactTextUrls(p.errorText ?? 'failed', 'error')));
   push({ ...e });
 }
 
@@ -802,7 +857,7 @@ export function onNetWebSocketHandshakeResponse(
 }
 
 function trimUtf8TailSafe(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return detachDisplayText(text);
   let lo = 0;
   let hi = Math.min(text.length, maxBytes);
   let best = '';
@@ -816,10 +871,10 @@ function trimUtf8TailSafe(text: string, maxBytes: number): string {
       hi = mid - 1;
     }
   }
-  return best;
+  return detachDisplayText(best);
 }
 
-/** WS/SSE 完整正文追加：单帧/单事件不截断；单条缓冲 2MB 上限，超限丢最旧、保留最新
+/** WS/SSE 完整正文追加：单帧/单事件不截断；单条缓冲 512KB 上限，超限丢最旧、保留最新
  *  （Chrome 同样保留完整帧，只是有总量上限）。**tab 必填**：漏传会让字节记账与真实正文脱钩。 */
 function appendStreamBody(
   tab: NetCaptureTab,
@@ -845,6 +900,8 @@ function appendStreamBody(
     bytes = Buffer.byteLength(frameText, 'utf8');
     st.truncated = true;
     e.bodyTruncated = true;
+  } else {
+    frameText = detachDisplayText(frameText);
   }
   st.frames.push({ text: frameText, bytes, isDataFrame });
   st.totalBytes += bytes;
@@ -1059,4 +1116,224 @@ export async function collectNetworkBodies(
   const live = new Set(tab.netLog.map((e) => e.id));
   for (const id of out.keys()) if (!live.has(id)) out.set(id, evictedOutcome());
   return out;
+}
+
+function clearStreamEntry(tab: NetCaptureTab, st: NetAgentStreamState, entry?: WebNetworkEntry): number {
+  if (st.frames.length === 0) return 0;
+  const reclaimed = st.totalBytes;
+  tab.netAgentStreamBytes = Math.max(0, (tab.netAgentStreamBytes ?? 0) - reclaimed);
+  st.frames = [];
+  st.totalBytes = 0;
+  st.retainedDataFrames = 0;
+  st.dropped = true;
+  st.truncated = true;
+  if (entry) entry.bodyTruncated = true;
+  return reclaimed;
+}
+
+/** 释放旧文档的网络响应正文与流式帧，同时保留网络条目元数据与 navigationId（契约 595）。 */
+export function dropPreviousDocumentNetBodies(
+  tab: NetCaptureTab,
+  currentNavigationId: number,
+): { droppedEntries: number; reclaimedBodyBytes: number; reclaimedStreamBytes: number } {
+  const bodyDrop = dropNetBodiesWhere(
+    tab.netLog,
+    tab.netBodyBytes,
+    (e) => isPreviousDocument(e as DocumentScoped<WebNetworkEntry>, currentNavigationId),
+  );
+  tab.netBodyBytes = bodyDrop.bodyBytes;
+  let reclaimedStreamBytes = 0;
+  if (tab.netAgentStreams && tab.netAgentStreams.size > 0) {
+    for (const e of tab.netLog) {
+      if (!isPreviousDocument(e, currentNavigationId)) continue;
+      const st = tab.netAgentStreams.get(e.id);
+      if (st) reclaimedStreamBytes += clearStreamEntry(tab, st, e);
+    }
+  }
+  return {
+    droppedEntries: bodyDrop.droppedCount,
+    reclaimedBodyBytes: bodyDrop.reclaimedBytes,
+    reclaimedStreamBytes,
+  };
+}
+
+/** 清空单标签页的全部网络正文与流式帧（保留条目元数据与 capturedFrames）。 */
+export function reclaimTabNetBodies(
+  tab: NetCaptureTab,
+): { droppedEntries: number; reclaimedBodyBytes: number; reclaimedStreamBytes: number } {
+  const bodyDrop = dropNetBodiesWhere(tab.netLog, tab.netBodyBytes, () => true);
+  tab.netBodyBytes = bodyDrop.bodyBytes;
+  let reclaimedStreamBytes = 0;
+  if (tab.netAgentStreams && tab.netAgentStreams.size > 0) {
+    const byId = new Map(tab.netLog.map((e) => [e.id, e]));
+    for (const [id, st] of tab.netAgentStreams) {
+      reclaimedStreamBytes += clearStreamEntry(tab, st, byId.get(id));
+    }
+  }
+  tab.netAgentStreamBytes = 0;
+  return {
+    droppedEntries: bodyDrop.droppedCount,
+    reclaimedBodyBytes: bodyDrop.reclaimedBytes,
+    reclaimedStreamBytes,
+  };
+}
+
+/** 跨组全局网络正文高低水位淘汰：优先清理旧文档，再按最久未用淘汰其他非录制标签页正文。 */
+export function trimGlobalGroupsNetBodies(
+  groups: Iterable<{ tabs: readonly NetCaptureTab[] }>,
+  protectTab?: NetCaptureTab,
+  highWaterBytes = GLOBAL_NET_BODY_BUDGET,
+  lowWaterBytes = GLOBAL_NET_BODY_TARGET,
+): { tabsTouched: number; reclaimedBytes: number } {
+  let total = 0;
+  const candidates: NetCaptureTab[] = [];
+  for (const g of groups) {
+    for (const tab of g.tabs) {
+      const used = tab.netBodyBytes + (tab.netAgentStreamBytes ?? 0);
+      total += used;
+      if (used > 0) candidates.push(tab);
+    }
+  }
+  if (total <= highWaterBytes) return { tabsTouched: 0, reclaimedBytes: 0 };
+
+  candidates.sort((a, b) => {
+    const recDiff = Number(Boolean(a.recording)) - Number(Boolean(b.recording));
+    if (recDiff !== 0) return recDiff;
+    const protDiff = Number(a === protectTab) - Number(b === protectTab);
+    if (protDiff !== 0) return protDiff;
+    return (a.lastActiveAt ?? 0) - (b.lastActiveAt ?? 0);
+  });
+
+  const touched = new Set<NetCaptureTab>();
+  let reclaimedBytes = 0;
+
+  for (const tab of candidates) {
+    if (total <= lowWaterBytes) break;
+    if (tab.recording || tab.debugDocumentSeq === undefined) continue;
+    const r = dropPreviousDocumentNetBodies(tab, tab.debugDocumentSeq);
+    const delta = r.reclaimedBodyBytes + r.reclaimedStreamBytes;
+    if (delta > 0) {
+      touched.add(tab);
+      reclaimedBytes += delta;
+      total = Math.max(0, total - delta);
+    }
+  }
+
+  for (const tab of candidates) {
+    if (total <= lowWaterBytes) break;
+    if (tab.recording) continue;
+    const r = reclaimTabNetBodies(tab);
+    const delta = r.reclaimedBodyBytes + r.reclaimedStreamBytes;
+    if (delta > 0) {
+      touched.add(tab);
+      reclaimedBytes += delta;
+      total = Math.max(0, total - delta);
+    }
+  }
+
+  return { tabsTouched: touched.size, reclaimedBytes };
+}
+
+export type WebMemoryReclaimResult = {
+  tabsTouched: number;
+  droppedBodyEntries: number;
+  reclaimedBodyBytes: number;
+  reclaimedStreamBytes: number;
+  trimmedConsoleEntries: number;
+};
+
+export type MemoryReclaimableTab = NetCaptureTab & {
+  consoleLog?: unknown[];
+  recentConsoleFingerprints?: Map<string, number[]>;
+  debugWatch?: boolean;
+  debugPending?: { console: unknown[]; network: unknown[] };
+};
+
+const SEVERE_CONSOLE_KEEP = 50;
+const WARN_GLOBAL_NET_BODY_BUDGET = 8 * 1024 * 1024;
+const WARN_GLOBAL_NET_BODY_TARGET = 4 * 1024 * 1024;
+
+/** 内存压力主动释放：warn 仅回收旧文档并在总缓冲超 8MiB 时压至 4MiB（保留当前调试抽屉）；severe 全量回收并裁剪 console。 */
+export function reclaimWebGroupsMemory(
+  groups: Iterable<{ tabs: ReadonlyArray<MemoryReclaimableTab> }>,
+  severe = false,
+): WebMemoryReclaimResult {
+  const groupList = Array.from(groups);
+  const touchedTabs = new Set<MemoryReclaimableTab>();
+  let droppedBodyEntries = 0;
+  let reclaimedBodyBytes = 0;
+  let reclaimedStreamBytes = 0;
+  let trimmedConsoleEntries = 0;
+
+  for (const g of groupList) {
+    for (const tab of g.tabs) {
+      if (tab.recording) {
+        if (severe && tab.debugDocumentSeq !== undefined) {
+          const r = dropPreviousDocumentNetBodies(tab, tab.debugDocumentSeq);
+          if (r.droppedEntries > 0 || r.reclaimedStreamBytes > 0) touchedTabs.add(tab);
+          droppedBodyEntries += r.droppedEntries;
+          reclaimedBodyBytes += r.reclaimedBodyBytes;
+          reclaimedStreamBytes += r.reclaimedStreamBytes;
+        }
+      } else if (severe) {
+        const r = reclaimTabNetBodies(tab);
+        if (r.droppedEntries > 0 || r.reclaimedStreamBytes > 0) touchedTabs.add(tab);
+        droppedBodyEntries += r.droppedEntries;
+        reclaimedBodyBytes += r.reclaimedBodyBytes;
+        reclaimedStreamBytes += r.reclaimedStreamBytes;
+      } else if (tab.debugDocumentSeq !== undefined) {
+        const r = dropPreviousDocumentNetBodies(tab, tab.debugDocumentSeq);
+        if (r.droppedEntries > 0 || r.reclaimedStreamBytes > 0) touchedTabs.add(tab);
+        droppedBodyEntries += r.droppedEntries;
+        reclaimedBodyBytes += r.reclaimedBodyBytes;
+        reclaimedStreamBytes += r.reclaimedStreamBytes;
+      }
+      if (tab.recentConsoleFingerprints && tab.recentConsoleFingerprints.size > 0) {
+        tab.recentConsoleFingerprints.clear();
+      }
+      if (!tab.debugWatch && tab.debugPending && (tab.debugPending.console.length > 0 || tab.debugPending.network.length > 0)) {
+        tab.debugPending = { console: [], network: [] };
+        touchedTabs.add(tab);
+      }
+      if (severe && tab.consoleLog && tab.consoleLog.length > SEVERE_CONSOLE_KEEP) {
+        const dropCount = tab.consoleLog.length - SEVERE_CONSOLE_KEEP;
+        tab.consoleLog.splice(0, dropCount);
+        trimmedConsoleEntries += dropCount;
+        touchedTabs.add(tab);
+      }
+    }
+  }
+
+  if (!severe) {
+    const before = new Map<MemoryReclaimableTab, { body: number; stream: number; bodiesWithText: number }>();
+    for (const g of groupList) {
+      for (const tab of g.tabs) {
+        before.set(tab, {
+          body: tab.netBodyBytes,
+          stream: tab.netAgentStreamBytes ?? 0,
+          bodiesWithText: tab.netLog.reduce((n, e) => n + (e.body !== undefined ? 1 : 0), 0),
+        });
+      }
+    }
+    trimGlobalGroupsNetBodies(groupList, undefined, WARN_GLOBAL_NET_BODY_BUDGET, WARN_GLOBAL_NET_BODY_TARGET);
+    for (const [tab, prev] of before) {
+      const bodyDelta = Math.max(0, prev.body - tab.netBodyBytes);
+      const streamDelta = Math.max(0, prev.stream - (tab.netAgentStreamBytes ?? 0));
+      if (bodyDelta > 0 || streamDelta > 0) {
+        reclaimedBodyBytes += bodyDelta;
+        reclaimedStreamBytes += streamDelta;
+        const afterBodiesWithText = tab.netLog.reduce((n, e) => n + (e.body !== undefined ? 1 : 0), 0);
+        droppedBodyEntries += Math.max(0, prev.bodiesWithText - afterBodiesWithText);
+        touchedTabs.add(tab);
+      }
+    }
+  }
+
+  return {
+    tabsTouched: touchedTabs.size,
+    droppedBodyEntries,
+    reclaimedBodyBytes,
+    reclaimedStreamBytes,
+    trimmedConsoleEntries,
+  };
 }

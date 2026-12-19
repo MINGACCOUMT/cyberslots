@@ -8,6 +8,7 @@
  */
 
 import { maskSensitiveInlineText } from '@shared/sensitiveText';
+import { cutDetachedText, cutText } from '@shared/text';
 
 /** URL query 中需要打码的参数名。 */
 const SENSITIVE_QUERY_RE =
@@ -84,6 +85,23 @@ export function redactUrlForTool(raw: string): string {
 export function redactTextUrls(text: string, mode: 'error' | 'full'): string {
   const redact = mode === 'error' ? stripUrlSensitive : redactUrlForTool;
   return text.replace(/https?:\/\/[^\s"'<>()[\]]+/gi, (u) => redact(u));
+}
+
+const REDACT_PRECAP_MARGIN = 65_536;
+
+/** 先有界预截断（防几十 MB 响应全量正则卡死事件循环）、再脱敏、最后安全切片并剥离 V8 父串引用。 */
+export function redactAndCutDetached(
+  text: string,
+  maxLen: number,
+  urlMode: 'full' | 'error' = 'full',
+): { text: string; truncated: boolean } {
+  if (maxLen <= 0 || !text) return { text: '', truncated: text.length > 0 };
+  const preCap = Math.max(maxLen * 2, maxLen + REDACT_PRECAP_MARGIN);
+  const preTruncated = text.length > preCap;
+  const input = preTruncated ? cutText(text, preCap) : text;
+  const masked = maskSensitiveInlineText(redactTextUrls(input, urlMode));
+  const truncated = preTruncated || masked.length > maxLen || text.length > maxLen;
+  return { text: cutDetachedText(masked, maxLen), truncated };
 }
 
 export { maskSensitiveInlineText };

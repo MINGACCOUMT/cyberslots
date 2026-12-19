@@ -12,11 +12,11 @@ import {
   type WebBrowserSettings, type WebConsoleEntry, type WebOwnershipRule, type WebPermission, type WebShortcutEvent,
 } from '../../shared/webBrowser';
 import { SCROLLBAR_INK_PROBE, appScrollbarCss, isLocalFileUrl, sanitizeScrollbarInk } from '@shared/appScrollbar';
-import { maskSensitiveInlineText } from '@shared/sensitiveText';
-import { cutText } from '@shared/text';
+import { cutDetachedText, detachDisplayText } from '@shared/text';
 import { log } from '../log/logger';
 import { L } from '../i18n';
-import { redactTextUrls, redactUrlForTool, stripUrlSensitive } from '../util/urlRedact';
+import { redactAndCutDetached, redactUrlForTool, stripUrlSensitive } from '../util/urlRedact';
+import { dropPreviousDocumentNetBodies } from './netCapture';
 import { classifyWebUrl } from './urlClassify';
 import { decideWindowOpen, POPUP_LIMIT, type WindowOpenDecision } from './windowOpenPolicy';
 import type { PopupDisplay } from './popupPlacement';
@@ -132,7 +132,7 @@ export function ensurePartitionSession(partition: string, env: PartitionSessionE
       const m = url.match(/^(https?:\/\/[^/?#]+)([^?#]*)/);
       if (!m) return null;
       const cleanUrl = `${m[1]}${m[2] || '/'}`;
-      return { text: `${method} ${cleanUrl} — ${why}`.slice(0, 500), cleanUrl };
+      return { text: cutDetachedText(`${method} ${cleanUrl} — ${why}`, 500), cleanUrl: detachDisplayText(cleanUrl) };
     };
     ses.webRequest.onErrorOccurred((d) => {
       if (d.error === 'net::ERR_ABORTED') return;
@@ -500,6 +500,9 @@ export function handleDidNavigate(
   tab.debugDocumentSeq = current;
   tab.debugPendingDocumentSeq = undefined;
   tab.recentConsoleFingerprints?.clear();
+  if (!tab.debugPreserve && !tab.recording) {
+    dropPreviousDocumentNetBodies(tab, current);
+  }
   if (tab.debugPreserve || tab.owner === 'agent') return;
   tab.consoleLog = tab.consoleLog.filter((entry) => entry.navigationId === current);
   tab.consoleErrorEntries = (tab.consoleErrorEntries ?? []).filter((entry) => entry.navigationId === current);
@@ -617,12 +620,16 @@ function isCrossChannelDuplicateConsole(
   channel: 'wc' | 'cdp',
   now: number,
 ): boolean {
-  const norm = rawMsg
-    .split(/\r?\n/, 1)[0]!
-    .replace(/^(\[(?:oopif|worker|sw)\]\s*)?(Uncaught(?:\s+\(in promise\))?\s+)?/i, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 160);
+  const nl = rawMsg.indexOf('\n');
+  const firstLine = nl >= 0 && nl < 1024 ? rawMsg.slice(0, nl) : rawMsg.slice(0, 1024);
+  const norm = cutDetachedText(
+    firstLine
+      .replace(/\r$/, '')
+      .replace(/^(\[(?:oopif|worker|sw)\]\s*)?(Uncaught(?:\s+\(in promise\))?\s+)?/i, '')
+      .trim()
+      .toLowerCase(),
+    160,
+  );
   if (!norm) return false;
   const map = (tab.recentConsoleFingerprints ??= new Map());
   const oppositeKey = `${channel === 'wc' ? 'cdp' : 'wc'}:${level}:${norm}`;
@@ -671,13 +678,13 @@ export function handleConsoleMessage(params: {
   if (params.channel && isCrossChannelDuplicateConsole(params.tab, level, rawMsg, params.channel, now)) {
     return;
   }
-  // 先脱敏后截断：避免超长日志截掉闭合引号导致敏感值正则失效（B2）。
-  const maskedMsg = maskSensitiveInlineText(redactTextUrls(rawMsg, 'full'));
-  const redactedSourceId = params.sourceId ? redactUrlForTool(params.sourceId) : '';
+  // 先有界预截断并脱敏再切片剥离父串：避免超长日志截掉闭合引号泄漏或 SlicedString 钉住父串（B2）。
+  const consoleText = redactAndCutDetached(rawMsg, 1024, 'full').text;
+  const redactedSourceId = params.sourceId ? cutDetachedText(redactUrlForTool(params.sourceId), 512) : '';
   const entry: WebConsoleEntry & { navigationId?: number } = {
     id: ++params.tab.consoleSeq,
     level,
-    text: cutText(maskedMsg, 1024),
+    text: consoleText,
     source: redactedSourceId ? `${redactedSourceId}:${params.lineNumber}` : undefined,
     ts: now,
     navigationId: eventNavigationId(params.tab),
@@ -686,12 +693,12 @@ export function handleConsoleMessage(params: {
   if (params.tab.consoleLog.length > 300) params.tab.consoleLog.shift();
   params.debugPush(params.g, params.tab, 'console', entry);
   if (level !== 'error') return;
-  const errMsgMasked = maskSensitiveInlineText(redactTextUrls(rawMsg, 'error'));
+  const errMsgMasked = redactAndCutDetached(rawMsg, 500, 'error').text;
   const errSourceMasked = params.sourceId
-    ? `${stripUrlSensitive(params.sourceId)}:${params.lineNumber}`
+    ? `${cutDetachedText(stripUrlSensitive(params.sourceId), 256)}:${params.lineNumber}`
     : '';
   const maskedErr = errSourceMasked ? `${errMsgMasked} (${errSourceMasked})` : errMsgMasked;
-  const errText = cutText(maskedErr, 500);
+  const errText = cutDetachedText(maskedErr, 500);
   params.tab.consoleErrors.push(errText);
   if (params.tab.consoleErrors.length > 20) params.tab.consoleErrors.shift();
   const tsList = (params.tab.consoleErrorEntries ??= []);

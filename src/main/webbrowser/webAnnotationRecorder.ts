@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { IPC } from '../../shared/ipc';
 import type { ResolvedMode } from '../../shared/types';
-import { cutText } from '../../shared/text';
+import { cutDetachedText } from '../../shared/text';
 import type {
   WebAnnotation, WebAnnotationEvent, WebBrowserSettings, WebDebugSnapshot,
   WebRecaptureRequest, WebRecaptureResult, WebRecordingAttachResult, WebRecordingEvent,
@@ -21,6 +21,7 @@ import { saveTempAttachment } from '../fs/fsService';
 import { currentDocumentErrorTexts } from '../util/documentEvidence';
 import { log } from '../log/logger';
 import { ANNOTATION_LAYER_SRC } from './annotationLayer';
+import { CDP_NET_ENABLE_PARAMS } from './captureDebugger';
 import {
   PAGE_OUTLINE_EXPR,
   applyRecordOutline,
@@ -163,7 +164,7 @@ export class WebAnnotationRecorder {
       try {
         if (tab.view && !tab.dead) {
           await this.env.ensureCapture(g, tab);
-          await tab.dbg?.sendCommand('Network.enable');
+          await tab.dbg?.sendCommand('Network.enable', CDP_NET_ENABLE_PARAMS);
         }
       } catch { /* 采集保持 best-effort，失败不阻塞 UI */ }
     }
@@ -196,7 +197,7 @@ export class WebAnnotationRecorder {
     allowed: boolean,
   ): { html?: string; htmlTruncated?: boolean } {
     if (!allowed || typeof rawHtml !== 'string' || !rawHtml) return {};
-    const clipped = cutText(rawHtml, 100_000);
+    const clipped = cutDetachedText(rawHtml, 100_000);
     if (!clipped) return {};
     const htmlTruncated = rawTruncated === true || clipped.length < rawHtml.length;
     return htmlTruncated ? { html: clipped, htmlTruncated: true } : { html: clipped };
