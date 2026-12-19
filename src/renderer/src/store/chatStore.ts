@@ -443,6 +443,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         ui: { ...s.ui, [created.id]: { ...seedMetaMode(s.ui[created.id], created), hydrated: true } },
         activeSessionId: created.id,
         missionZoomSessionId: null,
+        engineSwitchOver: null,
         efforts: created.effort ? { ...s.efforts, [created.id]: created.effort } : s.efforts,
         ...resolveDockFocusSidebarPatch(s, {
           activeSessionId: created.id,
@@ -473,6 +474,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     set((s) => ({
       activeSessionId: id,
       missionZoomSessionId: null,
+      engineSwitchOver: s.engineSwitchOver && s.engineSwitchOver.sessionId !== id ? null : s.engineSwitchOver,
       ...resolveDockFocusSidebarPatch(s, {
         activeSessionId: id,
         dockFocusBySession: s.dockFocusBySession,
@@ -820,6 +822,9 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
       // worktree 合流面板自带「切会话即收」语义，但只在 activeSessionId 变化时触发；
       // 停在落地页/看板（已经 null）时导航不会触发，必须由导航出口显式收起。
       worktreeMergeSessionId: null,
+      // 切引擎超窗决策框（会话作用域）：离开当前会话/打开落地页或覆盖层时同步关闭，
+      // 避免跟着新会话或其它主视图重新弹出。
+      engineSwitchOver: null,
       // 总控台 Quick Zoom 弹窗（window 级）：任何导航切换主视图/打开设置/选会话时同步关闭。
       missionZoomSessionId: null,
     });
@@ -1047,25 +1052,6 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   },
 
   ...createChatManageActions(set, get),
-
-  /** 关闭「历史超出目标窗口」决策框（取消）：不 fork、不建会话，原会话不变。 */
-  closeEngineSwitchOver() {
-    if (get().engineSwitchOver) set({ engineSwitchOver: null });
-  },
-
-  /** 决策框选「正文全留」：显式有损交接（用户自己选的档位，不是我们替他选的）→
-   *  真正 fork 并清决策态。清态放在 fork 之前：fork 失败时 Toast 已弹出，
-   *  弹窗不该继续挂着（否则用户会以为还没执行）。
-   *  2026-09-27：原先并列的「仅带最近 N 轮」已按用户口径删除（整轮丢弃正文）。 */
-  /** 决策框选「正文全留」（唯一有损档）：取舍由主进程按预检同一个
-   *  serializeHistoryFitted 算，渲染层不传切点（传了就是第二份口径，框里的数与
-   *  真正带的量会劈叉）。 */
-  async confirmEngineSwitchKeepProse() {
-    const pending = get().engineSwitchOver;
-    if (!pending) return;
-    set({ engineSwitchOver: null });
-    await get().forkToEngine(pending.sessionId, pending.engine, { ...pending.opts, handover: { mode: 'keep-prose' } });
-  },
 
   async compactSession(sessionId) {
     const id = sessionId ?? get().activeSessionId;

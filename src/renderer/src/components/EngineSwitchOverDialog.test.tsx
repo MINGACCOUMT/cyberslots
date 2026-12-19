@@ -264,4 +264,24 @@ describe('EngineSwitchOverDialog · 正文全留档（keep-prose）', () => {
     const container = await mount(<EngineSwitchOverDialog />);
     expect(container.textContent ?? '').not.toContain('预检不做图片转写');
   });
+  it('传 sessionId 时仅对所属会话渲染，不跟到其他会话的 Composer 里', async () => {
+    withFit();
+    const container = await mount(<EngineSwitchOverDialog sessionId="s-other" />);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('关闭离场期间锁存原载荷：不清成「—」也不塌缩正文全留按钮区', async () => {
+    withFit();
+    const container = await mount(<EngineSwitchOverDialog sessionId={SID} />);
+    const openText = container.querySelector('[role="dialog"]')?.textContent ?? '';
+    expect(openText).toContain('200000');
+    expect(openText).toContain('正文全留（保留 24 条完整输出）');
+
+    await act(async () => {
+      useChatStore.setState({ engineSwitchOver: null });
+    });
+    const leavingDialog = container.querySelector('[role="dialog"]');
+    expect(leavingDialog).not.toBeNull();
+    expect(leavingDialog?.textContent).toBe(openText);
+  });
 });

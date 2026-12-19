@@ -1219,7 +1219,7 @@ function Composer({
 
       {/* 切引擎预检判「全量装不下」时的决策框。常挂载（DialogFrame 契约：
           open 驱动 + 离场动画），自身读 store，不占 Composer 的本地 state。 */}
-      <EngineSwitchOverDialog />
+      <EngineSwitchOverDialog sessionId={sessionId} />
       {allowSwarmHost && <SwarmBoardModalHost sessionId={sessionId} />}
     </>
   );

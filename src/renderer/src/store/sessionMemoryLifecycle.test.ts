@@ -115,6 +115,19 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
       sidechats: { 's-parent': ['s-child', 's-dead'] },
       activeSessionId: 's-dead',
       worktreeMergeSessionId: 's-dead',
+      engineSwitchOver: {
+        sessionId: 's-dead',
+        engine: 'codex',
+        plan: {
+          tier: 'over',
+          seedChars: 1000,
+          estTokens: 1000,
+          window: 500,
+          turns: 3,
+          targetModelId: 'gpt-5-codex',
+          ratio: 2,
+        },
+      },
     } as unknown as ChatState;
 
     const nextLive = [parent, liveChild];
@@ -136,6 +149,7 @@ describe('sessionMemoryLifecycle · 清理对称、派生继承、路径迁移�
     expect(patch.sidechats?.['s-parent']).toEqual(['s-child']);
     expect(patch.activeSessionId).toBeNull();
     expect(patch.worktreeMergeSessionId).toBeNull();
+    expect(patch.engineSwitchOver).toBeNull();
 
     expect(disposeFn).toHaveBeenCalledWith('term-dead');
     expect(revokeSpy).toHaveBeenCalledWith('blob:123');

@@ -26,18 +26,28 @@
  * 真正生成种子的是同一个函数、同一个预算，框里说保留多少条、切完就是多少条。
  */
 
+import { useRef } from 'react';
 import { CircleAlert } from 'lucide-react';
 
 import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
 import DialogFrame from './DialogFrame';
 
-export default function EngineSwitchOverDialog(): JSX.Element {
+export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: string } = {}): JSX.Element {
   const t = useT();
   const pending = useChatStore((s) => s.engineSwitchOver);
   const close = useChatStore((s) => s.closeEngineSwitchOver);
   const confirmKeepProse = useChatStore((s) => s.confirmEngineSwitchKeepProse);
-  const plan = pending?.plan;
+  const activePending = pending && (!sessionId || pending.sessionId === sessionId) ? pending : null;
+  // 离场动画期间锁存上一份同会话决策载荷（契约 242），避免清空后文字闪成「—」且按钮区塌缩。
+  const lastPendingRef = useRef<typeof activePending>(null);
+  if (activePending) lastPendingRef.current = activePending;
+  const snapshot =
+    lastPendingRef.current && (!sessionId || lastPendingRef.current.sessionId === sessionId)
+      ? lastPendingRef.current
+      : null;
+  const shown = activePending ?? snapshot;
+  const plan = shown?.plan;
   // 三个数字都直接取自主进程预检结果（renderer 不自己算，避免口径漂移）；
   // window 未知时如实显示 ——（破折号）而非编个数。estTokens 是**字符数**
   // （1 字符≈1 token 的保守上界），文案必须写字符，不能冒充真实 token。
@@ -73,7 +83,7 @@ export default function EngineSwitchOverDialog(): JSX.Element {
   // 不传 onEnter：本框没有「安全默认」—— 回车静默选中有损档等于替用户做决定。
   return (
     <DialogFrame
-      open={!!pending}
+      open={!!activePending}
       onClose={close}
       ariaLabel={t('engineSwitchOverTitle')}
       className="w-[460px] max-w-full rounded-modal border border-line bg-bg p-5 shadow-2xl"
@@ -88,7 +98,9 @@ export default function EngineSwitchOverDialog(): JSX.Element {
       {fit && (
         <div className="mb-4 rounded-lg border border-line bg-bg-panel p-3">
           <button
-            onClick={() => void confirmKeepProse()}
+            onClick={() => {
+              if (activePending) void confirmKeepProse();
+            }}
             className="w-full rounded-lg bg-accent px-4 py-1.5 text-ui font-medium text-white transition hover:opacity-90"
           >
             {/* kept=0 是会真实出现的（地板本身超预算）→ 换一句读得通的文案。 */}

@@ -47,6 +47,8 @@ export type ChatSessionActions = Pick<
   | 'adoptBranchedSession'
   | 'openSidechat'
   | 'beginEngineSwitch'
+  | 'closeEngineSwitchOver'
+  | 'confirmEngineSwitchKeepProse'
   | 'setModel'
   | 'setSubagentModel'
   | 'switchAntigravityAccount'
@@ -476,6 +478,9 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
 
     async beginEngineSwitch(id, engine, opts) {
       if (get().engineSwitch || get().engineSwitchPlanning) return;
+      const originActiveSessionId = get().activeSessionId;
+      const originDashboardOpen = get().dashboardOpen;
+      const originMissionZoomSessionId = get().missionZoomSessionId;
       set({ engineSwitchPlanning: { sessionId: id, engine } });
       let plan: EngineSwitchPlan | null = null;
       try {
@@ -494,6 +499,13 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
         }
         if (fullHandoverBlocked(plan)) {
           if (!plan) return;
+          if (
+            get().activeSessionId !== originActiveSessionId ||
+            get().dashboardOpen !== originDashboardOpen ||
+            get().missionZoomSessionId !== originMissionZoomSessionId
+          ) {
+            return;
+          }
           set({ engineSwitchOver: { sessionId: id, engine, plan, opts } });
           return;
         }
@@ -501,6 +513,20 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
         set({ engineSwitchPlanning: null });
       }
       await get().forkToEngine(id, engine, { ...opts, handover: { mode: 'full' } });
+    },
+
+    /** 关闭「历史超出目标窗口」决策框（取消）：不 fork、不建会话，原会话不变。 */
+    closeEngineSwitchOver() {
+      if (get().engineSwitchOver) set({ engineSwitchOver: null });
+    },
+
+    /** 决策框选「正文全留」（唯一有损档）：清态放在 fork 之前，避免 fork 失败后
+     *  Toast 已弹出而弹窗仍挂着；取舍由主进程按预检同一个 serializeHistoryFitted 算。 */
+    async confirmEngineSwitchKeepProse() {
+      const pending = get().engineSwitchOver;
+      if (!pending) return;
+      set({ engineSwitchOver: null });
+      await get().forkToEngine(pending.sessionId, pending.engine, { ...pending.opts, handover: { mode: 'keep-prose' } });
     },
 
     async setModel(modelId, targetSessionId) {

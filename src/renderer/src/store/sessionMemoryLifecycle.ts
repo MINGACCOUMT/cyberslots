@@ -199,6 +199,9 @@ export function buildStorePatchForRemovedSessions(
     if (state.worktreeMergeSessionId && removedSet.has(state.worktreeMergeSessionId)) {
       patch.worktreeMergeSessionId = null;
     }
+    if (state.engineSwitchOver && removedSet.has(state.engineSwitchOver.sessionId)) {
+      patch.engineSwitchOver = null;
+    }
   }
 
   Object.assign(

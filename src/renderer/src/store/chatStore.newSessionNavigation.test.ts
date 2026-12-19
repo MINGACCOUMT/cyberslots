@@ -53,6 +53,19 @@ beforeEach(() => {
     cronEditTask: null,
     sidebarSearchOpen: true,
     worktreeMergeSessionId: 's-wt',
+    engineSwitchOver: {
+      sessionId: 's-active',
+      engine: 'codex',
+      plan: {
+        tier: 'over',
+        seedChars: 1000,
+        estTokens: 1000,
+        window: 500,
+        turns: 3,
+        targetModelId: 'gpt-5-codex',
+        ratio: 2,
+      },
+    },
     externalProjectTarget: null,
   });
   useRaceStore.setState({ activeRaceId: null, raceViews: {}, setupOpen: true, tuneOpen: true });
@@ -73,6 +86,8 @@ const expectOverlaysCleared = (): void => {
   // 会话作用域的合流面板：停在落地页/看板（activeSessionId 已 null）时导航
   // 不触发它的「切会话即收」边沿检测，必须由导航出口显式收起。
   expect(s.worktreeMergeSessionId).toBeNull();
+  // 切引擎超窗决策框同样是会话作用域覆盖层，导航离开时必须清掉。
+  expect(s.engineSwitchOver).toBeNull();
   expect(useRaceStore.getState().setupOpen).toBe(false);
   expect(useRaceStore.getState().tuneOpen).toBe(false);
 };
@@ -155,5 +170,30 @@ describe('openSettings：Ctrl+, 不被其它覆盖层盖住', () => {
     // 设置是主视图之上的覆盖层，不改变底下的会话/看板选择。
     expect(s.activeSessionId).toBe('s-active');
     expect(s.dashboardOpen).toBe(true);
+    expect(s.engineSwitchOver).toBeNull();
+  });
+});
+
+describe('engineSwitchOver：直接新建或切会话时不得跟到新对话', () => {
+  it('侧栏直调 createSession 新建会话时清掉旧会话的 engineSwitchOver', async () => {
+    const created = workMeta('s-new', 'D:\\repo\\new');
+    (window as unknown as { cyberslots: Record<string, unknown> }).cyberslots.sessionCreate = async () => created;
+    useChatStore.setState({ settings: { workspaceAutoTrust: true, workspaces: [] } as never });
+
+    await useChatStore.getState().createSession({ engine: 'codex', cwd: 'D:\\repo\\new' });
+
+    const s = useChatStore.getState();
+    expect(s.activeSessionId).toBe('s-new');
+    expect(s.engineSwitchOver).toBeNull();
+  });
+
+  it('直接 selectSession 切到其他会话时清掉旧会话的 engineSwitchOver，重选同一会话保留', () => {
+    useChatStore.setState({ sessions: [workMeta('s-active', 'D:\\repo\\a'), workMeta('s-other', 'D:\\repo\\b')] });
+
+    useChatStore.getState().selectSession('s-active');
+    expect(useChatStore.getState().engineSwitchOver?.sessionId).toBe('s-active');
+
+    useChatStore.getState().selectSession('s-other');
+    expect(useChatStore.getState().engineSwitchOver).toBeNull();
   });
 });

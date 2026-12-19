@@ -280,6 +280,22 @@ describe('beginEngineSwitch — 预检编排', () => {
     expect(useChatStore.getState().engineSwitchPlanning).toBeNull();
     expect(bridge.sessionForkEngine).toHaveBeenCalledTimes(1);
   });
+
+  it('预检在途期间用户新建/切换会话：回包为 over 时不再把弹窗挂到新会话上', async () => {
+    const gate = deferred<EngineSwitchPlan>();
+    bridge.sessionEngineSwitchPlan = vi.fn(() => gate.promise);
+
+    const inflight = useChatStore.getState().beginEngineSwitch(SID, TARGET);
+    expect(useChatStore.getState().engineSwitchPlanning).toMatchObject({ sessionId: SID, engine: TARGET });
+
+    useChatStore.getState().openNewSession();
+    gate.resolve(plan('over'));
+    await inflight;
+
+    expect(useChatStore.getState().engineSwitchPlanning).toBeNull();
+    expect(useChatStore.getState().engineSwitchOver).toBeNull();
+    expect(bridge.sessionForkEngine).not.toHaveBeenCalled();
+  });
 });
 
 describe('closeEngineSwitchOver — 取消', () => {
