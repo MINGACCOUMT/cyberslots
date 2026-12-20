@@ -214,9 +214,9 @@ export function engineLabel(id: EngineId, opts?: { short?: boolean }): string {
 
 /** browser/computer 工具（每会话 MCP 注入）的引擎支持矩阵 —— 与主进程
  *  SessionManager.buildAdapter 的 logDegraded 分支保持同步：kimi 走唯一的 KAP
- *  通道，无注入面；opencode/dsh 亦无注入面。
+ *  通道，无注入面；opencode 与 dsh 均已接入共享宿主 MCP 网关与会话级路由。
  *  注意：此矩阵只管 cyberslots 自家工具的挂载——引擎自身配置文件
- * （mcp.json / ~/.codex / opencode.json）里的 MCP 由引擎自己加载，不受影响。 */
+ * （mcp.json / ~/.codex / opencode.json / ~/.dsh）里的 MCP 由引擎自己加载，不受影响。 */
 export type McpToolSupport = 'supported' | 'unsupported';
 
 export const MCP_TOOL_SUPPORT: EngineMap<McpToolSupport> = mapEngineManifests((m) => m.mcpToolSupport);
@@ -354,10 +354,10 @@ export interface EngineSwitchPlan {
   keepProseFit?: EngineSwitchFit;
 }
 
-/** MCP 条目可投影的引擎（opencode 无注入面，不入集；kimi 仅 ACP
- *  通道有注入面）。启用一律为 per-engine 显式布尔 —— 新引擎接入时存量条目
- *  默认不挂载，不静默扩权。 */
-export type McpEngineId = 'codex' | 'kimi' | 'omp' | 'antigravity' | 'claude' | 'pi';
+/** MCP 条目可投影的引擎（opencode 经 OPENCODE_CONFIG_CONTENT mcp.servers + 会话权限投影；
+ *  dsh 经薄 Cordis 插件 `csMcp/syncSession` 按 agent 作用域热挂载；kimi 仅 ACP 通道有注入面）。
+ *  启用一律为 per-engine 显式布尔 —— 新引擎接入时存量条目默认不挂载，不静默扩权。 */
+export type McpEngineId = 'codex' | 'kimi' | 'opencode' | 'omp' | 'antigravity' | 'claude' | 'dsh' | 'pi';
 
 export type McpEngineFlags = Partial<Record<McpEngineId, boolean>>;
 
@@ -467,8 +467,24 @@ export interface CodexConfigProvider {
   /** codex wire_api：responses（chat 已从 codex 移除，旧配置可能仍有） */
   wireApi: string;
   envKey?: string;
-  /** env_key 在当前环境能解析到值。 */
+  /** env_key 在当前环境能解析到值（或等价鉴权就绪，兼容既有消费点）。 */
   hasKey: boolean;
+  /** 精确鉴权方式（替代粗粒度 hasKey）。 */
+  authKind?: import('../codexProvider').CodexProviderAuthKind;
+  /** 该 provider 凭据与形态是否满足启动要求。 */
+  ready?: boolean;
+  /** 若该表声明违反 Codex 0.148+ 配置约束（如覆写保留 id 或 wire_api="chat"），记录原因。 */
+  invalidReason?: string;
+  /** 从 `[profiles.*]` 关联提取的候选默认模型。 */
+  profileModel?: string;
+  /** 从 `[profiles.*]` 关联提取的默认思考档位。 */
+  profileEffort?: string;
+  /** 从 `[profiles.*]` 关联提取的独立 `model_catalog_json` 引用。 */
+  profileCatalogRef?: string;
+  /** 从 `[profiles.*]` 关联提取的全部候选模型列表（去重保序）。 */
+  profileModels?: string[];
+  /** 是否显式要求 OpenAI 账号鉴权。 */
+  requiresOpenaiAuth?: boolean;
 }
 
 export interface CodexConfigSnapshot {
@@ -496,6 +512,10 @@ export interface CodexConfigSnapshot {
   /** config.toml 的 model_catalog_json 原始引用（相对路径相对 home 解析；
    *  directExposureCatalog 补丁用）。 */
   catalogRef?: string;
+  /** 用户是否在 config.toml 顶层显式声明了 `web_search`（显式声明时绝不覆盖）。 */
+  explicitWebSearch?: boolean;
+  /** 存在会导致 Codex 整份丢弃 `config.toml` 的非法 `[model_providers.*]` 声明时的摘要原因。 */
+  providerConfigIssue?: string;
   error?: string;
 }
 

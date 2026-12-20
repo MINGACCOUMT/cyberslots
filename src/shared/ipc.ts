@@ -137,6 +137,8 @@ export const IPC = {
   sessionSetPlanMode: 'session:set-plan-mode',
   /** 手动将单条 Antigravity 对话切换到指定账号槽位（不影响全局默认账号）。 */
   sessionSwitchAntigravityAccount: 'session:switch-antigravity-account',
+  /** 会话级切换 Codex `[model_providers.*]`（原子提交目标 Provider + 模型 + 可选重建线程带上下文）。 */
+  sessionSwitchProvider: 'session:switch-provider',
   sessionAnswerPermission: 'session:answer-permission',
   sessionClose: 'session:close',
   sessionRename: 'session:rename',
@@ -311,6 +313,8 @@ export const IPC = {
   dshCatalogUpdated: 'dsh:catalog-updated',
   /** Pi 模型目录：无活会话时主进程起一次性 RPC 探针（懒调用，不在启动预热）。 */
   piCatalogGet: 'pi:catalog-get',
+  /** 按指定 Codex Provider ID 发现可用模型目录（只读发现态，不改动会话状态）。 */
+  codexProviderCatalog: 'codex:provider-catalog',
   antigravityCatalogGet: 'antigravity:catalog-get',
   antigravityAccountsGet: 'antigravity:accounts-get',
   antigravityAccountRefresh: 'antigravity:account-refresh',
@@ -673,6 +677,9 @@ export const IPC = {
   sessionLinkCancel: 'session-link:cancel',
   sessionLinkDismissAlerts: 'session-link:dismiss-alerts',
   sessionLinkChanged: 'session-link:changed',
+  // --- 语音输入（STT）桌面凭据签发 ---
+  sttGetTencentSignedUrl: 'stt:get-tencent-signed-url',
+  sttGetVertexToken: 'stt:get-vertex-token',
 } as const;
 
 export interface SessionCreateRequest {
@@ -705,6 +712,8 @@ export interface SessionCreateRequest {
   worktree?: { mode: 'new' };
   /** 独立自动化渠道（如无头定时任务）在新建 Antigravity 会话时按号池模型能力与负载均衡调度初始槽位（不受 antigravityAutoSwitch 约束）。 */
   scheduleAntigravitySlot?: boolean;
+  /** 新建 Codex 会话时显式绑定的 `[model_providers.<id>]`（或内置 `'openai'`）；缺省跟随 `config.toml` 默认。 */
+  codexProviderId?: string;
 }
 
 
@@ -2013,6 +2022,8 @@ export interface CyberSlotsApi {
   sessionSetPlanMode(sessionId: string, active: boolean): Promise<boolean>;
   /** 手动将单条 Antigravity 会话切换到指定账号槽位（不改全局默认槽、不中断其余并发会话）。 */
   sessionSwitchAntigravityAccount(sessionId: string, slot: AntigravityAccountSlotId): Promise<SessionMeta>;
+  /** 会话级切换 Codex Provider 与目标模型（零回合直切；有历史须显式确认重建线程并带上下文继续）。 */
+  sessionSwitchProvider(req: import('./codexProvider').SwitchProviderRequest): Promise<import('./codexProvider').SwitchProviderResult>;
   sessionAnswerPermission(req: AnswerPermissionRequest): Promise<void>;
   sessionClose(sessionId: string): Promise<void>;
   sessionRename(sessionId: string, title: string): Promise<void>;
@@ -2313,6 +2324,8 @@ export interface CyberSlotsApi {
   /** Pi 模型目录：主进程缓存命中直接返回；无活会话时起一次性只读 RPC 探针
    *  （临时 cwd、no-session/no-extensions/no-mcp/no-tools）。force = 显式刷新。 */
   piCatalogGet(force?: boolean): Promise<PiCatalogSnapshot>;
+  /** 按 Codex Provider ID 异步发现可用模型目录（纯发现态，不改动全局配置或会话）。 */
+  codexProviderCatalog(providerId: string, opts?: { force?: boolean }): Promise<import('./codexProvider').CodexProviderCatalog>;
   /** Antigravity ACP 模型目录：不传 slot 返回跨账号池级总集（供跨引擎选型），传数字或 `'active'` 返回对应单槽目录（供对话内模型选择器）。 */
   antigravityCatalogGet(force?: boolean, slot?: number | 'active'): Promise<AntigravityCatalogSnapshot>;
   antigravityAccountsGet(refresh?: boolean, prioritySlot?: AntigravityAccountSlotId): Promise<AntigravityAccountPoolSnapshot>;
@@ -2861,6 +2874,9 @@ export interface CyberSlotsApi {
   sessionLinkCancel(linkId: string): Promise<boolean>;
   sessionLinkDismissAlerts(sessionId?: string): Promise<void>;
   onSessionLinkChanged(listener: (snapshot: SessionLinkUiStateSnapshot) => void): () => void;
+  // --- 语音输入（STT）桌面凭据签发（私钥/密钥永不出主进程） ---
+  sttGetTencentSignedUrl(): Promise<{ wsUrl: string; voiceId: string }>;
+  sttGetVertexToken(): Promise<{ accessToken: string; expiresInSec: number; projectId: string; location: string; model: string }>;
   /** Absolute path of a dropped File (drag-and-drop attachments). */
   getPathForFile(file: File): string;
 }

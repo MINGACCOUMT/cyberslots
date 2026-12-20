@@ -17,11 +17,13 @@ import {
   MODEL_SEARCH_THRESHOLD,
   PROVIDER_DISPLAY_NAMES,
   applyHiddenModels,
+  buildEffectiveModelOptions,
   collectProviderNames,
   filterHiddenSlugs,
   filterModelOptions,
   flattenModelGroups,
   formatModelHeadingWithProvider,
+  formatSelectedModelLabel,
   groupModelOptions,
   hiddenModelSlugs,
   modelDisplayLabel,
@@ -29,8 +31,10 @@ import {
   modelProviderLabel,
   modelProviderOf,
   modelVisibilitySpec,
+  resolveModelDisplayParts,
   shouldShowModelSearch,
   stripProviderPrefix,
+  summarizeModelProviders,
   withCurrent,
   type ModelOption,
 } from './modelCatalog';
@@ -280,5 +284,152 @@ describe('collectProviderNames / formatModelHeadingWithProvider', () => {
     expect(formatModelHeadingWithProvider('Model X', '', 'Ignored')).toBe('Model X');
     expect(formatModelHeadingWithProvider('Model X', undefined, 'Ignored')).toBe('Model X');
     expect(formatModelHeadingWithProvider('', 'trae', 'Trae')).toBe('');
+  });
+});
+
+describe('summarizeModelProviders / resolveModelDisplayParts / buildEffectiveModelOptions', () => {
+  it('summarizeModelProviders 排除哨兵与空 group，仅 ≥2 个去重 provider 为多 provider', () => {
+    expect(
+      summarizeModelProviders([
+        { value: '', group: 'should-ignore' },
+        { value: 'inherit', group: 'also-ignore' },
+        { value: 'wb/a', group: 'wb' },
+        { value: 'wb/b', group: 'wb' },
+      ]),
+    ).toEqual({ providers: ['wb'], isMultiProvider: false });
+
+    expect(
+      summarizeModelProviders([
+        { value: 'inherit' },
+        { value: 'wb/a', group: 'wb' },
+        { value: 'zen/one', group: 'zen' },
+      ]),
+    ).toEqual({ providers: ['wb', 'zen'], isMultiProvider: true });
+  });
+
+  it('resolveModelDisplayParts 与 formatSelectedModelLabel 共用单源去重与 showProvider 开关', () => {
+    expect(resolveModelDisplayParts('Claude', 'wb', 'WB Studio', true)).toEqual({
+      provider: 'WB Studio',
+      model: 'Claude',
+      combined: 'WB Studio/Claude',
+      alreadyPrefixed: false,
+    });
+    expect(resolveModelDisplayParts('Claude', 'wb', 'WB Studio', false)).toEqual({
+      model: 'Claude',
+      combined: 'Claude',
+      alreadyPrefixed: false,
+    });
+    expect(resolveModelDisplayParts('wb/gpt-5', 'wb', 'WB Studio', true)).toEqual({
+      model: 'wb/gpt-5',
+      combined: 'wb/gpt-5',
+      alreadyPrefixed: true,
+    });
+    expect(resolveModelDisplayParts('Zen', 'zen', 'Zen', true).alreadyPrefixed).toBe(true);
+
+    const opts: ModelOption[] = [
+      { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'zen/b', label: 'Zen', group: 'zen', groupLabel: 'Zen' },
+    ];
+    expect(formatSelectedModelLabel(opts, 'wb/a', true)).toBe('WB Studio/Claude');
+    expect(formatSelectedModelLabel(opts, 'wb/a', false)).toBe('Claude');
+    expect(formatSelectedModelLabel(opts, '', false, '跟随默认')).toBe('跟随默认');
+  });
+
+  it('buildEffectiveModelOptions 在未过滤集上保住隐藏 current 的原组与原位，仅未知幽灵调 makeGhost', () => {
+    const full: ModelOption[] = [
+      { value: 'wb/a', label: 'A', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'trae/b', label: 'B', group: 'trae', groupLabel: 'Trae' },
+      { value: 'zen/c', label: 'C', group: 'zen', groupLabel: 'Zen' },
+    ];
+    const effective = buildEffectiveModelOptions({
+      fullOptions: full,
+      hidden: ['trae/b', 'zen/c'],
+      current: 'trae/b',
+      sentinel: { value: 'inherit', label: '跟随' },
+      makeGhost: (v) => ({ value: v, label: `ghost:${v}`, group: 'ghost' }),
+    });
+    expect(effective).toEqual([
+      { value: 'inherit', label: '跟随' },
+      { value: 'wb/a', label: 'A', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'trae/b', label: 'B', group: 'trae', groupLabel: 'Trae' },
+    ]);
+    expect(summarizeModelProviders(effective).isMultiProvider).toBe(true);
+
+    // 全部隐藏仅留 current → 单 provider
+    const onlyCurrent = buildEffectiveModelOptions({
+      fullOptions: full,
+      hidden: ['wb/a', 'trae/b', 'zen/c'],
+      current: 'trae/b',
+      sentinel: { value: 'inherit', label: '跟随' },
+    });
+    expect(summarizeModelProviders(onlyCurrent)).toEqual({ providers: ['trae'], isMultiProvider: false });
+
+    // 目录不存在的幽灵模型 → 调 makeGhost 补在哨兵后
+    const withGhost = buildEffectiveModelOptions({
+      fullOptions: full,
+      hidden: ['trae/b', 'zen/c'],
+      current: 'qoder/x',
+      sentinel: { value: 'inherit', label: '跟随' },
+      makeGhost: (v) => ({ value: v, label: 'X', group: 'qoder', groupLabel: 'Qoder' }),
+    });
+    expect(withGhost[1]).toEqual({ value: 'qoder/x', label: 'X', group: 'qoder', groupLabel: 'Qoder' });
+  });
+
+  it('modelOptionsFromWire 结合 visibilityRows 还原隐藏当前模型的原组并将 TRAEWORK 归一为 Trae', () => {
+    const opts = modelOptionsFromWire(
+      [
+        { value: 'zen/one', label: 'One', provider: 'zen', providerLabel: 'Zen' },
+      ],
+      {
+        current: 'trae/minimax-m4',
+        visibilityRows: [
+          { slug: 'trae/minimax-m4', label: 'MiniMax M4', providerID: 'trae', providerName: 'TRAEWORK' },
+        ],
+      },
+    );
+    expect(opts[0]).toEqual({
+      value: 'trae/minimax-m4',
+      label: 'MiniMax M4',
+      group: 'trae',
+      groupLabel: 'Trae',
+    });
+    expect(summarizeModelProviders(opts).isMultiProvider).toBe(true);
+  });
+
+  it('resolveModelDisplayParts 支持 trim、去尾斜杠与原始 group 同名去重；modelOptionsFromWire 统一优先级与 || 兜底', () => {
+    expect(resolveModelDisplayParts('  foo  ', 'trae', 'Trae/')).toEqual({
+      provider: 'Trae',
+      model: 'foo',
+      combined: 'Trae/foo',
+      alreadyPrefixed: false,
+    });
+    expect(resolveModelDisplayParts('wb', 'wb', 'WB Studio')).toEqual({
+      model: 'wb',
+      combined: 'wb',
+      alreadyPrefixed: true,
+    });
+    expect(resolveModelDisplayParts('foo', '///', '')).toEqual({
+      model: 'foo',
+      combined: 'foo',
+      alreadyPrefixed: false,
+    });
+
+    const wireConsistent = modelOptionsFromWire(
+      [{ value: 'wb/a', label: 'A', provider: 'wb', providerLabel: 'WireWB' }],
+      {
+        current: 'wb/b',
+        providerNames: { wb: 'OldWB' },
+        visibilityRows: [{ slug: 'wb/b', label: 'B', providerID: 'wb', providerName: 'WireWB' }],
+      },
+    );
+    expect(wireConsistent.find((o) => o.value === 'wb/a')?.groupLabel).toBe('WireWB');
+    expect(wireConsistent.find((o) => o.value === 'wb/b')?.groupLabel).toBe('WireWB');
+
+    const ghostFallback = modelOptionsFromWire([], {
+      current: 'wb/ghost',
+      providerNames: { wb: 'WB Studio' },
+      resolveGhostGroup: () => ({ group: 'wb', groupLabel: '' }),
+    });
+    expect(ghostFallback[0]?.groupLabel).toBe('WB Studio');
   });
 });

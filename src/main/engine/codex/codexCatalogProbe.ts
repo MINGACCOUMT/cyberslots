@@ -19,6 +19,7 @@ import type { CodexCatalogModel } from '@shared/types';
 import { normalizeCodexMultiAgentVersion } from '@shared/codexMultiAgent';
 
 import { log } from '../../log/logger';
+import { tomlScalar } from '../../extension/mcpProjection';
 import { withTimeout } from '../../util/async';
 import { killEngineTree } from '../killTree';
 import { codexHomeDir } from './codexHome';
@@ -69,6 +70,8 @@ export interface CodexRuntimeProbeResult {
 export interface CodexRuntimeProbeOptions {
   home?: string;
   version?: string;
+  /** 指定探测的 `model_provider`（不传 = 跟随 `config.toml` 当前默认）；缓存与单飞键按 `(home, providerId)` 隔离。 */
+  providerId?: string;
   force?: boolean;
   timeoutMs?: number;
   /** 测试注入：替代真实 `codex app-server` JSON-RPC 通道。 */
@@ -89,13 +92,18 @@ const cachedEntries = new Map<string, CacheEntry>();
 const inflights = new Map<string, { inputFingerprint: string; promise: Promise<CodexRuntimeProbeResult> }>();
 const probeGenerations = new Map<string, number>();
 
-function currentProbeGeneration(home: string): number {
-  return probeGenerations.get(home) ?? 0;
+function probeBucketKey(home: string, providerId?: string): string {
+  const pid = providerId?.trim();
+  return pid ? `${home}\0${pid}` : home;
 }
 
-function nextProbeGeneration(home: string): number {
-  const next = currentProbeGeneration(home) + 1;
-  probeGenerations.set(home, next);
+function currentProbeGeneration(bucketKey: string): number {
+  return probeGenerations.get(bucketKey) ?? 0;
+}
+
+function nextProbeGeneration(bucketKey: string): number {
+  const next = currentProbeGeneration(bucketKey) + 1;
+  probeGenerations.set(bucketKey, next);
   return next;
 }
 
@@ -123,9 +131,10 @@ function fileStatTag(path: string): string {
 }
 
 /** 仅含外部用户可控输入的指纹（不含探针自身会刷新的 `models_cache.json`）。 */
-function inputFingerprint(home: string, version: string | undefined): string {
+function inputFingerprint(home: string, version: string | undefined, providerId?: string): string {
   return [
     home,
+    providerId?.trim() ?? '',
     version ?? '',
     fileStatTag(join(home, 'config.toml')),
     fileStatTag(join(home, 'auth.json')),
@@ -133,8 +142,8 @@ function inputFingerprint(home: string, version: string | undefined): string {
   ].join('|');
 }
 
-function probeFingerprint(home: string, version: string | undefined): string {
-  return `${inputFingerprint(home, version)}|${fileStatTag(join(home, 'models_cache.json'))}`;
+function probeFingerprint(home: string, version: string | undefined, providerId?: string): string {
+  return `${inputFingerprint(home, version, providerId)}|${fileStatTag(join(home, 'models_cache.json'))}`;
 }
 
 /** 从 `~/.codex/models_cache.json` 只读提取 `slug → context_window` 映射（不存在或损坏静默返回空表）。 */
@@ -301,8 +310,25 @@ async function queryViaRpc(
   };
 }
 
-async function runLiveCodexProbe(home: string, timeoutMs: number): Promise<CodexRuntimeProbeResult> {
-  const spec = resolveCodexCli(['app-server']);
+/** 构造短命隔离探针的 `codex app-server` 启动参数：
+ *  禁用插件（防后台 marketplace clone 残留）、屏蔽项目根标记（防项目级 `.codex/config.toml` 污染目录），
+ *  并按需绑定目标 `model_provider`。 */
+export function buildCodexProbeArgs(providerId?: string): string[] {
+  const pid = providerId?.trim();
+  return [
+    '-c',
+    'approval_policy=never',
+    '-c',
+    'features.plugins=false',
+    '-c',
+    'project_root_markers=[]',
+    ...(pid ? ['-c', `model_provider=${tomlScalar(pid)}`] : []),
+    'app-server',
+  ];
+}
+
+async function runLiveCodexProbe(home: string, timeoutMs: number, providerId?: string): Promise<CodexRuntimeProbeResult> {
+  const spec = resolveCodexCli(buildCodexProbeArgs(providerId));
   const cwd = existsSync(home) ? home : tmpdir();
   const child = spawnCodexProcess(spec, cwd, { CODEX_HOME: home });
   let spawnErr: Error | undefined;
@@ -345,49 +371,61 @@ async function runLiveCodexProbe(home: string, timeoutMs: number): Promise<Codex
 }
 
 /** 读取进程级缓存的最近一次成功探针结果（供同步 `readCodexConfig()` 零阻塞复用）。 */
-export function getCachedCodexRuntime(home = codexHomeDir(), version?: string): CodexRuntimeProbeResult | undefined {
-  const entry = cachedEntries.get(home);
+export function getCachedCodexRuntime(
+  home = codexHomeDir(),
+  version?: string,
+  providerId?: string,
+): CodexRuntimeProbeResult | undefined {
+  const bucket = probeBucketKey(home, providerId);
+  const entry = cachedEntries.get(bucket);
   if (!entry || entry.result.error) return undefined;
   if (Date.now() - entry.at >= cacheTtlMs(entry.result)) return undefined;
   const effectiveVersion = version !== undefined ? version : entry.version;
-  if (entry.fingerprint !== probeFingerprint(home, effectiveVersion)) return undefined;
+  if (entry.fingerprint !== probeFingerprint(home, effectiveVersion, providerId)) return undefined;
   return entry.result;
 }
 
 /** 作废缓存与在途写回代数（升级或测试重置时调用；可按 home 定向作废或全量清空）。 */
 export function invalidateCodexRuntimeProbe(home?: string): void {
   if (home !== undefined) {
-    nextProbeGeneration(home);
-    cachedEntries.delete(home);
-    inflights.delete(home);
+    const match = (k: string): boolean => k === home || k.startsWith(`${home}\0`);
+    const keys = new Set<string>([...probeGenerations.keys(), ...cachedEntries.keys(), ...inflights.keys()]);
+    for (const k of keys) {
+      if (!match(k)) continue;
+      nextProbeGeneration(k);
+      cachedEntries.delete(k);
+      inflights.delete(k);
+    }
     return;
   }
-  const homes = new Set<string>([...probeGenerations.keys(), ...cachedEntries.keys(), ...inflights.keys()]);
-  for (const h of homes) nextProbeGeneration(h);
+  const buckets = new Set<string>([...probeGenerations.keys(), ...cachedEntries.keys(), ...inflights.keys()]);
+  for (const b of buckets) nextProbeGeneration(b);
   cachedEntries.clear();
   inflights.clear();
 }
 
-/** 异步执行 Codex 运行时探测（按 home 隔离的单飞 + 探针后指纹缓存 + 严格代数防迟到覆写 + 失败/降级短冷却）。 */
+/** 异步执行 Codex 运行时探测（按 (home, providerId) 隔离的单飞 + 探针后指纹缓存 + 严格代数防迟到覆写 + 失败/降级短冷却）。 */
 export function probeCodexRuntimeAsync(opts: CodexRuntimeProbeOptions = {}): Promise<CodexRuntimeProbeResult> {
   const home = opts.home ?? codexHomeDir();
+  const providerId = opts.providerId?.trim() || undefined;
+  const bucket = probeBucketKey(home, providerId);
   const timeoutMs = Math.max(1, opts.timeoutMs ?? CODEX_PROBE_TIMEOUT_MS);
   const useCache = opts.requestRpc ? opts.useCache === true : true;
-  const inputFp = inputFingerprint(home, opts.version);
-  const fp = probeFingerprint(home, opts.version);
+  const inputFp = inputFingerprint(home, opts.version, providerId);
+  const fp = probeFingerprint(home, opts.version, providerId);
   const now = Date.now();
 
-  const cached = cachedEntries.get(home);
+  const cached = cachedEntries.get(bucket);
   if (!opts.force && useCache && cached && cached.fingerprint === fp) {
     if (now - cached.at < cacheTtlMs(cached.result)) return Promise.resolve(cached.result);
   }
-  const existingInflight = inflights.get(home);
+  const existingInflight = inflights.get(bucket);
   if (!opts.force && useCache && existingInflight && existingInflight.inputFingerprint === inputFp) {
     return existingInflight.promise;
   }
 
-  // 每次实际启动新探针都推进该 home 的代数（特别是 force: true 超越在途旧探针时），防止旧结果迟到覆写新缓存。
-  const gen = useCache ? nextProbeGeneration(home) : currentProbeGeneration(home);
+  // 每次实际启动新探针都推进该 bucket 的代数（特别是 force: true 超越在途旧探针时），防止旧结果迟到覆写新缓存。
+  const gen = useCache ? nextProbeGeneration(bucket) : currentProbeGeneration(bucket);
   const deadline = Date.now() + timeoutMs;
   const run = (async (): Promise<CodexRuntimeProbeResult> => {
     try {
@@ -397,14 +435,14 @@ export function probeCodexRuntimeAsync(opts: CodexRuntimeProbeOptions = {}): Pro
             timeoutMs,
             `codex runtime probe timed out (${timeoutMs}ms)`,
           )
-        : await runLiveCodexProbe(home, timeoutMs);
+        : await runLiveCodexProbe(home, timeoutMs, providerId);
       // 上游 model/list 可能在探针期间刷新 models_cache.json；只要外部输入（config.toml/auth.json/env）
       // 未变化，就以探针后的最新指纹落缓存，避免紧接着下一次读取因 mtime 变化立刻 miss 二次 spawn。
-      if (useCache && gen === currentProbeGeneration(home) && inputFingerprint(home, opts.version) === inputFp) {
-        cachedEntries.set(home, {
+      if (useCache && gen === currentProbeGeneration(bucket) && inputFingerprint(home, opts.version, providerId) === inputFp) {
+        cachedEntries.set(bucket, {
           home,
           version: opts.version,
-          fingerprint: probeFingerprint(home, opts.version),
+          fingerprint: probeFingerprint(home, opts.version, providerId),
           at: Date.now(),
           result,
         });
@@ -412,13 +450,13 @@ export function probeCodexRuntimeAsync(opts: CodexRuntimeProbeOptions = {}): Pro
       return result;
     } catch (err) {
       const message = errorMessage(err);
-      log.warn('engine.codex', 'codex runtime catalog/auth probe failed', { home, error: message });
+      log.warn('engine.codex', 'codex runtime catalog/auth probe failed', { home, providerId, error: message });
       const failed: CodexRuntimeProbeResult = { models: [], authMode: 'none', error: message };
-      if (useCache && gen === currentProbeGeneration(home) && inputFingerprint(home, opts.version) === inputFp) {
-        cachedEntries.set(home, {
+      if (useCache && gen === currentProbeGeneration(bucket) && inputFingerprint(home, opts.version, providerId) === inputFp) {
+        cachedEntries.set(bucket, {
           home,
           version: opts.version,
-          fingerprint: probeFingerprint(home, opts.version),
+          fingerprint: probeFingerprint(home, opts.version, providerId),
           at: Date.now(),
           result: failed,
         });
@@ -426,11 +464,11 @@ export function probeCodexRuntimeAsync(opts: CodexRuntimeProbeOptions = {}): Pro
       return failed;
     }
   })().finally(() => {
-    if (inflights.get(home)?.promise === run) inflights.delete(home);
+    if (inflights.get(bucket)?.promise === run) inflights.delete(bucket);
   });
 
   if (useCache) {
-    inflights.set(home, { inputFingerprint: inputFp, promise: run });
+    inflights.set(bucket, { inputFingerprint: inputFp, promise: run });
   }
   return run;
 }

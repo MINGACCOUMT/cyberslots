@@ -9,6 +9,7 @@ import { ENGINE_IDS } from '@shared/engines';
 import { IPC } from '@shared/ipc';
 import type { EngineConfigsSnapshot, EngineId, TurnUsageCostRequest, UsageStatsQuery } from '@shared/types';
 import { readEngineConfigs } from '../config/engineConfigs';
+import { discoverCodexProviderCatalog } from '../config/codexProviders';
 import { invalidateFailedCliVersionProbes } from '../engine/cliVersionProbe';
 import { compatAudit } from '../engine/compatAudit';
 import { invalidateAntigravityCliPresence, invalidateEngineSettingsCatalog } from '../engine/engineCatalogFacade';
@@ -360,6 +361,15 @@ export function registerEngineIpc({
       force: !!force,
     }),
   );
+  handle(IPC.codexProviderCatalog, async (_e, providerId: string, opts?: { force?: boolean }) => {
+    await waitForDarwinLoginShellEnv();
+    const snap = await readEngineConfigsCached(Boolean(opts?.force), engineConfigProbeOpts(settings.get()));
+    return discoverCodexProviderCatalog(providerId, {
+      home: snap.codex.home,
+      version: snap.codex.version,
+      force: Boolean(opts?.force),
+    });
+  });
   const accountPool = () =>
     openPluginAccountPool('antigravity', {
       rootDir: join(app.getPath('userData'), 'antigravity'),

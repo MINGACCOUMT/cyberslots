@@ -7,6 +7,7 @@ import {
   clampAntigravityEffort,
   type AntigravityAccountSlotId,
 } from '@shared/antigravity';
+import { engineSupportsSessionProviderSwitch } from '@shared/codexProvider';
 import type {
   AppSettings,
   ChatSelection,
@@ -151,6 +152,7 @@ export interface LifecycleOpsHost {
     model: string,
     history: UnifiedMessage[],
     preset?: string,
+    modelProvider?: string,
   ) => ReturnType<Parameters<typeof prepareRaceHandover>[5]['encodeNative']>;
   startRuntime: (s: LiveSession) => Promise<void>;
   ensureRuntime?: (s: LiveSession) => Promise<void>;
@@ -202,6 +204,7 @@ export interface LifecycleOpsHost {
     modelId: string,
     cwd: string,
     agentPreset?: string,
+    modelProvider?: string,
   ) => Promise<import('@shared/raceContext').RaceSessionHandover>;
   forgetSessionRuntimeStateOnClose: (sessionId: string) => void;
   resetSessionMetaOnUndo: (sessionId: string) => void;
@@ -359,6 +362,10 @@ export class SessionLifecycleOpsCoordinator {
       ? (req.agentPreset || settings.engineDefaults?.[req.engine]?.agentPreset || undefined)
       : undefined;
     const sessionCwd = effectiveCwd || this.host.makeScratchDir(id);
+    const inheritedCodexProviderId = engineSupportsSessionProviderSwitch(req.engine)
+      ? req.codexProviderId?.trim() ||
+        (parentMeta?.engine === req.engine ? parentMeta.codexProviderId?.trim() || undefined : undefined)
+      : undefined;
     const handover = contextSnapshot
       ? await this.host.prepareRaceContextHandover(
           contextSnapshot,
@@ -366,6 +373,7 @@ export class SessionLifecycleOpsCoordinator {
           modelId,
           sessionCwd,
           agentPreset,
+          inheritedCodexProviderId,
         )
       : undefined;
     const initialContextSeed = buildInitialContextSeed(settings.engineDefaults, req.engine);
@@ -479,6 +487,7 @@ export class SessionLifecycleOpsCoordinator {
       raceId: req.raceId,
       parentId: req.raceId || req.derivedKind === 'xagent' ? req.parentSessionId : undefined,
       ...(assignedAgySlot !== undefined ? { antigravityAccountSlot: assignedAgySlot } : {}),
+      ...(inheritedCodexProviderId ? { codexProviderId: inheritedCodexProviderId } : {}),
       ...raceHandoverMetaFields(handover, initialContextSeed, req.engine),
       modelId,
       effort: effectiveEffort,

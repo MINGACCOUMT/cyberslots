@@ -40,6 +40,7 @@ import {
   resolveComposerBarLayout,
   resolveComposerMobileActiveShortcuts,
   resolveComposerPlacement,
+  resolveComposerShowModelProvider,
   resolveComposerWysiwygDropIndex,
   resolveComposerWysiwygZones,
   type ComposerActionId,
@@ -48,7 +49,9 @@ import {
   type ComposerPlatform,
   type ComposerWysiwygZone,
 } from '@shared/composerLayout';
+import { isDesktopVoiceEnabled } from '@shared/stt';
 import { useT, type MsgKey } from '../i18n';
+import { ModelPillLabel } from './ModelPillLabel';
 import { RaceHorse } from './RaceHorse';
 import { SettingGroup, SettingRow, Toggle } from './SettingRow';
 import { Segmented, SETTINGS_BTN_GHOST_CLS, type PaneProps } from './SettingsPrimitives';
@@ -142,13 +145,23 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
   const zones = resolveComposerWysiwygZones(layout, platform);
   const cardWidth = composerPreviewCardWidth(platform);
   const voiceEnabled = !!settings.stt?.enabled;
+  const desktopVoiceEnabled = isDesktopVoiceEnabled(settings.stt);
+  const previewVoiceEnabled = platform === 'mobile' ? voiceEnabled : desktopVoiceEnabled;
+  const showModelProvider = resolveComposerShowModelProvider(layout, platform);
+  const sampleProviderParts = {
+    provider: 'Trae',
+    model: 'Sonnet',
+    combined: 'Trae/Sonnet',
+    alreadyPrefixed: false,
+  };
   const bar = resolveComposerBarLayout({
     platform,
     cardWidth,
     layout,
-    hasVoice: platform === 'mobile' && voiceEnabled,
+    hasVoice: previewVoiceEnabled,
     showCornerToggle: false,
-    modelLabel: 'Sonnet',
+    modelProviderLabel: showModelProvider ? sampleProviderParts.provider : '',
+    modelLabel: sampleProviderParts.model,
     effortLabel: platform === 'desktop' ? 'Max' : '',
     hasContextRing: true,
   });
@@ -301,7 +314,7 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
                   {voiceEnabled ? t('composerSettingsVoiceStatusOn') : t('composerSettingsVoiceStatusOff')}
                 </span>
               )}
-              <span>{t('composerSettingsPreviewPlus', { n: zones.menu.length })}</span>
+              <span>{t('composerSettingsPreviewPlus', { n: zones.menu.length + (platform === 'desktop' && desktopVoiceEnabled && bar.hideVoice ? 1 : 0) })}</span>
             </span>
           </div>
 
@@ -336,10 +349,10 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
             >
               <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wide text-ink-faint">
                 <span>{t('composerSettingsPlusMenuZone')}</span>
-                <span>{zones.menu.length}</span>
+                <span>{zones.menu.length + (platform === 'desktop' && desktopVoiceEnabled && bar.hideVoice ? 1 : 0)}</span>
               </div>
 
-              {zones.menu.length === 0 ? (
+              {zones.menu.length === 0 && !(platform === 'desktop' && desktopVoiceEnabled && bar.hideVoice) ? (
                 <div className="my-1 rounded-lg border border-dashed border-line px-3 py-2.5 text-center text-[11px] text-ink-faint">
                   {t('composerSettingsPlusMenuEmpty')}
                 </div>
@@ -454,6 +467,16 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
                       </div>
                     );
                   })}
+                  {platform === 'desktop' && desktopVoiceEnabled && bar.hideVoice && (
+                    <div
+                      data-composer-preview-voice-menu="on"
+                      className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-ink-soft"
+                    >
+                      <span className="w-4 shrink-0" aria-hidden="true" />
+                      <Mic size={13} className="shrink-0 text-ink-faint" />
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{t('sttTitle')}</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -571,11 +594,20 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
                 )}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                  <span className="rounded-full bg-bg-panel px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
-                    {platform === 'desktop' ? 'Sonnet | Max' : 'Sonnet'}
+                  <span className="inline-flex items-center gap-1 rounded-full bg-bg-panel px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
+                    <ModelPillLabel
+                      parts={sampleProviderParts}
+                      showProvider={showModelProvider && !bar.hideModelProvider}
+                    />
+                    {platform === 'desktop' && !bar.hideEffort && (
+                      <>
+                        <span className="text-line">|</span>
+                        <span>Max</span>
+                      </>
+                    )}
                   </span>
-                  <span className="h-3.5 w-3.5 rounded-full border-2 border-ink-faint/40" />
-                  {platform === 'mobile' && voiceEnabled && (
+                  {!bar.hideContextRing && <span className="h-3.5 w-3.5 rounded-full border-2 border-ink-faint/40" />}
+                  {previewVoiceEnabled && !bar.hideVoice && (
                     <span
                       data-composer-preview-voice="on"
                       className="inline-flex h-5 w-5 items-center justify-center rounded-full text-ink-soft"
@@ -602,6 +634,24 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
             </p>
           )}
         </div>
+
+        <SettingRow
+          label={t('composerSettingsShowModelProvider')}
+          hint={t('composerSettingsShowModelProviderHint')}
+          status={
+            showModelProvider && bar.hideModelProvider ? (
+              <span className="text-[11px] text-ink-faint">
+                {t('composerSettingsPreviewProviderHidden')}
+              </span>
+            ) : undefined
+          }
+        >
+          <Toggle
+            checked={showModelProvider}
+            onChange={(next) => writeLayout({ [platform]: { showModelProvider: next } })}
+            ariaLabel={t('composerSettingsShowModelProvider')}
+          />
+        </SettingRow>
 
         {platform === 'mobile' && (
           <SettingRow

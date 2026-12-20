@@ -289,7 +289,7 @@ describe('engineCatalogFacade', () => {
         efforts: ['off', 'low', 'high', 'max'],
         defaultEffort: 'max',
         provider: 'anthropic',
-        providerLabel: undefined,
+        providerLabel: 'anthropic',
       },
     ]);
 
@@ -608,7 +608,17 @@ describe('engineCatalogFacade', () => {
     const onOcProviderNames = vi.fn();
     const res = await getEngineSettingsCatalog({ settings, opencodeHost, onOcProviderNames }, { force: true });
     expect(res.omp?.models.map((m) => m.providerLabel)).toEqual(['Trae', 'WorkBuddy']);
+    expect(res.omp?.models.map((m) => m.label)).toEqual(['Trae / MiniMax M4', 'WorkBuddy / GLM 5.3']);
     expect(res.opencode?.models.map((m) => m.providerLabel)).toEqual(['WB Studio', 'WB Studio']);
     expect(onOcProviderNames).toHaveBeenCalledWith({ wb: 'WB Studio' });
+
+    // 空 displayName 必须回落 modelID，不得生成 'Trae / '
+    mockFetchOmpCatalogCached.mockResolvedValueOnce({
+      models: [
+        { slug: 'trae/m2', provider: 'trae', providerName: 'TRAEWORK', modelID: 'm2', displayName: '' },
+      ],
+    });
+    const emptyName = await getEngineSettingsCatalog({ settings }, { force: true });
+    expect(emptyName.omp?.models[0]?.label).toBe('Trae / m2');
   });
 });

@@ -34,7 +34,9 @@ import { createPortal } from 'react-dom';
 import { isPointInRect, pickAnchorRectIndex, type AnchorPointLike, type AnchorRectLike } from '@shared/tooltipAnchor';
 
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
-import { useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
+import { useLayerParentScope } from '../layers/LayerScope';
+import { elevateAboveOverlayHost, Z_INDEX } from '../layers/zIndex';
+import { useSidebarOverlay, useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
 export interface TipAvoidRect {
@@ -89,6 +91,9 @@ interface TipProps {
   maxWidth?: number | string;
   /** 仅在目标元素内容实际溢出截断（产生省略号或尺寸超出）时才显示 tooltip */
   onlyOverflow?: boolean;
+  /** `onlyOverflow` 的子元素扫描范围：默认 `'default'`（仅自身 + 首个子元素）；
+   *  `'children'` 会扫描全部后代 HTMLElement 的横向溢出（跳过 SVG，忽略单行下伸部纵向微溢）。 */
+  overflowScope?: 'default' | 'children';
   /**
    * 可交互浮层（默认 false）：浮层自身可滚动/可点击，指针可从触发元素移入浮层而不收起。
    * 用于长列表、目录结构等内容型浮层；普通文本提示保持 false（pointer-events: none 不拦截点击）。
@@ -314,9 +319,18 @@ function Arrow({ side, left, top }: { side: Side; left?: number; top?: number })
   );
 }
 /** 检查元素（或其直属子容器）内容是否产生横向或纵向截断溢出（1px 容差防次像素抖动） */
-function isElementOverflowing(el: HTMLElement): boolean {
+function isElementOverflowing(el: HTMLElement, scope: 'default' | 'children' = 'default'): boolean {
   if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) {
     return true;
+  }
+  if (scope === 'children') {
+    for (const node of Array.from(el.querySelectorAll('*'))) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (node.scrollWidth > node.clientWidth + 1) {
+        return true;
+      }
+    }
+    return false;
   }
   const child = el.firstElementChild as HTMLElement | null;
   if (child && (child.scrollWidth > child.clientWidth + 1 || child.scrollHeight > child.clientHeight + 1)) {
@@ -420,6 +434,7 @@ export function Tip({
   nowrap,
   maxWidth,
   onlyOverflow,
+  overflowScope = 'default',
   interactive = false,
   pinOnClick = false,
   variant = 'compact',
@@ -810,9 +825,17 @@ export function Tip({
   }, [getActiveEntry]);
 
   const mounted = visible || leaving;
+  const sidebarOverlay = useSidebarOverlay();
+  const inWindowScope = useLayerParentScope() === 'window';
   // interactive 浮层（如工作区多目录面板）portal 到 body 且接管指针，
   // 处于折叠态浮出侧栏内时须保活 peek，避免指针移入浮层即误收起侧栏。
   useSidebarPeekLock(!suppressed && mounted && effectiveInteractive);
+  // 契约 801：浮出侧栏宿主的交互 Tip 严禁越过 windowRoot (60)，按宿主等比抬升到 (hostZ, 60)；
+  // 常规场景统一用 Z_INDEX.tooltip (80)，低于 ControlGlow(90) / Welcome(95) / Boot(100)。
+  const tipZ =
+    sidebarOverlay && !inWindowScope
+      ? elevateAboveOverlayHost(Z_INDEX.shellPopover, sidebarOverlay.hostZ)
+      : Z_INDEX.tooltip;
 
   if (suppressed) {
     return children;
@@ -834,7 +857,7 @@ export function Tip({
       anchorIndexRef.current = -1;
       if (onlyOverflow) {
         const el = triggerRef.current;
-        if (el && !isElementOverflowing(el)) return;
+        if (el && !isElementOverflowing(el, overflowScope)) return;
       }
       hoveredRef.current = true;
       show();
@@ -940,7 +963,7 @@ export function Tip({
               : null)}
             style={{
               position: 'fixed',
-              zIndex: 9999,
+              zIndex: tipZ,
               top: pos?.top ?? -9999,
               left: pos?.left ?? -9999,
               // 浮层主轴可用空间（interactive 浮层内部滚动区按它夹紧 max-height）

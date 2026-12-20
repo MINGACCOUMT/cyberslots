@@ -153,20 +153,124 @@ export function collectProviderNames(
 }
 
 /**
- * 格式化选择器「当前模型」标题（契约 102：多 provider 引擎补 `<provider 友好名>/` 前缀，
- * 触发胶囊与二级列表行仍保持短名；双端复用同一去重口径）。
+ * 模型展示拆分结果（触发胶囊与选择器标题共用同一去重规则，零引擎分支）。
+ */
+export interface ModelDisplayParts {
+  /** 需前置渲染的 provider 友好名；单 provider 或 label 已含前缀时为 undefined。 */
+  readonly provider?: string;
+  /** 纯模型展示名（不额外拼接 provider 前缀）。 */
+  readonly model: string;
+  /** 完整组合文案（provider ? `${provider}/${model}` : model）。 */
+  readonly combined: string;
+  /** 原 label 是否已自带 provider 前缀或与 provider 同名（避免重复拼接 `/`）。 */
+  readonly alreadyPrefixed: boolean;
+}
+
+/**
+ * 拆解模型展示名与 provider 前缀（单源去重）：
+ *  - `showProvider === false`、空 `label` 或空 `group` → 不加前缀；
+ *  - `label` 已以 `<group>/` 或 `<groupLabel>/` 开头（大小写不敏感）或与 `name` 同名 → 不重复拼；
+ *  - 其余 → `provider = name`、`combined = "${name}/${label}"`。
+ */
+export function resolveModelDisplayParts(
+  label: string,
+  group: string | undefined,
+  groupLabel?: string,
+  showProvider = true,
+): ModelDisplayParts {
+  const cleanLabel = label.trim();
+  const cleanGroup = (group?.trim() ?? '').replace(/\/+$/, '');
+  const cleanGroupLabel = (groupLabel?.trim() ?? '').replace(/\/+$/, '');
+  if (!cleanLabel || !cleanGroup || !showProvider) {
+    return { model: cleanLabel, combined: cleanLabel, alreadyPrefixed: false };
+  }
+  const name = cleanGroupLabel || cleanGroup;
+  const lower = cleanLabel.toLowerCase();
+  const candidates = [cleanGroup, name];
+  const hasPrefix = candidates.some((c) => lower.startsWith(`${c.toLowerCase()}/`));
+  const isSameName = candidates.some((c) => lower === c.toLowerCase());
+  if (hasPrefix || isSameName) {
+    return { model: cleanLabel, combined: cleanLabel, alreadyPrefixed: true };
+  }
+  return { provider: name, model: cleanLabel, combined: `${name}/${cleanLabel}`, alreadyPrefixed: false };
+}
+
+/**
+ * 格式化选择器「当前模型」标题：实际多 provider 时补 `<provider 友好名>/` 前缀，
+ * 双端复用 `resolveModelDisplayParts` 同一去重口径。
  */
 export function formatModelHeadingWithProvider(
   label: string,
   group: string | undefined,
   groupLabel?: string,
 ): string {
-  if (!label || !group) return label;
-  const name = groupLabel || group;
-  const lower = label.toLowerCase();
-  const hasPrefix = [group, name].some((c) => !!c && lower.startsWith(`${c.toLowerCase()}/`));
-  if (hasPrefix || lower === name.toLowerCase()) return label;
-  return `${name}/${label}`;
+  return resolveModelDisplayParts(label, group, groupLabel, true).combined;
+}
+
+/** 有效候选中排除哨兵值后的去重 provider 列表与「实际多 provider」判据（>= 2）。 */
+export interface ModelProviderSummary {
+  readonly providers: readonly string[];
+  readonly isMultiProvider: boolean;
+}
+
+const DEFAULT_MODEL_SENTINELS: readonly string[] = ['', 'inherit'];
+
+export function summarizeModelProviders(
+  options: readonly Pick<ModelOption, 'value' | 'group'>[],
+  sentinelValues: readonly string[] = DEFAULT_MODEL_SENTINELS,
+): ModelProviderSummary {
+  const sentinels = new Set(sentinelValues);
+  const providers: string[] = [];
+  const seen = new Set<string>();
+  for (const opt of options) {
+    if (sentinels.has(opt.value) || !opt.group) continue;
+    if (seen.has(opt.group)) continue;
+    seen.add(opt.group);
+    providers.push(opt.group);
+  }
+  return { providers, isMultiProvider: providers.length >= 2 };
+}
+
+/** 选择器已选值展示文本：多 provider 时自动补 `<provider 友好名>/` 前缀。 */
+export function formatSelectedModelLabel(
+  options: readonly ModelOption[],
+  value: string,
+  isMultiProvider: boolean,
+  fallbackLabel?: string,
+): string {
+  if (!value) return fallbackLabel ?? '';
+  const hit = options.find((o) => o.value === value);
+  if (!hit) return fallbackLabel ?? value;
+  return resolveModelDisplayParts(hit.label, hit.group, hit.groupLabel, isMultiProvider).combined;
+}
+
+/**
+ * 有效候选集唯一构建入口（3A 口径）：
+ *  1. 先在**未过滤** `fullOptions` 上执行 `applyHiddenModels(..., current)` ——
+ *     被隐藏的当前模型原样保留其展示名与 `group/groupLabel`；
+ *  2. 若有 `sentinel`（如 `''` / `'inherit'`），恒置顶且不参与 provider 统计；
+ *  3. 仅当 `current` 真不在 `fullOptions` 内（幽灵模型）时调 `makeGhost` 补行。
+ */
+export function buildEffectiveModelOptions<T extends ModelOption>(input: {
+  fullOptions: readonly T[];
+  hidden?: readonly string[];
+  current?: string;
+  sentinel?: T;
+  makeGhost?: (value: string) => T;
+}): T[] {
+  const visible = applyHiddenModels(input.fullOptions, input.hidden ?? [], input.current);
+  const base: T[] = input.sentinel
+    ? [input.sentinel, ...visible.filter((o) => o.value !== input.sentinel!.value)]
+    : [...visible];
+  const sentinelValue = input.sentinel?.value ?? '';
+  return [
+    ...withCurrent(
+      base,
+      input.current,
+      (value) => (input.makeGhost ? input.makeGhost(value) : ({ value, label: value } as T)),
+      sentinelValue,
+    ),
+  ];
 }
 
 /** 只投影**当前可见**的 provider 友好名（控帧体积：按 provider 键，非按模型键）。
@@ -358,10 +462,20 @@ export interface WireModelOption {
   providerLabel?: string;
 }
 
+/** wire 全量展示管理行的结构子集（用于把被隐藏的 `current` 还原出短名与 provider）。 */
+export interface WireVisibilityRow {
+  slug: string;
+  providerID: string;
+  providerName: string;
+  label: string;
+}
+
 /** 手机侧唯一派生入口：wire 长名 → 短名 + group + groupLabel，再隐藏过滤 + 当前值兜底。
  *  `label = stripProviderPrefix(wire.label, [wire.providerLabel, wire.provider])`
  *  `group = wire.provider ?? modelProviderOf(value, providers)`
- *  `groupLabel = modelProviderLabel(group, providerNames)` */
+ *  `groupLabel = modelProviderLabel(group, providerNames)`
+ *  若 `current` 已被主进程从 `models` 滤掉，优先从 `visibilityRows` 还原其短名与权威 provider，
+ *  其次再走 `resolveGhostGroup` 回落（保住 3A 多 provider 统计与已选名展示）。 */
 export function modelOptionsFromWire(
   models: readonly WireModelOption[],
   src?: {
@@ -369,6 +483,8 @@ export function modelOptionsFromWire(
     current?: string;
     providers?: Readonly<Record<string, string>> | null;
     providerNames?: Readonly<Record<string, string>> | null;
+    visibilityRows?: readonly WireVisibilityRow[] | null;
+    resolveGhostGroup?: (value: string) => { group: string; groupLabel: string };
     /** 当前值不在目录里时用于构造兜底行的展示名（缺省用 value 原样）。 */
     labelFor?: (value: string) => string;
     sentinelValue?: string;
@@ -376,7 +492,9 @@ export function modelOptionsFromWire(
 ): ModelOption[] {
   const out: ModelOption[] = models.map((m) => {
     const group = m.provider ?? modelProviderOf(m.value, src?.providers);
-    const groupLabel = m.providerLabel ?? modelProviderLabel(group, src?.providerNames);
+    const groupLabel = m.providerLabel
+      ? modelProviderLabel(group, { ...(src?.providerNames ?? {}), ...(group ? { [group]: m.providerLabel } : {}) })
+      : modelProviderLabel(group, src?.providerNames);
     return {
       value: m.value,
       label: stripProviderPrefix(m.label, [m.providerLabel, m.provider]),
@@ -388,7 +506,29 @@ export function modelOptionsFromWire(
     ...withCurrent(
       visible,
       src?.current,
-      (value) => ({ value, label: src?.labelFor?.(value) ?? value }),
+      (value) => {
+        const vis = src?.visibilityRows?.find((r) => r.slug === value);
+        if (vis) {
+          const group = vis.providerID;
+          const groupLabel = modelProviderLabel(group, {
+            ...(src?.providerNames ?? {}),
+            ...(vis.providerName ? { [group]: vis.providerName } : {}),
+          });
+          return {
+            value,
+            label: src?.labelFor?.(value) ?? vis.label,
+            ...(group ? { group, groupLabel } : {}),
+          };
+        }
+        const resolved = src?.resolveGhostGroup?.(value);
+        const group = resolved?.group ?? '';
+        const groupLabel = resolved?.groupLabel || (group ? modelProviderLabel(group, src?.providerNames) : '');
+        return {
+          value,
+          label: src?.labelFor?.(value) ?? value,
+          ...(group ? { group, groupLabel } : {}),
+        };
+      },
       src?.sentinelValue,
     ),
   ];

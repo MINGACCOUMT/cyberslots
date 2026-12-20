@@ -7,27 +7,36 @@
  * 严禁在此另起第二份像素算法或 placement 规则。
  */
 
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
 import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '@shared/antigravity';
+import {
+  buildCodexSessionProviderScope,
+  engineSupportsSessionProviderSwitch,
+} from '@shared/codexProvider';
 import {
   COMPOSER_ACTION_PRIORITY,
   composerSwarmKind,
   isComposerPermissionActive,
   resolveComposerBarLayout as resolveSharedComposerBarLayout,
   resolveComposerMenuActions,
+  resolveComposerShowModelProvider,
   type ComposerActionId,
   type ComposerBarLayoutResult as SharedComposerBarLayoutResult,
   type ComposerLayout,
 } from '@shared/composerLayout';
 import type { EngineId } from '@shared/domain/engine';
 import { modelDisplayLabel } from '@shared/engineModelCatalog';
+import { isDesktopVoiceEnabled } from '@shared/stt';
 import { resolveEffectiveEffort } from '../effort';
 import { useLang, useT, type MsgKey } from '../i18n';
 import { antigravityModelsForSession } from '../store/antigravityCatalogLoader';
 import { useChatStore } from '../store/chatStore';
+import { useEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
+import { needsPiCatalog } from '../store/piCatalogLoader';
 import { useRaceStore } from '../store/raceStore';
 import { hiddenModelSlugs, modelPickerFallback } from './modelPickerFallback';
+import { resolveSessionModelPresentation } from './composer/modelPickerHelpers';
 import { usePermissionModes } from './permissionModes';
 import { racesForComposer } from './race/RaceStatusPill';
 
@@ -60,8 +69,14 @@ export interface ComposerBarLayoutInput {
   active?: Partial<Record<ComposerActionId, boolean>>;
   /** 长文收放按钮当前是否在底栏内联显示（仅 expand=auto 时作为触发信号）。 */
   showCornerToggle?: boolean;
+  /** 桌面端语音输入是否已开启。 */
+  hasVoice?: boolean;
+  /** 桌面端是否正在录音或收尾冲刷中（强制内联保留停止钮）。 */
+  voiceActive?: boolean;
   /** 右侧模型短显示名（如 "DeepSeek V4.1 Flash"）。 */
   modelLabel?: string;
+  /** 仅在「设置开启 && 实际多 provider && 当前模型有非重复 provider」时传入。 */
+  modelProviderLabel?: string;
   /** 右侧思考深度显示文案（如 "Max"）；无思考档位时传空串或 undefined。 */
   effortLabel?: string;
   /** 右侧上下文环当前是否具备有效数据（usage.size > 0）。 */
@@ -86,6 +101,7 @@ export interface ComposerBarLayoutResult {
   hidePlan: boolean;
   hideEffort: boolean;
   hideContextRing: boolean;
+  hideModelProvider: boolean;
   /** 底栏 AnimatedBarItem 实际显隐（已合取 capability/usage 存在性，彻底消除空壳 6px 幽灵间距）。 */
   barPermission: boolean;
   barPlan: boolean;
@@ -107,6 +123,9 @@ export interface ComposerBarLayoutResult {
   barExpand: boolean;
   hideSessionLink: boolean;
   barSessionLink: boolean;
+  hideVoice: boolean;
+  barVoice: boolean;
+  voiceMenuVisible: boolean;
 }
 
 function supportedFromPresent(
@@ -130,6 +149,8 @@ function toSharedPrev(prev: ComposerBarLayoutResult | null | undefined): SharedC
       hide: prev.hide,
       hideEffort: prev.hideEffort,
       hideContextRing: prev.hideContextRing,
+      hideModelProvider: prev.hideModelProvider,
+      hideVoice: prev.hideVoice,
       orderedActions: prev.orderedActions ?? [...COMPOSER_ACTION_PRIORITY],
     };
   }
@@ -149,6 +170,8 @@ function toSharedPrev(prev: ComposerBarLayoutResult | null | undefined): SharedC
     },
     hideEffort: prev.hideEffort,
     hideContextRing: prev.hideContextRing,
+    hideModelProvider: prev.hideModelProvider ?? true,
+    hideVoice: prev.hideVoice,
     orderedActions: [...COMPOSER_ACTION_PRIORITY],
   };
 }
@@ -163,6 +186,9 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     present,
     active = {},
     showCornerToggle = false,
+    hasVoice = false,
+    voiceActive = false,
+    modelProviderLabel = '',
     modelLabel = '',
     effortLabel = '',
     hasContextRing = false,
@@ -180,7 +206,10 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     layout,
     supported,
     active,
+    hasVoice,
+    voiceActive,
     showCornerToggle,
+    modelProviderLabel,
     modelLabel,
     effortLabel,
     hasContextRing,
@@ -205,6 +234,7 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     hidePlan: hide.plan,
     hideEffort: shared.hideEffort,
     hideContextRing: shared.hideContextRing,
+    hideModelProvider: shared.hideModelProvider,
     barPermission: present.permission === true && !hide.permission,
     barPlan: present.plan === true && !hide.plan,
     barSwarm: present.swarm === true && !hide.swarm,
@@ -222,6 +252,9 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     barExpand: supported.expand === true && !hide.expand,
     hideSessionLink: hide.sessionLink,
     barSessionLink: supported.sessionLink === true && !hide.sessionLink,
+    hideVoice: shared.hideVoice ?? !hasVoice,
+    barVoice: hasVoice && !(shared.hideVoice ?? false),
+    voiceMenuVisible: hasVoice && (shared.hideVoice ?? false),
   };
 }
 
@@ -236,6 +269,8 @@ export interface AddMenuCollapsedInput {
   xagentActive?: boolean;
   sessionLinkActive?: boolean;
   goalOn: boolean;
+  voiceMenuVisible?: boolean;
+  voiceActive?: boolean;
 }
 
 export interface AddMenuCollapsedState {
@@ -249,6 +284,7 @@ export interface AddMenuCollapsedState {
   goalCollapsedVisible: boolean;
   filesMenuVisible: boolean;
   expandMenuVisible: boolean;
+  voiceMenuVisible: boolean;
   hasAnyCollapsed: boolean;
   hasActiveCollapsed: boolean;
 }
@@ -269,6 +305,7 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
   const xagentCollapsedVisible = inMenu.has('xagent');
   const sessionLinkCollapsedVisible = inMenu.has('sessionLink');
   const goalCollapsedVisible = inMenu.has('goal');
+  const voiceMenuVisible = input.voiceMenuVisible === true;
 
   const hasAnyCollapsed =
     planVisible ||
@@ -278,7 +315,8 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
     raceCollapsedVisible ||
     xagentCollapsedVisible ||
     sessionLinkCollapsedVisible ||
-    goalCollapsedVisible;
+    goalCollapsedVisible ||
+    voiceMenuVisible;
 
   const hasActiveCollapsed =
     (planVisible && input.isPlan) ||
@@ -288,7 +326,8 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
     (raceCollapsedVisible && input.raceActive) ||
     (xagentCollapsedVisible && input.xagentActive === true) ||
     (sessionLinkCollapsedVisible && input.sessionLinkActive === true) ||
-    (goalCollapsedVisible && input.goalOn);
+    (goalCollapsedVisible && input.goalOn) ||
+    (voiceMenuVisible && input.voiceActive === true);
 
   return {
     planVisible,
@@ -301,12 +340,13 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
     goalCollapsedVisible,
     filesMenuVisible: inMenu.has('files'),
     expandMenuVisible: inMenu.has('expand'),
+    voiceMenuVisible,
     hasAnyCollapsed,
     hasActiveCollapsed,
   };
 }
 
-const EFFORT_KEYS: Record<string, MsgKey> = {
+export const EFFORT_KEYS: Record<string, MsgKey> = {
   low: 'effortLow',
   medium: 'effortMedium',
   high: 'effortHigh',
@@ -315,6 +355,16 @@ const EFFORT_KEYS: Record<string, MsgKey> = {
   off: 'effortOff',
   auto: 'effortAuto',
 };
+
+/** 桌面胶囊思考深度文案单一真源（供主输入框与 SideChatPanel 宽度求解器共用）。 */
+export function formatComposerEffortDisplay(
+  resolvedEffort: { explicit: boolean; value: string } | null | undefined,
+  t: (k: MsgKey) => string,
+): string {
+  if (!resolvedEffort) return '';
+  if (!resolvedEffort.explicit) return t('effortFollowDefault');
+  return EFFORT_KEYS[resolvedEffort.value] ? t(EFFORT_KEYS[resolvedEffort.value]!) : resolvedEffort.value;
+}
 
 /**
  * 响应式底栏布局 Hook：监听输入框卡片 ResizeObserver 并结合当前会话模型/思考/模式状态实时计算退避。
@@ -335,6 +385,7 @@ export function useComposerBarLayout(
     sessionLinkCapable?: boolean;
     sessionLinkActive?: boolean;
     swarmMode?: boolean;
+    voiceActive?: boolean;
     showCornerToggle: boolean;
     expanded?: boolean;
     allowRace?: boolean;
@@ -344,15 +395,27 @@ export function useComposerBarLayout(
   const t = useT();
   const lang = useLang();
   const [cardWidth, setCardWidth] = useState(800);
+  const [widthMeasured, setWidthMeasured] = useState(false);
   const prevRef = useRef<ComposerBarLayoutResult | null>(null);
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    if (el.clientWidth > 0) {
+      setCardWidth(el.clientWidth);
+      setWidthMeasured(true);
+    }
+  }, [cardRef]);
 
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
     const updateWidth = (): void => {
-      if (el.clientWidth > 0) setCardWidth(el.clientWidth);
+      if (el.clientWidth > 0) {
+        setCardWidth(el.clientWidth);
+        setWidthMeasured(true);
+      }
     };
-    updateWidth();
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
     return () => ro.disconnect();
@@ -379,6 +442,8 @@ export function useComposerBarLayout(
     [agyEngine, antigravityModels, antigravityPoolModels],
   );
   const kimiModels = useChatStore((s) => s.kimiModels);
+  const engineSnap = useEngineConfigsSnapshot();
+  const kimiProviders = engineSnap?.kimi.providers;
   const claudeLabels = useChatStore((s) => s.claudeModelLabels);
   const overrideEffort = useChatStore((s) => s.efforts[sessionId]);
   const cfgDefaultEffort = useChatStore((s) => s.codexDefaultEffort);
@@ -403,21 +468,46 @@ export function useComposerBarLayout(
     dshCatalog,
   });
   const activeModelId = current || fallbackActive || available[0] || '';
-  const modelLabel = activeModelId
-    ? modelDisplayLabel(meta?.engine, activeModelId, {
-        codexCatalog: catalog,
-        ompCatalog,
-        opencodeCatalog: ocCatalog,
-        dshCatalog,
-        piModels,
-        antigravityModels: antigravityLabelModels,
-        kimiCatalog: uiModels?.catalog,
-        kimiModels,
-        claudeLabels,
-        lang,
-        short: true,
+  const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const codexProviderScope = engineSupportsSessionProviderSwitch(meta?.engine)
+    ? buildCodexSessionProviderScope({
+        snapshot: engineSnap?.codex,
+        sessionProviderId: meta?.codexProviderId,
       })
-    : '';
+    : undefined;
+  const labelFor = (id: string, short?: boolean): string =>
+    modelDisplayLabel(meta?.engine, id, {
+      codexCatalog: catalog,
+      ompCatalog,
+      opencodeCatalog: ocCatalog,
+      dshCatalog,
+      piModels,
+      antigravityModels: antigravityLabelModels,
+      kimiCatalog: uiModels?.catalog,
+      kimiModels,
+      claudeLabels,
+      lang,
+      short,
+    });
+  const modelPresentation = resolveSessionModelPresentation({
+    engine: meta?.engine,
+    available,
+    piCatalogEngine: needsPiCatalog(meta?.engine),
+    codexCatalog: catalog,
+    ompCatalog,
+    opencodeCatalog: ocCatalog,
+    dshCatalog,
+    piModels,
+    kimiCatalog: uiModels?.catalog,
+    kimiProviders,
+    providerScope: codexProviderScope,
+    activeId: activeModelId,
+    showModelProvider,
+    labelFor: (slug) => labelFor(slug),
+    shortLabelFor: (slug) => labelFor(slug, true),
+  });
+  const modelLabel = modelPresentation.activeShortParts.model;
+  const modelProviderLabel = modelPresentation.providerLabelForLayout;
 
   const resolvedEffort = resolveEffectiveEffort({
     engine: meta?.engine,
@@ -434,13 +524,7 @@ export function useComposerBarLayout(
     antigravityModels,
     ompThinking: uiThinking,
   });
-  const effortLabel = resolvedEffort
-    ? !resolvedEffort.explicit
-      ? t('effortFollowDefault')
-      : EFFORT_KEYS[resolvedEffort.value]
-        ? t(EFFORT_KEYS[resolvedEffort.value]!)
-        : resolvedEffort.value
-    : '';
+  const effortLabel = formatComposerEffortDisplay(resolvedEffort, t);
 
   const swarmKind = composerSwarmKind(meta?.engine, meta?.capabilities);
   const swarmCapable = swarmKind !== null;
@@ -480,6 +564,9 @@ export function useComposerBarLayout(
       expand: opts.expanded,
     },
     showCornerToggle: opts.showCornerToggle,
+    hasVoice: isDesktopVoiceEnabled(settings?.stt),
+    voiceActive: opts.voiceActive === true,
+    modelProviderLabel: widthMeasured ? modelProviderLabel : '',
     modelLabel,
     effortLabel,
     hasContextRing,
@@ -494,6 +581,8 @@ export function useComposerBarLayout(
           }
         : undefined,
   });
-  prevRef.current = next;
+  useLayoutEffect(() => {
+    prevRef.current = next;
+  }, [next]);
   return next;
 }

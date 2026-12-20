@@ -1,4 +1,5 @@
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
+import { engineSupportsSessionProviderSwitch } from '@shared/codexProvider';
 import type { EngineEvent, EngineId } from '@shared/types';
 import type { FacetedEngineAdapter } from '../EngineAdapter';
 import { shouldAbortRuntimeStart } from '../ir';
@@ -25,7 +26,7 @@ export type SessionHandshakePhase =
   | 'handovering'
   | 'closed';
 
-export type HandoverKind = 'account' | 'cwd' | 'engine';
+export type HandoverKind = 'account' | 'provider' | 'cwd' | 'engine';
 
 export interface SessionHandshakeSnapshot {
   readonly phase: SessionHandshakePhase;
@@ -154,6 +155,7 @@ export class SessionHandshakeMachine {
 
   supportsHandover(kind: HandoverKind, engine: EngineId): boolean {
     if (kind === 'account') return antigravityAccountPoolSupported(engine);
+    if (kind === 'provider') return engineSupportsSessionProviderSwitch(engine);
     return true;
   }
 

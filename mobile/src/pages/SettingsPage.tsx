@@ -21,7 +21,7 @@ import { engineDisplayLabel, filterKnownEngineIds, type EngineId as SharedEngine
 import { sanitizeRaceRoleAgentPreset } from '@shared/raceSettings';
 // 模型选择器条目的单一真源（短名 / provider 分组 / 隐藏过滤 / 当前值兜底）：与对话内
 // 模型列表、赛马、定时任务同一份实现（契约 202/455），本页不再自写 `modelOptionOf`。
-import { hiddenModelSlugs, modelOptionsFromWire, modelVisibilitySpec, type ModelOption, type ModelVisibilitySpec, type WireModelOption } from '@shared/modelCatalog';
+import { hiddenModelSlugs, modelOptionsFromWire, modelVisibilitySpec, type ModelOption, type ModelVisibilitySpec, type WireModelOption, type WireVisibilityRow } from '@shared/modelCatalog';
 import {
   DEFAULT_DEVICE_MONITOR_CONFIG,
   DEVICE_DURATION_MAX_SEC,
@@ -301,12 +301,14 @@ function Section({ title, children }: { title: string; children: ReactNode }): J
 function SubagentRolesSection({
   engine,
   models,
+  visibilityRows,
   modelsAvailable,
   commit,
   modelLabels,
 }: {
   engine: EngineId;
   models: readonly WireModelOption[];
+  visibilityRows?: readonly WireVisibilityRow[];
   modelsAvailable: boolean;
   commit: (patch: PublicSettingsPatch) => void;
   modelLabels?: Record<string, string>;
@@ -356,7 +358,7 @@ function SubagentRolesSection({
   const optionsFor = (current: string): ModelOption[] =>
     modelOptionsFromWire(
       [{ value: 'inherit', label: t('engineDefaultFollow') }, ...subagentModelEntries],
-      { current, sentinelValue: 'inherit' },
+      { current, sentinelValue: 'inherit', visibilityRows },
     );
   /** 只有**内置** slug 才允许在「不覆盖」时被折掉（存储只留真覆盖，其余由
    *  mergedSubagentRoles 用内置默认补回）；自定义角色任何情况都不折。 */
@@ -437,7 +439,13 @@ function SubagentRolesSection({
   );
 }
 
-function KimiSubagentSection({ models }: { models: readonly WireModelOption[] }): JSX.Element {
+function KimiSubagentSection({
+  models,
+  visibilityRows,
+}: {
+  models: readonly WireModelOption[];
+  visibilityRows?: readonly WireVisibilityRow[];
+}): JSX.Element {
   const t = useT();
   const cfg = useRemoteStore((s) => s.settings?.kimiSubagentModel);
   const [saving, setSaving] = useState(false);
@@ -456,7 +464,7 @@ function KimiSubagentSection({ models }: { models: readonly WireModelOption[] })
       { value: 'inherit', label: t('engineDefaultFollow') },
       ...models.filter((m) => m.value !== 'inherit' && isValidSubagentModel('kimi', m.value)),
     ],
-    { current: model, sentinelValue: 'inherit' },
+    { current: model, sentinelValue: 'inherit', ...(visibilityRows ? { visibilityRows } : {}) },
   );
   const save = async (patch: Partial<NonNullable<PublicSettings['kimiSubagentModel']>>): Promise<void> => {
     const current = useRemoteStore.getState();
@@ -1245,10 +1253,9 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                         value={engineDef.modelId ?? ''}
                         options={modelOptionsFromWire(
                           // 「跟随引擎默认」= 空串，由本处自行注入并恒在首位；`current`
-                          // 指向目录里已消失的 modelId 时由 `withCurrent` 补一条可读行
-                          // （排在哨兵之后）。
+                          // 指向目录里已消失或被隐藏的 modelId 时优先从 visibility.rows 还原短名与 provider（3A）。
                           [{ value: '', label: t('engineDefaultFollow') }, ...engineModels],
-                          { current: engineDef.modelId, sentinelValue: '' },
+                          { current: engineDef.modelId, sentinelValue: '', visibilityRows: catalog?.[selectedEngine]?.visibility?.rows },
                         )}
                         onChange={(modelId) => {
                           // 只提交被改引擎的条目（服务端按引擎合并），不把本地整表写回，
@@ -1377,12 +1384,18 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                 其余字段（prompt/tools/description）原样回传不丢。入口显隐走
                 `subagentCapability` 单一真源：unified（kimi）出统一模型卡，
                 per-role 出角色列表，none（如 Pi）整块隐藏。 */}
-            {subagentLevel === 'unified' && <KimiSubagentSection models={engineModels} />}
+            {subagentLevel === 'unified' && (
+              <KimiSubagentSection
+                models={engineModels}
+                visibilityRows={catalog?.[selectedEngine]?.visibility?.rows}
+              />
+            )}
             {subagentLevel === 'per-role' && (subagentUsesStaticSlots || (!catalogLoading && catalog)) && (
               <SubagentRolesSection
                 key={selectedEngine}
                 engine={selectedEngine}
                 models={engineModels}
+                visibilityRows={catalog?.[selectedEngine]?.visibility?.rows}
                 modelsAvailable={!subagentUsesStaticSlots || (!catalogLoading && !!catalog?.claude?.models.length)}
                 // 别名 → 展示名（claude；两端同源）：内置代理文案用它显示真实模型名。
                 modelLabels={catalog?.claude?.modelLabels}

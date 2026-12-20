@@ -6,7 +6,17 @@ import {
   type EngineTargetSelectionLike,
   type UnknownEffortPolicy,
 } from '@shared/engineTargetDefaults';
-import { modelDisplayLabel, modelOptionsFromWire, type ModelOption, type WireModelOption } from '@shared/modelCatalog';
+import { resolveWireModelGroup } from '@shared/engineModelCatalog';
+import {
+  formatSelectedModelLabel,
+  modelDisplayLabel,
+  modelOptionsFromWire,
+  resolveModelDisplayParts,
+  summarizeModelProviders,
+  type ModelDisplayParts,
+  type ModelOption,
+  type WireModelOption,
+} from '@shared/modelCatalog';
 import type { EngineDefaults } from '@shared/types';
 import type { XAgentDispatchTarget } from '@shared/xagentDispatch';
 import type { RemoteEngineSettingsCatalog } from '../rpc/protocol';
@@ -34,6 +44,8 @@ export interface EngineTargetModelState {
   effortDisabled: boolean;
   supportsPreset: boolean;
   modelShortText: string;
+  selectedModelParts?: ModelDisplayParts;
+  isMultiProvider: boolean;
   catalogKnown: boolean;
   modelKnown: boolean;
 }
@@ -103,8 +115,11 @@ export function deriveEngineTargetModel({
   );
   const models = modelOptionsFromWire(wireModels, {
     current: resolved.effectiveModelId,
+    visibilityRows: seg?.visibility?.rows,
+    resolveGhostGroup: (value) => resolveWireModelGroup(engine, value),
     labelFor: claudeLabels ? claudeLabelOf : undefined,
   });
+  const isMultiProvider = summarizeModelProviders(models).isMultiProvider;
 
   const efforts: ModelOption[] = resolved.efforts.map((value) => ({
     value,
@@ -118,6 +133,15 @@ export function deriveEngineTargetModel({
   }
 
   const effectiveModel = resolved.effectiveModelId;
+  const selectedOpt = effectiveModel ? models.find((option) => option.value === effectiveModel) : undefined;
+  const selectedModelParts = effectiveModel
+    ? resolveModelDisplayParts(
+        selectedOpt?.label ?? effectiveModel,
+        selectedOpt?.group,
+        selectedOpt?.groupLabel,
+        isMultiProvider,
+      )
+    : undefined;
   return {
     resolved,
     models,
@@ -125,8 +149,10 @@ export function deriveEngineTargetModel({
     effortDisabled: efforts.length === 0,
     supportsPreset: Boolean(showAgentPreset && supportsPreset),
     modelShortText: effectiveModel
-      ? (models.find((option) => option.value === effectiveModel)?.label ?? effectiveModel)
+      ? formatSelectedModelLabel(models, effectiveModel, isMultiProvider, effectiveModel)
       : '',
+    ...(selectedModelParts ? { selectedModelParts } : {}),
+    isMultiProvider,
     catalogKnown,
     modelKnown: isModelInCatalog(effectiveModel),
   };

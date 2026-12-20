@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
+import { engineSupportsSessionProviderSwitch } from '@shared/codexProvider';
 import { ENGINE_MANIFESTS } from '@shared/engines';
 import type {
   WorktreeBranchToWorktreeRequest,
@@ -562,6 +563,9 @@ async function branchSessionToWorktreeLocked(
       parentId: src.meta.id,
       engine: src.meta.engine,
       antigravityAccountSlot: handover.inheritedSlot,
+      ...(engineSupportsSessionProviderSwitch(src.meta.engine) && src.meta.codexProviderId?.trim()
+        ? { codexProviderId: src.meta.codexProviderId.trim() }
+        : {}),
       cwd: newCwd,
       chatMode: src.meta.chatMode,
       workspaceId: src.meta.workspaceId,

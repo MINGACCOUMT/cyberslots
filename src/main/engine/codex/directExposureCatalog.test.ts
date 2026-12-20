@@ -91,4 +91,23 @@ describe('codexDirectCatalogArgs', () => {
     writeFileSync(join(home, 'bad.json'), '{not json');
     expect(codexDirectCatalogArgs(snapWith(home, 'bad.json'), tmp())).toEqual([]);
   });
+
+  it('按 providerId 分片生成独立补丁文件，且 catalogRefOverride=null 跳过补丁', () => {
+    const home = tmp();
+    const userData = tmp();
+    writeFileSync(join(home, 'a.json'), JSON.stringify({ models: [{ slug: 'm-a', supports_search_tool: true }] }));
+    writeFileSync(join(home, 'b.json'), JSON.stringify({ models: [{ slug: 'm-b', supports_search_tool: true }] }));
+
+    const cfg = snapWith(home, 'a.json');
+    const argsA = codexDirectCatalogArgs(cfg, userData, { providerId: 'custom', catalogRefOverride: 'a.json' });
+    const argsB = codexDirectCatalogArgs(cfg, userData, { providerId: 'deepseek', catalogRefOverride: 'b.json' });
+    const argsNone = codexDirectCatalogArgs(cfg, userData, { providerId: 'kimi', catalogRefOverride: null });
+
+    expect(argsA).toHaveLength(2);
+    expect(argsB).toHaveLength(2);
+    expect(argsA[1]).not.toBe(argsB[1]);
+    expect(argsA[1]).toContain('custom');
+    expect(argsB[1]).toContain('deepseek');
+    expect(argsNone).toEqual([]);
+  });
 });

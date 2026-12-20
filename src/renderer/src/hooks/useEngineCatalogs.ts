@@ -13,15 +13,24 @@ import { useCallback, useEffect, useMemo } from 'react';
 
 import type { DshCatalog, EngineConfigsSnapshot, EngineId, OmpCatalog, OpencodeCatalog } from '@shared/types';
 import {
+  createEngineModelGroupResolver,
   engineModelCatalogKnown,
   engineModelDefault,
   engineModelDefaultEffort,
   engineModelEfforts,
   engineModelKnown,
   enumerateEngineModelOptions,
+  enumerateRawEngineModelOptions,
+  modelDisplayLabel,
   type EngineModelSource,
   type ModelOption,
 } from '@shared/engineModelCatalog';
+import {
+  buildEffectiveModelOptions,
+  formatSelectedModelLabel,
+  hiddenModelSlugs,
+  summarizeModelProviders,
+} from '@shared/modelCatalog';
 import { engineRoleModelLabel } from '@shared/claudeModelLabels';
 import { useChatStore } from '../store/chatStore';
 import { useEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
@@ -34,6 +43,13 @@ export interface EngineCatalogs {
   ompCatalog: OmpCatalog | null;
   dshCatalog: DshCatalog | null;
   modelOptions(engine: EngineId): ModelOption[];
+  /** 未过滤 hidden 的完整选项枚举（供 `buildEffectiveModelOptions` 独占 hidden 过滤）。 */
+  rawModelOptions(engine: EngineId): ModelOption[];
+  /** 统一有效候选集：保留被隐藏的当前模型元数据，仅对真不在目录里的幽灵值走分组解析器补组。 */
+  effectiveModelOptions(
+    engine: EngineId,
+    opts?: { current?: string; sentinel?: ModelOption; filter?: (opt: ModelOption) => boolean },
+  ): ModelOption[];
   defaultModel(engine: EngineId): string;
   defaultEffort(engine: EngineId, modelId: string): string | undefined;
   /** 该引擎+模型支持的思考档位（无声明 → 空数组 = 控件禁用）。 */
@@ -65,6 +81,48 @@ export function useEngineCatalogs(active: boolean): EngineCatalogs {
     [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, settings, lang],
   );
   const modelOptions = useCallback((engine: EngineId): ModelOption[] => enumerateEngineModelOptions(engine, source), [source]);
+  const rawModelOptions = useCallback((engine: EngineId): ModelOption[] => enumerateRawEngineModelOptions(engine, source), [source]);
+  const effectiveModelOptions = useCallback(
+    (
+      engine: EngineId,
+      opts?: { current?: string; sentinel?: ModelOption; filter?: (opt: ModelOption) => boolean },
+    ): ModelOption[] => {
+      const raw = enumerateRawEngineModelOptions(engine, source);
+      const filtered = opts?.filter ? raw.filter(opts.filter) : raw;
+      const groupOf = createEngineModelGroupResolver({
+        engine,
+        ompCatalog,
+        opencodeCatalog: ocCatalog,
+        dshCatalog,
+        piModels,
+        kimiProviders: snap?.kimi.providers,
+      });
+      return buildEffectiveModelOptions({
+        fullOptions: filtered,
+        hidden: hiddenModelSlugs(settings, engine),
+        current: opts?.current,
+        sentinel: opts?.sentinel,
+        makeGhost: (value) => {
+          const { group, groupLabel } = groupOf(value);
+          return {
+            value,
+            label: modelDisplayLabel(engine, value, {
+              codexCatalog: snap?.codex.catalogModels ?? [],
+              ompCatalog,
+              opencodeCatalog: ocCatalog,
+              dshCatalog,
+              piModels,
+              antigravityModels,
+              kimiModels: snap?.kimi.providers?.flatMap((p) => p.models),
+              lang,
+            }),
+            ...(group ? { group, groupLabel } : {}),
+          };
+        },
+      });
+    },
+    [source, ompCatalog, ocCatalog, dshCatalog, piModels, snap, settings, antigravityModels, lang],
+  );
   const defaultModel = useCallback((engine: EngineId): string => engineModelDefault(engine, source), [source]);
   const defaultEffort = useCallback(
     (engine: EngineId, modelId: string): string | undefined => engineModelDefaultEffort(engine, modelId, source),
@@ -95,8 +153,8 @@ export function useEngineCatalogs(active: boolean): EngineCatalogs {
   }, [active, loadOpencodeCatalog, loadOmpCatalog, loadDshCatalog, loadAntigravityCatalog, refreshEngineConfigsTracked]);
 
   return useMemo(
-    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown }),
-    [snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown],
+    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown }),
+    [snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown],
   );
 }
 
@@ -110,5 +168,63 @@ export function useEngineModelLabel(): (engine: EngineId | undefined, modelId: s
   return useCallback(
     (engine, modelId) => engineRoleModelLabel(engine, modelId, claudeLabels, lang, { short: true }),
     [claudeLabels, lang],
+  );
+}
+
+/** XAgent 草稿芯片等选择结果回显位：复用已预加载目录与 `engineConfigsSnapshot`（不发额外 IPC），
+ *  实际多 provider 时自动补 `<provider 友好名>/` 前缀，单 provider 保持短名。 */
+export function useEngineSelectorModelLabel(): (engine: EngineId | undefined, modelId: string | undefined) => string {
+  const snap = useEngineConfigsSnapshot();
+  const ocCatalog = useChatStore((s) => s.opencodeCatalog);
+  const ompCatalog = useChatStore((s) => s.ompCatalog);
+  const dshCatalog = useChatStore((s) => s.dshCatalog);
+  const piModels = useChatStore((s) => s.piModels);
+  const antigravityModels = useChatStore((s) => s.antigravityModels);
+  const claudeLabels = useChatStore((s) => s.claudeModelLabels);
+  const settings = useChatStore((s) => s.settings);
+  const lang = settings?.language ?? 'zh';
+  return useCallback(
+    (engine, modelId) => {
+      if (!engine || !modelId) return '';
+      const raw = enumerateRawEngineModelOptions(engine, {
+        snap,
+        ocCatalog,
+        ompCatalog,
+        dshCatalog,
+        piModels,
+        antigravityModels,
+        settings,
+        lang,
+      });
+      const groupOf = createEngineModelGroupResolver({
+        engine,
+        ompCatalog,
+        opencodeCatalog: ocCatalog,
+        dshCatalog,
+        piModels,
+        kimiProviders: snap?.kimi.providers,
+      });
+      const effective = buildEffectiveModelOptions({
+        fullOptions: raw,
+        hidden: hiddenModelSlugs(settings, engine),
+        current: modelId,
+        makeGhost: (value) => {
+          const { group, groupLabel } = groupOf(value);
+          return {
+            value,
+            label: engineRoleModelLabel(engine, value, claudeLabels, lang, { short: true }),
+            ...(group ? { group, groupLabel } : {}),
+          };
+        },
+      });
+      const multi = summarizeModelProviders(effective).isMultiProvider;
+      return formatSelectedModelLabel(
+        effective,
+        modelId,
+        multi,
+        engineRoleModelLabel(engine, modelId, claudeLabels, lang, { short: true }),
+      );
+    },
+    [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, claudeLabels, settings, lang],
   );
 }

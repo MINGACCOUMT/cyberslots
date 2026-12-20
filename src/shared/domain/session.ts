@@ -124,6 +124,8 @@ export interface SessionMeta {
    *  与 meta.cwd 失配 = 会话已被合流回源/迁移换目录，resume 必败应跳过重开。 */
   engineSessionCwd?: string;
   antigravityAccountSlot?: import('../antigravity').AntigravityAccountSlotId;
+  /** 会话级绑定的 Codex `[model_providers.<id>]`（或内置 `'openai'`）；缺省 = 继承 `~/.codex/config.toml` 顶层 `model_provider`。 */
+  codexProviderId?: string;
   title: string;
   titleUpdatedAt?: number;
   /** Working directory ('' = pure-chat mode, no workspace bound). */
@@ -527,6 +529,8 @@ export interface ToolCallContent {
   monitor?: MonitorTaskView;
   /** 工具输出图片（generate_image / inspect_image）：data URI 或文件路径。 */
   images?: string[];
+  /** 工具调用入参的序列化文本（MCP 等通用工具的参数快照，用于审计、复现与卡片展开展示）。 */
+  input?: string;
 }
 
 /** 动态工作流的一个子代理成员状态。 */

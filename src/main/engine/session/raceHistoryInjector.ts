@@ -61,8 +61,16 @@ export function nativeRaceHandover(
   cwd: string,
   window: number | undefined,
   agentPreset: string | undefined,
-  encodeNative: (codec: NativeCodec, cwd: string, model: string, history: UnifiedMessage[], preset?: string) => NativeHandoverResult | undefined,
+  encodeNative: (
+    codec: NativeCodec,
+    cwd: string,
+    model: string,
+    history: UnifiedMessage[],
+    preset?: string,
+    modelProvider?: string,
+  ) => NativeHandoverResult | undefined,
   initialContextSeed?: string,
+  modelProvider?: string,
 ): RaceSessionHandover {
   const codec = codecFor(engine);
   if (!codec || !modelId.trim()) return textRaceHandover(snapshot, window, engine, initialContextSeed);
@@ -90,7 +98,7 @@ export function nativeRaceHandover(
   if (!codec.materialize) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   // nativeHandover 自身已记录可用性/编码/落盘失败并返回 undefined；意外异常继续上抛，
   // 不得在这里无声吞成「已降级」。
-  const native = encodeNative(codec, cwd, modelId, snapshot.messages, agentPreset);
+  const native = encodeNative(codec, cwd, modelId, snapshot.messages, agentPreset, modelProvider);
   if (!native) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   return {
     messages: snapshot.messages,

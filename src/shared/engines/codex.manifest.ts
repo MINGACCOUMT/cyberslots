@@ -21,7 +21,9 @@ export function codexSnapshotAuthed(
   if (!c) return false;
   const activeCustom = codexActiveCustomProvider(c);
   if (activeCustom) {
-    return activeCustom.hasKey || (c.requiresOpenaiAuth !== false && c.authMode !== 'none');
+    if (activeCustom.invalidReason) return false;
+    const ready = activeCustom.ready ?? activeCustom.hasKey;
+    return ready || (c.requiresOpenaiAuth !== false && c.authMode !== 'none');
   }
   return c.authMode !== 'none' || c.requiresOpenaiAuth === false;
 }

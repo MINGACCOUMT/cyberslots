@@ -245,5 +245,30 @@ describe('RemoteService models.providerNames 投影（组头友好名）', () =>
     const view = svc.buildRuntimeView(ompMeta);
     expect(view.models.providers).toEqual({ 'wb/glm-5.3': 'wb', 'qoder/ultimate': 'qoder' });
     expect(view.models.providerNames).toEqual({ wb: 'WorkBuddy', qoder: 'Qoder Cloud' });
+    expect(view.models.multiProvider).toBe(true);
+  });
+
+  it('★ 三态 models.multiProvider：claude 恒 false；单 provider 为 false；kimi 缺映射为 undefined', () => {
+    const claudeView = makeService().buildRuntimeView(META);
+    expect(claudeView.models.multiProvider).toBe(false);
+
+    const singleOmp = { ...OC_META, id: 's8', engine: 'omp', modelId: 'wb/glm-5.3' } as unknown as SessionMeta;
+    const singleSvc = makeService(singleOmp);
+    singleSvc.setModelFallback('omp', ['wb/glm-5.3']);
+    singleSvc.setModelProviders('omp', { 'wb/glm-5.3': 'wb' });
+    expect(singleSvc.buildRuntimeView(singleOmp).models.multiProvider).toBe(false);
+
+    const kimiMeta = { ...OC_META, id: 's9', engine: 'kimi', modelId: 'GLM 5.3' } as unknown as SessionMeta;
+    const kimiSvc = makeService(kimiMeta);
+    kimiSvc.setModelFallback('kimi', ['GLM 5.3', 'Kimi K3']);
+    // 缺 providers 映射且 < 2 个已知 provider → undefined（待水合）
+    expect(kimiSvc.buildRuntimeView(kimiMeta).models.multiProvider).toBeUndefined();
+
+    // fillOnly=true 仅补缺失键，不覆盖已有运行时 provider 映射
+    kimiSvc.setModelProviders('kimi', { 'GLM 5.3': 'runtime-wb' });
+    kimiSvc.setModelProviders('kimi', { 'GLM 5.3': 'config-wb', 'Kimi K3': 'moonshot' }, true);
+    const filledView = kimiSvc.buildRuntimeView(kimiMeta);
+    expect(filledView.models.providers).toEqual({ 'GLM 5.3': 'runtime-wb', 'Kimi K3': 'moonshot' });
+    expect(filledView.models.multiProvider).toBe(true);
   });
 });

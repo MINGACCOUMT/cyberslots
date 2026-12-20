@@ -310,4 +310,33 @@ describe('SettingsPage · 通用内联 Option B WYSIWYG 功能区设置', () => 
     });
     expect(updateSettings).not.toHaveBeenCalled();
   });
+
+  it('★ 输入框显示 Provider 名开关写回 mobile.showModelProvider，且 applyPublicSettingsPatch 正确处理 false→true 与 mobile:null', async () => {
+    const host = await renderPage(baseSettings({}));
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      toggle.click();
+    });
+    await flush();
+
+    const updateSettings = useRemoteStore.getState().updateSettings as unknown as ReturnType<typeof vi.fn>;
+    expect(updateSettings).toHaveBeenLastCalledWith({ composerLayout: { mobile: { showModelProvider: false } } });
+
+    const off = applyPublicSettingsPatch(baseSettings({}), {
+      composerLayout: { mobile: { showModelProvider: false } },
+    });
+    expect(off.composerLayout?.mobile?.showModelProvider).toBe(false);
+
+    const onAgain = applyPublicSettingsPatch(off, {
+      composerLayout: { mobile: { showModelProvider: true } },
+    });
+    expect(onAgain.composerLayout?.mobile?.showModelProvider).toBeUndefined();
+
+    const reset = applyPublicSettingsPatch(off, {
+      composerLayout: { mobile: null },
+    });
+    expect(reset.composerLayout?.mobile).toBeUndefined();
+  });
 });

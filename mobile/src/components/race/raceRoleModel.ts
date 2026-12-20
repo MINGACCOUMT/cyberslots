@@ -18,6 +18,7 @@ import {
   type EngineResolvedTargetFields,
   type UnknownEffortPolicy,
 } from '@shared/engineTargetDefaults';
+import type { ModelDisplayParts } from '@shared/modelCatalog';
 import { deriveEngineTargetModel } from '../engineTargetModel';
 import type { RaceBuilderAgentPreset } from '@shared/raceSettings';
 import { engineLabel as getEngineLabel, type EngineId as SharedEngineId } from '@shared/types';
@@ -59,6 +60,8 @@ export interface DerivedRaceRoleFieldState {
   effortDisabled: boolean;
   engineShortText: string;
   modelShortText: string;
+  selectedModelParts?: ModelDisplayParts;
+  isMultiProvider: boolean;
   effortText: string;
   defaultModelId: string;
   effectiveModelId: string;
@@ -108,7 +111,7 @@ export function deriveRaceRoleFieldState(input: DeriveRaceRoleFieldInput): Deriv
     effortLabel,
     unknownEffortPolicy: 'clear-when-no-efforts',
   });
-  const { resolved, models, efforts, effortDisabled, modelShortText, supportsPreset } = derived;
+  const { resolved, models, efforts, effortDisabled, modelShortText, selectedModelParts, isMultiProvider, supportsPreset } = derived;
 
   const engineShortText = getEngineLabel(value.engine as SharedEngineId, { short: true });
   const effortText = resolved.effectiveEffort ? effortLabel(resolved.effectiveEffort) : '';
@@ -130,6 +133,8 @@ export function deriveRaceRoleFieldState(input: DeriveRaceRoleFieldInput): Deriv
     effortDisabled,
     engineShortText,
     modelShortText,
+    ...(selectedModelParts ? { selectedModelParts } : {}),
+    isMultiProvider,
     effortText,
     defaultModelId: resolved.defaultModelId,
     effectiveModelId: resolved.effectiveModelId,

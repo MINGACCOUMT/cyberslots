@@ -19,8 +19,13 @@ import {
   type BackgroundTaskView,
 } from './backgroundTask';
 import { usesClaudeModelLabels } from './claudeModelLabels';
-import { canonicalizeEngineModelId, resolveEngineThinkingFallback } from './engineModelCatalog';
-import { filterHiddenSlugs, visibleProviderNames } from './modelCatalog';
+import {
+  canonicalizeEngineModelId,
+  engineHasModelProvider,
+  engineModelProviderPrefixFallback,
+  resolveEngineThinkingFallback,
+} from './engineModelCatalog';
+import { filterHiddenSlugs, modelProviderOf, visibleProviderNames } from './modelCatalog';
 import { normalizePermissionMode, permissionModesFor } from './permissionModes';
 import type { RemoteBackgroundTask, SessionRuntimeView } from './remote';
 import { sessionReadOnlyPolicyView, type ReadOnlyToolMode } from './engines/readOnlySpec';
@@ -58,6 +63,8 @@ export interface SelectRuntimeViewCtx {
   modelProviders?: Record<string, string>;
   /** Engine catalog provider -> display name map (e.g. opencode). */
   modelProviderNames?: Record<string, string>;
+  /** Pre-projected session-scoped provider scope (e.g. Codex multi `[model_providers.*]`). */
+  providerScope?: import('./codexProvider').SessionProviderScope;
   /** Resolve catalog thinking fallback for `(engine, modelId)`. */
   resolveThinkingFallback: (modelId: string) => EffortFallback | undefined;
   /** Usage fallback from message store seed when no `usage.update` arrived yet. */
@@ -212,7 +219,7 @@ export function selectRuntimeView(
   if (labels && Object.keys(labels).length) models.labels = labels;
 
   // fold.models.catalog 携带运行期 KimiCatalogModel[]（models.update 推送）：
-  // 作为未水合窗口期的 providers 兜底，ctx.modelProviders 优先覆盖。
+  // 实时帧优先于旧表 ctx.modelProviders（覆盖空/过期映射）。
   let mergedProviders = ctx.modelProviders;
   if (fold.models?.catalog?.length) {
     const foldProviders: Record<string, string> = {};
@@ -222,7 +229,7 @@ export function selectRuntimeView(
       }
     }
     if (Object.keys(foldProviders).length) {
-      mergedProviders = mergedProviders ? { ...foldProviders, ...mergedProviders } : foldProviders;
+      mergedProviders = mergedProviders ? { ...mergedProviders, ...foldProviders } : foldProviders;
     }
   }
 
@@ -242,6 +249,31 @@ export function selectRuntimeView(
 
   const providerNames = visibleProviderNames(visibleIds, mergedProviders, ctx.modelProviderNames);
   if (providerNames) models.providerNames = providerNames;
+
+  // 三态权威 multiProvider 判据（严格对齐实际下发的 visibleIds，绝不与列表分组自相矛盾）：
+  //  - 非 provider 引擎：恒 false；
+  //  - 启动期暂定单条兜底（provisional）：undefined（未就绪）；
+  //  - Kimi（无 slug 前缀回落）在未凑齐 provider 映射且未达 >=2 家时：undefined，触发按需补水合。
+  if (!engineHasModelProvider(meta.engine)) {
+    models.multiProvider = false;
+  } else if (!provisional) {
+    const allowPrefixFallback = engineModelProviderPrefixFallback(meta.engine);
+    const seenProviders = new Set<string>();
+    let missingProvider = false;
+    for (const id of visibleIds) {
+      if (!id) continue;
+      const pid = mergedProviders?.[id] || (allowPrefixFallback ? modelProviderOf(id) : '');
+      if (pid) seenProviders.add(pid);
+      else missingProvider = true;
+    }
+    if (seenProviders.size >= 2) {
+      models.multiProvider = true;
+    } else if (!allowPrefixFallback && missingProvider) {
+      // Kimi 存在尚未解析出 provider 的模型键：保持 undefined 交由 getRuntime 补拉一次 config/runtime 映射。
+    } else {
+      models.multiProvider = false;
+    }
+  }
 
   const thinking = selectThinking(fold, ctx, currentModelId, models.current);
   const fallbackMode = normalizePermissionMode(meta.engine, meta.permissionMode);
@@ -288,6 +320,7 @@ export function selectRuntimeView(
       toolMode: ctx.readOnlyToolMode ?? meta.readOnlyToolMode,
     }),
     models,
+    ...(ctx.providerScope ? { providerScope: ctx.providerScope } : {}),
     thinking,
     modes: fold.modes ?? snap?.modes ?? {
       current: fallbackMode,

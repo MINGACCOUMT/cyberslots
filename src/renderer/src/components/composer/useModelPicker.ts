@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '@shared/antigravity';
-import { modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
+import {
+  buildCodexSessionProviderScope,
+  engineSupportsSessionProviderSwitch,
+  type CodexProviderCatalog,
+  type SessionProviderScope,
+} from '@shared/codexProvider';
+import { resolveComposerShowModelProvider } from '@shared/composerLayout';
+import { fmtCtxWindow } from '@shared/format';
+import { createEngineModelGroupResolver, modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
 import { engineUsesOmpCatalog, engineUsesOpencodeCatalog } from '@shared/engines';
-import { type ModelOption } from '@shared/modelCatalog';
+import { buildEffectiveModelOptions, type ModelOption } from '@shared/modelCatalog';
 import { isSettingEffectBusy } from '@shared/settingSwitchEffect';
-import { CLAUDE_SUBAGENT_MODEL_SLUGS, subagentCapability } from '@shared/subagentCapabilities';
+import { CLAUDE_SUBAGENT_MODEL_SLUGS, isValidSubagentModel, subagentCapability } from '@shared/subagentCapabilities';
 import { mergedSubagentRoles } from '@shared/subagentPresets';
 import type { OpencodeModelEntry, SubagentRole } from '@shared/types';
 import { resolveEffectiveEffort, resolvePickedModelEfforts } from '../../effort';
@@ -13,6 +21,8 @@ import { useMenuAnimation } from '../../hooks/useMenuAnimation';
 import { useT } from '../../i18n';
 import { antigravityModelsForSession } from '../../store/antigravityCatalogLoader';
 import { useChatStore } from '../../store/chatStore';
+import { confirmAction } from '../../store/confirmStore';
+import { useEngineConfigsSnapshot } from '../../store/engineConfigsSnapshot';
 import { needsPiCatalog } from '../../store/piCatalogLoader';
 import {
   changeSessionEffort,
@@ -21,7 +31,7 @@ import {
 } from '../../store/sessionSettingController';
 import { hiddenModelSlugs, modelPickerFallback } from '../modelPickerFallback';
 import { EFFORT_LABEL_KEYS } from './composerHelpers';
-import { activeModelHeading, buildModelChoices } from './modelPickerHelpers';
+import { resolveSessionModelPresentation } from './modelPickerHelpers';
 
 /** ModelPicker 的状态、目录水合、生效思考深度与切换操作封装，确保 hook 顺序恒定。 */
 export function useModelPickerState(sessionId: string) {
@@ -42,7 +52,14 @@ export function useModelPickerState(sessionId: string) {
   }, [subagentRoles, meta, subagentEngine]);
 
   const catalog = useChatStore((s) => s.codexCatalog);
+  const codexProviderCatalogs = useChatStore((s) => s.codexProviderCatalogs);
+  const codexProviderCatalogLoading = useChatStore((s) => s.codexProviderCatalogLoading);
+  const codexProviderSwitching = useChatStore((s) => s.codexProviderSwitching?.[sessionId] === true);
+  const loadCodexProviderCatalog = useChatStore((s) => s.loadCodexProviderCatalog);
+  const switchSessionProvider = useChatStore((s) => s.switchSessionProvider);
   const kimiModels = useChatStore((s) => s.kimiModels);
+  const engineSnap = useEngineConfigsSnapshot();
+  const kimiProviders = engineSnap?.kimi.providers;
   const claudeLabels = useChatStore((s) => s.claudeModelLabels);
   const lang = useChatStore((s) => s.settings?.language ?? 'zh');
   const settings = useChatStore((s) => s.settings);
@@ -122,6 +139,37 @@ export function useModelPickerState(sessionId: string) {
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState('');
 
+  const codexProviderScope: SessionProviderScope | undefined = useMemo(
+    () =>
+      engineSupportsSessionProviderSwitch(meta?.engine)
+        ? buildCodexSessionProviderScope({
+            snapshot: engineSnap?.codex,
+            sessionProviderId: meta?.codexProviderId,
+          })
+        : undefined,
+    [meta?.engine, meta?.codexProviderId, engineSnap?.codex],
+  );
+  const currentCodexProviderId = codexProviderScope?.current ?? '';
+  const [browsingProviderId, setBrowsingProviderId] = useState<string>(currentCodexProviderId);
+
+  useEffect(() => {
+    setBrowsingProviderId(currentCodexProviderId);
+    setModelQuery('');
+    setExpandedSlug(null);
+  }, [sessionId, currentCodexProviderId]);
+
+  useEffect(() => {
+    if (!open) {
+      setBrowsingProviderId(currentCodexProviderId);
+    }
+  }, [open, currentCodexProviderId]);
+
+  useEffect(() => {
+    if (open && cardView === 'models' && codexProviderScope?.effectiveMultiProvider && browsingProviderId) {
+      void loadCodexProviderCatalog(browsingProviderId);
+    }
+  }, [open, cardView, codexProviderScope?.effectiveMultiProvider, browsingProviderId, loadCodexProviderCatalog]);
+
   const btnRef = useRef<HTMLButtonElement>(null);
   const { menuOpen, leaving } = useMenuAnimation(open);
   // 外部请求展开（超窗行条「换大模型」快捷入口）：nonce 驱动，重复点击重开。
@@ -150,25 +198,47 @@ export function useModelPickerState(sessionId: string) {
   const labelFor = (id: string, short?: boolean): string =>
     modelDisplayLabel(meta?.engine, id, { codexCatalog: catalog, ompCatalog, opencodeCatalog: ocCatalog, dshCatalog, piModels, antigravityModels: antigravityLabelModels, kimiCatalog: uiModels?.catalog, kimiModels, claudeLabels, lang, short });
 
-  /** 仪表盘头部当前模型名：多 provider 引擎补 `<provider>/` 前缀（触发胶囊仍用短名）。 */
-  const activeHeading = useMemo(
+  const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const presentation = useMemo(
     () =>
-      activeModelHeading(
-        {
-          engine: meta?.engine,
-          piCatalogEngine,
-          codexCatalog: catalog,
-          ompCatalog,
-          opencodeCatalog: ocCatalog,
-          dshCatalog,
-          piModels,
-          kimiCatalog: uiModels?.catalog,
-        },
+      resolveSessionModelPresentation({
+        engine: meta?.engine,
+        available,
+        piCatalogEngine,
+        codexCatalog: catalog,
+        ompCatalog,
+        opencodeCatalog: ocCatalog,
+        dshCatalog,
+        piModels,
+        kimiCatalog: uiModels?.catalog,
+        kimiProviders,
+        providerScope: codexProviderScope,
         activeId,
-        labelFor(activeId),
-      ),
-    [meta?.engine, activeId, piCatalogEngine, catalog, ompCatalog, ocCatalog, dshCatalog, piModels, uiModels?.catalog, kimiModels, claudeLabels, lang, antigravityLabelModels],
+        showModelProvider,
+        labelFor: (slug) => labelFor(slug),
+        shortLabelFor: (slug) => labelFor(slug, true),
+      }),
+    [
+      meta?.engine,
+      available,
+      piCatalogEngine,
+      catalog,
+      ompCatalog,
+      ocCatalog,
+      dshCatalog,
+      piModels,
+      uiModels?.catalog,
+      kimiProviders,
+      codexProviderScope,
+      activeId,
+      showModelProvider,
+      kimiModels,
+      claudeLabels,
+      lang,
+      antigravityLabelModels,
+    ],
   );
+  const activeHeading = presentation.activeParts.combined;
 
   const subagentCap = subagentCapability(meta?.engine);
   const subagentEntryVisible = subagentCap?.level === 'per-role' && subagentRows.length > 0;
@@ -250,19 +320,123 @@ export function useModelPickerState(sessionId: string) {
         ]
       : available.filter((m) => m !== 'default');
 
-  const modelChoices = (): ModelOption[] =>
-    buildModelChoices({
-      engine: meta?.engine,
-      available,
-      piCatalogEngine,
-      codexCatalog: catalog,
-      ompCatalog,
-      opencodeCatalog: ocCatalog,
-      dshCatalog,
-      piModels,
-      kimiCatalog: uiModels?.catalog,
-      labelFor: (slug) => labelFor(slug),
+  const subagentGroupOf = useMemo(
+    () =>
+      createEngineModelGroupResolver({
+        engine: meta?.engine,
+        ompCatalog,
+        opencodeCatalog: ocCatalog,
+        dshCatalog,
+        piModels,
+        kimiCatalog: uiModels?.catalog,
+        kimiProviders,
+      }),
+    [meta?.engine, ompCatalog, ocCatalog, dshCatalog, piModels, uiModels?.catalog, kimiProviders],
+  );
+
+  const subagentModelOptionOf = (value: string): ModelOption => {
+    const { group, groupLabel } = subagentGroupOf(value);
+    return { value, label: labelFor(value), ...(group ? { group, groupLabel } : {}) };
+  };
+
+  const kimiSubagentModelOptions = useMemo(() => {
+    const base = kimiModels
+      .filter((m) => (subagentEngine ? isValidSubagentModel(subagentEngine, m.alias) : false))
+      .map((m) => subagentModelOptionOf(m.alias));
+    return buildEffectiveModelOptions({
+      fullOptions: base,
+      current: kimiUnified?.model,
+      sentinel: { value: 'inherit', label: t('subagentFollowMain') },
+      makeGhost: subagentModelOptionOf,
     });
+  }, [
+    kimiModels,
+    kimiUnified?.model,
+    subagentEngine,
+    subagentGroupOf,
+    t,
+    claudeLabels,
+    lang,
+    antigravityLabelModels,
+    uiModels?.catalog,
+    catalog,
+    ompCatalog,
+    ocCatalog,
+    dshCatalog,
+    piModels,
+  ]);
+
+  const activeBrowsingCatalog: CodexProviderCatalog | undefined =
+    codexProviderScope?.effectiveMultiProvider && browsingProviderId
+      ? codexProviderCatalogs?.[browsingProviderId]
+      : undefined;
+  const browsingDifferentProvider =
+    Boolean(codexProviderScope?.effectiveMultiProvider && browsingProviderId && browsingProviderId !== codexProviderScope.current);
+  const sessionPinnedNonDefaultCodex =
+    Boolean(
+      codexProviderScope?.effectiveMultiProvider &&
+        browsingProviderId &&
+        browsingProviderId === codexProviderScope.current &&
+        browsingProviderId !== (engineSnap?.codex.activeProvider?.trim() || 'openai'),
+    );
+
+  const modelChoices = (): ModelOption[] => {
+    if (codexProviderScope?.effectiveMultiProvider && (browsingDifferentProvider || sessionPinnedNonDefaultCodex)) {
+      const catModels = activeBrowsingCatalog?.models ?? [];
+      const opts: ModelOption[] = catModels.map((entry) => {
+        const image = entry.inputModalities?.includes('image') === true;
+        const metaInfo =
+          entry.contextWindow || image
+            ? {
+                ...(entry.contextWindow ? { ctx: fmtCtxWindow(entry.contextWindow) } : {}),
+                ...(image ? { image: true } : {}),
+              }
+            : undefined;
+        return {
+          value: entry.slug,
+          label: entry.displayName || entry.slug,
+          ...(metaInfo ? { meta: metaInfo } : {}),
+        };
+      });
+      if (!browsingDifferentProvider && activeId && !opts.some((o) => o.value === activeId)) {
+        opts.unshift({ value: activeId, label: labelFor(activeId) });
+      }
+      return opts;
+    }
+    return presentation.options;
+  };
+
+  const handlePickModelOrProvider = async (modelId: string): Promise<boolean> => {
+    const cleanModel = modelId.trim();
+    if (!cleanModel) return false;
+    if (!browsingDifferentProvider || !codexProviderScope) {
+      pick(cleanModel);
+      return true;
+    }
+    const choice = codexProviderScope.providers.find((p) => p.id === browsingProviderId);
+    if (!choice || !choice.ready || choice.invalidReason) return false;
+    const state = useChatStore.getState();
+    const liveMeta = state.sessions.find((s) => s.id === sessionId);
+    const liveUi = state.ui[sessionId];
+    const hadHistory = Boolean(liveMeta?.engineSessionId) || (liveUi?.messages?.length ?? 0) > 0;
+    if (hadHistory) {
+      const ok = await confirmAction({
+        title: t('codexProviderSwitchConfirmTitle'),
+        message: t('codexProviderSwitchConfirmBody', {
+          provider: choice.label,
+          model: cleanModel,
+        }),
+        confirmLabel: t('codexProviderSwitchConfirmAction'),
+      });
+      if (!ok) return false;
+    }
+    return switchSessionProvider({
+      sessionId,
+      providerId: browsingProviderId,
+      modelId: cleanModel,
+      ...(hadHistory ? { confirmRebuild: true } : {}),
+    });
+  };
 
   return {
     t,
@@ -288,6 +462,22 @@ export function useModelPickerState(sessionId: string) {
     ocEntryOf,
     labelFor,
     activeHeading,
+    activeShortParts: presentation.activeShortParts,
+    multiProvider: presentation.multiProvider,
+    showModelProvider,
+    codexProviderScope,
+    browsingProviderId,
+    setBrowsingProviderId: (pid: string) => {
+      setBrowsingProviderId(pid);
+      setModelQuery('');
+      setExpandedSlug(null);
+    },
+    browsingDifferentProvider,
+    codexProviderLoading: Boolean(browsingProviderId && codexProviderCatalogLoading?.[browsingProviderId]),
+    codexProviderSwitching,
+    codexProviderCatalogError: activeBrowsingCatalog?.error,
+    subagentModelOptionOf,
+    kimiSubagentModelOptions,
     resolved,
     effortDisplay,
     effortItemLabel,
@@ -307,6 +497,7 @@ export function useModelPickerState(sessionId: string) {
     saveSettings,
     setSubagentModel: (sid: string, slug: string, model: string) => changeSessionSubagentModel(sid, slug, model),
     pick,
+    handlePickModelOrProvider,
     closeMenu,
     modelChoices,
   };

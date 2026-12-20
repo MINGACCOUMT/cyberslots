@@ -132,6 +132,9 @@ export interface SessionCommandPort {
   cancelSteer(sessionId: string, messageId: string): Promise<SteerCancelResult>;
   rename(sessionId: string, title: string): void;
   setModel(sessionId: string, modelId: string): Promise<void>;
+  switchProvider?(
+    req: import('@shared/codexProvider').SwitchProviderRequest,
+  ): Promise<import('@shared/codexProvider').SwitchProviderResult>;
   forkToEngine(sessionId: string, engine: SessionMeta['engine'], opts?: EngineSwitchOptions): Promise<SessionMeta>;
   enqueueCron(
     sessionId: string,

@@ -8,6 +8,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 
+import {
+  filterModelOptions,
+  formatSelectedModelLabel,
+  summarizeModelProviders,
+} from '@shared/modelCatalog';
 import { computeCenteredScrollTop } from '@shared/scrollReveal';
 
 import { useBackIntercept } from '../hooks/useBackIntercept';
@@ -172,7 +177,19 @@ function SelectSheetBody<T extends string = string>({
     return t('modelSearchPlaceholder');
   }, [searchPlaceholder, title, t]);
 
+  // 实际多 provider 判据必须在搜索过滤前基于完整列表计算（防搜剩单组时组头自毁）。
+  const modelMultiProvider = useMemo(
+    () => (listStyle === 'model' ? summarizeModelProviders(options).isMultiProvider : false),
+    [listStyle, options],
+  );
+
   const filtered = useMemo(() => {
+    if (listStyle === 'model') {
+      return filterModelOptions(
+        options.map((o) => ({ value: o.value, label: o.label, group: o.group, groupLabel: o.groupLabel, disabled: o.disabled })),
+        query,
+      ).map((m) => options.find((o) => o.value === m.value)!);
+    }
     const q = query.trim().toLowerCase();
     if (!q) return options;
     return options.filter(
@@ -181,7 +198,7 @@ function SelectSheetBody<T extends string = string>({
         (opt.sublabel && opt.sublabel.toLowerCase().includes(q)) ||
         opt.value.toLowerCase().includes(q),
     );
-  }, [options, query]);
+  }, [listStyle, options, query]);
 
   // 按 group 组织选项
   const grouped = useMemo(() => {
@@ -280,6 +297,7 @@ function SelectSheetBody<T extends string = string>({
         ) : listStyle === 'model' ? (
           <ModelList
             items={filtered.map((o) => ({ value: o.value, label: o.label, group: o.group, groupLabel: o.groupLabel, disabled: o.disabled }))}
+            showGroups={modelMultiProvider}
             current={value}
             onPick={(v) => {
               const opt = filtered.find((o) => o.value === v);
@@ -419,6 +437,11 @@ export function MobileSelect<T extends string = string>({
   const controlled = openProp !== undefined;
   const effectiveOpen = controlled ? openProp : internalOpen;
   const selected = useMemo(() => options.find((o) => o.value === value), [options, value]);
+  const triggerText = useMemo(() => {
+    if (listStyle !== 'model') return selected ? selected.label : placeholder || value || '—';
+    const multi = summarizeModelProviders(options).isMultiProvider;
+    return formatSelectedModelLabel(options, value, multi, selected ? selected.label : placeholder || value || '—');
+  }, [listStyle, options, value, selected, placeholder]);
 
   const handleOpen = (): void => {
     if (disabled) return;
@@ -447,7 +470,7 @@ export function MobileSelect<T extends string = string>({
               textOverflow === 'fade' ? 'fade-text-right' : 'truncate'
             }`}
           >
-            {selected ? selected.label : placeholder || value || '—'}
+            {triggerText}
           </span>
           <ChevronDown size={13} className="shrink-0 text-ink-faint" />
         </button>

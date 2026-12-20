@@ -19,6 +19,8 @@ import { applyOpsTolerant, messagesDigest, type MessageOp } from '@shared/messag
 import {
   decodeRuntimeFoldWirePatch,
   foldSessionRuntime,
+  mergeSessionMetaPatch,
+  preserveCodexMetaModelCurrent,
   type RuntimeFoldWirePatch,
   type SessionRuntimeFoldState,
 } from '@shared/sessionRuntimeFold';
@@ -1016,6 +1018,7 @@ function processDesktopEnvelope(
       const patch = resolveRuntimePatch(next, event, runtimePatch, planModeAllowed);
       if (patch) {
         next = applyRuntimePatchToUi(next, patch, planModeAllowed, fallbackPermissionMode);
+        next.models = preserveCodexMetaModelCurrent(next.models, event);
       }
     }
     if (!isQueueOnly) {
@@ -1098,7 +1101,9 @@ function processDesktopEnvelope(
         clearSessionSwarmDismiss(set, get, sessionId);
       }
       set((s) => {
-        const sessions = s.sessions.map((m) => (m.id === sessionId ? mergeSessionTitle(m, { ...m, ...patch }) : m));
+        const sessions = s.sessions.map((m) =>
+          m.id === sessionId ? mergeSessionTitle(m, mergeSessionMetaPatch(m, patch)) : m,
+        );
         let efforts = s.efforts;
         if ('effort' in patch) {
           efforts = { ...s.efforts };

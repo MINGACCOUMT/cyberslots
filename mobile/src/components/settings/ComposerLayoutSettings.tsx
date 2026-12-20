@@ -33,8 +33,10 @@ import {
   buildComposerWysiwygDropPatch,
   formatComposerActionEngineNote,
   resolveComposerActionEngineSupport,
+  resolveComposerBarLayout,
   resolveComposerMobileActiveShortcuts,
   resolveComposerPlacement,
+  resolveComposerShowModelProvider,
   resolveComposerWysiwygZones,
   type ComposerActionId,
   type ComposerLayout,
@@ -45,6 +47,7 @@ import { useT, type MobileMsgKey } from '../../i18n';
 import type { PublicSettings, PublicSettingsPatch } from '../../rpc/protocol';
 import { readMobileComposerLayout } from '../../pages/session/useSessionComposerLayout';
 import { haptics } from '../../services/haptics';
+import { ModelPillLabel } from '../ModelPillLabel';
 import { RaceHorse } from '../RaceHorse';
 import { Segmented } from '../Segmented';
 import { SettingGroup, SettingRow, Toggle } from '../SettingRow';
@@ -152,8 +155,26 @@ export function ComposerLayoutSettings({
 
   const zones = resolveComposerWysiwygZones(layout, 'mobile');
   const mobileShortcuts = resolveComposerMobileActiveShortcuts(layout);
+  const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
   const voiceEnabled = !!settings.stt?.enabled;
   const expandPlacement = resolveComposerPlacement(layout, 'mobile', 'expand') ?? 'auto';
+  const sampleProviderParts = {
+    provider: 'Trae',
+    model: 'Sonnet',
+    combined: 'Trae/Sonnet',
+    alreadyPrefixed: false,
+  };
+  const previewBar = resolveComposerBarLayout({
+    platform: 'mobile',
+    cardWidth: MOBILE_PREVIEW_CARD_WIDTH,
+    layout,
+    hasVoice: voiceEnabled,
+    showCornerToggle: false,
+    modelProviderLabel: showModelProvider ? sampleProviderParts.provider : '',
+    modelLabel: sampleProviderParts.model,
+    effortLabel: '',
+    hasContextRing: true,
+  });
 
   const moveInMenu = (action: ComposerActionId, toIndex: number): void => {
     const patch = buildComposerWysiwygDropPatch({
@@ -410,10 +431,15 @@ export function ComposerLayoutSettings({
                 </span>
               )}
               <div className="min-w-0 flex-1" />
-              <span className="rounded-full bg-bg-input px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
-                Sonnet
+              <span className="inline-flex items-center rounded-full bg-bg-input px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
+                <ModelPillLabel
+                  parts={sampleProviderParts}
+                  showProvider={showModelProvider && !previewBar.hideModelProvider}
+                />
               </span>
-              <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-ink-faint/40" />
+              {!previewBar.hideContextRing && (
+                <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-ink-faint/40" />
+              )}
               {voiceEnabled && (
                 <span
                   data-composer-preview-voice="on"
@@ -427,6 +453,21 @@ export function ComposerLayoutSettings({
               </span>
             </div>
           </div>
+
+          <SettingRow
+            label={t('composerSettingsShowModelProvider')}
+            subtitle={
+              showModelProvider && previewBar.hideModelProvider
+                ? t('composerSettingsPreviewProviderHidden')
+                : t('composerSettingsShowModelProviderHint')
+            }
+          >
+            <Toggle
+              checked={showModelProvider}
+              onChange={(next) => writeLayout({ mobile: { showModelProvider: next } })}
+              ariaLabel={t('composerSettingsShowModelProvider')}
+            />
+          </SettingRow>
 
           <SettingRow
             label={t('composerSettingsMobileShortcuts')}

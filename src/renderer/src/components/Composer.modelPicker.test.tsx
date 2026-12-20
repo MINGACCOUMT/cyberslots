@@ -387,10 +387,9 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
       return { trigger: container.querySelector('button')!, root, container };
     };
 
-    // ① 可见目录跨多个 provider：仪表盘当前模型行 = `Trae/MiniMax M4`（静态品牌表优先于目录 providerName）。
+    // ① 可见目录跨多个 provider（3A + 默认 2A 开启）：胶囊与仪表盘主模型行均显示 `Trae/MiniMax M4`（静态品牌表优先于目录 providerName）。
     const { trigger, root, container } = await mountWith(['trae/minimax-m4', 'qoder/ultimate']);
-    expect(trigger.textContent).toContain('MiniMax M4');
-    expect(trigger.textContent).not.toContain('Trae/');
+    expect(trigger.textContent).toContain('Trae/MiniMax M4');
     await act(async () => {
       trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
@@ -399,18 +398,21 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
     root.unmount();
     container.remove();
 
-    // ② 可见目录只剩单个 provider：前缀照旧（按引擎是否带 provider 维度判定，不随可见集抖动）。
+    // ② 可见目录只剩单个 provider：按 3A 口径不显示 provider 前缀。
     const single = await mountWith(['trae/minimax-m4']);
+    expect(single.trigger.textContent).toContain('MiniMax M4');
+    expect(single.trigger.textContent).not.toContain('Trae/');
     await act(async () => {
       single.trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const singleRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
-    expect(singleRow.textContent).toContain('Trae/MiniMax M4');
+    expect(singleRow.textContent).toContain('MiniMax M4');
+    expect(singleRow.textContent).not.toContain('Trae/');
     single.root.unmount();
     single.container.remove();
   });
 
-  it('★ opencode：标题与组头按 provider 首条友好名统一；短名已带前缀/同名不重复拼；胶囊恒为短名', async () => {
+  it('★ opencode：标题与组头按 provider 首条友好名统一；短名已带前缀/同名不重复拼；多 provider 胶囊同步显示前缀', async () => {
     const ocCatalog = {
       models: [
         { slug: 'wb/a', providerID: 'wb', providerName: 'WB', modelID: 'a', displayName: 'WB/gpt-5' },
@@ -443,7 +445,7 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
       return Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!.textContent ?? '';
     };
 
-    // ① 短名已带 provider 前缀（大小写不同）→ 不重复拼成 `WB/WB/gpt-5`；胶囊只吃短名。
+    // ① 短名已带 provider 前缀（大小写不同）→ 不重复拼成 `WB/WB/gpt-5`。
     const a = await mountWith('wb/a');
     const aHeading = await headingOf(a.trigger);
     expect(aHeading).toContain('WB/gpt-5');
@@ -453,10 +455,10 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
     a.container.remove();
     document.body.innerHTML = '';
 
-    // ② 同 provider 第二条目：标题与列表组头都取首条友好名（不随条目 providerName 分裂）；胶囊不带前缀。
+    // ② 同 provider 第二条目：标题/组头与胶囊都取首条友好名（不随条目 providerName 分裂）。
     const b = await mountWith('wb/b');
     expect(await headingOf(b.trigger)).toContain('WB/Claude');
-    expect(b.trigger.textContent).toBe('Claude');
+    expect(b.trigger.textContent).toBe('WB/Claude');
     b.root.unmount();
     b.container.remove();
     document.body.innerHTML = '';
@@ -471,7 +473,7 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
     z.container.remove();
   });
 
-  it('★ 目录晚到：挂载后目录补齐 → 标题随之更新（钉住 activeHeading 的 memo 依赖完整）', async () => {
+  it('★ 目录晚到：单 provider 不加前缀，挂载后目录补齐 → 标题随之更新（钉住 activeHeading 的 memo 依赖完整）', async () => {
     useChatStore.setState({
       sessions: [{ ...meta(), engine: 'opencode', modelId: 'wb/b' }],
       ui: { [SID]: { ...uiWithModels(), models: { current: 'wb/b', available: ['wb/b'] } } },
@@ -492,11 +494,12 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
       trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
-    // 目录未到：label 回落去前缀的 `b`、provider 回落 slug 首段 → `wb/b`（无友好名）。
-    expect(mainRow.textContent).toContain('wb/b');
+    // 单 provider（wb）未到目录：label 回落去前缀的 `b`，按 3A 口径不拼 `wb/`。
+    expect(mainRow.textContent).toContain('b');
+    expect(mainRow.textContent).not.toContain('wb/');
     expect(mainRow.textContent).not.toContain('WB Studio');
 
-    // 目录补齐（providerName 友好名）：标题必须跟着更新，memo 依赖漏掉 opencodeCatalog 就会停在旧值。
+    // 目录补齐（displayName 更新为 Claude）：标题必须跟着更新，memo 依赖漏掉 opencodeCatalog 就会停在旧值。
     await act(async () => {
       useChatStore.setState({
         opencodeCatalog: {
@@ -505,9 +508,10 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
         } as never,
       });
     });
-    expect(mainRow.textContent).toContain('WB Studio/Claude');
+    expect(mainRow.textContent).toContain('Claude');
+    expect(mainRow.textContent).not.toContain('WB Studio');
 
-    // 触发胶囊的 Tip 内容也必须是短名（胶囊侧任何一处都不得带前缀）。
+    // 单 provider 下触发胶囊的 Tip 内容为短名 `Claude`。
     const nameSpan = trigger.querySelector('span.truncate')!;
     // jsdom 无布局（scrollWidth/clientWidth 恒 0）→ onlyOverflow 门禁恒拦截：显式造出溢出。Tip 默认 400ms 进入延迟。
     Object.defineProperty(nameSpan, 'scrollWidth', { value: 200, configurable: true });
@@ -527,7 +531,7 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
     container.remove();
   });
 
-  it('★ 目录缺当前 slug（pi）：标题回落 slug 首段作 provider', async () => {
+  it('★ 目录缺当前 slug（pi）：单 provider 时不加前缀；多 provider 时回落 slug 首段作 provider', async () => {
     useChatStore.setState({
       sessions: [{ ...meta(), engine: 'pi', modelId: 'wb/g:minimax-m4' }],
       ui: { [SID]: { ...uiWithModels(), models: { current: 'wb/g:minimax-m4', available: ['wb/g:minimax-m4'] } } },
@@ -552,10 +556,28 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
       trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
-    expect(mainRow.textContent).toContain('wb/g:minimax-m4');
-
+    expect(mainRow.textContent).toContain('g:minimax-m4');
+    expect(mainRow.textContent).not.toContain('wb/');
     root.unmount();
     container.remove();
+
+    // 多 provider 场景：缺目录的 slug 仍回落首段作 provider 前缀。
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'pi', modelId: 'wb/g:minimax-m4' }],
+      ui: { [SID]: { ...uiWithModels(), models: { current: 'wb/g:minimax-m4', available: ['wb/g:minimax-m4', 'zen/one'] } } },
+    });
+    const multi = mountPicker();
+    await act(async () => {
+      multi.root.render(<ModelPicker sessionId={SID} />);
+    });
+    const multiTrigger = multi.container.querySelector('button')!;
+    await act(async () => {
+      multiTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const multiRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+    expect(multiRow.textContent).toContain('wb/g:minimax-m4');
+    multi.root.unmount();
+    multi.container.remove();
   });
 
   it('★ 无 provider 维度引擎（codex）：带 `/` 的 slug 不分组、标题不加前缀', async () => {
@@ -788,6 +810,47 @@ describe('ModelPicker opencode 默认模型解析与目录入口（C1）', () =>
     });
     expect(document.querySelectorAll('[data-model-option]')).toHaveLength(2);
 
+    root.unmount();
+    container.remove();
+  });
+
+  it('★ hideModelProvider=true 时胶囊隐藏前缀，悬停 Tip 无需溢出即显示完整 `<provider>/<model>`', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'omp', modelId: 'trae/minimax-m4' }],
+      ui: {
+        [SID]: {
+          ...uiWithModels(),
+          models: { current: 'trae/minimax-m4', available: ['trae/minimax-m4', 'qoder/ultimate'] },
+        },
+      },
+      settings: { language: 'zh' } as never,
+      ompCatalog: {
+        models: [
+          { slug: 'trae/minimax-m4', provider: 'trae', providerName: 'TRAEWORK', modelID: 'minimax-m4', displayName: 'MiniMax M4' },
+          { slug: 'qoder/ultimate', provider: 'qoder', providerName: 'QODER', modelID: 'ultimate', displayName: 'Ultimate' },
+        ],
+      } as never,
+      opencodeCatalog: null,
+      codexCatalog: [],
+      kimiModels: [],
+      claudeModelLabels: {},
+      efforts: {},
+    });
+    const { container, root } = mountPicker();
+    await act(async () => {
+      root.render(<ModelPicker sessionId={SID} hideModelProvider />);
+    });
+    const trigger = container.querySelector('button')!;
+    expect(trigger.querySelector('[data-model-pill-provider]')).toBeNull();
+    const nameSpan = trigger.querySelector('[data-model-pill-name]')!;
+    expect(nameSpan.textContent).toBe('MiniMax M4');
+    act(() => {
+      nameSpan.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Trae/MiniMax M4');
     root.unmount();
     container.remove();
   });

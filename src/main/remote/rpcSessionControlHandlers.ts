@@ -2,6 +2,10 @@
  * rpcSessionControlHandlers — 队列、打断、压缩、预热、分叉、引擎切换与审批控制 RPC。
  */
 import { isAntigravityAccountSlot } from '@shared/antigravity';
+import type { CodexProviderCatalog, SwitchProviderResult } from '@shared/codexProvider';
+import { discoverCodexProviderCatalog } from '../config/codexProviders';
+import { loadEngineConfigsSnap } from '../engine/engineCatalogFacade';
+import { ProviderSwitchConfirmRequiredError } from '../engine/session/sessionProviderSwitch';
 import { isXAgentDispatchUnavailableError } from '@shared/xagentDispatch';
 import { hasDispatchSessionLinkItems, sanitizeSessionLinkDraftItems } from '@shared/sessionLink';
 import { canCompactSession } from '@shared/sessionActivity';
@@ -396,6 +400,75 @@ export async function sessionSetPlanMode(host: RpcSessionControlHost, params: Re
   }
   host.pushRuntime(meta.id);
   return { planMode };
+}
+
+/** session.getProviderCatalog — 只读发现指定 Codex Provider 下的可用模型目录（不修改会话）。 */
+export async function sessionGetProviderCatalog(
+  host: RpcSessionControlHost,
+  params: Record<string, unknown>,
+): Promise<CodexProviderCatalog> {
+  requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
+  const providerId = str(params.providerId, 'providerId', 128).trim();
+  if (!providerId) throw new RemoteError(-32602, 'invalid_params: providerId');
+  const force = params.force === true;
+  const snap = await loadEngineConfigsSnap(force, host.deps.settings);
+  host.deps.service.setCodexConfigSnapshot?.(snap.codex);
+  return discoverCodexProviderCatalog(providerId, {
+    home: snap.codex.home,
+    version: snap.codex.version,
+    force,
+  });
+}
+
+/** session.switchProvider — 会话级切换 Codex Provider 与目标模型（有历史时要求显式 confirmRebuild）。 */
+export async function sessionSwitchProvider(
+  host: RpcSessionControlHost,
+  params: Record<string, unknown>,
+): Promise<{ result: SwitchProviderResult; session: SessionSummary; runtime: SessionRuntimeView }> {
+  const sessions = host.deps.sessions;
+  const meta = requireRemoteSession(sessions, params.sessionId);
+  assertNotUndoing(sessions, meta);
+  const providerId = str(params.providerId, 'providerId', 128).trim();
+  if (!providerId) throw new RemoteError(-32602, 'invalid_params: providerId');
+  const modelId = optStr(params.modelId, 256);
+  const useProviderDefault = params.useProviderDefault === true;
+  const effort = params.effort === null ? null : optStr(params.effort, 64);
+  const confirmRebuild = params.confirmRebuild === true;
+  let result: SwitchProviderResult;
+  try {
+    result = await sessions.switchProvider({
+      sessionId: meta.id,
+      providerId,
+      ...(modelId ? { modelId } : {}),
+      ...(useProviderDefault ? { useProviderDefault: true } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(confirmRebuild ? { confirmRebuild: true } : {}),
+    });
+  } catch (err) {
+    if (err instanceof ProviderSwitchConfirmRequiredError) {
+      throw new RemoteError(4092, err.message, { code: err.code });
+    }
+    if (err instanceof RemoteError) throw err;
+    if ((err as { code?: string }).code === 'sidechat-guard') throwAsRemoteError(err);
+    throw new RemoteError(4000, (err instanceof Error ? err.message : String(err)).slice(0, 500));
+  }
+  const updated = sessions.metaOf?.(meta.id) ?? sessions.list().find((s) => s.id === meta.id) ?? meta;
+  const initialSummary = toSessionSummary(updated);
+  if (isRemoteVisible(updated)) host.deps.service.push('session.updated', initialSummary);
+  await host.hydrateEngineCatalog(updated);
+  host.pushRuntime(meta.id);
+  const latest = sessions.metaOf?.(meta.id) ?? sessions.list().find((s) => s.id === meta.id) ?? updated;
+  const summary = toSessionSummary(latest);
+  const baseRuntime = host.deps.service.buildRuntimeView(latest);
+  const cursor = host.deps.service.getRuntimeCursor?.(meta.id);
+  const runtime = cursor ? { ...baseRuntime, ...cursor } : baseRuntime;
+  log.info(SCOPE, 'codex provider switched for session via remote', {
+    sessionId: meta.id,
+    providerId: result.providerId,
+    modelId: result.modelId,
+    rebuiltThread: result.rebuiltThread,
+  });
+  return { result, session: summary, runtime };
 }
 
 /** session.switchAntigravityAccount — 手动切换单条 Antigravity 会话的绑定账号槽位。 */

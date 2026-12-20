@@ -537,6 +537,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
     hide,
     hideEffort,
     hideContextRing,
+    hideModelProvider,
     menuActions,
     menuActive,
     placements,
@@ -1130,6 +1131,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                     onToast={showToast}
                     busy={sessionRunning}
                     hideEffort={hideEffort}
+                    hideModelProvider={hideModelProvider}
                   />
                   {!hideContextRing && <ContextRing sessionId={sessionId} runtime={runtime} busy={turnBusy} />}
                 </>

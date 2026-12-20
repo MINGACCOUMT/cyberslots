@@ -944,4 +944,53 @@ describe('Tip 组件功能规格单测', () => {
     host.remove();
   });
 
+  it('onlyOverflow + overflowScope="children" detects nested HTMLElement overflow and ignores SVGElement', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <Tip content="Trae/MiniMax M4" onlyOverflow overflowScope="children" delay={0}>
+            <span className="inline-flex">
+              <span data-testid="p">Trae</span>
+              <span data-testid="m">MiniMax M4</span>
+              <svg data-testid="icon" />
+            </span>
+          </Tip>,
+        );
+      });
+      const trigger = host.querySelector('span.inline-flex') as HTMLElement;
+      const modelSpan = host.querySelector('[data-testid="m"]') as HTMLElement;
+      const iconEl = host.querySelector('[data-testid="icon"]') as SVGElement;
+      Object.defineProperty(iconEl, 'scrollWidth', { value: 999, configurable: true });
+      Object.defineProperty(iconEl, 'clientWidth', { value: 10, configurable: true });
+
+      // 仅 svg 假溢出 → 不触发 tooltip
+      await act(async () => {
+        trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+        await sleep(30);
+      });
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // 第二个 HTMLElement 子节点真实溢出 → 触发 tooltip
+      await act(async () => {
+        trigger.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+        await sleep(30);
+      });
+      Object.defineProperty(modelSpan, 'scrollWidth', { value: 160, configurable: true });
+      Object.defineProperty(modelSpan, 'clientWidth', { value: 80, configurable: true });
+      await act(async () => {
+        trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+        await sleep(30);
+      });
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Trae/MiniMax M4');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
 });

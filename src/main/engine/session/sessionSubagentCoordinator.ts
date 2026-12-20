@@ -94,6 +94,7 @@ export interface SubagentHost {
 export class SessionSubagentCoordinator {
   private desiredModelSeq = 0;
   private readonly desiredModelTokens = new Map<string, number>();
+  private readonly providerSwitchEpochs = new Map<string, number>();
   private readonly modelWriteChains = new Map<string, Promise<unknown>>();
   /** adapter 已切换为 modelId、但后续请求已在途排队时暂缓广播 `session.meta`，待并发收尾后再按落点对齐（防 UI 闪烁）。 */
   private readonly deferredModelBroadcast = new Map<string, string>();
@@ -383,15 +384,60 @@ export class SessionSubagentCoordinator {
     return run;
   }
 
+  /** 当前会话显式 Provider 切换代次（仅在 `switchCodexSessionProvider` 提交时递增，不被 `autoPersistProvider` 递增）。 */
+  providerSwitchEpochOf(sessionId: string): number {
+    return this.providerSwitchEpochs.get(sessionId) ?? 0;
+  }
+
+  bumpProviderSwitchEpoch(sessionId: string): number {
+    const next = (this.providerSwitchEpochs.get(sessionId) ?? 0) + 1;
+    this.providerSwitchEpochs.set(sessionId, next);
+    return next;
+  }
+
+  /** 与 `setModel` 共用同一条按会话串行的模型写链，供 Provider 切换与模型切换互斥排期。 */
+  runSerializedModelWrite<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const token = ++this.desiredModelSeq;
+    this.desiredModelTokens.set(sessionId, token);
+    const live = this.host.sessions.get(sessionId);
+    if (live) live.desiredModel = undefined;
+    this.deferredModelBroadcast.delete(sessionId);
+    return this.enqueueSessionWrite(this.modelWriteChains, sessionId, async () => {
+      try {
+        return await task();
+      } finally {
+        if (this.desiredModelTokens.get(sessionId) === token) {
+          this.desiredModelTokens.delete(sessionId);
+          // 若前序 setModel 已完成 adapter 切换但因本事务抢占令牌而写入 deferredModelBroadcast，
+          // 本事务若未提交/失败回滚，必须补发该模型以免双端 UI 长期停留在旧模型。
+          const pendingModel = this.deferredModelBroadcast.get(sessionId);
+          this.deferredModelBroadcast.delete(sessionId);
+          const cur = this.host.sessions.get(sessionId);
+          if (pendingModel && cur && cur.meta.modelId === pendingModel) {
+            const clampedEffort = this.clampEffortAfterModelCommit(sessionId, cur, pendingModel);
+            this.host.forward(sessionId, {
+              type: 'session.meta',
+              patch: { modelId: pendingModel, ...(clampedEffort !== undefined ? { effort: clampedEffort } : {}) },
+            });
+          }
+        }
+      }
+    });
+  }
+
   async setModel(sessionId: string, modelId: string): Promise<void> {
     const s = this.host.require(sessionId);
+    const entryProviderEpoch = this.providerSwitchEpochOf(sessionId);
     const token = ++this.desiredModelSeq;
     this.desiredModelTokens.set(sessionId, token);
     s.desiredModel = modelId;
     s.modelFailureCount?.delete(modelId);
     const isCurrentSession = (): boolean => this.host.sessions.get(sessionId) === s;
-    const superseded = (): boolean =>
-      this.desiredModelTokens.get(sessionId) !== token || s.desiredModel !== modelId;
+    const isTokenLatest = (): boolean =>
+      this.desiredModelTokens.get(sessionId) === token && s.desiredModel === modelId;
+    // 以显式 Provider 切换代次拦截并发未 pin/已 pin 切换后的迟到 setModel，绝不误伤冷启首次 autoPersistProvider 固化。
+    const providerDrifted = (): boolean => this.providerSwitchEpochOf(sessionId) !== entryProviderEpoch;
+    const superseded = (): boolean => !isTokenLatest() || providerDrifted();
 
     return this.enqueueSessionWrite(this.modelWriteChains, sessionId, async () => {
       if (!isCurrentSession()) {
@@ -425,12 +471,12 @@ export class SessionSubagentCoordinator {
         if (s.adapter) {
           await s.adapter.setModel(modelId);
         }
-        if (!isCurrentSession()) return;
-        // adapter 已真实切换后，即使后续请求在 await 期间入队（superseded 为真）也必须落账，
-        // 否则下一发失败会把 meta.modelId 错回滚到更早的旧模型。
+        if (!isCurrentSession() || providerDrifted()) return;
+        // adapter 已真实切换后，即使后续请求在 await 期间入队也必须落账；
+        // 且只要当前仍为最新模型令牌（单纯 codexProviderId 变更），照常广播 session.meta 不挂死 deferredModelBroadcast。
         s.meta.modelId = modelId;
         switched = true;
-        stillLatest = !superseded();
+        stillLatest = isTokenLatest();
       } catch (err) {
         if (!isCurrentSession() || superseded()) return;
         s.meta.modelId = prev;

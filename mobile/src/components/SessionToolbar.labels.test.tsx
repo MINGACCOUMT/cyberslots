@@ -182,7 +182,8 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
       );
     });
     const trigger = host.querySelector('button')!;
-    expect(trigger.textContent).toBe('K3.1 Pro');
+    // 有效候选跨 wb / kimi 两个 provider 且默认显示 provider（宽视口未折叠）→ `Kimi/K3.1 Pro`。
+    expect(trigger.textContent).toBe('Kimi/K3.1 Pro');
 
     // 进入模型列表二级视图（仪表盘主模型行，语义锚点）
     act(() => {
@@ -256,7 +257,7 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
     expect(document.querySelector('[data-model-list]')!.parentElement!.querySelector('input')).toBeNull();
   });
 
-  it('★ 多 provider 引擎（omp/opencode/dsh/pi/kimi）：仪表盘主模型行显示 `<provider 友好名>/<短名>`，胶囊与列表行恒短名', () => {
+  it('★ 多 provider 引擎（omp/opencode/dsh/pi/kimi）：按 3A 实际多 provider 口径决定 `<provider 友好名>/<短名>`（胶囊受 width 控制）', () => {
     // 1. opencode：组头友好名取 providerNames，短名已带前缀/同名不重复拼
     render(
       baseRuntime({
@@ -270,13 +271,18 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
       }),
     );
     // baseRuntime 的 render 默认用 engine: 'claude'，下面显式以各多 provider 引擎挂载验证
-    const renderEngine = (eng: string, models: SessionRuntimeView['models']): HTMLButtonElement => {
+    const renderEngine = (
+      eng: string,
+      models: SessionRuntimeView['models'],
+      hideModelProvider = false,
+    ): HTMLButtonElement => {
       act(() => {
         root.render(
           React.createElement(ModelEffortPicker, {
             sessionId: 's1',
             runtime: baseRuntime({ models }),
             engine: eng,
+            hideModelProvider,
             onToast: () => undefined,
           }),
         );
@@ -284,7 +290,7 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
       return host.querySelector('button')!;
     };
 
-    // opencode: `wb/b` -> 胶囊仅 `Claude`，仪表盘主模型行 `WB Studio/Claude`
+    // opencode: 多 provider 且未窄宽折叠 → 胶囊与仪表盘主模型行均显示 `WB Studio/Claude`
     const ocBtn = renderEngine('opencode', {
       current: 'wb/b',
       available: ['wb/a', 'wb/b', 'zen/one'],
@@ -292,7 +298,21 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
       providers: { 'wb/a': 'wb', 'wb/b': 'wb', 'zen/one': 'zen' },
       providerNames: { wb: 'WB Studio', zen: 'Zen' },
     });
-    expect(ocBtn.textContent).toBe('Claude');
+    expect(ocBtn.textContent).toBe('WB Studio/Claude');
+    // 窄宽退避（hideModelProvider=true）：胶囊只留短名，仪表盘仍显示完整 `WB Studio/Claude`
+    expect(
+      renderEngine(
+        'opencode',
+        {
+          current: 'wb/b',
+          available: ['wb/a', 'wb/b', 'zen/one'],
+          labels: { 'wb/a': 'WB Studio/gpt-5', 'wb/b': 'Claude', 'zen/one': 'Zen' },
+          providers: { 'wb/a': 'wb', 'wb/b': 'wb', 'zen/one': 'zen' },
+          providerNames: { wb: 'WB Studio', zen: 'Zen' },
+        },
+        true,
+      ).textContent,
+    ).toBe('Claude');
     act(() => {
       ocBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
@@ -319,35 +339,45 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
     expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('Zen');
     expect(document.querySelector('[data-model-dashboard-row]')?.textContent).not.toContain('Zen/Zen');
 
-    // omp：静态品牌表优先（trae -> Trae，即便 providerNames 为 TRAEWORK），且胶囊恒短名
+    // omp：多 provider 时静态品牌表优先（trae -> Trae，即便 providerNames 为 TRAEWORK）；单 provider 时不加前缀
     const ompBtn = renderEngine('omp', {
+      current: 'trae/minimax-m4',
+      available: ['trae/minimax-m4', 'qoder/ultimate'],
+      labels: { 'trae/minimax-m4': 'MiniMax M4', 'qoder/ultimate': 'Ultimate' },
+      providers: { 'trae/minimax-m4': 'trae', 'qoder/ultimate': 'qoder' },
+      providerNames: { trae: 'TRAEWORK', qoder: 'QODER' },
+    });
+    expect(ompBtn.textContent).toBe('Trae/MiniMax M4');
+    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('Trae/MiniMax M4');
+
+    const ompSingleBtn = renderEngine('omp', {
       current: 'trae/minimax-m4',
       available: ['trae/minimax-m4'],
       labels: { 'trae/minimax-m4': 'MiniMax M4' },
       providers: { 'trae/minimax-m4': 'trae' },
       providerNames: { trae: 'TRAEWORK' },
     });
-    expect(ompBtn.textContent).toBe('MiniMax M4');
-    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('Trae/MiniMax M4');
+    expect(ompSingleBtn.textContent).toBe('MiniMax M4');
+    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).not.toContain('Trae/');
 
-    // dsh / pi：回落 slug 首段 + 静态品牌表
+    // dsh / pi：多 provider 回落 slug 首段 + 静态品牌表；单 provider 不加前缀
     const dshBtn = renderEngine('dsh', {
       current: 'deepseek/deepseek-r1',
-      available: ['deepseek/deepseek-r1'],
-      labels: { 'deepseek/deepseek-r1': 'DeepSeek R1' },
+      available: ['deepseek/deepseek-r1', 'openai/gpt-5'],
+      labels: { 'deepseek/deepseek-r1': 'DeepSeek R1', 'openai/gpt-5': 'GPT-5' },
     });
-    expect(dshBtn.textContent).toBe('DeepSeek R1');
+    expect(dshBtn.textContent).toBe('DeepSeek/DeepSeek R1');
     expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('DeepSeek/DeepSeek R1');
 
     const piBtn = renderEngine('pi', {
       current: 'google-antigravity/claude-opus-4-6',
-      available: ['google-antigravity/claude-opus-4-6'],
-      labels: { 'google-antigravity/claude-opus-4-6': 'Claude Opus 4.6' },
+      available: ['google-antigravity/claude-opus-4-6', 'anthropic/claude-sonnet'],
+      labels: { 'google-antigravity/claude-opus-4-6': 'Claude Opus 4.6', 'anthropic/claude-sonnet': 'Claude Sonnet' },
     });
-    expect(piBtn.textContent).toBe('Claude Opus 4.6');
+    expect(piBtn.textContent).toBe('Antigravity/Claude Opus 4.6');
     expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('Antigravity/Claude Opus 4.6');
 
-    // kimi：命中 providers 补 `Kimi/`，未命中 `p2/ghost` 不按 `/` 拆组
+    // kimi：仅 1 个权威 provider 时不加前缀；未命中 `p2/ghost` 不按 `/` 拆组
     const kimiBtn = renderEngine('kimi', {
       current: 'kimi/k3.1-pro',
       available: ['kimi/k3.1-pro', 'p2/ghost'],
@@ -355,7 +385,8 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
       providers: { 'kimi/k3.1-pro': 'kimi' },
     });
     expect(kimiBtn.textContent).toBe('K3.1 Pro');
-    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('Kimi/K3.1 Pro');
+    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('K3.1 Pro');
+    expect(document.querySelector('[data-model-dashboard-row]')?.textContent).not.toContain('Kimi/');
 
     renderEngine('kimi', {
       current: 'p2/ghost',
@@ -391,5 +422,64 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
     });
     const listRowText = document.querySelector('[data-model-option="wb/b"]')?.textContent ?? '';
     expect(listRowText).toBe('Claude');
+  });
+
+  it('Codex providerScope：场景 A 单 provider 无前缀无切换条；场景 B 多 provider 保留 wb/ 且模型列表渲染切换条', () => {
+    // 场景 A：仅 1 个有效 provider，完全零前缀、无切换条
+    act(() => {
+      root.render(
+        React.createElement(ModelEffortPicker, {
+          sessionId: 's-codex-a',
+          runtime: baseRuntime({
+            models: { current: 'wb/g:deepseek-flash', available: ['wb/g:deepseek-flash', 'minimax-m4'] },
+            providerScope: {
+              kind: 'codex-provider',
+              current: 'custom',
+              currentLabel: 'custom',
+              providers: [{ id: 'custom', label: 'custom', ready: true }],
+              effectiveMultiProvider: false,
+            },
+          }),
+          engine: 'codex',
+          onToast: () => undefined,
+        }),
+      );
+    });
+    expect(host.querySelector('button')!.textContent).toBe('wb/g:deepseek-flash');
+
+    // 场景 B：>=2 个有效 provider，胶囊显示 provider / 完整模型名（不剥 wb/），且二级列表渲染 provider 切换栏
+    act(() => {
+      root.render(
+        React.createElement(ModelEffortPicker, {
+          sessionId: 's-codex-b',
+          runtime: baseRuntime({
+            models: { current: 'wb/g:deepseek-flash', available: ['wb/g:deepseek-flash', 'minimax-m4'] },
+            providerScope: {
+              kind: 'codex-provider',
+              current: 'custom',
+              currentLabel: 'Custom',
+              providers: [
+                { id: 'custom', label: 'Custom', ready: true, isDefault: true },
+                { id: 'deepseek', label: 'DeepSeek', ready: true },
+              ],
+              effectiveMultiProvider: true,
+            },
+          }),
+          engine: 'codex',
+          onToast: () => undefined,
+        }),
+      );
+    });
+    const trigger = host.querySelector('button')!;
+    expect(trigger.textContent).toBe('Custom/wb/g:deepseek-flash');
+
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    act(() => {
+      document.querySelector('[data-model-dashboard-row]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-codex-provider-switcher]')).toBeTruthy();
+    expect(document.querySelector('[data-codex-provider-tab="deepseek"]')?.textContent).toContain('DeepSeek');
   });
 });

@@ -50,7 +50,7 @@ export function RacePane({ settings, commit }: RacePaneProps): JSX.Element {
     () => [race.roles.preJudge?.engine, ...RACE_ROLES.map((r) => race.roles[r]?.engine)],
     [race.roles],
   );
-  const { modelOptions, resolveTarget } = useEngineRoleSelection({ enabled: true, engines: watchedEngines });
+  const { modelOptions, effectiveModelOptions, resolveTarget } = useEngineRoleSelection({ enabled: true, engines: watchedEngines });
   // 与发令物化对齐：目录内明确无思考档的模型清除陈旧 effort，有档位或目录外模型保留原值。
   const resolveRaceSettingsTarget = useCallback<typeof resolveTarget>(
     (engine, target, options) =>
@@ -97,6 +97,7 @@ export function RacePane({ settings, commit }: RacePaneProps): JSX.Element {
       roles={roles}
       values={values}
       modelOptions={modelOptions}
+      effectiveModelOptions={effectiveModelOptions}
       resolveTarget={resolveRaceSettingsTarget}
       engineOrder={engineOrder}
       availability={raceAvailability}

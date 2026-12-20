@@ -19,6 +19,7 @@ import { Check, ImageIcon } from 'lucide-react';
 import {
   flattenModelGroups,
   groupModelOptions,
+  summarizeModelProviders,
   type ModelOption,
 } from '@shared/modelCatalog';
 
@@ -29,6 +30,9 @@ export interface ModelListProps {
   onPick?: (value: string) => void;
   /** 选择语义闭集：`single` = 契约 102；`multi` = 契约 149（左侧 checkbox、行中性）。 */
   mode?: 'single' | 'multi';
+  /** 是否按 provider 分组渲染。缺省按 `items` 自身是否包含 ≥2 个非空 provider 推导；
+   *  带搜索框的宿主应显式传入**过滤前**完整候选集算出的 `isMultiProvider`，避免搜剩单组时组头闪烁。 */
+  showGroups?: boolean;
   /** multi：已勾选集合。 */
   checked?: readonly string[];
   onToggle?: (value: string) => void;
@@ -47,6 +51,7 @@ export function ModelList({
   current,
   onPick,
   mode = 'single',
+  showGroups,
   checked,
   onToggle,
   emptyText,
@@ -54,10 +59,10 @@ export function ModelList({
   keyboard,
   className = '',
 }: ModelListProps): JSX.Element {
-  const groups = groupModelOptions(items);
-  const flat = flattenModelGroups(groups);
-  // `data-idx` 与桌面 `Select` 的键盘序同源（都来自 flattenModelGroups）：分组会重排，
-  // 用原数组下标会让「高亮行」与「提交行」错位。
+  const effectiveShowGroups = showGroups ?? summarizeModelProviders(items).isMultiProvider;
+  const groups = effectiveShowGroups ? groupModelOptions(items) : [];
+  const flat = effectiveShowGroups ? flattenModelGroups(groups) : [...items];
+  // `data-idx` 与桌面 `Select` 的键盘序同源：分组态用 flattenModelGroups，平铺态用原序。
   const indexOf = new Map(flat.map((o, i) => [o.value, i]));
   const multi = mode === 'multi';
 
@@ -65,6 +70,101 @@ export function ModelList({
     return (
       <div data-model-list="" className={className}>
         {emptyText ? <div className="px-3 py-6 text-center text-[12.5px] text-ink-faint">{emptyText}</div> : null}
+      </div>
+    );
+  }
+
+  const renderRow = (item: ModelOption) => {
+    const flatIndex = indexOf.get(item.value) ?? 0;
+    const isCurrent = !multi && item.value === current;
+    const isChecked = multi && (checked?.includes(item.value) ?? false);
+    const isActive = keyboard?.activeValue === item.value;
+    const rowClass = `flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] leading-5 transition ${
+      item.disabled ? 'cursor-not-allowed opacity-40' : ''
+    } ${
+      isCurrent
+        ? 'bg-accent-soft font-medium text-accent'
+        : `${isActive ? 'bg-bg-hover' : ''} text-ink ${item.disabled ? '' : 'hover:bg-bg-hover'}`
+    }`;
+    const common = {
+      'data-model-option': item.value,
+      'data-value': item.value,
+      'data-idx': flatIndex,
+      'data-current': isCurrent ? '' : undefined,
+      'data-checked': isChecked ? '' : undefined,
+      ...(keyboard
+        ? {
+            role: 'option' as const,
+            'aria-selected': isCurrent,
+            tabIndex: -1,
+            id: `${keyboard.rowIdPrefix}-${flatIndex}`,
+          }
+        : {}),
+    };
+    const onEnter = onHover ? () => onHover(item.value) : undefined;
+    const onLeave = onHover ? () => onHover(null) : undefined;
+
+    const trailing = (
+      <span className="flex shrink-0 items-center gap-1.5">
+        {item.meta?.ctx ? (
+          <span className="font-mono text-[10px] text-ink-faint">{item.meta.ctx}</span>
+        ) : null}
+        {item.meta?.image ? <ImageIcon size={10} className="text-ink-faint" /> : null}
+        {isCurrent ? <Check size={13} strokeWidth={2.5} className="shrink-0 text-accent" /> : null}
+      </span>
+    );
+
+    // multi 用 `<label>` + 真实 checkbox（契约 149：左侧控件是选中态 SSOT）；
+    // single 用 `<button>`（整行可点 = 选择动作）。两种宿主都不嵌套交互元素。
+    return multi ? (
+      <label
+        key={item.value}
+        {...common}
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+        className={`${rowClass} ${item.disabled ? '' : 'cursor-pointer'}`}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <input
+            type="checkbox"
+            className="accent-accent"
+            checked={isChecked}
+            disabled={item.disabled}
+            onChange={() => {
+              if (!item.disabled) onToggle?.(item.value);
+            }}
+          />
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        </span>
+        {trailing}
+      </label>
+    ) : (
+      <button
+        key={item.value}
+        type="button"
+        disabled={item.disabled}
+        {...common}
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+        onClick={() => {
+          if (!item.disabled) onPick?.(item.value);
+        }}
+        className={rowClass}
+      >
+        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        {trailing}
+      </button>
+    );
+  };
+
+  if (!effectiveShowGroups) {
+    return (
+      <div
+        data-model-list=""
+        className={`space-y-0.5 pt-0.5 ${className}`}
+        {...(keyboard ? { role: 'presentation' as const } : {})}
+      >
+        {flat.map(renderRow)}
       </div>
     );
   }
@@ -96,88 +196,7 @@ export function ModelList({
             </div>
           ) : null}
           <div className="space-y-0.5">
-            {g.items.map((item) => {
-              const flatIndex = indexOf.get(item.value) ?? 0;
-              const isCurrent = !multi && item.value === current;
-              const isChecked = multi && (checked?.includes(item.value) ?? false);
-              const isActive = keyboard?.activeValue === item.value;
-              const rowClass = `flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] leading-5 transition ${
-                item.disabled ? 'cursor-not-allowed opacity-40' : ''
-              } ${
-                isCurrent
-                  ? 'bg-accent-soft font-medium text-accent'
-                  : `${isActive ? 'bg-bg-hover' : ''} text-ink ${item.disabled ? '' : 'hover:bg-bg-hover'}`
-              }`;
-              const common = {
-                'data-model-option': item.value,
-                'data-value': item.value,
-                'data-idx': flatIndex,
-                'data-current': isCurrent ? '' : undefined,
-                'data-checked': isChecked ? '' : undefined,
-                ...(keyboard
-                  ? {
-                      role: 'option' as const,
-                      'aria-selected': isCurrent,
-                      tabIndex: -1,
-                      id: `${keyboard.rowIdPrefix}-${flatIndex}`,
-                    }
-                  : {}),
-              };
-              const onEnter = onHover ? () => onHover(item.value) : undefined;
-              const onLeave = onHover ? () => onHover(null) : undefined;
-
-              const trailing = (
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {item.meta?.ctx ? (
-                    <span className="font-mono text-[10px] text-ink-faint">{item.meta.ctx}</span>
-                  ) : null}
-                  {item.meta?.image ? <ImageIcon size={10} className="text-ink-faint" /> : null}
-                  {isCurrent ? <Check size={13} strokeWidth={2.5} className="shrink-0 text-accent" /> : null}
-                </span>
-              );
-
-              // multi 用 `<label>` + 真实 checkbox（契约 149：左侧控件是选中态 SSOT）；
-              // single 用 `<button>`（整行可点 = 选择动作）。两种宿主都不嵌套交互元素。
-              return multi ? (
-                <label
-                  key={item.value}
-                  {...common}
-                  onMouseEnter={onEnter}
-                  onMouseLeave={onLeave}
-                  className={`${rowClass} ${item.disabled ? '' : 'cursor-pointer'}`}
-                >
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <input
-                      type="checkbox"
-                      className="accent-accent"
-                      checked={isChecked}
-                      disabled={item.disabled}
-                      onChange={() => {
-                        if (!item.disabled) onToggle?.(item.value);
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  </span>
-                  {trailing}
-                </label>
-              ) : (
-                <button
-                  key={item.value}
-                  type="button"
-                  disabled={item.disabled}
-                  {...common}
-                  onMouseEnter={onEnter}
-                  onMouseLeave={onLeave}
-                  onClick={() => {
-                    if (!item.disabled) onPick?.(item.value);
-                  }}
-                  className={rowClass}
-                >
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {trailing}
-                </button>
-              );
-            })}
+            {g.items.map(renderRow)}
           </div>
         </div>
       ))}

@@ -12,6 +12,7 @@ import { SlidersHorizontal, X } from 'lucide-react';
 
 import { BrandSpinner } from '../brand';
 import { IconButton } from '../IconButton';
+import OverlaySurface from '../OverlaySurface';
 import { useEffect, useMemo, useState } from 'react';
 
 import type { EngineId } from '@shared/types';
@@ -41,7 +42,8 @@ import { useChatStore } from '../../store/chatStore';
 import { useEngineOrder } from '../EngineIcon';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { useEngineRoleSelection } from '../../hooks/useEngineRoleSelection';
-import { useOverlayTransition, MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { RaceRoleColumns, RaceRoleRows, type RaceRoleRowMeta, type RaceRoleRowValue } from './RaceRoleRows';
 import {
   BuilderHandoverBar,
@@ -85,7 +87,7 @@ export default function RoleTuneDialog(): JSX.Element | null {
     () => (drafts ? Object.values(drafts).map((d) => d?.engine) : []),
     [drafts],
   );
-  const { modelOptions, resolveTarget, applyConcreteRoleChange } = useEngineRoleSelection({
+  const { modelOptions, effectiveModelOptions, resolveTarget, applyConcreteRoleChange } = useEngineRoleSelection({
     enabled: open,
     engines: watchedEngines,
   });
@@ -142,7 +144,7 @@ export default function RoleTuneDialog(): JSX.Element | null {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, race?.id, race?.stage, overall, focusRole, tuneReopenRounds]);
 
-  const { mounted, stage } = useOverlayTransition(open && !!race && !!drafts, MODAL_DURATION);
+  const { mounted, stage } = useLayerTransition(open && !!race && !!drafts, MODAL_DURATION);
   const singleRole = tuneRoles.length === 1 ? tuneRoles[0] : undefined;
 
   if (!mounted || !race || !drafts) return null;
@@ -293,7 +295,16 @@ export default function RoleTuneDialog(): JSX.Element | null {
 
   return (
     /* 编辑类弹窗：点击空白处不关闭（防误触丢失未保存的调校草稿） */
-    <div data-airspace-safe="race-view-overlay" className={`fixed inset-0 z-50 flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
+    <OverlaySurface
+      mode="window"
+      z="z-50"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      source="race.roleTune"
+      onEscape={closeTune}
+      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
         className={`flex max-h-[86vh] w-[620px] flex-col rounded-modal border border-line bg-bg p-5 shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
@@ -348,6 +359,7 @@ export default function RoleTuneDialog(): JSX.Element | null {
               roles={tuneRoles}
               values={drafts}
               modelOptions={modelOptions}
+              effectiveModelOptions={effectiveModelOptions}
               resolveTarget={resolveTarget}
               engineOrder={engineOrder}
               availability={availability}
@@ -402,6 +414,6 @@ export default function RoleTuneDialog(): JSX.Element | null {
           </button>
         </div>
       </div>
-    </div>
+    </OverlaySurface>
   );
 }

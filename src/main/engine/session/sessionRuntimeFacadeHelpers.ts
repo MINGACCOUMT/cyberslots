@@ -246,6 +246,19 @@ export async function writeSessionsAtomically(
   contextSeeds?: ContextSeedStore,
 ): Promise<void> {
   try {
+    await writeSessionsAtomicallyStrict(metaFile, metas, contextSeeds);
+  } catch {
+    /* 已在 strict 路径记录错误，非事务防抖写盘不中断调用方 */
+  }
+}
+
+/** 严格原子写盘：失败时记录日志并重新抛出，供事务型提交（如 Provider 切换）执行回滚。 */
+export async function writeSessionsAtomicallyStrict(
+  metaFile: string,
+  metas: SessionMeta[],
+  contextSeeds?: ContextSeedStore,
+): Promise<void> {
+  try {
     if (contextSeeds) {
       await contextSeeds.persistSessions(metaFile, metas);
     } else {
@@ -253,6 +266,7 @@ export async function writeSessionsAtomically(
     }
   } catch (err) {
     log.error('session', 'persist sessions.json failed', { count: metas.length }, err);
+    throw err;
   }
 }
 

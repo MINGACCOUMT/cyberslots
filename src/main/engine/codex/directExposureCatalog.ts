@@ -19,7 +19,9 @@
  * 不补丁（log.warn + 返回 []），不阻塞引擎启动。
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import type { CodexConfigSnapshot } from '@shared/types';
@@ -46,13 +48,29 @@ export function buildDirectExposureCatalog(raw: string): string | null {
   return JSON.stringify(doc, null, 2);
 }
 
+export interface DirectCatalogArgsOptions {
+  /** 显式覆盖目录路径引用（`null` 表示目标 provider 不使用顶层 `model_catalog_json`，直接返回 `[]`）。 */
+  catalogRefOverride?: string | null;
+  /** 按 `(providerId, srcPath)` 分片输出文件名，防止多 provider 并发会话互踩同一补丁文件。 */
+  providerId?: string;
+}
+
 /** codex spawn 附加参数：用户配了 model_catalog_json 时返回
  *  ['-c', 'model_catalog_json=<补丁副本路径>']；未配置或任何失败时 []。
  *  调用侧只在确有 MCP 注入（browser/computer/注册表 args 非空）时调用。 */
-export function codexDirectCatalogArgs(codexCfg: CodexConfigSnapshot, userDataDir: string): string[] {
-  const ref = codexCfg.catalogRef;
+export function codexDirectCatalogArgs(
+  codexCfg: CodexConfigSnapshot,
+  userDataDir: string,
+  opts?: DirectCatalogArgsOptions,
+): string[] {
+  const ref = opts?.catalogRefOverride !== undefined ? (opts.catalogRefOverride ?? undefined) : codexCfg.catalogRef;
   if (!ref) return [];
-  const srcPath = isAbsolute(ref) ? ref : join(codexCfg.home, ref);
+  const srcPath =
+    ref.startsWith('~/') || ref.startsWith('~\\')
+      ? join(homedir(), ref.slice(2))
+      : isAbsolute(ref)
+        ? ref
+        : join(codexCfg.home, ref);
   try {
     if (!existsSync(srcPath)) return [];
     const patched = buildDirectExposureCatalog(readFileSync(srcPath, 'utf8'));
@@ -60,9 +78,28 @@ export function codexDirectCatalogArgs(codexCfg: CodexConfigSnapshot, userDataDi
       log.warn('engine.codex', 'model catalog unparsable, direct-exposure patch skipped', { path: srcPath });
       return [];
     }
-    const outPath = join(userDataDir, DIRECT_CATALOG_FILENAME);
+    let outName = DIRECT_CATALOG_FILENAME;
+    if (opts?.providerId?.trim()) {
+      const safePid = opts.providerId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'provider';
+      const hash = createHash('sha256').update(`${codexCfg.home}\0${safePid}\0${srcPath}`).digest('hex').slice(0, 12);
+      outName = `codex-model-catalog.direct.${safePid}-${hash}.json`;
+    }
+    const outPath = join(userDataDir, outName);
     const prev = existsSync(outPath) ? readFileSync(outPath, 'utf8') : null;
-    if (prev !== patched) writeFileSync(outPath, patched, 'utf8');
+    if (prev !== patched) {
+      const tmpPath = `${outPath}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmpPath, patched, 'utf8');
+        renameSync(tmpPath, outPath);
+      } catch (writeErr) {
+        try {
+          rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore temp cleanup failure
+        }
+        throw writeErr;
+      }
+    }
     return ['-c', `model_catalog_json=${tomlScalar(outPath)}`];
   } catch (err) {
     log.warn('engine.codex', 'direct-exposure catalog patch failed', { path: srcPath }, err);

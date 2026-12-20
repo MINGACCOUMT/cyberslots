@@ -9,7 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { EngineEvent } from '@shared/types';
 import { createFakeCodexSession, type FakeCodexSession } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
-import { collaborationModeParam, resolvePolicies } from './CodexAdapter';
+import { EngineStartError } from '../engineError';
+import { RpcError } from './rpc';
+import { collaborationModeParam, isNonRecoverableProviderResumeError, resolvePolicies } from './CodexAdapter';
 
 type Json = Record<string, unknown>;
 
@@ -2020,5 +2022,88 @@ describe('CodexAdapter 引导中遇停止与有限迟到确认窗口', () => {
     await t2;
     expect(events.filter((e) => e.type === 'turn.ended').at(-1)).toMatchObject({ stopReason: 'end_turn' });
     await session.dispose();
+  });
+
+  it('Provider 失配/缺失：isNonRecoverableProviderResumeError 精确识别且 openThread 拒绝静默新建线程', async () => {
+    expect(
+      isNonRecoverableProviderResumeError(
+        new RpcError('model provider mismatch', -32600, { type: 'modelProviderMismatch', modelProvider: 'deepseek' }),
+      ),
+    ).toBe(true);
+    expect(
+      isNonRecoverableProviderResumeError(
+        new RpcError('uses model provider "minimax"', -32600, { type: 'modelProviderNotConfigured', modelProvider: 'minimax' }),
+      ),
+    ).toBe(true);
+    // 空串 Sentinel 归 isEmptyModelProviderNotConfigured 恢复分支，不判为不可恢复
+    expect(
+      isNonRecoverableProviderResumeError(
+        new RpcError('uses model provider ""', -32600, { type: 'modelProviderNotConfigured', modelProvider: '' }),
+      ),
+    ).toBe(false);
+
+    // thread/resume 返回非空 modelProviderMismatch 时必须直接抛 EngineStartError，绝不降级调 thread/start
+    const seenMethods: string[] = [];
+    const session = createFakeCodexSession({
+      threadId: 'thread-old',
+      resumeThreadId: 'thread-old',
+      modelProvider: 'deepseek',
+      onRpcRequest: (method) => {
+        seenMethods.push(method);
+        if (method === 'thread/resume') {
+          return Promise.reject(
+            new RpcError('thread uses model provider "custom"', -32600, { type: 'modelProviderMismatch', modelProvider: 'custom' }),
+          );
+        }
+        return undefined;
+      },
+    });
+    await expect(session.start()).rejects.toBeInstanceOf(EngineStartError);
+    expect(seenMethods).toContain('thread/resume');
+    expect(seenMethods).not.toContain('thread/start');
+    await session.dispose();
+
+    // thread/start 返回的 modelProvider 与会话绑定不一致时必须抛 EngineStartError（防 0.179.0 配置失效静默回落 openai）
+    const mismatchSession = createFakeCodexSession({
+      threadId: 'thread-new',
+      modelProvider: 'deepseek',
+      onRpcRequest: (method) => {
+        if (method === 'thread/start') {
+          return { thread: { id: 'thread-new' }, modelProvider: 'openai' };
+        }
+        return undefined;
+      },
+    });
+    await expect(mismatchSession.start()).rejects.toBeInstanceOf(EngineStartError);
+    await mismatchSession.dispose();
+
+    // 场景 A（autoPersistProvider 缺省/false）绝不把回报的 modelProvider 自动持久化进 session.meta
+    const sceneASession = createFakeCodexSession({
+      threadId: 'thread-a',
+      onRpcRequest: (method) => {
+        if (method === 'thread/start') {
+          return { thread: { id: 'thread-a' }, modelProvider: 'custom' };
+        }
+        return undefined;
+      },
+    });
+    await sceneASession.start();
+    expect(sceneASession.events.some((e) => e.type === 'session.meta' && 'codexProviderId' in e.patch)).toBe(false);
+    await sceneASession.dispose();
+
+    // 场景 B（autoPersistProvider=true）才在未绑定会话上自动固化回报的 modelProvider
+    const sceneBSession = createFakeCodexSession({
+      threadId: 'thread-b',
+      autoPersistProvider: true,
+      onRpcRequest: (method) => {
+        if (method === 'thread/start') {
+          return { thread: { id: 'thread-b' }, modelProvider: 'deepseek' };
+        }
+        return undefined;
+      },
+    });
+    await sceneBSession.start();
+    expect(sceneBSession.events.some((e) => e.type === 'session.meta' && e.patch.codexProviderId === 'deepseek')).toBe(true);
+    await sceneBSession.dispose();
   });
 });

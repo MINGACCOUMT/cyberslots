@@ -29,6 +29,7 @@ export type SidechatGuardAction =
   | 'planImplement'
   | 'forkSession'
   | 'forkToEngine'
+  | 'switchProvider'
   | 'fileRollback'
   | 'goalControl';
 
@@ -191,4 +192,14 @@ export function assertReadOnlyPromptNotSlash(
     L('只读 Sidechat 分支不允许执行斜杠命令', 'Read-only Sidechat does not allow slash commands'),
     { action: 'slash-command' },
   );
+}
+
+/** Provider 切换窗口期拒止控制面与并发写入（避免向正在销毁的旧 Provider 适配器投递请求）。 */
+export function assertNotProviderHandovering(
+  isProviderHandovering: ((sessionId: string) => boolean) | undefined,
+  sessionId: string,
+): void {
+  if (isProviderHandovering?.(sessionId)) {
+    throw new Error(L('会话正在切换 Provider，请稍候再试', 'Session is switching provider — please wait'));
+  }
 }

@@ -64,7 +64,12 @@ import { isUnfinishedSubagentCard } from '../subagentHandoverProgress';
 import { requestNativeContinue } from '../nativeContinue';
 import { withWorkspaceFacts, workspaceFactsText } from '../workspaceFacts';
 import type { RuntimeSnap } from './sessionEventRouter';
-import { attestReadOnlySession, assertSessionWriteControlAllowed, assertReadOnlyPromptNotSlash } from './sessionAccessGuard';
+import {
+  attestReadOnlySession,
+  assertNotProviderHandovering,
+  assertSessionWriteControlAllowed,
+  assertReadOnlyPromptNotSlash,
+} from './sessionAccessGuard';
 import { readOnlyTurnConstraintFor, withReadOnlyTurnConstraint } from '../sessionConstraints';
 import { assertTowerBaseSafe } from './sessionPersistenceHelpers';
 import type { SteerLifecycleCoordinator } from './steerLifecycleCoordinator';
@@ -199,6 +204,7 @@ export interface PromptHost {
   onDispatchAbortCleared?: (sessionId: string) => void;
   isCancelling?: (sessionId: string) => boolean;
   isHandovering?: (sessionId: string) => boolean;
+  isProviderHandovering?: (sessionId: string) => boolean;
 }
 
 export function hasActiveEngineBackgroundWork(s: LiveSession): boolean {
@@ -458,6 +464,7 @@ export class SessionPromptCoordinator {
     onPostAckError?: (info: { reason: string; turnStarted: boolean }) => void,
   ): Promise<PromptDeliveryResult> {
     const live = this.host.sessions.get(sessionId);
+    assertNotProviderHandovering(this.host.isProviderHandovering, sessionId);
     const promptState: HostControlState = {
       status: live?.meta.status ?? 'idle',
       closing: this.host.closingSessions?.has(sessionId) === true && this.host.isHandovering?.(sessionId) !== true,
@@ -1272,6 +1279,7 @@ export class SessionPromptCoordinator {
   }
 
   async continueTurn(sessionId: string): Promise<boolean> {
+    if (this.host.isProviderHandovering?.(sessionId)) return false;
     const s = this.host.sessions.get(sessionId);
     if (!s) return false;
     const continued = await requestNativeContinue({
@@ -1309,6 +1317,7 @@ export class SessionPromptCoordinator {
   ): Promise<boolean> {
     if (this.host.undoingSessions.has(sessionId)) return false;
     if (this.host.compactingSessions?.has(sessionId)) return false;
+    if (this.host.isProviderHandovering?.(sessionId)) return false;
     if (this.worktreeOpBlocking(sessionId)) return false;
     if (xagentDispatch !== undefined) {
       const live = this.host.sessions.get(sessionId);
@@ -1603,6 +1612,7 @@ export class SessionPromptCoordinator {
     skipAccountRecoveryWait = false,
   ): Promise<void> {
     const s = this.host.require(sessionId);
+    assertNotProviderHandovering(this.host.isProviderHandovering, sessionId);
     assertSessionWriteControlAllowed(s.meta, 'setGoal');
     if (s.meta.archived) {
       throw new Error(L('已归档不能继续输入，若需要输入请还原归档', 'This chat is archived — restore it before setting goals'));
@@ -1727,6 +1737,7 @@ export class SessionPromptCoordinator {
   }
 
   async controlGoal(sessionId: string, action: GoalControlAction): Promise<void> {
+    assertNotProviderHandovering(this.host.isProviderHandovering, sessionId);
     const s = this.host.require(sessionId);
     assertSessionWriteControlAllowed(s.meta, 'goalControl');
     await this.host.ensureRuntime(s);
@@ -1736,6 +1747,7 @@ export class SessionPromptCoordinator {
   }
 
   async setSwarm(sessionId: string, active: boolean): Promise<void> {
+    assertNotProviderHandovering(this.host.isProviderHandovering, sessionId);
     const s = this.host.require(sessionId);
     assertSessionWriteControlAllowed(s.meta, 'setSwarm');
     await this.host.ensureRuntime(s);
@@ -1745,6 +1757,7 @@ export class SessionPromptCoordinator {
   }
 
   async setTower(sessionId: string, active: boolean, base?: string): Promise<void> {
+    assertNotProviderHandovering(this.host.isProviderHandovering, sessionId);
     const s = this.host.require(sessionId);
     assertSessionWriteControlAllowed(s.meta, 'setTower');
     await this.host.ensureRuntime(s);

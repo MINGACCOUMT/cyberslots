@@ -42,7 +42,13 @@ import {
   clampAntigravityEffort,
 } from '@shared/antigravity';
 import { clearRemoteAntigravityRuntimeModels, scheduleRemoteAntigravitySlotHydrate } from './antigravityAccounts';
-import { RemoteCatalogFallbacks, type RemoteCatalogSlotScope } from './remoteCatalogFallbacks';
+import {
+  RemoteCatalogFallbacks,
+  applyModelProvidersPatch,
+  resolveRemoteCatalogScope,
+  type RemoteCatalogScope,
+  type RemoteCatalogSlotScope,
+} from './remoteCatalogFallbacks';
 import { SUBAGENT_APPLY_EVENT, normalizeSubagentApplyStatus } from '@shared/subagentApply';
 import { sliceInheritedHistory } from '@shared/raceContext';
 import type { RemoteEventMap, RemoteEventMethod } from '@shared/remoteEventContracts';
@@ -1259,18 +1265,20 @@ export class RemoteService {
       cachedEngine !== undefined && cachedEngine !== meta.engine
         ? {}
         : (this.runtimeCache.get(meta.id) ?? {});
+    const catalogScope = resolveRemoteCatalogScope(meta);
     return selectRuntimeView(fold, {
       meta,
       snap: readRemoteRuntimeSnapshot(this.deps.sessions, meta.id),
       bgTasksSnap: this.deps.sessions.backgroundTasksSnapshot?.(meta.id) ?? undefined,
-      fallbackModels: this.catalogFallbacks.getModels(meta.engine, meta.antigravityAccountSlot),
+      fallbackModels: this.catalogFallbacks.getModels(meta.engine, catalogScope),
       hiddenSlugs: hiddenModelSlugs(this.deps.settings.get(), meta.engine),
       claudeAliasLabels: usesClaudeModelLabels(meta.engine) ? this.claudeAliasLabels() : undefined,
-      catalogLabels: this.catalogFallbacks.getLabels(meta.engine, meta.antigravityAccountSlot),
+      catalogLabels: this.catalogFallbacks.getLabels(meta.engine, catalogScope),
       modelProviders: this.modelProviders[meta.engine],
       modelProviderNames: this.modelProviderNames[meta.engine],
+      providerScope: this.catalogFallbacks.codexProviderScopeFor(meta),
       resolveThinkingFallback: (modelId) =>
-        this.catalogFallbacks.getThinking(meta.engine, modelId, meta.modelId, meta.antigravityAccountSlot),
+        this.catalogFallbacks.getThinking(meta.engine, modelId, meta.modelId, catalogScope),
       usageFallback: this.deps.sessions.usageSnapshotFor(meta.id),
       subagents: this.buildRemoteSubagents(meta),
       bgCountsFallback: readRemoteBackgroundCounts(this.deps.sessions, meta.id),
@@ -1316,15 +1324,18 @@ export class RemoteService {
   /** 引擎目录的模型展示名 / 暂定兜底 / 思考档表（Antigravity 按账号槽分桶隔离，防双槽冷会话互相污染）。 */
   private readonly catalogFallbacks = new RemoteCatalogFallbacks();
 
-  setModelLabels(engine: EngineId, labels: Record<string, string>, slot?: RemoteCatalogSlotScope): void {
+  setCodexConfigSnapshot(snap: import('@shared/types').CodexConfigSnapshot | undefined): void {
+    this.catalogFallbacks.setCodexSnapshot(snap);
+  }
+
+  setModelLabels(engine: EngineId, labels: Record<string, string>, slot?: RemoteCatalogScope): void {
     this.catalogFallbacks.setLabels(engine, labels, slot);
   }
 
   private readonly modelProviders: PartialEngineMap<Record<string, string>> = {};
 
-  setModelProviders(engine: EngineId, providers: Record<string, string>): void {
-    if (Object.keys(providers).length === 0) delete this.modelProviders[engine];
-    else this.modelProviders[engine] = providers;
+  setModelProviders(engine: EngineId, providers: Record<string, string>, fillOnly = false): void {
+    applyModelProvidersPatch(this.modelProviders, engine, providers, fillOnly);
   }
 
   private readonly modelProviderNames: PartialEngineMap<Record<string, string>> = {};
@@ -1334,11 +1345,11 @@ export class RemoteService {
     else this.modelProviderNames[engine] = names;
   }
 
-  setModelFallback(engine: EngineId, models: string[], slot?: RemoteCatalogSlotScope): void {
+  setModelFallback(engine: EngineId, models: string[], slot?: RemoteCatalogScope): void {
     this.catalogFallbacks.setModels(engine, models, slot);
   }
 
-  hasCatalogFallback(engine: EngineId, slot?: RemoteCatalogSlotScope): boolean {
+  hasCatalogFallback(engine: EngineId, slot?: RemoteCatalogScope): boolean {
     return this.catalogFallbacks.hasCatalog(engine, slot);
   }
 
@@ -1347,7 +1358,7 @@ export class RemoteService {
     modelId: string,
     efforts: string[],
     defaultEffort?: string,
-    slot?: RemoteCatalogSlotScope,
+    slot?: RemoteCatalogScope,
   ): void {
     this.catalogFallbacks.setThinking(engine, modelId, efforts, defaultEffort, slot);
   }

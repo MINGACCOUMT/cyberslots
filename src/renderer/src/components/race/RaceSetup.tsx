@@ -94,6 +94,7 @@ export default function RaceSetup(): JSX.Element | null {
   const watchedEngines = useMemo(() => Object.values(roles).map((r) => r.engine), [roles]);
   const {
     modelOptions,
+    effectiveModelOptions,
     resolveTarget,
     applyConcreteRoleChange,
     reconcileConcreteDrafts,
@@ -360,6 +361,7 @@ export default function RaceSetup(): JSX.Element | null {
             roles={visibleRoles}
             values={roles}
             modelOptions={modelOptions}
+            effectiveModelOptions={effectiveModelOptions}
             resolveTarget={resolveTarget}
             engineOrder={engineOrder}
             availability={availability}
@@ -494,6 +496,7 @@ export default function RaceSetup(): JSX.Element | null {
                 roles={['preJudge']}
                 values={roles}
                 modelOptions={modelOptions}
+                effectiveModelOptions={effectiveModelOptions}
                 resolveTarget={resolveTarget}
                 engineOrder={engineOrder}
                 availability={availability}

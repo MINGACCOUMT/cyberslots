@@ -152,4 +152,20 @@ describe('ModelList', () => {
     void act(() => row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })));
     expect(onHover).toHaveBeenCalledWith(null);
   });
+
+  it('★ showGroups=false 渲染真平铺单容器（无 data-model-group / 组头 / border-t / role=group）', () => {
+    render(<ModelList items={items} showGroups={false} current="wb/a" onPick={() => undefined} />);
+    expect(host.querySelectorAll('[data-model-group]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-model-group-header]')).toHaveLength(0);
+    expect(host.querySelectorAll('[role="group"]')).toHaveLength(0);
+    expect(host.querySelectorAll('.border-t')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-model-option]')).toHaveLength(items.length);
+  });
+
+  it('★ showGroups=true 时即使搜索过滤后只剩 1 组仍保留组头', () => {
+    const singleGroup = [{ value: 'wb/a', label: 'A', group: 'wb', groupLabel: 'WB Studio' }];
+    render(<ModelList items={singleGroup} showGroups={true} current="wb/a" onPick={() => undefined} />);
+    expect(host.querySelectorAll('[data-model-group]')).toHaveLength(1);
+    expect(host.querySelector('[data-model-group-header]')?.textContent).toBe('WB Studio1');
+  });
 });

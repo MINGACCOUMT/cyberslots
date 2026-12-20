@@ -4,8 +4,17 @@
 
 import { randomUUID } from 'node:crypto';
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
+import {
+  DEFAULT_CODEX_PROVIDER_ID,
+  resolveCodexEffectiveProviderId,
+} from '@shared/codexProvider';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
-import { CLAUDE_EFFORTS, CODEX_FALLBACK_EFFORTS, engineHasModelProvider } from '@shared/engineModelCatalog';
+import {
+  CLAUDE_EFFORTS,
+  CODEX_FALLBACK_EFFORTS,
+  engineHasModelProvider,
+  mergeKimiProviderMap,
+} from '@shared/engineModelCatalog';
 import { ENGINE_MANIFESTS, type EngineModelCatalogSource } from '@shared/engines';
 import type { EngineInfo, SessionSummary } from '@shared/remote';
 import { serializeSelections } from '@shared/selectionChips';
@@ -18,6 +27,8 @@ import {
   loadEngineConfigsSnap,
   settleSegment,
 } from '../engine/engineCatalogFacade';
+import { discoverCodexProviderCatalog } from '../config/codexProviders';
+import { resolveRemoteCatalogScope } from './remoteCatalogFallbacks';
 import { fetchOmpCatalogCached } from '../engine/ompShared/resolveOmp';
 import { getPiCatalog } from '../engine/pi/piCatalog';
 import { piCatalogSnapshotFromProbe, warmPiCatalog } from '../engine/pi/piCatalogProbe';
@@ -282,10 +293,22 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
     };
     const hydrators: Record<EngineModelCatalogSource, () => Promise<HydratedCatalog>> = {
       'codex-config': async () => {
-        const models = snap.codex.catalogModels;
+        deps.service.setCodexConfigSnapshot?.(snap.codex);
+        const activeProvider = snap.codex.activeProvider?.trim() || DEFAULT_CODEX_PROVIDER_ID;
+        const effectiveProvider = resolveCodexEffectiveProviderId(meta.codexProviderId, snap.codex.activeProvider);
+        let models = effectiveProvider === activeProvider ? snap.codex.catalogModels : undefined;
+        let providerDefaultEffort = effectiveProvider === activeProvider ? snap.codex.reasoningEffort : undefined;
+        if (!models?.length) {
+          const discovered = await discoverCodexProviderCatalog(effectiveProvider, {
+            home: snap.codex.home,
+            version: snap.codex.version,
+          }).catch(() => undefined);
+          if (discovered?.models.length) models = [...discovered.models];
+          if (discovered?.defaultEffort) providerDefaultEffort = discovered.defaultEffort;
+        }
         const entry = models?.find((m) => m.slug === meta.modelId);
         const efforts = entry?.efforts ?? CODEX_FALLBACK_EFFORTS;
-        const defaultEffort = [snap.codex.reasoningEffort, entry?.defaultEffort, 'medium'].find((e) => e && efforts?.includes(e)) ?? efforts[efforts.length - 1];
+        const defaultEffort = [providerDefaultEffort, entry?.defaultEffort, 'medium'].find((e) => e && efforts?.includes(e)) ?? efforts[efforts.length - 1];
         return { efforts, defaultEffort, ...(models ? { catalog: models } : {}) };
       },
       'kimi-catalog': async () => {
@@ -296,28 +319,38 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
           .find((m) => m.model === meta.modelId || m.alias === meta.modelId);
         const efforts = entry?.efforts ?? cfg?.efforts;
         const defaultEffort = entry?.defaultEffort ?? cfg?.defaultEffort;
-        let catalog: ReadonlyArray<{ slug: string; displayName?: string }> | undefined;
-        // alias guard（与桌面 @shared/engineModelCatalog 的 kimi 分支同判据，契约 260 双端同构）
+        let catalog: ReadonlyArray<{ slug: string; displayName?: string; provider?: string }> | undefined;
+        // 双目录合并：runtime 优先，config providers 按 alias + 上游 model 双键补充；
+        // 合并为空（旧 CLI 无 provider 且无本地配置）时不调用 setModelProviders。
+        const mergedProviders = mergeKimiProviderMap(entries, snap.kimi.providers);
+        const providerRecord: Record<string, string> = {};
+        for (const [key, pid] of mergedProviders.entries()) providerRecord[key] = pid;
         if (entries.length) {
           const cfgs = snap.kimi.providers.flatMap((p) => p.models);
           catalog = entries
-            .map((m) => ({ slug: m.model, displayName: m.displayName }))
+            .map((m) => ({ slug: m.model, displayName: m.displayName, ...(m.provider ? { provider: m.provider } : {}) }))
             .filter((e) => {
               if (!e.displayName) return true;
               const matched = cfgs.find((c) => c.alias === e.slug);
               return matched?.model !== e.displayName;
             });
-          const providers: Record<string, string> = {};
-          for (const m of entries) if (m.provider) providers[m.model] = m.provider;
-          if (Object.keys(providers).length) deps.service.setModelProviders('kimi', providers);
+          if (Object.keys(providerRecord).length) deps.service.setModelProviders?.('kimi', providerRecord);
         } else if (snap.kimi.providers?.length) {
-          const providers: Record<string, string> = {};
+          // 运行时目录暂缺/瞬时为空：仅补空缺兜底，严禁把无 displayName 的配置别名送进
+          // setModelLabels（会清空既有展示名）、覆盖已水合 modelFallback 或冲掉运行时独有 provider。
+          const cfgAliases: string[] = [];
+          const seen = new Set<string>();
           for (const p of snap.kimi.providers) {
             for (const m of p.models) {
-              if (m.alias && p.id && !(m.alias in providers)) providers[m.alias] = p.id;
+              if (!m.alias || seen.has(m.alias)) continue;
+              seen.add(m.alias);
+              cfgAliases.push(m.alias);
             }
           }
-          if (Object.keys(providers).length) deps.service.setModelProviders?.('kimi', providers);
+          if (cfgAliases.length && !deps.service.hasCatalogFallback?.('kimi')) {
+            deps.service.setModelFallback('kimi', cfgAliases);
+          }
+          if (Object.keys(providerRecord).length) deps.service.setModelProviders?.('kimi', providerRecord, true);
         }
         return { efforts, defaultEffort, catalog };
       },
@@ -368,12 +401,13 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
     const agySlotScope = antigravityAccountPoolSupported(meta.engine)
       ? (meta.antigravityAccountSlot ?? 'active')
       : undefined;
+    const providerBucketScope = agySlotScope === undefined ? resolveRemoteCatalogScope(meta) : undefined;
     const agyEpochAtStart =
       agySlotScope !== undefined && typeof deps.service.antigravityCatalogEpoch === 'function'
         ? deps.service.antigravityCatalogEpoch(agySlotScope)
         : undefined;
     const { efforts, defaultEffort, catalog } = await hydrators[source]();
-    // 在途水合期间若账号池已失效或会话已切槽，严禁把旧账号模型/思考档回写进目标桶
+    // 在途水合期间若账号池已失效或会话已切槽/切 Provider，严禁把旧模型/思考档回写进目标桶
     if (
       agyEpochAtStart !== undefined &&
       typeof deps.service.antigravityCatalogEpoch === 'function' &&
@@ -383,13 +417,15 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
     }
     const latestMeta = deps.sessions.metaOf?.(meta.id);
     if (
-      agySlotScope !== undefined &&
       latestMeta &&
-      (latestMeta.engine !== meta.engine || latestMeta.antigravityAccountSlot !== meta.antigravityAccountSlot)
+      (latestMeta.engine !== meta.engine ||
+        (agySlotScope !== undefined && latestMeta.antigravityAccountSlot !== meta.antigravityAccountSlot) ||
+        (providerBucketScope !== undefined && latestMeta.codexProviderId !== meta.codexProviderId))
     ) {
       return;
     }
     if (catalog) {
+      const targetScope = agySlotScope ?? providerBucketScope;
       if (agySlotScope !== undefined) {
         for (const m of catalog) {
           if (m.efforts?.length) {
@@ -399,9 +435,9 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
         deps.service.setModelLabels(meta.engine, modelLabelsFrom(catalog), agySlotScope);
         deps.service.setModelFallback(meta.engine, catalog.map((m) => m.slug), agySlotScope);
       } else {
-        deps.service.setModelLabels(meta.engine, modelLabelsFrom(catalog));
-        deps.service.setModelFallback(meta.engine, catalog.map((m) => m.slug));
-        if (engineHasModelProvider(meta.engine)) {
+        deps.service.setModelLabels(meta.engine, modelLabelsFrom(catalog), targetScope);
+        deps.service.setModelFallback(meta.engine, catalog.map((m) => m.slug), targetScope);
+        if (engineHasModelProvider(meta.engine) && source !== 'kimi-catalog') {
           const providers: Record<string, string> = {};
           const providerNames: Record<string, string> = {};
           for (const m of catalog) {
@@ -420,8 +456,9 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
       }
     }
     if (efforts?.length) {
-      if (agySlotScope !== undefined) {
-        deps.service.setThinkingFallback(meta.engine, meta.modelId, efforts, defaultEffort, agySlotScope);
+      const targetScope = agySlotScope ?? providerBucketScope;
+      if (targetScope !== undefined) {
+        deps.service.setThinkingFallback(meta.engine, meta.modelId, efforts, defaultEffort, targetScope);
       } else {
         deps.service.setThinkingFallback(meta.engine, meta.modelId, efforts, defaultEffort);
       }
@@ -579,6 +616,8 @@ export function createSessionRoutes(getHost: () => RpcSessionRouteHost): RpcRout
     'session.setMode': (params) => sessionControlHandlers.sessionSetMode(getHost().sessionControlHost(), params),
     'session.setPlanMode': (params) => sessionControlHandlers.sessionSetPlanMode(getHost().sessionControlHost(), params),
     'session.switchAntigravityAccount': (params) => sessionControlHandlers.sessionSwitchAntigravityAccount(getHost().sessionControlHost(), params),
+    'session.getProviderCatalog': (params) => sessionControlHandlers.sessionGetProviderCatalog(getHost().sessionControlHost(), params),
+    'session.switchProvider': (params) => sessionControlHandlers.sessionSwitchProvider(getHost().sessionControlHost(), params),
     'session.swarmSnapshot': (params) => sessionControlHandlers.sessionSwarmSnapshot(getHost().sessionControlHost(), params),
     'session.swarmBoard': (params) => sessionControlHandlers.sessionSwarmBoard(getHost().sessionControlHost(), params),
     'session.setSwarm': (params) => sessionControlHandlers.sessionSetSwarm(getHost().sessionControlHost(), params),

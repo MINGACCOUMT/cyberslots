@@ -366,7 +366,7 @@ export function encodeCodexRollout(
   // ── 第 1 行：session_meta（最小可加载集的必需项，实测 2 行 / 861B 即可加载）
   //    `session_id` 与 `id` **同值**（实测：两者都等于会话 id，也是文件名里那个）。
   const version = cliVersion(ctx);
-  const modelProvider = readCodexModelProvider(home);
+  const modelProvider = ctx.modelProvider?.trim() || readCodexModelProvider(home);
   emit('session_meta', {
     session_id: ctx.sessionId,
     id: ctx.sessionId,

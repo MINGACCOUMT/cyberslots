@@ -77,17 +77,17 @@ describe('SubagentRolesCard 交互与视觉设计', () => {
     renderCard(<SubagentRolesCard engine="claude" />);
 
     // 初始状态下不应有编辑弹窗（不含 prompt 输入框）
-    expect(container.querySelector('textarea')).toBeNull();
+    expect(document.body.querySelector('textarea')).toBeNull();
 
     // 点击角色卡片
     const roleCard = container.querySelector('.group.cursor-pointer') as HTMLDivElement;
     expect(roleCard).not.toBeNull();
     act(() => roleCard.click());
 
-    // 弹窗展开，应渲染出编辑表单和 prompt textarea
-    const textareas = container.querySelectorAll('textarea');
+    // 弹窗展开（经 OverlaySurface mode="window" portal 至 document.body），应渲染出编辑表单和 prompt textarea
+    const textareas = document.body.querySelectorAll('textarea');
     expect(textareas).toHaveLength(2);
-    expect(container.textContent).toContain('角色 system prompt');
+    expect(document.body.textContent).toContain('角色 system prompt');
     expect(textareas[0]?.value).toBe('快速只读探索');
     expect(textareas[1]?.value).toBe('你是探索助手');
   });
@@ -99,8 +99,8 @@ describe('SubagentRolesCard 交互与视觉设计', () => {
     expect(editBtn).not.toBeNull();
     act(() => editBtn.click());
 
-    expect(container.querySelector('textarea')).not.toBeNull();
-    expect(container.textContent).toContain('角色 system prompt');
+    expect(document.body.querySelector('textarea')).not.toBeNull();
+    expect(document.body.textContent).toContain('角色 system prompt');
   });
 
   it('点击删除按钮触发二段确认，不会冒泡打开编辑弹窗，鼠标移开可自动复位', () => {
@@ -118,7 +118,7 @@ describe('SubagentRolesCard 交互与视觉设计', () => {
     act(() => deleteBtn.click());
 
     // 不应误打开编辑弹窗
-    expect(container.querySelector('textarea')).toBeNull();
+    expect(document.body.querySelector('textarea')).toBeNull();
 
     // 应展示确认删除按钮
     const confirmBtn = Array.from(container.querySelectorAll('button')).find(
@@ -158,7 +158,49 @@ describe('SubagentRolesCard 交互与视觉设计', () => {
     act(() => confirmBtn.click());
 
     expect(saveSettings).toHaveBeenCalledWith({ subagentRoles: { claude: [] } });
-    expect(container.querySelector('textarea')).toBeNull();
+    expect(document.body.querySelector('textarea')).toBeNull();
+  });
+
+  it('关闭子代理角色编辑弹窗时先播放 leaving 离场动画且禁用保存与 Esc，200ms 内重开同 slug 会重置已丢弃草稿（契约 226）', async () => {
+    vi.useFakeTimers();
+    try {
+      renderCard(<SubagentRolesCard engine="claude" />);
+      const editBtn = container.querySelector('button[aria-label="编辑"]') as HTMLButtonElement;
+      act(() => editBtn.click());
+      const firstTextareas = document.body.querySelectorAll('textarea');
+      const descSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      act(() => {
+        descSetter.call(firstTextareas[0]!, '未保存的脏草稿');
+        firstTextareas[0]!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(firstTextareas[0]!.value).toBe('未保存的脏草稿');
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      const leavingEl = document.body.querySelector<HTMLElement>('[data-layer-source="settings.subagentEdit"]');
+      expect(leavingEl).not.toBeNull();
+      expect(leavingEl!.className).toContain('overlay-fade-out');
+      expect(leavingEl!.style.pointerEvents).toBe('none');
+      const saveBtn = Array.from(leavingEl!.querySelectorAll('button')).find((b) => b.textContent?.trim() === '保存')!;
+      expect(saveBtn.disabled).toBe(true);
+
+      // 离场期内立刻重开同一个 slug：草稿必须复位为原始角色内容
+      act(() => editBtn.click());
+      const reopenedTextareas = document.body.querySelectorAll('textarea');
+      expect(reopenedTextareas[0]!.value).toBe('快速只读探索');
+
+      // 再次关闭并推进 timer 验证完整卸载
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(document.body.querySelector('[data-layer-source="settings.subagentEdit"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -184,11 +226,11 @@ describe('子代理角色模型列表：跟随模型展示黑名单', () => {
     );
   };
 
-  it('★ 纯函数：隐藏项剔除，当前项（即使被隐藏）保留在哨兵之后', () => {
+  it('★ 纯函数：隐藏项剔除，当前项（即使被隐藏）原位保留（不破坏分组顺序）', () => {
     const base = ['inherit', 'wb/a', 'wb/b', 'wb/c'];
     expect(subagentModelOptions(base, ['wb/b'], 'inherit')).toEqual(['inherit', 'wb/a', 'wb/c']);
-    expect(subagentModelOptions(base, ['wb/b'], 'wb/b')).toEqual(['inherit', 'wb/b', 'wb/a', 'wb/c']);
-    expect(subagentModelOptions(base, ['wb/b', 'wb/c'], 'wb/c')).toEqual(['inherit', 'wb/c', 'wb/a']);
+    expect(subagentModelOptions(base, ['wb/b'], 'wb/b')).toEqual(['inherit', 'wb/a', 'wb/b', 'wb/c']);
+    expect(subagentModelOptions(base, ['wb/b', 'wb/c'], 'wb/c')).toEqual(['inherit', 'wb/a', 'wb/c']);
   });
 
   it('★ omp 卡：隐藏项不进下拉；当前角色的隐藏模型仍可选', async () => {

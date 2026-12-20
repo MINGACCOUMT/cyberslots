@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 
-import type { SessionRuntimeView } from '../rpc/protocol';
+import type { CodexProviderCatalog, SessionRuntimeView } from '../rpc/protocol';
 import { useRemoteStore } from '../store/remoteStore';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useBackIntercept } from '../hooks/useBackIntercept';
 import { translate, useT, useI18nStore } from '../i18n';
 import { haptics } from '../services/haptics';
+import {
+  fetchMobileProviderCatalog,
+  switchMobileSessionProvider,
+} from '../services/sessionProviderController';
 import {
   changeMobileEffort,
   changeMobileModel,
@@ -22,14 +26,25 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { TowerGlyph } from './TowerPill';
 import { Cpu, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 
+import {
+  resolveSessionProviderDisplayParts,
+} from '@shared/codexProvider';
+import {
+  resolveComposerShowModelProvider,
+} from '@shared/composerLayout';
 import { effortLabel, fmtTokens } from '@shared/format';
 import {
   filterModelOptions,
+  formatSelectedModelLabel,
   modelDisplayLabel,
+  resolveModelDisplayParts,
   shouldShowModelSearch,
+  summarizeModelProviders,
   withCurrent,
+  type ModelDisplayParts,
   type ModelOption,
 } from '@shared/modelCatalog';
+import { ModelPillLabel } from './ModelPillLabel';
 import { builtinRoleInheritAlias } from '@shared/subagentPresets';
 import { isValidSubagentModel } from '@shared/subagentCapabilities';
 import { hasSubagentApplyNotice } from '@shared/subagentApply';
@@ -40,10 +55,89 @@ import { usesClaudeModelLabels } from '@shared/claudeModelLabels';
 import {
   engineStripsModelPrefix,
   resolveWireModelGroup,
-  wireActiveModelHeading,
 } from '@shared/engineModelCatalog';
 
 export { EffortPicker, EffortSlider, ModeSwitch };
+
+/** 移动端会话模型展示唯一派生入口（供 `ModelEffortPicker` 与宽度求解器同源消费）。 */
+export interface MobileSessionModelPresentation {
+  readonly modelOptions: ModelOption[];
+  readonly activeParts: ModelDisplayParts;
+  readonly activeShortParts: ModelDisplayParts;
+  /** 三态判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪。 */
+  readonly multiProvider?: boolean;
+  /** 喂给宽度退避求解器的 provider 文案（仅设置开启 && multiProvider === true 时非空）。 */
+  readonly providerLabelForLayout: string;
+}
+
+export function resolveMobileSessionModelPresentation(input: {
+  runtime: SessionRuntimeView | undefined;
+  engine: string | undefined;
+  locale: 'zh' | 'en';
+  langAutoLabel: string;
+  showModelProvider: boolean;
+}): MobileSessionModelPresentation {
+  const { runtime, engine, locale, langAutoLabel, showModelProvider } = input;
+  const currentModel = runtime?.models?.current ?? '';
+  const cleanModels = runtime?.models?.available?.filter(Boolean) ?? [];
+  const labelSources = {
+    labels: runtime?.models?.labels,
+    claudeAliases: usesClaudeModelLabels(engine) ? (runtime?.models?.labels ?? {}) : undefined,
+    stripPrefix: engineStripsModelPrefix(engine),
+    lang: locale,
+  };
+  const labelModel = (id: string): string => modelDisplayLabel(id, labelSources);
+  const modelOptionOf = (value: string): ModelOption => {
+    const { group, groupLabel } = resolveWireModelGroup(
+      engine,
+      value,
+      runtime?.models?.providers,
+      runtime?.models?.providerNames,
+    );
+    return {
+      value,
+      label: labelModel(value),
+      ...(group ? { group, groupLabel } : {}),
+    };
+  };
+  const modelOptions = [...withCurrent(cleanModels.map(modelOptionOf), currentModel, modelOptionOf)];
+  const activeName = currentModel ? labelModel(currentModel) : langAutoLabel;
+  const activeShortName = currentModel ? modelDisplayLabel(currentModel, labelSources, { short: true }) : langAutoLabel;
+
+  if (runtime?.providerScope?.effectiveMultiProvider) {
+    const activeParts = resolveSessionProviderDisplayParts(activeName, runtime.providerScope);
+    const activeShortParts = resolveSessionProviderDisplayParts(activeShortName, runtime.providerScope);
+    return {
+      modelOptions,
+      activeParts,
+      activeShortParts,
+      multiProvider: true,
+      providerLabelForLayout: showModelProvider ? (activeShortParts.provider ?? '') : '',
+    };
+  }
+
+  let multiProvider: boolean | undefined = runtime?.models?.multiProvider;
+  if (multiProvider === undefined && runtime?.models?.pending !== true && cleanModels.length > 0) {
+    multiProvider = summarizeModelProviders(modelOptions).isMultiProvider;
+  }
+
+  const allowPrefix = multiProvider === true;
+  const activeGroup = currentModel
+    ? resolveWireModelGroup(engine, currentModel, runtime?.models?.providers, runtime?.models?.providerNames)
+    : { group: '', groupLabel: '' };
+  const activeParts = resolveModelDisplayParts(activeName, activeGroup.group, activeGroup.groupLabel, allowPrefix);
+  const activeShortParts = resolveModelDisplayParts(activeShortName, activeGroup.group, activeGroup.groupLabel, allowPrefix);
+  const providerLabelForLayout =
+    showModelProvider && allowPrefix ? (activeShortParts.provider ?? '') : '';
+
+  return {
+    modelOptions,
+    activeParts,
+    activeShortParts,
+    multiProvider,
+    providerLabelForLayout,
+  };
+}
 
 /** ContextRing — 上下文占用圆环（桌面 Composer 同款视觉）：环色随占比
  *  ink-faint→warn→err；点按弹信息卡（百分比大字 + 分段进度条 + 已用/剩余/窗口），
@@ -173,6 +267,7 @@ export function ModelEffortPicker({
   onToast,
   busy,
   hideEffort = false,
+  hideModelProvider = false,
 }: {
   sessionId: string;
   runtime: SessionRuntimeView | undefined;
@@ -183,9 +278,15 @@ export function ModelEffortPicker({
   busy?: boolean;
   /** 宽度退避：底栏胶囊不再显示思考深度后缀；抽屉内仍可调（能力不丢）。 */
   hideEffort?: boolean;
+  /** 宽度退避：底栏胶囊不再显示 provider 前缀；抽屉内仪表盘仍完整显示。 */
+  hideModelProvider?: boolean;
 }): JSX.Element | null {
   const t = useT();
+  const locale = useI18nStore((s) => s.locale);
   const sessionStatus = useRemoteStore((s) => s.sessions.find((m) => m.id === sessionId)?.status);
+  const showModelProvider = useRemoteStore((s) =>
+    resolveComposerShowModelProvider(s.settings?.composerLayout, 'mobile'),
+  );
   const sessionBusy = isSettingEffectBusy(sessionStatus, busy);
   /** 本引擎当前是否有待生效/未应用的子代理配置（决定静态机制提示是否让位）。
    *  必须在任何 early return 之前订阅：放到 `if (!runtime) return null` 之后
@@ -196,6 +297,17 @@ export function ModelEffortPicker({
   const [view, setView] = useState<'dashboard' | 'models' | 'subagents'>('dashboard');
   const [query, setQuery] = useState('');
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  const providerScope = runtime?.providerScope;
+  const currentProviderId = providerScope?.current ?? '';
+  const [browsingProviderId, setBrowsingProviderId] = useState<string>(currentProviderId);
+  const [browsingCatalog, setBrowsingCatalog] = useState<CodexProviderCatalog | null>(null);
+  const [browsingLoading, setBrowsingLoading] = useState(false);
+  const [providerSwitching, setProviderSwitching] = useState(false);
+  const [pendingProviderConfirm, setPendingProviderConfirm] = useState<{
+    providerId: string;
+    providerLabel: string;
+    modelId: string;
+  } | null>(null);
 
   // 外部请求展开（超窗行条「换大模型」快捷入口）：nonce 驱动，重复点击重开。
   const pickerRequest = useRemoteStore((s) => s.modelPickerRequests[sessionId]);
@@ -207,12 +319,45 @@ export function ModelEffortPicker({
   }, [pickerRequest]);
 
   useEffect(() => {
+    setBrowsingProviderId(currentProviderId);
+    setBrowsingCatalog(null);
+    setQuery('');
+    setPendingProviderConfirm(null);
+  }, [sessionId, currentProviderId]);
+
+  useEffect(() => {
     if (!sheetOpen) {
       setView('dashboard');
       setQuery('');
       setPreviewIdx(null);
+      setBrowsingProviderId(currentProviderId);
+      setBrowsingCatalog(null);
+      setPendingProviderConfirm(null);
     }
-  }, [sheetOpen]);
+  }, [sheetOpen, currentProviderId]);
+
+  useEffect(() => {
+    if (!sheetOpen || view !== 'models' || !providerScope?.effectiveMultiProvider || !browsingProviderId) {
+      return;
+    }
+    if (browsingProviderId === providerScope.current) {
+      setBrowsingCatalog(null);
+      setBrowsingLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setBrowsingLoading(true);
+    void fetchMobileProviderCatalog(sessionId, browsingProviderId)
+      .then((cat) => {
+        if (!cancelled) setBrowsingCatalog(cat);
+      })
+      .finally(() => {
+        if (!cancelled) setBrowsingLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sheetOpen, view, providerScope?.effectiveMultiProvider, providerScope?.current, browsingProviderId, sessionId]);
 
   useBackIntercept(
     sheetOpen,
@@ -237,26 +382,21 @@ export function ModelEffortPicker({
     labels: runtime.models?.labels,
     claudeAliases: usesClaudeModelLabels(engine) ? (runtime.models?.labels ?? {}) : undefined,
     stripPrefix: engineStripsModelPrefix(engine),
-    lang: useI18nStore.getState().locale,
+    lang: locale,
   };
   const labelModel = (id: string): string => modelDisplayLabel(id, labelSources);
-  const modelName = currentModel ? labelModel(currentModel) : t('langAuto');
-  // 抽屉仪表盘主模型行：多 provider 引擎补 `<provider 友好名>/` 前缀（与桌面 activeModelHeading 同口径，契约 102）；
-  // 触发胶囊（输入框底栏，宽度敏感）仍恒保持短名。
-  const modelHeading = currentModel
-    ? wireActiveModelHeading(
-        engine,
-        currentModel,
-        modelName,
-        runtime.models?.providers,
-        runtime.models?.providerNames,
-      )
-    : modelName;
-  // 触发胶囊（输入框底栏，宽度敏感）：claude 网关映射只显示自定义名，省略「（别名）」；
-  // 抽屉内主模型行/列表行保持完整形态。
-  const modelNameShort = currentModel
-    ? modelDisplayLabel(currentModel, labelSources, { short: true })
-    : t('langAuto');
+  const presentation = resolveMobileSessionModelPresentation({
+    runtime,
+    engine,
+    locale,
+    langAutoLabel: t('langAuto'),
+    showModelProvider,
+  });
+  const modelHeading = presentation.activeParts.combined;
+  const activeShortParts = presentation.activeShortParts;
+  const isMultiProvider = presentation.multiProvider === true;
+  const showProviderInBar =
+    showModelProvider && isMultiProvider && !hideModelProvider && Boolean(activeShortParts.provider);
 
   const effortAvailable = runtime.thinking?.available.filter(Boolean) ?? [];
   const hasEffort = effortAvailable.length >= 2;
@@ -277,12 +417,18 @@ export function ModelEffortPicker({
   const subagentsUnified = runtime.subagents?.unified;
   const hasSubagents = subagentRows.length > 0 || !!subagentsUnified;
   const subagentsGlobal = !subagentsUnified && subagentRows.length > 0 && runtime.subagents?.overrides === undefined;
+  const formatUnifiedSubagentModel = (model: string): string => {
+    if (model === 'inherit') return t('subagentFollowMain');
+    if (presentation.modelOptions.some((o) => o.value === model)) {
+      return formatSelectedModelLabel(presentation.modelOptions, model, isMultiProvider, model);
+    }
+    const g = resolveWireModelGroup(engine, model, runtime.models?.providers, runtime.models?.providerNames);
+    return resolveModelDisplayParts(labelModel(model), g.group, g.groupLabel, isMultiProvider).combined;
+  };
   /** 摘要与桌面同口径：per-role 是 N/M（已指定模型的角色数 / 角色总数），
    *  unified 直接是当前统一模型（inherit 落「引擎默认」）。 */
   const subagentSummary = subagentsUnified
-    ? subagentsUnified.model === 'inherit'
-      ? t('subagentFollowMain')
-      : subagentsUnified.model
+    ? formatUnifiedSubagentModel(subagentsUnified.model)
     : `${subagentRows.filter((r) => r.model).length}/${subagentRows.length}`;
   /** 引擎显示名（全局作用域文案里点名用）；未知引擎回落协议原值。 */
   const engineLabel = engine ? engineDisplayLabel(engine) : '';
@@ -329,11 +475,33 @@ export function ModelEffortPicker({
     ),
   ];
 
-  /** 模型列表条目：目录 + 当前值兜底（目录刷新后当前模型可能已不在目录里）。
-   *  搜索框可见性按**查询前**基数判定（过滤后变少不能把搜索框自己弄没）。 */
-  const modelOptions = withCurrent(cleanModels.map(modelOptionOf), currentModel, modelOptionOf);
+  const hasCodexMultiProvider = providerScope?.effectiveMultiProvider === true;
+  const browsingDifferentProvider =
+    hasCodexMultiProvider && Boolean(browsingProviderId && browsingProviderId !== providerScope!.current);
+  const browsingProviderChoice = hasCodexMultiProvider
+    ? providerScope!.providers.find((p) => p.id === browsingProviderId)
+    : undefined;
+  const browsingBlocked = Boolean(
+    hasCodexMultiProvider && (!browsingProviderChoice?.ready || browsingProviderChoice?.invalidReason || providerSwitching),
+  );
+  /** 模型列表条目：浏览当前 Provider 复用 `resolveMobileSessionModelPresentation`，浏览其他 Provider 使用发现目录。 */
+  const modelOptions: ModelOption[] = browsingDifferentProvider
+    ? (browsingCatalog?.models ?? []).map((m) => ({
+        value: m.slug,
+        label: m.displayName || m.slug,
+      }))
+    : presentation.modelOptions;
   const filteredModels = filterModelOptions(modelOptions, query);
-  const showModelSearch = shouldShowModelSearch(modelOptions.length);
+  const trimmedQuery = query.trim();
+  const showModelSearch = hasCodexMultiProvider || shouldShowModelSearch(modelOptions.length);
+  const canUseCustomModel =
+    Boolean(hasCodexMultiProvider && trimmedQuery && !browsingBlocked) &&
+    !modelOptions.some((o) => o.value === trimmedQuery);
+  const formatSubagentModel = (slug: string, model: string | undefined): string => {
+    if (!model) return inheritLabel(slug);
+    const items = subagentOptionsFor({ slug, model });
+    return formatSelectedModelLabel(items, model, summarizeModelProviders(items).isMultiProvider, labelModel(model));
+  };
 
   const handleSelectEffort = (i: number): void => {
     const value = effortAvailable[Math.max(0, Math.min(effortAvailable.length - 1, i))]!;
@@ -348,13 +516,49 @@ export function ModelEffortPicker({
     });
   };
 
+  const executeMobileProviderSwitch = async (
+    providerId: string,
+    providerLabel: string,
+    modelId: string,
+    confirmRebuild: boolean,
+  ): Promise<void> => {
+    setProviderSwitching(true);
+    try {
+      const outcome = await switchMobileSessionProvider({
+        sessionId,
+        providerId,
+        modelId,
+        confirmRebuild,
+        onToast,
+      });
+      if (outcome.confirmRequired && !confirmRebuild) {
+        setPendingProviderConfirm({ providerId, providerLabel, modelId });
+        return;
+      }
+      if (outcome.ok) {
+        setPendingProviderConfirm(null);
+        setView('dashboard');
+        setQuery('');
+      }
+    } finally {
+      setProviderSwitching(false);
+    }
+  };
+
   const handlePickModel = (id: string): void => {
+    const cleanId = id.trim();
+    if (!cleanId) return;
     haptics.impact('light');
+    if (browsingDifferentProvider && browsingProviderChoice) {
+      if (browsingBlocked) return;
+      void executeMobileProviderSwitch(browsingProviderChoice.id, browsingProviderChoice.label, cleanId, false);
+      return;
+    }
     setView('dashboard');
     void changeMobileModel({
       sessionId,
       engine,
-      modelId: id,
+      modelId: cleanId,
       currentModelId: currentModel,
       busy: sessionBusy,
       onToast,
@@ -377,10 +581,12 @@ export function ModelEffortPicker({
           haptics.impact('light');
           setSheetOpen(true);
         }}
-        aria-label={`${t('model')}: ${modelNameShort}`}
-        className="flex h-7 max-w-[50vw] min-w-0 shrink items-center gap-2 self-center rounded-md px-2 py-0.5 text-[11.5px] font-medium text-ink-soft transition hover:text-ink active:scale-95 active:bg-bg-hover"
+        aria-label={`${t('model')}: ${showProviderInBar ? activeShortParts.combined : activeShortParts.model}`}
+        className={`flex h-7 min-w-0 shrink items-center gap-2 self-center rounded-md px-2 py-0.5 text-[11.5px] font-medium text-ink-soft transition hover:text-ink active:scale-95 active:bg-bg-hover ${
+          showProviderInBar ? 'max-w-[min(280px,68vw)]' : 'max-w-[50vw]'
+        }`}
       >
-        <span className="min-w-0 truncate font-medium text-ink">{modelNameShort}</span>
+        <ModelPillLabel parts={activeShortParts} showProvider={showProviderInBar} />
         {showEffortInBar && (
           <>
             <span className="h-2.5 w-px shrink-0 self-center bg-line/90" />
@@ -536,7 +742,13 @@ export function ModelEffortPicker({
                       type="text"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder={t('modelSearchPlaceholder')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && canUseCustomModel) {
+                          e.preventDefault();
+                          handlePickModel(trimmedQuery);
+                        }
+                      }}
+                      placeholder={hasCodexMultiProvider ? t('codexProviderCustomModelPlaceholder') : t('modelSearchPlaceholder')}
                       className="h-8 w-full rounded-full border border-line/60 bg-bg-panel pl-8 pr-3 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-accent/60"
                     />
                     <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-faint" />
@@ -554,21 +766,98 @@ export function ModelEffortPicker({
                 )}
               </div>
 
+              {/* Codex 会话级 Provider 切换条（单 Provider 场景不渲染） */}
+              {hasCodexMultiProvider && providerScope && (
+                <div className="mb-2 space-y-1.5 px-2" data-codex-provider-switcher="">
+                  <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t('codexProviderLabel')}>
+                    {providerScope.providers.map((p) => {
+                      const active = p.id === browsingProviderId;
+                      const isCurrent = p.id === providerScope.current;
+                      const dotClass = p.invalidReason ? 'bg-err' : !p.ready ? 'bg-warn' : 'bg-ok';
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-current={isCurrent ? 'true' : undefined}
+                          data-codex-provider-tab={p.id}
+                          disabled={providerSwitching}
+                          onClick={() => {
+                            haptics.impact('light');
+                            setBrowsingProviderId(p.id);
+                            setQuery('');
+                          }}
+                          className={`flex h-7 max-w-[160px] items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] transition active:scale-95 disabled:opacity-50 ${
+                            active
+                              ? 'bg-accent/15 font-semibold text-accent'
+                              : 'bg-bg-panel font-medium text-ink-soft'
+                          }`}
+                        >
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                          <span className="min-w-0 truncate">{p.label}</span>
+                          {isCurrent && <span className="shrink-0 text-[9px] opacity-70" aria-hidden="true">●</span>}
+                        </button>
+                      );
+                    })}
+                    {browsingLoading && <BrandSpinner size={12} color="var(--accent)" />}
+                  </div>
+                  {providerScope.configIssue && (
+                    <div className="rounded-lg bg-warn/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warn">
+                      {t('codexProviderConfigIssueHint', { issue: providerScope.configIssue })}
+                    </div>
+                  )}
+                  {browsingProviderChoice && (!browsingProviderChoice.ready || browsingProviderChoice.invalidReason) && (
+                    <div className="rounded-lg bg-err/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-err">
+                      {browsingProviderChoice.invalidReason
+                        ? browsingProviderChoice.invalidReason
+                        : browsingProviderChoice.unavailableReason === 'provider-not-found'
+                          ? t('codexProviderUnavailableMissing')
+                          : t('codexProviderUnavailableAuth')}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* 引擎启动期列表仍是兜底：显式加载行（镜像桌面下拉底部的
                   「模型加载中…」），否则这唯一一条兜底会被当成真实目录。 */}
-              {runtime.models?.pending && (
+              {!browsingDifferentProvider && runtime.models?.pending && (
                 <div className="flex items-center gap-2 px-2 py-2 text-[11px] text-ink-faint">
                   <BrandSpinner size={12} color="var(--accent)" />
                   <span>{t('loading')}</span>
                 </div>
               )}
 
+              {canUseCustomModel && (
+                <button
+                  type="button"
+                  onClick={() => handlePickModel(trimmedQuery)}
+                  className="mx-2 mb-1.5 flex items-center justify-between rounded-xl bg-accent/10 px-3 py-2 text-left text-[12px] font-medium text-accent active:bg-accent/15"
+                >
+                  <span className="min-w-0 truncate">
+                    {t('codexProviderCustomModelUse', { model: trimmedQuery })}
+                  </span>
+                </button>
+              )}
+
               {/* 模型列表（渲染件与设置页子代理选择器共用 `ModelList`，分组/选中态单源） */}
-              <ModelList
-                items={filteredModels}
-                current={currentModel}
-                onPick={handlePickModel}
-              />
+              {browsingDifferentProvider && browsingLoading && filteredModels.length === 0 ? (
+                <div className="px-3 py-5 text-center text-[11.5px] text-ink-faint">
+                  {t('codexProviderCatalogLoading')}
+                </div>
+              ) : (
+                <ModelList
+                  items={browsingBlocked ? filteredModels.map((item) => ({ ...item, disabled: true })) : filteredModels}
+                  showGroups={isMultiProvider && !hasCodexMultiProvider}
+                  current={browsingDifferentProvider ? '' : currentModel}
+                  onPick={handlePickModel}
+                  emptyText={
+                    hasCodexMultiProvider && !trimmedQuery
+                      ? browsingCatalog?.error || t('codexProviderCatalogEmpty')
+                      : undefined
+                  }
+                />
+              )}
             </div>
           ) : (
             <div className="flex flex-col -mx-2">
@@ -596,8 +885,8 @@ export function ModelEffortPicker({
                 <div className="divide-y divide-line/40">
                   <div className="flex items-center justify-between gap-3 px-2.5 py-2.5">
                     <span className="min-w-0 truncate text-[12.5px] text-ink">{t('kimiSubagentTitle')}</span>
-                    <span className="shrink-0 text-[11.5px] text-ink-faint">
-                      {subagentsUnified.model === 'inherit' ? t('subagentFollowMain') : subagentsUnified.model}
+                    <span className="min-w-0 truncate text-[11.5px] text-ink-faint">
+                      {formatUnifiedSubagentModel(subagentsUnified.model)}
                     </span>
                   </div>
                 </div>
@@ -606,8 +895,8 @@ export function ModelEffortPicker({
                   {subagentRows.map((r) => (
                     <div key={r.slug} className="flex items-center justify-between gap-3 px-2.5 py-2.5">
                       <span className="min-w-0 truncate text-[12.5px] text-ink">{r.displayName}</span>
-                      <span className="shrink-0 text-[11.5px] text-ink-faint">
-                        {r.model ? labelModel(r.model) : inheritLabel(r.slug)}
+                      <span className="min-w-0 truncate text-[11.5px] text-ink-faint">
+                        {formatSubagentModel(r.slug, r.model)}
                       </span>
                     </div>
                   ))}
@@ -654,6 +943,31 @@ export function ModelEffortPicker({
           )}
         </div>
       </Sheet>
+      <ConfirmDialog
+        open={pendingProviderConfirm !== null}
+        portal
+        busy={providerSwitching}
+        title={t('codexProviderSwitchConfirmTitle')}
+        message={
+          pendingProviderConfirm
+            ? t('codexProviderSwitchConfirmBody', {
+                provider: pendingProviderConfirm.providerLabel,
+                model: pendingProviderConfirm.modelId,
+              })
+            : ''
+        }
+        confirmLabel={t('codexProviderSwitchConfirmAction')}
+        onConfirm={() => {
+          if (!pendingProviderConfirm) return;
+          void executeMobileProviderSwitch(
+            pendingProviderConfirm.providerId,
+            pendingProviderConfirm.providerLabel,
+            pendingProviderConfirm.modelId,
+            true,
+          );
+        }}
+        onClose={() => setPendingProviderConfirm(null)}
+      />
     </>
   );
 }

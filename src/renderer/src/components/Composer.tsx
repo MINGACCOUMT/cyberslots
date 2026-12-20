@@ -6,11 +6,12 @@
  * status line, and click-to-compact context ring.
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ColumnOverlay from './ColumnOverlay';
-import { useLayerParentScope, useLayerRoots } from '../layers/LayerScope';
-import { nextLayerSeq, zPriorityOf } from '../layers/layerStore';
+import { LayerScopeProvider } from '../layers/LayerScope';
+import { useActivePopoverRegistration, useDialogFocusPortal, useWindowPortalLayer } from '../layers/portalLayer';
+import { Z_CLASS } from '../layers/zIndex';
 import PopoverSurface from './PopoverSurface';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 import {
@@ -27,12 +28,13 @@ import {
 } from '@shared/sessionLink';
 import { MCP_TOOL_SUPPORT, planModeSupported, engineLabel, type ChatSelection, type EngineId, type McpToolSupport, type PermissionMode, type TowerBranchList } from '@shared/types';
 import { composerSwarmKind, isComposerPermissionActive, type ComposerActionId } from '@shared/composerLayout';
+import { isDesktopVoiceEnabled } from '@shared/stt';
 import { canSessionTriggerXAgent, withoutXAgentDispatchId } from '@shared/xagentDispatch';
 import { useXAgentDraftController } from '@shared-ui/hooks/useXAgentDraftController';
 import { useChatStore, type QueuedMessage } from '../store/chatStore';
 import { useSessionLinkStore } from '../store/sessionLinkStore';
 import { isPromptInFlightFlags } from '../store/promptDelivery';
-import { COMPOSER_BAR_PL, COMPOSER_TOP_RAILS_MX } from './chatColumnLayout';
+import { COMPOSER_TOP_RAILS_MX, resolveChatColumnLayout } from './chatColumnLayout';
 import { engineDefaultsToGoalSupported, engineSupportsGoalLiveEdit, engineSupportsMagicKeywords } from '@shared/engineCapabilities';
 import { dshPresetLabel } from '@shared/dshPresets';
 import { fmtTokens } from '@shared/format';
@@ -42,8 +44,9 @@ import { resolveEffectiveHostRaceLock, partitionHostRaces } from '@shared/raceM3
 import { ComposerRaceHistoryMenu, HostRaceLockBanner } from './race/RaceM3Controls';
 import { useT, useLang, raceStageKey } from '../i18n';
 import { useComposerDraft } from '../hooks/useComposerDraft';
+import { useDesktopVoiceInput } from '../hooks/useDesktopVoiceInput';
 import { useXAgentComposerPresence } from '../hooks/useXAgentComposerPresence';
-import { useEngineModelLabel } from '../hooks/useEngineCatalogs';
+import { useEngineSelectorModelLabel } from '../hooks/useEngineCatalogs';
 import { DESKTOP_INPUT_OVERFLOW_HEIGHT, useComposerExpand } from '../hooks/useComposerExpand';
 import { useEscClose } from '../hooks/useEscClose';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
@@ -52,6 +55,7 @@ import { EngineIcon, ENGINE_LABELS, PseudoWorkspaceBadge, useEngineOrder } from 
 import { BrandSpinner } from './brand';
 import { showToast } from '../store/toastStore';
 import TowerGlyph from './TowerGlyph';
+import { ModelPillLabel } from './ModelPillLabel';
 import { Tip } from './Tip';
 import { ImageThumb, Lightbox, draftLightboxSlots } from './attachments';
 import SelectionViewerModal from './SelectionViewerModal';
@@ -128,6 +132,8 @@ import {
   triggerControlMenuAction,
 } from './composer/ComposerBars';
 import { ComposerEmbeddedShell } from './composer/ComposerEmbeddedShell';
+import { DesktopVoiceButton } from './composer/DesktopVoiceControls';
+import { VoiceInputOverlay } from './composer/VoiceInputOverlay';
 import { resolveComposerHostPolicy, type ComposerHostMode } from './composer/composerHostPolicy';
 import { executeComposerSend, type ComposerSendOutcome } from './composer/composerSendAction';
 import { XAgentTriggerSlot } from './composer/XAgentTriggerSlot';
@@ -184,6 +190,7 @@ function Composer({
 }: ComposerProps): JSX.Element {
   const t = useT();
   const hostPolicy = resolveComposerHostPolicy(hostMode);
+  const columnLayout = resolveChatColumnLayout(hostMode);
   const allowSwarmHost = allowSwarmModalHost ?? hostPolicy.allowSwarmModalHost;
   const meta = useChatStore((s) => s.sessions.find((m) => m.id === sessionId));
   const isFirstSessionOnboarding = useChatStore((s) => s.sessions.length <= 1);
@@ -193,6 +200,14 @@ function Composer({
   // useComposerDraft；这里只保留 Composer 独有的 chip/segments 侧状态。
   const draftSnapshotRef = useRef<ChipDraftSnapshot | null>(null);
   const restoredDraft = useRef(false);
+  const beforeDraftFlushRef = useRef<
+    | ((
+        ownerSessionId: string,
+        plain: string,
+        snapshot: ChipDraftSnapshot | undefined,
+      ) => { text: string; segments?: ChipDraftSnapshot } | null)
+    | null
+  >(null);
   // 初值取会话草稿 — 切会话时 ChatView 按 key 整树重建，本地 state 会丢；
   // 未发送文本 + 图片附件靠 store 按会话保留（卸载时写回，见 useComposerDraft）。
   const {
@@ -204,7 +219,8 @@ function Composer({
     flushDraft,
   } = useComposerDraft(sessionId, {
     // 回退回填优先时才有有序快照；无快照则不写 draftSegments（保持原语义）。
-    getDraftSegments: () => (restoredDraft.current ? draftSnapshotRef.current ?? undefined : undefined),
+    getDraftSegments: () => draftSnapshotRef.current ?? undefined,
+    beforeDraftFlushRef,
   });
   const overflowThreshold = hostMode === 'mission-card' ? 88 : DESKTOP_INPUT_OVERFLOW_HEIGHT;
   const {
@@ -268,7 +284,7 @@ function Composer({
   const canXAgent = canSessionTriggerXAgent({ ...meta, xagentEnabled });
   const xagentSessionCapable = canSessionTriggerXAgent({ ...meta, xagentEnabled: true });
   const xagentSpec = useChatStore((s) => s.draftXAgent[sessionId]);
-  const xagentModelLabel = useEngineModelLabel();
+  const xagentModelLabel = useEngineSelectorModelLabel();
   const onXAgentSpecChange = useCallback((next: typeof xagentSpec): void => {
     useChatStore.setState((state) => {
       if (!next) {
@@ -405,7 +421,24 @@ function Composer({
   // 老交互死角是「想中止须先把草稿剪切走、停完再贴回」。改为**右键就地翻面**成
   // 中止钮 —— 鼠标原地左键即停、草稿原样保留；指针移开 / 回合收尾 / 草稿清空 /
   // 切会话自动翻回。空输入时本就显示停止钮，无需翻面（canFlipStop 依赖 busy）。
-  const hasDraft = !!text.trim() || attachments.length > 0 || selections.length > 0 || draftSessionLinks.length > 0;
+  const desktopVoiceEnabled = useChatStore((s) => isDesktopVoiceEnabled(s.settings?.stt));
+  const voice = useDesktopVoiceInput({
+    sessionId,
+    disabled: archived || hostRaceLocked || !desktopVoiceEnabled,
+    getText: () => text,
+    setText,
+    chipRef,
+    beforeDraftFlushRef,
+    draftSnapshotRef,
+    restoredDraftRef: restoredDraft,
+  });
+  const voiceActive = voice.sttActive || voice.sttFinishing;
+  const hasDraft =
+    !!text.trim() ||
+    !!voice.sttLiveText.trim() ||
+    attachments.length > 0 ||
+    selections.length > 0 ||
+    draftSessionLinks.length > 0;
   const hasComposerActivity = hasDraft || xagentOpen || xagentController.active;
   useXAgentComposerPresence(sessionId, text, hasComposerActivity, archived);
   const canFlipStop = busy && hasDraft;
@@ -437,6 +470,7 @@ function Composer({
   const media = useComposerMediaAndDrafts({
     sessionId,
     archived,
+    hostRaceLocked,
     goalCapable,
     text,
     attachments,
@@ -453,7 +487,7 @@ function Composer({
     t,
   });
 
-  const send = (opts?: { force?: boolean }): void =>
+  const send = (opts?: { force?: boolean }): void => {
     executeComposerSend({
       sessionId,
       archived,
@@ -485,7 +519,11 @@ function Composer({
       onSent,
       t,
       force: opts?.force,
+      pendingVoiceText: voice.sttLiveText,
+      flushVoice: () =>
+        voice.isVoiceBusy() ? voice.completeVoiceFinish(undefined, { forSend: true }) : undefined,
     });
+  };
 
   const captureHandover = useCallback((): ComposerHandoverState => {
     flushDraft();
@@ -535,6 +573,7 @@ function Composer({
     goalMode,
     goalActive,
     swarmMode,
+    voiceActive,
     xagentCapable: canXAgent,
     xagentActive: xagentController.active,
     sessionLinkCapable,
@@ -630,6 +669,7 @@ function Composer({
     showCornerToggle: effectiveShowCornerToggle,
     archived,
     hasImages: images.length > 0 || xagentController.active,
+    inputPx: columnLayout.composerInputPx,
   });
   const inputClass =
     hostMode === 'mission-card' ? baseInputClass.replace('max-h-32', 'max-h-24') : baseInputClass;
@@ -638,6 +678,8 @@ function Composer({
     <TopRails
       sessionId={sessionId}
       filter={hostPolicy.topRailsFilter}
+      radiusClass={columnLayout.topRailsRadiusClass}
+      mxClass={columnLayout.topRailsMx}
       onEditGoal={(goalText) => {
         if (archived) return;
         // 编辑 = 回填目标到输入框并进入目标模式，改完点发送即 UpdateGoal
@@ -850,12 +892,21 @@ function Composer({
           )}
 
           {/* 代码选区引用改为行内胶囊（见 insertSelectionChip），不再占卡片行 */}
+          <VoiceInputOverlay
+            active={voiceActive}
+            ready={voice.sttReady}
+            finishing={voice.sttFinishing}
+            interimText={voice.sttLiveText}
+            volume={voice.sttVolume}
+            onComplete={voice.stopVoiceInput}
+          />
           {effectiveHostLock?.locked && !archived && (
             <HostRaceLockBanner onUnlockOnce={() => unlockHostLockOnce(effectiveHostLock.lockKey)} />
           )}
 
           <ChipInput
             ref={chipRef}
+            resetKey={sessionId}
           onDraftSnapshot={(snapshot) => { if (restoredDraft.current) draftSnapshotRef.current = snapshot; }}
             value={text}
             onChange={setText}
@@ -921,7 +972,7 @@ function Composer({
             />
           )}
 
-          <div className={`flex items-center gap-1.5 ${COMPOSER_BAR_PL} pr-2 pb-2 ${archived ? 'pointer-events-none opacity-60' : ''}`}>
+          <div className={`flex items-center gap-1.5 ${columnLayout.composerBarPl} ${columnLayout.composerBarEdge} ${archived ? 'pointer-events-none opacity-60' : ''}`}>
             <EngineBadge sessionId={sessionId} onSwitchEngine={flushDraft} portal={hostPolicy.portalMenus} />
             {/* + 菜单（codex 同款）：选择文件 / 放大输入框 / 浏览器 / 电脑控制。
                 当输入框因右侧面板变窄时，按梯队承接从底栏退避的模式开关（Goal/Swarm/Race/Plan/Permission），
@@ -953,6 +1004,10 @@ function Composer({
               onExpand={handleToggleExpand}
               onPickFiles={() => fileInputRef.current?.click()}
               onToolBlocked={setToolBlocked}
+              voiceMenuVisible={barLayout.voiceMenuVisible}
+              voiceActive={voiceActive}
+              voiceDisabled={archived || hostRaceLocked || !desktopVoiceEnabled}
+              onToggleVoice={voice.toggleVoiceInput}
             />
             {/* 隐藏的系统文件选择器 — 选中后走与拖拽同一条 addFiles 链路 */}
             <input
@@ -1072,10 +1127,22 @@ function Composer({
             <div className="flex-1" />
 
             {/* 模型选择：永远保住！自适应弹性伸缩，拒绝硬编码100px截断；窄宽时优先隐去思考深度以保全模型名 */}
-            <ModelPicker sessionId={sessionId} hideEffort={barLayout.hideEffort} portal={hostPolicy.portalMenus} />
+            <ModelPicker
+              sessionId={sessionId}
+              hideEffort={barLayout.hideEffort}
+              hideModelProvider={barLayout.hideModelProvider}
+              portal={hostPolicy.portalMenus}
+            />
             {/* 上下文环：合取有效 usage 与宽度阈值平滑淡出退避 */}
             <AnimatedBarItem visible={barLayout.barContextRing}>
               <ContextRing sessionId={sessionId} />
+            </AnimatedBarItem>
+            <AnimatedBarItem visible={barLayout.barVoice}>
+              <DesktopVoiceButton
+                active={voiceActive}
+                disabled={archived || hostRaceLocked || !desktopVoiceEnabled}
+                onToggle={voice.toggleVoiceInput}
+              />
             </AnimatedBarItem>
             <ComposerSendButton
               inFlight={inFlight}
@@ -1089,7 +1156,8 @@ function Composer({
               archived={archived}
               raceLocked={hostRaceLocked}
               goalMode={goalMode}
-              emptyInput={!text.trim() && attachments.length === 0 && selections.length === 0 && draftSessionLinks.length === 0}
+              compact={columnLayout.compactSendButton}
+              emptyInput={!text.trim() && !voice.sttLiveText.trim() && attachments.length === 0 && selections.length === 0 && draftSessionLinks.length === 0}
               onSend={() => send()}
               onCancel={() => void cancelSession(sessionId)}
               setStopFlip={setStopFlip}
@@ -1234,12 +1302,16 @@ export default memo(Composer);
 export function TopRails({
   sessionId,
   filter = 'all',
+  radiusClass = 'rounded-t-xl',
+  mxClass = COMPOSER_TOP_RAILS_MX,
   onEditGoal,
   onEditItem,
   onViewSelection,
 }: {
   sessionId: string;
   filter?: 'all' | 'card-compact';
+  radiusClass?: string;
+  mxClass?: string;
   onEditGoal: (initial: string) => void;
   onEditItem: (item: QueuedMessage) => void;
   onViewSelection: (sels: ChatSelection[]) => void;
@@ -1307,7 +1379,7 @@ export function TopRails({
   if (!anyRailSlotActive(railSlots)) return null;
   return (
     <div
-      className={`${COMPOSER_TOP_RAILS_MX} -mb-px overflow-hidden empty:hidden rounded-t-xl border border-b-0 border-line bg-bg${
+      className={`${mxClass} -mb-px overflow-hidden empty:hidden ${radiusClass} border border-b-0 border-line bg-bg${
         compact ? ' flex min-h-0 shrink flex-col' : ''
       }`}
     >
@@ -1824,12 +1896,14 @@ export function ModelPicker({
   align = 'right',
   portal = false,
   hideEffort = false,
+  hideModelProvider = false,
   compact: _compact = false,
 }: {
   sessionId: string;
   align?: 'left' | 'right';
   portal?: boolean;
   hideEffort?: boolean;
+  hideModelProvider?: boolean;
   compact?: boolean;
 }): JSX.Element | null {
   const {
@@ -1856,6 +1930,18 @@ export function ModelPicker({
     ocEntryOf,
     labelFor,
     activeHeading,
+    activeShortParts,
+    multiProvider,
+    showModelProvider,
+    codexProviderScope,
+    browsingProviderId,
+    setBrowsingProviderId,
+    browsingDifferentProvider,
+    codexProviderLoading,
+    codexProviderSwitching,
+    codexProviderCatalogError,
+    subagentModelOptionOf,
+    kimiSubagentModelOptions,
     resolved,
     effortDisplay,
     effortItemLabel,
@@ -1865,7 +1951,6 @@ export function ModelPicker({
     subagentEntryVisible,
     kimiUnifiedVisible,
     kimiUnified,
-    kimiModels,
     subagentRows,
     subagentSpecificCount,
     subagentConflict,
@@ -1874,7 +1959,7 @@ export function ModelPicker({
     effectBusy,
     saveSettings,
     setSubagentModel,
-    pick,
+    handlePickModelOrProvider,
     closeMenu,
     modelChoices,
   } = useModelPickerState(sessionId);
@@ -1892,8 +1977,13 @@ export function ModelPicker({
     return null;
   }
 
+  const showProviderInPill =
+    showModelProvider && multiProvider === true && !hideModelProvider && Boolean(activeShortParts.provider);
+  const providerHiddenByWidth =
+    showModelProvider && multiProvider === true && hideModelProvider && Boolean(activeShortParts.provider);
+
   return (
-    <div className="relative flex min-w-0 max-w-[min(280px,44vw)]">
+    <div className={`relative flex min-w-0 ${showProviderInPill ? 'max-w-[min(360px,56vw)]' : 'max-w-[min(280px,44vw)]'}`}>
       {/* 复合触发胶囊 (Compound Trigger Pill) */}
       <button
         ref={btnRef}
@@ -1903,9 +1993,13 @@ export function ModelPicker({
         }}
         className="group flex h-8 w-full min-w-0 max-w-full cursor-pointer select-none items-center gap-2 overflow-hidden rounded-full px-3 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
       >
-        <Tip content={labelFor(activeId, true)} onlyOverflow>
-          <span className="min-w-0 truncate font-medium text-ink">
-            {labelFor(activeId, true)}
+        <Tip
+          content={activeShortParts.combined}
+          onlyOverflow={!providerHiddenByWidth}
+          overflowScope="children"
+        >
+          <span className="min-w-0 flex-1">
+            <ModelPillLabel parts={activeShortParts} showProvider={showProviderInPill} />
           </span>
         </Tip>
         {!hideEffort && resolved && (
@@ -1950,18 +2044,34 @@ export function ModelPicker({
             {cardView === 'models' && (
               <ModelCatalogView
                 choices={modelChoices()}
+                showGroups={multiProvider === true && !codexProviderScope?.effectiveMultiProvider}
                 modelQuery={modelQuery}
                 activeId={activeId}
+                codexProvider={
+                  codexProviderScope?.effectiveMultiProvider
+                    ? {
+                        scope: codexProviderScope,
+                        browsingProviderId,
+                        browsingDifferentProvider,
+                        loading: codexProviderLoading,
+                        switching: codexProviderSwitching,
+                        catalogError: codexProviderCatalogError,
+                        onSelectProvider: setBrowsingProviderId,
+                      }
+                    : undefined
+                }
                 onBack={() => {
                   setCardView('dashboard');
                   setModelQuery('');
                 }}
                 onQueryChange={setModelQuery}
                 onPick={(v) => {
-                  pick(v);
-                  setCardView('dashboard');
-                  setModelQuery('');
-                  setHoveredSlug(null);
+                  void handlePickModelOrProvider(v).then((ok) => {
+                    if (!ok) return;
+                    setCardView('dashboard');
+                    setModelQuery('');
+                    setHoveredSlug(null);
+                  });
                 }}
                 onHover={setHoveredSlug}
               />
@@ -1976,10 +2086,11 @@ export function ModelPicker({
                 conflictEnv={subagentUi?.conflictEnv}
                 kimiUnifiedVisible={kimiUnifiedVisible}
                 kimiUnified={kimiUnified}
-                kimiModels={kimiModels}
+                kimiSubagentModelOptions={kimiSubagentModelOptions}
                 subagentRows={subagentRows}
                 expandedSlug={expandedSlug}
                 subagentOptions={subagentOptions}
+                modelOptionOf={subagentModelOptionOf}
                 effectBusy={effectBusy}
                 labelFor={(id) => labelFor(id)}
                 onBack={() => {
@@ -2250,6 +2361,10 @@ export function AddMenu({
   onExpand,
   onPickFiles,
   onToolBlocked,
+  voiceMenuVisible = false,
+  voiceActive = false,
+  voiceDisabled = false,
+  onToggleVoice,
 }: {
   sessionId: string;
   disabled?: boolean;
@@ -2277,6 +2392,10 @@ export function AddMenu({
   onExpand: () => void;
   onPickFiles: () => void;
   onToolBlocked: (support: Exclude<McpToolSupport, 'supported'>) => void;
+  voiceMenuVisible?: boolean;
+  voiceActive?: boolean;
+  voiceDisabled?: boolean;
+  onToggleVoice?: () => void;
 }): JSX.Element {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -2370,6 +2489,8 @@ export function AddMenu({
     xagentActive,
     sessionLinkActive,
     goalOn,
+    voiceMenuVisible,
+    voiceActive,
   });
   const triggerClass = disabled
     ? `cursor-not-allowed opacity-50 ${collapsed.hasActiveCollapsed ? 'text-accent' : 'text-ink-faint'}`
@@ -2460,6 +2581,9 @@ export function AddMenu({
               onToggleSwarm={toggleSwarm}
               onHandleRace={handleRace}
               onToggleGoal={onToggleGoal}
+              voiceActive={voiceActive}
+              voiceDisabled={voiceDisabled}
+              onToggleVoice={onToggleVoice}
             />
           )}
         </Dropdown>
@@ -2495,21 +2619,24 @@ function Dropdown({
   overlay?: boolean;
 }): JSX.Element {
   useEscClose(!leaving, onClose);
-  const inWindowScope = useLayerParentScope() === 'window';
-  const roots = useLayerRoots();
-  const windowRoot = inWindowScope && anchor ? roots.window : null;
-  const windowSeqRef = useRef<{ backdrop: number; panel: number }>({ backdrop: 0, panel: 0 });
-  if (windowRoot && windowSeqRef.current.panel === 0) {
-    windowSeqRef.current = {
-      backdrop: nextLayerSeq('window'),
-      panel: nextLayerSeq('window'),
-    };
-  }
-  useLayoutEffect(() => {
-    if (!windowRoot) {
-      windowSeqRef.current = { backdrop: 0, panel: 0 };
-    }
-  }, [windowRoot]);
+  useActivePopoverRegistration(!leaving);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const {
+    inWindowScope,
+    resolvedScope,
+    effectivePriority,
+    panelZ,
+    backdropZIndex,
+    pointerRule,
+    portalTarget,
+  } = useWindowPortalLayer({
+    open: true,
+    leaving,
+    z: 'z-40',
+    backdropZ: 'z-30',
+    portalEnabled: Boolean(anchor),
+  });
+  useDialogFocusPortal(panelRef, !leaving, portalTarget);
   // fixed 模式：按锚点按钮 rect 对齐（bottom-9 同款 36px 上移 + 4px 间隙 → bottom = r.top - 4）。
   const anchorStyle = (): React.CSSProperties => {
     const r = anchor?.getBoundingClientRect();
@@ -2519,33 +2646,20 @@ function Dropdown({
     else s.right = Math.max(8, window.innerWidth - r.right);
     return s;
   };
-  const windowPriority = zPriorityOf('z-40');
-  const windowBackdropZ = windowRoot ? windowPriority * 100000 + windowSeqRef.current.backdrop : undefined;
-  const windowPanelZ = windowRoot ? windowPriority * 100000 + windowSeqRef.current.panel : undefined;
-  const pointerRule: React.CSSProperties | undefined = windowRoot
-    ? { pointerEvents: leaving ? 'none' : 'auto' }
-    : undefined;
   const backdropStyle: React.CSSProperties | undefined =
-    windowBackdropZ !== undefined
-      ? { zIndex: windowBackdropZ, ...pointerRule }
-      : inWindowScope
-        ? { zIndex: 65 }
-        : undefined;
+    backdropZIndex !== undefined ? { zIndex: backdropZIndex, ...pointerRule } : undefined;
   const panelStyle: React.CSSProperties | undefined =
-    anchor || inWindowScope
+    anchor || panelZ !== undefined
       ? {
           ...(anchor ? anchorStyle() : {}),
-          ...(windowPanelZ !== undefined
-            ? { zIndex: windowPanelZ, ...pointerRule }
-            : inWindowScope
-              ? { zIndex: 70 }
-              : {}),
+          ...(panelZ !== undefined ? { zIndex: panelZ, ...pointerRule } : {}),
         }
       : undefined;
   const body = (
     <>
       {overlay && (
         <div
+          data-layer-popover=""
           style={backdropStyle}
           className={`fixed inset-0 z-30 ${leaving ? 'overlay-out' : 'overlay-in'}`}
           onClick={
@@ -2559,14 +2673,22 @@ function Dropdown({
         />
       )}
       <div
+        ref={panelRef}
+        data-layer-popover=""
         style={panelStyle}
         onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
-        className={`z-40 min-w-40 max-w-[calc(100vw-16px)] rounded-[18px] border border-line/70 bg-bg-input py-1 shadow-xl ${leaving ? 'pop-out pointer-events-none' : 'pop-in'} ${anchor ? '' : `absolute bottom-9 ${align === 'left' ? 'left-0' : 'right-0'}`}`}
+        className={`${Z_CLASS.shellPopover} min-w-40 max-w-[calc(100vw-16px)] rounded-[18px] border border-line/70 bg-bg-input py-1 shadow-xl ${leaving ? 'pop-out pointer-events-none' : 'pop-in'} ${anchor ? '' : `absolute bottom-9 ${align === 'left' ? 'left-0' : 'right-0'}`}`}
       >
         {children}
       </div>
     </>
   );
-  const portalTarget = windowRoot ?? (typeof document !== 'undefined' ? document.body : null);
-  return anchor && portalTarget ? createPortal(<ConversationSurfaceReset>{body}</ConversationSurfaceReset>, portalTarget) : body;
+  const wrapped = resolvedScope ? (
+    <LayerScopeProvider scope={resolvedScope} priority={effectivePriority}>
+      {body}
+    </LayerScopeProvider>
+  ) : (
+    body
+  );
+  return anchor && portalTarget ? createPortal(<ConversationSurfaceReset>{wrapped}</ConversationSurfaceReset>, portalTarget) : body;
 }

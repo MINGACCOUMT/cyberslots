@@ -73,6 +73,8 @@ export interface NativeCodecContext {
    *  与请求值冲突（agent-preset/conflict），用户配置在交接路径静默失效。
    *  缺省由各 codec 自行决定（dsh 回落 'minimal' 以兼容既有产物）。 */
   agentPreset?: string;
+  /** 会话显式绑定的 Codex `model_provider`（缺省由 codexCodec 回落读取 config.toml）。 */
+  modelProvider?: string;
   /** 应用自管数据目录（`app.getPath('userData')`）：仅将原生会话文件落在 CyberSlots
    *  自管目录的引擎消费（如 pi 的 `<userDataDir>/pi-sessions`）。 */
   userDataDir?: string;

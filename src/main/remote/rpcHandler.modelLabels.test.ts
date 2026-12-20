@@ -26,9 +26,11 @@ const mockWarmPiCatalog = vi.fn<
   (...args: unknown[]) => Promise<{ ok: boolean; models: number; cliIdentity?: string; error?: string }>
 >(async () => ({ ok: false, models: 0, error: 'not configured' }));
 
+let kimiConfigProviders: Array<{ id: string; models: Array<{ alias: string; model: string }> }> = [];
+
 vi.mock('../config/engineConfigs', () => ({
   readEngineConfigs: async () => ({
-    kimi: { providers: [] },
+    kimi: { providers: kimiConfigProviders },
     codex: { catalogModels: [] },
     opencode: {},
     // ⚠ 夹具必须带 omp 段：`availabilityFromSnap` / `probeEngineUsable` 逐引擎读快照
@@ -74,6 +76,7 @@ vi.mock('./antigravityAccounts', async (importOriginal) => ({
 }));
 
 import type { AppSettings, KimiCatalogModel, SessionMeta } from '@shared/types';
+import { invalidateEngineSettingsCatalog } from '../engine/engineCatalogFacade';
 import { RpcHandler, type RpcCtx } from './rpcHandler';
 
 const ctx: RpcCtx = { connId: 'c1', deviceId: 'd1' };
@@ -375,5 +378,135 @@ describe('session.warmUp / session.getRuntime — 多 provider 引擎 providers 
       engine: 'opencode',
       names: { wb: 'WB Studio' },
     });
+  });
+
+  it('★ session.getRuntime 三态 multiProvider：kimi 缺映射（undefined）即使非 hydratesRemoteCatalog 也会水合，60s 退避防连打；权威 false 不重复水合', async () => {
+    vi.useFakeTimers();
+    try {
+      let kimiCalls = 0;
+      let multiState: boolean | undefined = undefined;
+      const rpc = new RpcHandler({
+        settings: {
+          get: () => ({ language: 'zh', remote: { enabled: false } }) as unknown as AppSettings,
+          set: (p: Partial<AppSettings>) => p as AppSettings,
+        } as never,
+        sessions: {
+          list: () => [KIMI_META],
+          warmUp: async () => undefined,
+          engineEffortsFor: async () => ({ efforts: [], defaultEffort: '' }),
+          kimiCatalog: async () => {
+            kimiCalls += 1;
+            return [{ model: 'GLM 5.3', displayName: 'GLM 5.3', provider: 'wb' }];
+          },
+          isUndoing: () => false,
+        } as never,
+        notifications: {} as never,
+        cron: {} as never,
+        registry: {} as never,
+        tracker: {} as never,
+        service: {
+          push: vi.fn(),
+          buildRuntimeView: () => ({
+            models: {
+              current: KIMI_META.modelId,
+              available: ['GLM 5.3', 'Kimi K3'],
+              ...(multiState !== undefined ? { multiProvider: multiState } : {}),
+            },
+            thinking: { current: 'off', available: [] },
+            modes: { current: 'default', available: ['default'], planMode: false },
+          }),
+          pushRuntimeFor: vi.fn(),
+          setThinkingFallback: vi.fn(),
+          setModelLabels: vi.fn(),
+          setModelFallback: vi.fn(),
+          setModelProviders: vi.fn(),
+          setModelProviderNames: vi.fn(),
+        } as never,
+        webPush: {} as never,
+        onSettingsChanged: vi.fn(),
+      } as never);
+
+      // 1) multiProvider=undefined → 触发 Kimi 水合
+      await rpc.handle('session.getRuntime', { sessionId: KIMI_META.id }, ctx);
+      expect(kimiCalls).toBe(1);
+
+      // 2) 60s 退避窗内重复调用 → 不重打
+      await rpc.handle('session.getRuntime', { sessionId: KIMI_META.id }, ctx);
+      expect(kimiCalls).toBe(1);
+
+      // 3) 越过 60s 且仍为 undefined → 允许重试
+      await vi.advanceTimersByTimeAsync(61_000);
+      await rpc.handle('session.getRuntime', { sessionId: KIMI_META.id }, ctx);
+      expect(kimiCalls).toBe(2);
+
+      // 4) 权威 multiProvider=false → 即使越过退避窗也不再水合
+      multiState = false;
+      await vi.advanceTimersByTimeAsync(61_000);
+      await rpc.handle('session.getRuntime', { sessionId: KIMI_META.id }, ctx);
+      expect(kimiCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('★ kimiCatalog() 瞬时为空但配置非空：不清空 labels、不覆盖既有 fallback、以 fillOnly=true 补齐 providers；now=0 不误跳首调且切 modelId 绕过退避', async () => {
+    vi.useFakeTimers();
+    kimiConfigProviders = [{ id: 'wb', models: [{ alias: 'GLM 5.3', model: 'glm-5.3' }] }];
+    invalidateEngineSettingsCatalog();
+    try {
+      vi.setSystemTime(0);
+      const setModelLabels = vi.fn();
+      const setModelFallback = vi.fn();
+      const setModelProviders = vi.fn();
+      const kimiMeta = { ...KIMI_META, id: 'kimi-empty-1', modelId: 'GLM 5.3' } as unknown as SessionMeta;
+      const rpc = new RpcHandler({
+        settings: {
+          get: () => ({ language: 'zh', remote: { enabled: false } }) as unknown as AppSettings,
+          set: (p: Partial<AppSettings>) => p as AppSettings,
+        } as never,
+        sessions: {
+          list: () => [kimiMeta],
+          warmUp: async () => undefined,
+          engineEffortsFor: async () => ({ efforts: [], defaultEffort: '' }),
+          kimiCatalog: async () => [],
+          isUndoing: () => false,
+        } as never,
+        notifications: {} as never,
+        cron: {} as never,
+        registry: {} as never,
+        tracker: {} as never,
+        service: {
+          push: vi.fn(),
+          hasCatalogFallback: () => true,
+          buildRuntimeView: () => ({
+            models: { current: kimiMeta.modelId, available: ['GLM 5.3', 'Kimi K3'] },
+            thinking: { current: 'off', available: [] },
+            modes: { current: 'default', available: ['default'], planMode: false },
+          }),
+          pushRuntimeFor: vi.fn(),
+          setThinkingFallback: vi.fn(),
+          setModelLabels,
+          setModelFallback,
+          setModelProviders,
+          setModelProviderNames: vi.fn(),
+        } as never,
+        webPush: {} as never,
+        onSettingsChanged: vi.fn(),
+      } as never);
+
+      // now=0 首调必须触发水合
+      await rpc.handle('session.getRuntime', { sessionId: kimiMeta.id }, ctx);
+      expect(setModelLabels).not.toHaveBeenCalled();
+      expect(setModelFallback).not.toHaveBeenCalled();
+      expect(setModelProviders).toHaveBeenCalledWith('kimi', { 'GLM 5.3': 'wb', 'glm-5.3': 'wb' }, true);
+
+      // 切换 modelId 绕过同会话 60s 退避
+      kimiMeta.modelId = 'Kimi K3';
+      await rpc.handle('session.getRuntime', { sessionId: kimiMeta.id }, ctx);
+      expect(setModelProviders).toHaveBeenCalledTimes(2);
+    } finally {
+      kimiConfigProviders = [];
+      vi.useRealTimers();
+    }
   });
 });

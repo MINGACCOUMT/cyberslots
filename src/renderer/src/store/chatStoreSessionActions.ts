@@ -1,5 +1,6 @@
 import type { EngineSwitchPlan, PermissionMode, UnifiedMessage } from '@shared/types';
 import type { SessionSubagentModelResult } from '@shared/ipc';
+import { isConfirmRebuildError } from '@shared/codexProvider';
 import { subagentTranscriptFileLayoutOf } from '@shared/engineCapabilities';
 import { subagentCapability } from '@shared/subagentCapabilities';
 import { fullHandoverBlocked } from '@shared/engineSwitch';
@@ -30,14 +31,21 @@ import {
   touchHistory,
 } from './chatStoreRuntime';
 import type { ChatGetFn, ChatSetFn, ChatState } from './chatStoreTypes';
+import { useRaceStore } from './raceStore';
 import { clearOverflowDismissIfResolved, syncUsageContextWindow } from './modelContextWindow';
 import { confirmPendingMessages } from './pendingMessages';
 import { captureInteractionRequestTime } from './interactionStateStore';
 import { inheritDerivedSessionMemory } from './sessionMemoryLifecycle';
 import { markSessionMemoryLive } from './rightPanelMemoryStore';
 import { extractSessionCardSummary, findPendingRequest } from './sessionCardSummary';
+import { confirmAction } from './confirmStore';
 import { showToast } from './toastStore';
 import { useTrustStore } from './trustStore';
+
+const CODEX_CATALOG_TTL_MS = 5 * 60_000;
+const CODEX_CATALOG_FAIL_TTL_MS = 30_000;
+const codexCatalogFetchedAt = new Map<string, number>();
+const codexCatalogErrorAt = new Map<string, number>();
 
 export type ChatSessionActions = Pick<
   ChatState,
@@ -49,9 +57,12 @@ export type ChatSessionActions = Pick<
   | 'beginEngineSwitch'
   | 'closeEngineSwitchOver'
   | 'confirmEngineSwitchKeepProse'
+  | 'openShellView'
   | 'setModel'
   | 'setSubagentModel'
   | 'switchAntigravityAccount'
+  | 'loadCodexProviderCatalog'
+  | 'switchSessionProvider'
 >;
 
 export interface ModelSwitchOutcome {
@@ -415,6 +426,19 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
 
     async forkToEngine(id, engine, opts) {
       if (get().engineSwitch || get().engineSwitchPlanning) return;
+      const origin = {
+        activeSessionId: get().activeSessionId,
+        dashboardOpen: get().dashboardOpen,
+        missionZoomSessionId: get().missionZoomSessionId,
+        navigationEpoch: get().navigationEpoch,
+        activeRaceId: useRaceStore.getState().activeRaceId,
+      };
+      const isForkStale = (): boolean =>
+        get().activeSessionId !== origin.activeSessionId ||
+        get().dashboardOpen !== origin.dashboardOpen ||
+        get().missionZoomSessionId !== origin.missionZoomSessionId ||
+        get().navigationEpoch !== origin.navigationEpoch ||
+        useRaceStore.getState().activeRaceId !== origin.activeRaceId;
       set({ engineSwitch: { sessionId: id, engine } });
       const forkMeta = get().sessions.find((m) => m.id === id);
       const forkWs = forkMeta?.workspaceId
@@ -423,6 +447,10 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
       const forkCwd = forkWs?.folders[0] ?? forkMeta?.cwd ?? '';
       if (forkCwd && !get().settings?.workspaceAutoTrust) {
         const chk = await window.cyberslots.trustCheck({ engine, cwd: forkCwd }).catch(() => undefined);
+        if (isForkStale()) {
+          set({ engineSwitch: null });
+          return;
+        }
         if (chk && !chk.trusted) {
           set({ engineSwitch: null });
           useTrustStore.getState().requestTrust({ engine, cwd: forkCwd, resume: () => get().forkToEngine(id, engine, opts) });
@@ -466,11 +494,15 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
             ...(derived.filePreviewViews ? { filePreviewViews: { ...s.filePreviewViews, [meta.id]: derived.filePreviewViews } } : {}),
           };
         });
-        get().selectSession(meta.id);
+        if (!isForkStale()) {
+          get().selectSession(meta.id);
+        }
         if (!inPlace) void get().loadCron();
       } catch (err) {
         rlog.error('chat', 'sessionForkEngine ipc failed', { sessionId: id, engine }, err);
-        showToast({ message: translate('switchEngineFailed', { msg: stripIpcError(err) }), kind: 'warn' });
+        if (!isForkStale()) {
+          showToast({ message: translate('switchEngineFailed', { msg: stripIpcError(err) }), kind: 'warn' });
+        }
       } finally {
         set({ creating: false, creatingEngine: null, engineSwitch: null });
       }
@@ -481,6 +513,14 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
       const originActiveSessionId = get().activeSessionId;
       const originDashboardOpen = get().dashboardOpen;
       const originMissionZoomSessionId = get().missionZoomSessionId;
+      const originNavigationEpoch = get().navigationEpoch;
+      const originRaceId = useRaceStore.getState().activeRaceId;
+      const isStaleNavigation = (): boolean =>
+        get().activeSessionId !== originActiveSessionId ||
+        get().dashboardOpen !== originDashboardOpen ||
+        get().missionZoomSessionId !== originMissionZoomSessionId ||
+        get().navigationEpoch !== originNavigationEpoch ||
+        useRaceStore.getState().activeRaceId !== originRaceId;
       set({ engineSwitchPlanning: { sessionId: id, engine } });
       let plan: EngineSwitchPlan | null = null;
       try {
@@ -488,9 +528,12 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
           plan = await withIpcTimeout(window.cyberslots.sessionEngineSwitchPlan(id, engine, opts), translate('opEngineSwitchPrecheck'));
         } catch (err) {
           rlog.error('chat', 'sessionEngineSwitchPlan ipc failed', { sessionId: id, engine }, err);
-          showToast({ message: `${translate('engineSwitchPrecheckFailed')}\n${stripIpcError(err)}`, kind: 'warn' });
+          if (!isStaleNavigation()) {
+            showToast({ message: `${translate('engineSwitchPrecheckFailed')}\n${stripIpcError(err)}`, kind: 'warn' });
+          }
         }
         if (plan?.targetModelIssue === 'not-in-catalog') {
+          if (isStaleNavigation()) return;
           showToast({
             message: translate('engineSwitchTargetModelMissing', { model: plan.targetModelId }),
             kind: 'warn',
@@ -498,21 +541,27 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
           return;
         }
         if (fullHandoverBlocked(plan)) {
-          if (!plan) return;
-          if (
-            get().activeSessionId !== originActiveSessionId ||
-            get().dashboardOpen !== originDashboardOpen ||
-            get().missionZoomSessionId !== originMissionZoomSessionId
-          ) {
-            return;
-          }
+          if (!plan || isStaleNavigation()) return;
           set({ engineSwitchOver: { sessionId: id, engine, plan, opts } });
           return;
         }
       } finally {
         set({ engineSwitchPlanning: null });
       }
+      if (isStaleNavigation()) return;
       await get().forkToEngine(id, engine, { ...opts, handover: { mode: 'full' } });
+    },
+
+    /** 统一壳层覆盖视图打开入口（归档 / 用量 / 定时任务 / 设置）：互斥清场并推进 navigationEpoch。 */
+    openShellView(view) {
+      if (view === 'settings') {
+        get().openSettings();
+        return;
+      }
+      get().closeNavigationOverlays();
+      if (view === 'usage') set({ usageOpen: true });
+      else if (view === 'archived') set({ archivedOpen: true });
+      else set({ cronOpen: true });
     },
 
     /** 关闭「历史超出目标窗口」决策框（取消）：不 fork、不建会话，原会话不变。 */
@@ -574,6 +623,135 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
           message: translate('antigravitySessionSwitchFailed', {
             err: stripIpcError(err),
           }),
+          kind: 'warn',
+        });
+        return false;
+      }
+    },
+
+    async loadCodexProviderCatalog(providerId, force = false) {
+      const pid = providerId.trim();
+      if (!pid) return null;
+      const existing = get().codexProviderCatalogs?.[pid];
+      const fetchedAt = codexCatalogFetchedAt.get(pid) ?? 0;
+      const errAt = codexCatalogErrorAt.get(pid) ?? 0;
+      const ttl = existing?.error || !existing?.models?.length ? CODEX_CATALOG_FAIL_TTL_MS : CODEX_CATALOG_TTL_MS;
+      if (!force) {
+        if (existing && Date.now() - fetchedAt < ttl) return existing;
+        if (errAt > 0 && Date.now() - errAt < CODEX_CATALOG_FAIL_TTL_MS) return existing ?? null;
+      }
+      if (get().codexProviderCatalogLoading?.[pid]) return existing ?? null;
+      const fn = window.cyberslots?.codexProviderCatalog;
+      if (typeof fn !== 'function') return null;
+      set((s) => ({
+        codexProviderCatalogLoading: { ...(s.codexProviderCatalogLoading ?? {}), [pid]: true },
+      }));
+      try {
+        const cat = await fn(pid, { force });
+        codexCatalogFetchedAt.set(pid, Date.now());
+        codexCatalogErrorAt.delete(pid);
+        set((s) => {
+          const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
+          delete nextLoading[pid];
+          return {
+            codexProviderCatalogs: { ...(s.codexProviderCatalogs ?? {}), [pid]: cat },
+            codexProviderCatalogLoading: nextLoading,
+          };
+        });
+        return cat;
+      } catch {
+        codexCatalogErrorAt.set(pid, Date.now());
+        set((s) => {
+          const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
+          delete nextLoading[pid];
+          return { codexProviderCatalogLoading: nextLoading };
+        });
+        return existing ?? null;
+      }
+    },
+
+    async switchSessionProvider(req) {
+      const { sessionId } = req;
+      if ((get().codexProviderSwitching ?? {})[sessionId]) return false;
+      const fn = window.cyberslots?.sessionSwitchProvider;
+      if (typeof fn !== 'function') return false;
+      set((s) => ({
+        codexProviderSwitching: { ...(s.codexProviderSwitching ?? {}), [sessionId]: true },
+      }));
+      try {
+        const result = await fn(req);
+        set((s) => {
+          const prevUi = s.ui[sessionId];
+          const prevMeta = s.sessions.find((item) => item.id === sessionId);
+          const providerChanged = result.rebuiltThread || (result.pinned !== false && prevMeta?.codexProviderId !== result.providerId);
+          const nextSwitching = { ...(s.codexProviderSwitching ?? {}) };
+          delete nextSwitching[sessionId];
+          const nextEfforts = { ...s.efforts };
+          if (result.effort) nextEfforts[sessionId] = result.effort;
+          else delete nextEfforts[sessionId];
+          return {
+            sessions: s.sessions.map((item) =>
+              item.id === sessionId
+                ? {
+                    ...item,
+                    ...(result.pinned !== false ? { codexProviderId: result.providerId } : {}),
+                    modelId: result.modelId,
+                    effort: result.effort,
+                    ...(result.rebuiltThread ? { engineSessionId: undefined, engineSessionCwd: undefined } : {}),
+                  }
+                : item,
+            ),
+            efforts: nextEfforts,
+            codexProviderSwitching: nextSwitching,
+            ...(prevUi
+              ? {
+                  ui: {
+                    ...s.ui,
+                    [sessionId]: {
+                      ...prevUi,
+                      models: {
+                        ...prevUi.models,
+                        current: result.modelId,
+                        ...(providerChanged ? { available: [] } : {}),
+                      },
+                      ...(providerChanged ? { thinking: undefined } : {}),
+                    },
+                  },
+                }
+              : {}),
+          };
+        });
+        showToast({
+          message: translate('codexProviderSwitchedToast', {
+            provider: result.providerLabel,
+            model: result.modelId,
+          }),
+          kind: 'info',
+        });
+        return true;
+      } catch (err) {
+        set((s) => {
+          const nextSwitching = { ...(s.codexProviderSwitching ?? {}) };
+          delete nextSwitching[sessionId];
+          return { codexProviderSwitching: nextSwitching };
+        });
+        if (!req.confirmRebuild && isConfirmRebuildError(err)) {
+          const cachedCat = get().codexProviderCatalogs?.[req.providerId.trim()];
+          const confirmed = await confirmAction({
+            title: translate('codexProviderSwitchConfirmTitle'),
+            message: translate('codexProviderSwitchConfirmBody', {
+              provider: cachedCat?.providerLabel || req.providerId,
+              model: req.modelId || cachedCat?.defaultModel || translate('model'),
+            }),
+            confirmLabel: translate('codexProviderSwitchConfirmAction'),
+          });
+          if (confirmed) {
+            return get().switchSessionProvider({ ...req, confirmRebuild: true });
+          }
+          return false;
+        }
+        showToast({
+          message: translate('codexProviderSwitchFailed', { msg: stripIpcError(err) }),
           kind: 'warn',
         });
         return false;

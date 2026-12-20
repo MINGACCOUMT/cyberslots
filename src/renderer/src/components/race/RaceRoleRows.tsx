@@ -76,6 +76,8 @@ export interface RaceRoleRowsProps {
   values: Partial<Record<RaceRole, RaceRoleRowValue>>;
   /** 模型目录（`useEngineCatalogs().modelOptions`）。 */
   modelOptions: (engine: EngineId) => readonly ModelOption[];
+  /** 未过滤 hidden 的统一有效候选集（保留被隐藏当前模型的展示名与 provider 分组）。 */
+  effectiveModelOptions?: (engine: EngineId, opts?: { current?: string }) => readonly ModelOption[];
   /** 目标引擎默认/覆盖解析器（来自 `useEngineTargetResolver` / `createDesktopTargetResolver`）。 */
   resolveTarget: (engine: EngineId, target?: EngineTargetSelectionLike) => EngineResolvedTargetFields;
   engineOrder: readonly EngineId[];
@@ -99,6 +101,7 @@ export function RaceRoleRows({
   roles,
   values,
   modelOptions,
+  effectiveModelOptions,
   resolveTarget,
   engineOrder,
   availability,
@@ -115,17 +118,19 @@ export function RaceRoleRows({
       {roles.map((role) => {
         const d = values[role];
         if (!d) return null;
-        const mOpts = modelOptions(d.engine);
         const resolved = resolveTarget(d.engine, d);
         const effectiveModelId = resolved.effectiveModelId;
         const effOpts = resolved.efforts;
         const effectiveEffort = resolved.effectiveEffort ?? '';
-        // 直接以引擎设置默认 / 目录默认回显具体模型，不显示「跟随引擎默认」或「引擎默认」哨兵。
-        const modelItems = withCurrent(
-          [...mOpts],
-          effectiveModelId,
-          (value) => ({ value, label: value }),
-        );
+        // 直接以引擎设置默认 / 目录默认回显具体模型，不显示「跟随引擎默认」或「引擎默认」哨兵；
+        // 优先走 effectiveModelOptions，保留被隐藏当前模型的展示名与 provider 分组（3A）。
+        const modelItems = effectiveModelOptions
+          ? [...effectiveModelOptions(d.engine, { current: effectiveModelId })]
+          : withCurrent(
+              [...modelOptions(d.engine)],
+              effectiveModelId,
+              (value) => ({ value, label: value }),
+            );
         // DSH 模式附翼：仅 dsh 引擎出现；Builder 在会话创建前可切，创建后转只读锁形；
         // 其余角色由主进程硬编码 standard，恒为只读。
         const presetSupported = engineSupportsAgentPreset(d.engine);

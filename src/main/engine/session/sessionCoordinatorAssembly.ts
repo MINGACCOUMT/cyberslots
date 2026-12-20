@@ -320,6 +320,7 @@ export interface SessionCoordinatorAssemblyDeps {
   onSessionDeletedState: (sessionId: string, deletedMeta: SessionMeta) => void;
   forgetSessionRuntimeStateOnClose: (sessionId: string) => void;
   prepareRaceContextHandover: LifecycleOpsHost['prepareRaceContextHandover'];
+  isProviderHandovering?: (sessionId: string) => boolean;
   materializeSessionLinks?: (
     hostSessionId: string,
     links: readonly SessionLinkDraftItem[],
@@ -424,7 +425,9 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     isCancelling,
     isClosing: (sessionId) => state.closingSessions.has(sessionId),
     isAccountHandovering: (sessionId) =>
-      deps.agyRecovery.isHandovering(sessionId) || deps.agyRecovery.pendingOutcome(sessionId) !== undefined,
+      deps.agyRecovery.isHandovering(sessionId) ||
+      runtimeLifecycle.isHandovering(sessionId) ||
+      deps.agyRecovery.pendingOutcome(sessionId) !== undefined,
     worktreeOpBlocking: deps.worktreeOpBlocking,
     hasActiveTurnRetry: (sessionId) => deps.turnRetryOf(sessionId) !== undefined,
     isShuttingDown: deps.isShuttingDown,
@@ -751,7 +754,9 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     closingSessions: state.closingSessions,
     undoingSessions: state.undoingSessions,
     compactingSessions: state.compactingSessions,
-    isHandovering: (sessionId) => deps.agyRecovery.isHandovering(sessionId),
+    isHandovering: (sessionId) =>
+      deps.agyRecovery.isHandovering(sessionId) || runtimeLifecycle.isHandovering(sessionId),
+    isProviderHandovering: deps.isProviderHandovering,
     userStopPending: state.userStopPending,
     userStopPendingOpenTurn: state.userStopPendingOpenTurn,
     turnOpen: state.turnOpen,
@@ -1104,7 +1109,8 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     flushBackgroundUsage: deps.flushBackgroundUsage,
     clearDeferredCompletion,
     hasActiveDerived: deps.hasActiveDerived,
-    isHandovering: (sessionId) => deps.agyRecovery.isHandovering(sessionId),
+    isHandovering: (sessionId) =>
+      deps.agyRecovery.isHandovering(sessionId) || runtimeLifecycle.isHandovering(sessionId),
     closeOrderingSession: (sessionId) => deps.turnOrdering.closeSession(sessionId),
     resetEngineBgTasks: deps.resetEngineBgTasks,
     releaseBuiltinMcpSession: (sessionId) => releaseBuiltinMcpSession(deps.builtinMcpProviders.values(), sessionId),

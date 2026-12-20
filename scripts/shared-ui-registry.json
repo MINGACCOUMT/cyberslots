@@ -321,6 +321,15 @@
       },
       "wrapperBudget": { "lines": 45, "statements": 8, "tokens": 260 },
       "copyRunTokens": 40
+    },
+    {
+      "name": "ModelPillLabel",
+      "shared": "src/shared-ui/components/ModelPillLabel.tsx",
+      "desktop": "src/renderer/src/components/ModelPillLabel.tsx",
+      "mobile": "mobile/src/components/ModelPillLabel.tsx",
+      "exports": ["ModelPillLabel"],
+      "wrapperBudget": { "lines": 4, "statements": 1, "tokens": 30 },
+      "copyRunTokens": 40
     }
   ]
 }

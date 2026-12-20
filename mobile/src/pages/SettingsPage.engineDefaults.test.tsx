@@ -225,7 +225,8 @@ describe('SettingsPage 引擎默认配置（模型 / 思考深度）', () => {
       },
     });
     await openEngines();
-    await click(buttonsIn(host, 'GLM 5.3')[0]);
+    // 有效候选跨 wb / kimi 两个 provider，触发器按新 3A 口径显示 `WorkBuddy/GLM 5.3`。
+    await click(buttonsIn(host, 'WorkBuddy/GLM 5.3')[0]);
 
     const list = document.body.querySelector('[data-model-list]');
     expect(list).toBeTruthy();

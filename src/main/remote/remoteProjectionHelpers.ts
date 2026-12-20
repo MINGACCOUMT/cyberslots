@@ -238,7 +238,7 @@ export function ingestRemoteEnvelopeImpl(remote: RemoteEnvelopeHost, env: Engine
       remote.markUpdated(meta.id);
       const engineChanged = typeof ev.patch.engine === 'string';
       if (engineChanged) remote.markUpdated(meta.id);
-      const keys = ['modelId', 'effort', 'capabilities', 'kimiChannel', 'antigravityAccountSlot'] as const;
+      const keys = ['modelId', 'effort', 'capabilities', 'kimiChannel', 'antigravityAccountSlot', 'codexProviderId'] as const;
       if (engineChanged || keys.some((k) => k in ev.patch)) {
         remote.pushRuntime(meta);
         if ('antigravityAccountSlot' in ev.patch) {

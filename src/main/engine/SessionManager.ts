@@ -48,6 +48,7 @@ import type {
   TowerInboxView,
 } from '@shared/types';
 import { antigravityAccountPoolSupported, type AntigravityAccountSlotId } from '@shared/antigravity';
+import type { SwitchProviderRequest, SwitchProviderResult } from '@shared/codexProvider';
 import type { SessionFamilyNode } from '@shared/sessionFamily';
 import { sessionPolicyFor, type SessionPolicy } from '@shared/sessionPolicy';
 import { assertSessionWriteControlAllowed, resolveAdapterMcpAccess } from './session/sessionAccessGuard';
@@ -135,6 +136,9 @@ import {
   collectBuiltinMcp,
   type BuiltinMcpProvider,
 } from './builtinMcp';
+import type { BuiltinMcpHttpGateway } from '../infra/builtinMcpHttpGateway';
+import { resolveSessionMcpAccess } from './mcp/sessionMcpAccess';
+import type { SessionMcpRouter } from './mcp/SessionMcpRouter';
 import type { PermissionHandler } from './permissionRouter';
 import { fetchKimiCatalog, engineEffortsFor as resolveEngineEffortsFor, refreshOmpCatalog } from './engineCatalogFacade';
 import type { BrowserToolProvider, ComputerToolProvider } from './toolProviders';
@@ -203,7 +207,9 @@ import {
   seedSessionUsageOnStart,
   singleActiveSessionIdForEngine,
   writeSessionsAtomically,
+  writeSessionsAtomicallyStrict,
 } from './session/sessionRuntimeFacadeHelpers';
+import { switchCodexSessionProvider } from './session/sessionProviderSwitch';
 import {
   clearBgNoticeTimers as clearBgNoticeTimerEntries,
   clearDeferredRealizeTimers as clearDeferredRealizeTimerEntries,
@@ -250,6 +256,9 @@ export class SessionManager implements SessionPort {
   private readonly engineMaintenanceGates = new Map<EngineId, Set<() => boolean>>();
   private readonly towerOps: SessionTowerOps;
   private readonly swarmCoordinator: SessionSwarmCoordinator;
+  private sharedMcpRouter: SessionMcpRouter | undefined;
+  private builtinMcpGateway: BuiltinMcpHttpGateway | undefined;
+  private readonly gatewayServerDisposers = new Map<string, () => void>();
   private get hostsForRegistry(): EngineHostRefs {
     return {
       kapHost: this.kapHost,
@@ -257,6 +266,8 @@ export class SessionManager implements SessionPort {
       opencodeHub: this.opencodeHub,
       dshHost: this.dshHost,
       dshCatalog: this.dshCatalog,
+      ...(this.sharedMcpRouter ? { sharedMcpRouter: this.sharedMcpRouter } : {}),
+      ...(this.builtinMcpGateway ? { builtinMcpGateway: this.builtinMcpGateway } : {}),
     };
   }
   private get adapterEpochDrops(): number { return this.eventRouter.getAdapterEpochDrops(); }
@@ -318,6 +329,7 @@ export class SessionManager implements SessionPort {
   private get pendingDispatchMeta() { return this.smState.pendingDispatchMeta; }
   private get userStopPending() { return this.smState.userStopPending; }
   private get compactingSessions() { return this.smState.compactingSessions; }
+  private readonly providerHandoverSessions = new Set<string>();
 
   private readonly turnClock: TurnClock;
   private target: WebContents | undefined;
@@ -441,11 +453,15 @@ export class SessionManager implements SessionPort {
     return this.sessions.get(sessionId)?.readOnlyToolMode;
   }
 
+  private isSessionHandovering(sessionId: string): boolean {
+    return this.agyRecovery.isHandovering(sessionId) || this.runtimeLifecycle.isHandovering(sessionId);
+  }
+
   private bgTasksFor(sessionId: string): BackgroundTaskRegistry | undefined {
     return ensureSessionBgTasks(
       this.sessions,
       sessionId,
-      (id) => this.agyRecovery.isHandovering(id),
+      (id) => this.isSessionHandovering(id),
       (id, ev) => this.forward(id, ev),
       (sid, snap) => this.usageRuntimeCoordinator.onBackgroundTasksSnapshot(sid, snap),
     );
@@ -851,15 +867,17 @@ export class SessionManager implements SessionPort {
       rehomeRuntime: (s, adapter) => this.rehomeRuntime(s, adapter),
       makeScratchDir: (id) => this.makeScratchDir(id),
       forkWindowFor: (engine, modelId, persisted) => this.forkWindowFor(engine, modelId, persisted),
-      nativeHandover: (codec, dir, model, history, preset) => this.nativeHandover(codec, dir, model, history, preset),
+      nativeHandover: (codec, dir, model, history, preset, modelProvider) =>
+        this.nativeHandover(codec, dir, model, history, preset, modelProvider),
       clearPendingSteerEcho: (sessionId) => this.clearPendingSteerEcho(sessionId),
       abortPendingDispatches: (sessionId) => this.abortPendingDispatches(sessionId),
       clearSubagentTranscriptCache: (sessionId) => this.clearSubagentTranscriptCache(sessionId),
       pruneSubagentApplyPending: (sessionId) => this.pruneSubagentApplyPending(sessionId),
       onSessionDeletedState: (sessionId, deletedMeta) => this.onSessionDeletedState(sessionId, deletedMeta),
       forgetSessionRuntimeStateOnClose: (sessionId) => this.forgetSessionRuntimeStateOnClose(sessionId),
-      prepareRaceContextHandover: (snapshot, engine, modelId, cwd, agentPreset) =>
-        this.prepareRaceContextHandover(snapshot, engine, modelId, cwd, agentPreset),
+      prepareRaceContextHandover: (snapshot, engine, modelId, cwd, agentPreset, modelProvider) =>
+        this.prepareRaceContextHandover(snapshot, engine, modelId, cwd, agentPreset, modelProvider),
+      isProviderHandovering: (sessionId) => this.providerHandoverSessions.has(sessionId),
       materializeSessionLinks: (hostSessionId, links, totalBudget) =>
         this.sessionLinkMaterializer
           ? this.sessionLinkMaterializer(hostSessionId, links, totalBudget)
@@ -1006,22 +1024,73 @@ export class SessionManager implements SessionPort {
   private get permissionRouter() { return this.derivedRegistry.permissionRouter; }
   private get subagentCancelHandlers() { return this.derivedRegistry.subagentCancelHandlers; }
   private get permissionInterceptor() { return this.derivedRegistry.permissionInterceptor; }
+  /** 接入共享宿主 MCP 路由与 Streamable HTTP 网关，并同步已登记的全部内置 provider。 */
+  setSharedMcp(router: SessionMcpRouter, gateway: BuiltinMcpHttpGateway): void {
+    this.sharedMcpRouter = router;
+    this.builtinMcpGateway = gateway;
+    for (const provider of this.builtinMcpProviders.values()) {
+      this.syncGatewayServerForProvider(provider);
+    }
+  }
+
+  /** 对指定引擎的活跃会话触发实时 MCP 权限对账（Router 立即撤销 + 会话级权限热同步）。 */
+  syncSharedMcpSessions(engine?: EngineId): void {
+    for (const s of this.sessions.values()) {
+      if (engine && s.meta.engine !== engine) continue;
+      if (!s.adapter || s.meta.status === 'closed') continue;
+      const adapter = s.adapter as { syncMcpAccess?: () => Promise<void> };
+      if (typeof adapter.syncMcpAccess === 'function') {
+        void adapter.syncMcpAccess().catch((err) => {
+          log.debug('session', 'shared MCP live sync deferred for retry', {
+            sessionId: s.meta.id,
+            engine: s.meta.engine,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    }
+  }
+
+  private syncGatewayServerForProvider(provider: BuiltinMcpProvider): void {
+    this.gatewayServerDisposers.get(provider.id)?.();
+    this.gatewayServerDisposers.delete(provider.id);
+    const srv = this.builtinMcpGateway && provider.gatewayMcpServer?.();
+    if (srv) {
+      this.gatewayServerDisposers.set(provider.id, this.builtinMcpGateway!.registerServer(srv));
+    }
+  }
+
   /** 注册通用内置 MCP 提供方（按 provider.id 去重），返回取消函数。 */
   registerBuiltinMcpProvider(provider: BuiltinMcpProvider): () => void {
     this.builtinMcpProviders.set(provider.id, provider);
+    this.syncGatewayServerForProvider(provider);
     return () => {
-      if (this.builtinMcpProviders.get(provider.id) === provider) this.builtinMcpProviders.delete(provider.id);
+      if (this.builtinMcpProviders.get(provider.id) === provider) {
+        this.builtinMcpProviders.delete(provider.id);
+        this.gatewayServerDisposers.get(provider.id)?.();
+        this.gatewayServerDisposers.delete(provider.id);
+      }
     };
   }
 
   setBrowserTools(provider: BrowserToolProvider | undefined): void {
-    if (!provider) this.builtinMcpProviders.delete('browser');
-    else this.registerBuiltinMcpProvider(adaptLegacyToolProvider('browser', 'browser', provider, (ctx) => ctx.settings.browserUse.enabled));
+    if (!provider) {
+      this.builtinMcpProviders.delete('browser');
+      this.gatewayServerDisposers.get('browser')?.();
+      this.gatewayServerDisposers.delete('browser');
+    } else {
+      this.registerBuiltinMcpProvider(adaptLegacyToolProvider('browser', 'browser', provider, (ctx) => ctx.settings.browserUse.enabled));
+    }
   }
 
   setComputerTools(provider: ComputerToolProvider | undefined): void {
-    if (!provider) this.builtinMcpProviders.delete('computer');
-    else this.registerBuiltinMcpProvider(adaptLegacyToolProvider('computer', 'computer', provider, (ctx) => ctx.settings.computerUse));
+    if (!provider) {
+      this.builtinMcpProviders.delete('computer');
+      this.gatewayServerDisposers.get('computer')?.();
+      this.gatewayServerDisposers.delete('computer');
+    } else {
+      this.registerBuiltinMcpProvider(adaptLegacyToolProvider('computer', 'computer', provider, (ctx) => ctx.settings.computerUse));
+    }
   }
 
   private get raceRoleSessionsOf() { return this.derivedRegistry.raceRoleSessionsOf; }
@@ -1157,8 +1226,9 @@ export class SessionManager implements SessionPort {
     modelId: string,
     cwd: string,
     agentPreset?: string,
+    modelProvider?: string,
   ): Promise<import('@shared/raceContext').RaceSessionHandover> {
-    return this.switchCoordinator.prepareRaceContextHandover(snapshot, engine, modelId, cwd, agentPreset);
+    return this.switchCoordinator.prepareRaceContextHandover(snapshot, engine, modelId, cwd, agentPreset, modelProvider);
   }
 
   async create(req: SessionCreateRequest): Promise<SessionMeta> {
@@ -1707,8 +1777,9 @@ export class SessionManager implements SessionPort {
     model: string,
     history: UnifiedMessage[],
     agentPreset?: string,
+    modelProvider?: string,
   ): { engineSessionId: string; chars: number; path: string; stats: NativeCodecStats } | undefined {
-    return this.switchCoordinator.nativeHandover(codec, cwd, model, history, agentPreset);
+    return this.switchCoordinator.nativeHandover(codec, cwd, model, history, agentPreset, modelProvider);
   }
 
   /** **协议级**原生交接的延迟注入（只有 `inject` 没有 `encode` 的 codec）。 */
@@ -2067,6 +2138,83 @@ export class SessionManager implements SessionPort {
 
   async switchAntigravityAccount(sessionId: string, slot: AntigravityAccountSlotId): Promise<SessionMeta> {
     return this.runtimeLifecycle.switchAntigravityAccountManual(sessionId, slot);
+  }
+
+  /** 会话级切换 Codex `[model_providers.*]`：事务化落盘（失败回滚）+ 隔离重启线程 + 有历史时携带本地上下文。 */
+  async switchProvider(req: SwitchProviderRequest): Promise<SwitchProviderResult> {
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () =>
+        switchCodexSessionProvider(
+          {
+            sessions: this.sessions,
+            closingSessions: this.closingSessions,
+            undoingSessions: this.undoingSessions,
+            compactingSessions: this.compactingSessions,
+            messageStore: this.messageStore,
+            isShuttingDown: () => this.shuttingDown,
+            require: (id) => this.require(id),
+            hasPendingWork: (id, ignoreIdleAdapter, ignoreStarting) =>
+              this.hasPendingWork(id, ignoreIdleAdapter, ignoreStarting),
+            getMessages: (id) => this.getMessages(id),
+            seedHistoryFor: (id, opts) => this.seedHistoryFor(id, opts),
+            persistMetasOrThrow: () => this.persistMetasOrThrow(),
+            close: (id) => this.close(id),
+            forward: (id, ev) => this.forward(id, ev),
+            notifyMetasChanged: () => this.notifyMetasChanged(),
+            appendSystemText: (id, text) => this.appendSystemText(id, text),
+            clearSessionRuntimeModels: (id) => {
+              this.eventRouter.clearRuntimeModelsAndThinking(id);
+              const snap = this.runtimeSnaps.get(id);
+              if (!snap || (snap.models === undefined && snap.thinking === undefined)) return;
+              const next = { ...snap };
+              delete next.models;
+              delete next.thinking;
+              this.runtimeSnaps.set(id, next);
+            },
+            removeSeedFile: (id) => this.persistenceCoordinator.contextSeedStore.removeSeedFile(id),
+            retireOrForceDisposeAdapter: (s) => {
+              const old = this.detachAdapter(s);
+              s.meta.status = 'closed';
+              if (old) void old.dispose().catch(() => undefined);
+            },
+            providerSwitchEpochOf: (id) => this.subagentCoordinator.providerSwitchEpochOf(id),
+            bumpProviderSwitchEpoch: (id) => this.subagentCoordinator.bumpProviderSwitchEpoch(id),
+            onRuntimeIdle: (id) => this.queueCoordinator?.onSessionStatus?.(id, 'idle'),
+            runSerializedModelWrite: (id, task) => this.subagentCoordinator.runSerializedModelWrite(id, task),
+            serializeProviderHandover: (id, s, task) => this.runtimeLifecycle.serializeProviderHandover(id, s, task),
+            onProviderHandoverChange: (id, active) => {
+              if (active) this.providerHandoverSessions.add(id);
+              else this.providerHandoverSessions.delete(id);
+            },
+            setModelDirect: (id, modelId, expectedProviderEpoch) => {
+              if (
+                !this.sessions.has(id) ||
+                this.closingSessions.has(id) ||
+                this.providerHandoverSessions.has(id) ||
+                (expectedProviderEpoch !== undefined &&
+                  this.subagentCoordinator.providerSwitchEpochOf(id) !== expectedProviderEpoch)
+              ) {
+                return Promise.resolve();
+              }
+              return this.setModel(id, modelId);
+            },
+            setEffortDirect: (id, effort, expectedProviderEpoch) => {
+              if (
+                !this.sessions.has(id) ||
+                this.closingSessions.has(id) ||
+                this.providerHandoverSessions.has(id) ||
+                (expectedProviderEpoch !== undefined &&
+                  this.subagentCoordinator.providerSwitchEpochOf(id) !== expectedProviderEpoch)
+              ) {
+                return;
+              }
+              this.setEffort(id, effort);
+            },
+          },
+          req,
+        ),
+      { sessionId: req.sessionId, strict: true },
+    );
   }
 
   async rehomeAntigravitySlotForModel(sessionId: string, modelId: string, effort?: string): Promise<boolean> {
@@ -3004,13 +3152,14 @@ export class SessionManager implements SessionPort {
       settings,
       userDataDir: this.userDataDir,
       sink,
-      hosts: {
-        kapHost: this.kapHost,
-        opencodeHost: this.opencodeHost,
-        opencodeHub: this.opencodeHub,
-        dshHost: this.dshHost,
-        dshCatalog: this.dshCatalog,
-      },
+      hosts: this.hostsForRegistry,
+      adapterEpoch,
+      resolveLiveMcpAccess: () =>
+        resolveSessionMcpAccess(
+          this.sessions.get(meta.id)?.meta ?? meta,
+          this.settings.get(),
+          this.builtinMcpProviders.values(),
+        ),
       resumeSessionId,
       effectiveResumeSessionId,
       quietResumeFallback,
@@ -3098,7 +3247,7 @@ export class SessionManager implements SessionPort {
       event,
       shuttingDown: this.shuttingDown,
       sessions: this.sessions,
-      isHandovering: (id) => this.agyRecovery.isHandovering(id),
+      isHandovering: (id) => this.isSessionHandovering(id),
       backgroundTasksSnapshot: (id) => this.backgroundTasksSnapshot(id),
       bgTasksFor: (id) => this.bgTasksFor(id),
       turnOpen: this.turnOpen,
@@ -3286,6 +3435,21 @@ export class SessionManager implements SessionPort {
     const next = this.metaWriteChain.then(run, run);
     this.metaWriteChain = next;
     next.finally(() => this.emitMetasChanged()).catch(() => {});
+    return next;
+  }
+
+  /** 严格同步写盘：复用 `metaWriteChain` 串行队列并在写入失败时原样抛出，供事务提交方回滚。 */
+  persistMetasOrThrow(): Promise<void> {
+    if (this.persistMetasTimer) {
+      clearTimeout(this.persistMetasTimer);
+      this.persistMetasTimer = null;
+    }
+    const file = this.metaFile;
+    const run = (): Promise<void> =>
+      writeSessionsAtomicallyStrict(file, this.list(), this.persistenceCoordinator.contextSeedStore);
+    const next = this.metaWriteChain.then(run, run);
+    this.metaWriteChain = next.catch(() => undefined);
+    next.then(() => this.emitMetasChanged()).catch(() => undefined);
     return next;
   }
 

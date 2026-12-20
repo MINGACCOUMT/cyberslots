@@ -9,7 +9,14 @@ import { nativeRaceHandover, type NativeHandoverResult } from './raceHistoryInje
 
 export interface RaceHandoverHost {
   resolveWindow(engine: EngineId, modelId: string): Promise<number | undefined>;
-  encodeNative(codec: NativeCodec, cwd: string, model: string, history: UnifiedMessage[], preset?: string): NativeHandoverResult | undefined;
+  encodeNative(
+    codec: NativeCodec,
+    cwd: string,
+    model: string,
+    history: UnifiedMessage[],
+    preset?: string,
+    modelProvider?: string,
+  ): NativeHandoverResult | undefined;
 }
 
 export async function prepareRaceHandover(
@@ -20,9 +27,10 @@ export async function prepareRaceHandover(
   agentPreset: string | undefined,
   host: RaceHandoverHost,
   initialContextSeed?: string,
+  modelProvider?: string,
 ): Promise<RaceSessionHandover> {
   const window = await host.resolveWindow(engine, modelId);
-  return nativeRaceHandover(snapshot, engine, modelId, cwd, window, agentPreset, host.encodeNative, initialContextSeed);
+  return nativeRaceHandover(snapshot, engine, modelId, cwd, window, agentPreset, host.encodeNative, initialContextSeed, modelProvider);
 }
 
 /** 降级补种：以最新历史重建种子，保留系统提示且不叠加任何旧历史段。 */

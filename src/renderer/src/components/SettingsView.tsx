@@ -28,8 +28,8 @@ import { effortLabel } from '@shared/format';
 import { DEFAULT_DEVICE_MONITOR_CONFIG, DEVICE_THRESHOLD_MIN_PERCENT, DEVICE_THRESHOLD_MAX_PERCENT, DEVICE_DURATION_MIN_SEC, DEVICE_DURATION_MAX_SEC } from '@shared/deviceMetrics';
 import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN } from '@shared/panelWidth';
 import { useEngineCatalogs } from '../hooks/useEngineCatalogs';
-import { withCurrent } from '@shared/modelCatalog';
-import { useEscClose } from '../hooks/useEscClose';
+import { useLayerEscape } from '../layers/useLayerEscape';
+import { ESCAPE_PRIORITY, Z_CLASS } from '../layers/zIndex';
 import { useOverlayTransition } from '../hooks/useOverlayTransition';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { McpServersSection, SkillsSection } from './SettingsExtensions';
@@ -123,6 +123,7 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
     'composerSettingsExpandAuto', 'composerSettingsExpandMenuOnly', 'composerSettingsExpandModeTip',
     'composerSettingsVoiceStatusOn', 'composerSettingsVoiceStatusOff', 'composerSettingsMobileOptionBNote',
     'composerSettingsMobileShortcuts', 'composerSettingsMobileShortcutsHint',
+    'composerSettingsShowModelProvider', 'composerSettingsShowModelProviderHint', 'composerSettingsPreviewProviderHidden',
     'composerSettingsActionSwarm', 'composerSettingsActionTower', 'composerSettingsActionFiles',
     'composerSettingsActionPhotos', 'composerSettingsActionExpand', 'composerSettingsActionSessionLink',
     'modePlan', 'permission', 'goal', 'settingsRace', 'xagentTitle', 'browserControl', 'computerControl',
@@ -193,7 +194,7 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
     'webSetUrlOpen', 'webSetRules', 'webSetPwManager', 'webSecPermissions', 'webChromeImportSection',
   ],
   'tool-voice': [
-    'sttSection', 'sttEnableLabel', 'sttTencentSecretId', 'sttTencentSecretKey', 'sttTencentAppId',
+    'sttSection', 'sttEnableLabel', 'sttDesktopEnableLabel', 'sttTencentSecretId', 'sttTencentSecretKey', 'sttTencentAppId',
     'sttTencentEngine', 'sttTencentFilterPunc', 'sttTencentFilterModal', 'sttTencentConvertNum',
   ],
   'tool-documents': [
@@ -343,7 +344,10 @@ export default function SettingsView(): JSX.Element | null {
     });
   }, [open, category, engineOrder, settingsQuery, sidebarWidth, storeFocusEngine, storeFocusCategory]);
 
-  useEscClose(open, () => useChatStore.setState({ settingsOpen: false }));
+  useLayerEscape(open, () => useChatStore.setState({ settingsOpen: false }), {
+    scope: 'window',
+    priority: ESCAPE_PRIORITY.shellView,
+  });
 
   // 设置搜索命中高亮 + 首项滚动。内容 pane 在分类切换后重新渲染，
   // 这里用 rAF 等 React 提交完成后再扫描真实 DOM，避免量到旧树。
@@ -473,7 +477,7 @@ export default function SettingsView(): JSX.Element | null {
     }`;
 
   return (
-    <div className={`absolute inset-0 z-30 flex bg-bg-canvas ${stage === 'leaving' ? 'overlay-slide-out' : 'overlay-slide-in'}`}>
+    <div className={`absolute inset-0 ${Z_CLASS.shellOverlay} flex bg-bg-canvas ${stage === 'leaving' ? 'overlay-slide-out' : 'overlay-slide-in'}`}>
       {/* 分类导航 — 宽度与侧栏一致（消除进出横向跳动） */}
       <aside style={{ width: sidebarWidth }} className="relative flex shrink-0 flex-col overflow-hidden">
         <div className="flex shrink-0 flex-col px-3 pt-2.5">
@@ -1597,7 +1601,7 @@ function EnginesOverviewPane({ commit, onOpenEngine }: PaneProps & { onOpenEngin
 const SUBAGENT_CARD: Partial<
   Record<SubagentCapabilityLevel, (engine: EngineId, ctx: { snap: EngineConfigsSnapshot | null }) => JSX.Element>
 > = {
-  'per-role': (engine) => <SubagentRolesCard engine={engine} />,
+  'per-role': (engine) => <SubagentRolesCard key={engine} engine={engine} />,
   unified: (_engine, ctx) => <KimiSubagentCard snap={ctx.snap} />,
 };
 
@@ -1703,19 +1707,17 @@ function EngineDefaultsCard({ engine }: { engine: EngineId }): JSX.Element | nul
   const lang = useLang();
   const settings = useChatStore((s) => s.settings);
   const saveSettings = useChatStore((s) => s.saveSettings);
-  const { modelOptions, effortOptions, dshCatalog } = useEngineCatalogs(true);
+  const { effectiveModelOptions, effortOptions, dshCatalog } = useEngineCatalogs(true);
   const dshCatalogLoading = useChatStore((s) => s.dshCatalogLoading);
   const def = settings?.engineDefaults?.[engine] ?? {};
-  const models = modelOptions(engine);
   const efforts = effortOptions(engine, def.modelId ?? '');
   // dsh 目录冷启动拉取在途（dsh web spawn 可达十几秒）——显「读取中」并禁用，防误判永远拉不到。
   const dshPending = engineUsesDshCatalog(engine) && dshCatalogLoading && !(dshCatalog && !dshCatalog.error && dshCatalog.models.length > 0);
-  // 哨兵「跟随引擎默认」在首；当前模型不在目录里时由共享 withCurrent 补在哨兵之后。
-  const modelItems = withCurrent(
-    [{ value: '', label: dshPending ? t('dshCatalogLoading') : t('engineDefaultFollow') }, ...models],
-    def.modelId,
-    (v) => ({ value: v, label: v }),
-  );
+  // 哨兵「跟随引擎默认」置顶；被隐藏的当前模型仍保留完整展示名与 group/groupLabel（3A）。
+  const modelItems = effectiveModelOptions(engine, {
+    current: def.modelId,
+    sentinel: { value: '', label: dshPending ? t('dshCatalogLoading') : t('engineDefaultFollow') },
+  });
   // 未配置时的「实际会用什么」：取 dsh 清单里 isDefault 标记项（实测 = standard）。
   // 胶囊直接把它作为选中项，故不再需要「跟随默认」这种含糊文案。
   const dshDefaultPreset = dshCatalog?.presets.find((p) => p.isDefault) ?? dshCatalog?.presets[0];

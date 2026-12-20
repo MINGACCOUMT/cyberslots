@@ -109,6 +109,10 @@ export interface CodexInboundFrame {
 export interface CodexAdapterOptions {
   cwd: string;
   modelId?: string;
+  /** 会话显式绑定的 Codex `model_provider` ID（经进程级 `-c model_provider=...` 注入，openThread 回包校对）。 */
+  modelProvider?: string;
+  /** 是否在未绑定会话上自动持久化 codex 回报的 `modelProvider`（仅多 Provider 场景 B 为 true，场景 A 严禁污染 meta）。 */
+  autoPersistProvider?: boolean;
   permissionMode?: PermissionMode;
   planMode?: boolean;
   resumeThreadId?: string;

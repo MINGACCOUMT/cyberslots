@@ -1,15 +1,24 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Search, Users, X } from 'lucide-react';
-import { filterModelOptions, shouldShowModelSearch, withCurrent, type ModelOption } from '@shared/modelCatalog';
-import { isValidSubagentModel, type SubagentCapability } from '@shared/subagentCapabilities';
-import type { EngineId, KimiConfigModel, OpencodeModelEntry, SubagentRole } from '@shared/types';
+import type { SessionProviderScope } from '@shared/codexProvider';
+import {
+  buildEffectiveModelOptions,
+  filterModelOptions,
+  formatSelectedModelLabel,
+  shouldShowModelSearch,
+  summarizeModelProviders,
+  type ModelOption,
+} from '@shared/modelCatalog';
+import { type SubagentCapability } from '@shared/subagentCapabilities';
+import type { EngineId, OpencodeModelEntry, SubagentRole } from '@shared/types';
 import type { SubagentRow } from '../../store/chatStore';
 import { subagentInheritLabel, useT } from '../../i18n';
 import { ENGINE_LABELS } from '../EngineIcon';
 import { HeightMorph } from '../HeightMorph';
 import { ModelList } from '../ModelList';
 import { Tip } from '../Tip';
-import { DropdownItem, EffortSlider } from './ComposerBars';
+import { CodexProviderSwitcher } from './CodexProviderSwitcher';
+import { EffortSlider } from './ComposerBars';
 
 export function OpenCodeDetailCard({
   detail,
@@ -170,8 +179,19 @@ export function ModelPickerDashboard({
   );
 }
 
+export interface ModelCatalogCodexProviderProps {
+  scope: SessionProviderScope;
+  browsingProviderId: string;
+  browsingDifferentProvider: boolean;
+  loading: boolean;
+  switching: boolean;
+  catalogError?: string;
+  onSelectProvider: (providerId: string) => void;
+}
+
 export function ModelCatalogView({
   choices,
+  showGroups,
   modelQuery,
   activeId,
   onBack,
@@ -179,8 +199,10 @@ export function ModelCatalogView({
   onPick,
   onHover,
   title,
+  codexProvider,
 }: {
   choices: ModelOption[];
+  showGroups?: boolean;
   modelQuery: string;
   activeId: string;
   onBack: () => void;
@@ -188,9 +210,20 @@ export function ModelCatalogView({
   onPick: (id: string) => void;
   onHover?: (slug: string | null) => void;
   title?: string;
+  codexProvider?: ModelCatalogCodexProviderProps;
 }): JSX.Element {
   const t = useT();
+  const effectiveShowGroups = showGroups ?? summarizeModelProviders(choices).isMultiProvider;
   const shown = filterModelOptions(choices, modelQuery);
+  const trimmedQuery = modelQuery.trim();
+  const browsingChoice = codexProvider?.scope.providers.find((p) => p.id === codexProvider.browsingProviderId);
+  const browsingBlocked = Boolean(codexProvider && (!browsingChoice?.ready || browsingChoice?.invalidReason || codexProvider.switching));
+  const showSearch = Boolean(codexProvider) || shouldShowModelSearch(choices.length);
+  const canUseCustomModel =
+    Boolean(codexProvider && trimmedQuery && !browsingBlocked) &&
+    !choices.some((c) => c.value === trimmedQuery);
+  const listActiveId = codexProvider?.browsingDifferentProvider ? '' : activeId;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 pb-2 pt-1.5">
@@ -202,14 +235,20 @@ export function ModelCatalogView({
           <ChevronLeft size={14} className="shrink-0 text-ink-faint transition-colors group-hover:text-ink" />
           <span className="font-medium text-[12.5px] text-ink">{t('back')}</span>
         </button>
-        {shouldShowModelSearch(choices.length) ? (
+        {showSearch ? (
           <div className="relative min-w-0 flex-1">
             <input
               type="text"
               autoFocus
               value={modelQuery}
               onChange={(e) => onQueryChange(e.target.value)}
-              placeholder={t('ocSearchModel')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && canUseCustomModel) {
+                  e.preventDefault();
+                  onPick(trimmedQuery);
+                }
+              }}
+              placeholder={codexProvider ? t('codexProviderCustomModelPlaceholder') : t('ocSearchModel')}
               className="h-7 w-full rounded-lg border border-line/60 bg-bg pl-7 pr-6 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-accent/60"
             />
             <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-ink-faint" />
@@ -228,14 +267,48 @@ export function ModelCatalogView({
         )}
       </div>
 
-      <div className="min-h-0 max-h-80 overflow-y-auto overscroll-contain px-1.5 py-1">
-        <ModelList
-          items={shown}
-          current={activeId}
-          onPick={onPick}
-          onHover={onHover}
-          emptyText={t('ocNoMatch')}
+      {codexProvider && (
+        <CodexProviderSwitcher
+          scope={codexProvider.scope}
+          browsingProviderId={codexProvider.browsingProviderId}
+          loading={codexProvider.loading}
+          switching={codexProvider.switching}
+          onSelectProvider={codexProvider.onSelectProvider}
         />
+      )}
+
+      <div className="min-h-0 max-h-80 overflow-y-auto overscroll-contain px-1.5 py-1">
+        {codexProvider?.loading && shown.length === 0 ? (
+          <div className="px-3 py-4 text-center text-[11.5px] text-ink-faint">
+            {t('codexProviderCatalogLoading')}
+          </div>
+        ) : (
+          <>
+            {canUseCustomModel && (
+              <button
+                type="button"
+                onClick={() => onPick(trimmedQuery)}
+                className="mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-left text-[12px] font-medium text-accent transition hover:bg-accent/15"
+              >
+                <span className="min-w-0 truncate">
+                  {t('codexProviderCustomModelUse', { model: trimmedQuery })}
+                </span>
+              </button>
+            )}
+            <ModelList
+              items={browsingBlocked ? shown.map((item) => ({ ...item, disabled: true })) : shown}
+              showGroups={effectiveShowGroups}
+              current={listActiveId}
+              onPick={onPick}
+              onHover={onHover}
+              emptyText={
+                codexProvider && !trimmedQuery
+                  ? codexProvider.catalogError || t('codexProviderCatalogEmpty')
+                  : t('ocNoMatch')
+              }
+            />
+          </>
+        )}
       </div>
     </div>
   );
@@ -248,10 +321,11 @@ export function ModelSubagentsView({
   conflictEnv,
   kimiUnifiedVisible,
   kimiUnified,
-  kimiModels,
+  kimiSubagentModelOptions,
   subagentRows,
   expandedSlug,
   subagentOptions,
+  modelOptionOf,
   effectBusy,
   labelFor,
   onBack,
@@ -266,10 +340,11 @@ export function ModelSubagentsView({
   conflictEnv?: string;
   kimiUnifiedVisible: boolean;
   kimiUnified?: { model?: string; force?: boolean };
-  kimiModels: KimiConfigModel[];
+  kimiSubagentModelOptions: readonly ModelOption[];
   subagentRows: Array<SubagentRole & SubagentRow>;
   expandedSlug: string | null;
   subagentOptions: string[];
+  modelOptionOf: (id: string) => ModelOption;
   effectBusy: boolean;
   labelFor: (id: string) => string;
   onBack: () => void;
@@ -279,6 +354,18 @@ export function ModelSubagentsView({
   onPickSubagentModel: (roleSlug: string, model: string, changed: boolean) => void;
 }): JSX.Element {
   const t = useT();
+  const baseSubagentItems = subagentOptions.filter((m) => m !== 'inherit').map(modelOptionOf);
+  const kimiMultiProvider = summarizeModelProviders(kimiSubagentModelOptions).isMultiProvider;
+  const subagentDisplayFor = (roleSlug: string, model: string): string => {
+    if (model === 'inherit') return subagentInheritLabel(t, subagentEngine, roleSlug);
+    const items = buildEffectiveModelOptions({
+      fullOptions: baseSubagentItems,
+      current: model,
+      sentinel: { value: 'inherit', label: subagentInheritLabel(t, subagentEngine, roleSlug) },
+      makeGhost: modelOptionOf,
+    });
+    return formatSelectedModelLabel(items, model, summarizeModelProviders(items).isMultiProvider, labelFor(model));
+  };
   return (
     <div className="flex flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 pb-2 pt-1.5">
@@ -307,8 +394,15 @@ export function ModelSubagentsView({
             {kimiUnifiedVisible ? (
               <div className="flex items-center justify-between gap-2 rounded-lg bg-bg-hover/60 px-2 py-1.5">
                 <span className="text-[11px] text-ink-soft">{t('kimiSubagentCardTitle')}</span>
-                <span className="shrink-0 font-mono text-[10.5px] text-ink">
-                  {(kimiUnified?.model ?? 'inherit') === 'inherit' ? t('subagentFollowMain') : kimiUnified?.model}
+                <span className="min-w-0 truncate font-mono text-[10.5px] text-ink">
+                  {(kimiUnified?.model ?? 'inherit') === 'inherit'
+                    ? t('subagentFollowMain')
+                    : formatSelectedModelLabel(
+                        kimiSubagentModelOptions,
+                        kimiUnified!.model!,
+                        kimiMultiProvider,
+                        kimiUnified!.model!,
+                      )}
                 </span>
               </div>
             ) : (
@@ -319,7 +413,7 @@ export function ModelSubagentsView({
                     <span className="truncate text-[11.5px] text-ink-soft">{row.displayName}</span>
                   </span>
                   <span className="min-w-0 shrink-0 truncate font-mono text-[10.5px] text-ink-faint">
-                    {row.effective === 'inherit' ? subagentInheritLabel(t, subagentEngine, row.slug) : labelFor(row.effective)}
+                    {subagentDisplayFor(row.slug, row.effective)}
                   </span>
                 </div>
               ))
@@ -337,23 +431,12 @@ export function ModelSubagentsView({
             <div className="px-3 pb-1 pt-0.5">
               <span className="block text-[10px] text-ink-faint">{t('kimiSubagentCardHint')}</span>
             </div>
-            <DropdownItem
-              active={(kimiUnified?.model ?? 'inherit') === 'inherit'}
-              onClick={() => onSaveKimiSubagent({ model: 'inherit', force: false })}
-            >
-              <span className="pl-6">{t('subagentFollowMain')}</span>
-            </DropdownItem>
-            {kimiModels
-              .filter((m) => (subagentEngine ? isValidSubagentModel(subagentEngine, m.alias) : false))
-              .map((m) => (
-                <DropdownItem
-                  key={m.alias}
-                  active={kimiUnified?.model === m.alias}
-                  onClick={() => onSaveKimiSubagent({ model: m.alias, force: false })}
-                >
-                  <span className="pl-6">{m.alias}</span>
-                </DropdownItem>
-              ))}
+            <ModelList
+              items={kimiSubagentModelOptions}
+              showGroups={kimiMultiProvider}
+              current={kimiUnified?.model ?? 'inherit'}
+              onPick={(m) => onSaveKimiSubagent({ model: m, force: false })}
+            />
             <label className="mt-1 flex items-center gap-2 border-t border-line px-3 py-1.5">
               <input
                 type="checkbox"
@@ -367,7 +450,17 @@ export function ModelSubagentsView({
         )}
         {!kimiUnifiedVisible && subagentCap?.scope !== 'global' && subagentRows.map((row) => {
           const expanded = expandedSlug === row.slug;
-          const value = row.effective === 'inherit' ? subagentInheritLabel(t, subagentEngine, row.slug) : labelFor(row.effective);
+          const rowItems = buildEffectiveModelOptions({
+            fullOptions: baseSubagentItems,
+            current: row.effective,
+            sentinel: { value: 'inherit', label: subagentInheritLabel(t, subagentEngine, row.slug) },
+            makeGhost: modelOptionOf,
+          });
+          const rowMultiProvider = summarizeModelProviders(rowItems).isMultiProvider;
+          const value =
+            row.effective === 'inherit'
+              ? subagentInheritLabel(t, subagentEngine, row.slug)
+              : formatSelectedModelLabel(rowItems, row.effective, rowMultiProvider, labelFor(row.effective));
           return (
             <div key={row.slug}>
               <button
@@ -389,20 +482,8 @@ export function ModelSubagentsView({
                 <div className="pb-1">
                   <ModelList
                     className="pl-6"
-                    items={withCurrent(
-                      [
-                        { value: 'inherit', label: subagentInheritLabel(t, subagentEngine, row.slug) },
-                        ...subagentOptions
-                          .filter((m) => m !== 'inherit')
-                          .map((m) => ({ value: m, label: labelFor(m) })),
-                      ],
-                      row.effective,
-                      (v) => ({
-                        value: v,
-                        label: v === 'inherit' ? subagentInheritLabel(t, subagentEngine, row.slug) : labelFor(v),
-                      }),
-                      'inherit',
-                    )}
+                    items={rowItems}
+                    showGroups={rowMultiProvider}
                     current={row.effective}
                     onPick={(m) => onPickSubagentModel(row.slug, m, m !== row.effective)}
                   />

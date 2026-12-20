@@ -7,6 +7,8 @@ import {
   decodeRuntimeFoldWirePatch,
   encodeRuntimeFoldWirePatch,
   foldSessionRuntime,
+  mergeSessionMetaPatch,
+  preserveCodexMetaModelCurrent,
   type SessionRuntimeFoldState,
 } from './sessionRuntimeFold';
 import { selectRuntimeView, type SelectRuntimeViewCtx } from './sessionRuntimeSelect';
@@ -179,6 +181,35 @@ describe('sessionRuntimeFold + sessionRuntimeSelect', () => {
 
     const slotMigrated = foldSessionRuntime(renamed.state, { type: 'session.meta', patch: { antigravityAccountSlot: 2 } });
     expect(slotMigrated.state.swarmSnapshot).toBeUndefined();
+
+    const providerSwitched = foldSessionRuntime(renamed.state, {
+      type: 'session.meta',
+      patch: { codexProviderId: 'deepseek', modelId: 'deepseek-chat' },
+    });
+    expect(providerSwitched.changed).toBe(true);
+    expect(providerSwitched.state.models).toBeUndefined();
+    expect(providerSwitched.state.thinking).toBeUndefined();
+    expect(providerSwitched.state.modes).toEqual(renamed.state.modes);
+
+    const scopedView = selectRuntimeView(
+      providerSwitched.state,
+      makeSelectCtx({
+        meta: baseMeta({ engine: 'codex', modelId: 'deepseek-chat', codexProviderId: 'deepseek' }),
+        providerScope: {
+          kind: 'codex-provider',
+          current: 'deepseek',
+          currentLabel: 'DeepSeek',
+          providers: [
+            { id: 'custom', label: 'Custom', ready: true },
+            { id: 'deepseek', label: 'DeepSeek', ready: true },
+          ],
+          effectiveMultiProvider: true,
+        },
+      }),
+    );
+    expect(scopedView.providerScope?.current).toBe('deepseek');
+    expect(scopedView.providerScope?.effectiveMultiProvider).toBe(true);
+    expect(scopedView.models.current).toBe('deepseek-chat');
   });
 
   it('distinguishes uninitialized backgroundTasks from authoritative empty snapshot and projects pending/thinking/clock', () => {
@@ -411,5 +442,31 @@ describe('sessionRuntimeFold + sessionRuntimeSelect', () => {
     const noop = foldSessionRuntime(reset.state, { type: 'usage.update', used: 0, size: 0, origin: 'compaction-reset' });
     expect(noop.changed).toBe(false);
     expect(noop.state).toBe(reset.state);
+  });
+
+  it('mergeSessionMetaPatch 清理空串/undefined 哨兵，preserveCodexMetaModelCurrent 仅对 codexProviderId+modelId 保留 current', () => {
+    const prev = { engineSessionId: 'thr_1', engineSessionCwd: '/a', codexProviderId: 'custom', modelId: 'm1' };
+    const cleared = mergeSessionMetaPatch(prev, {
+      engineSessionId: '',
+      engineSessionCwd: '',
+      codexProviderId: undefined,
+    });
+    expect('engineSessionId' in cleared).toBe(false);
+    expect('engineSessionCwd' in cleared).toBe(false);
+    expect('codexProviderId' in cleared).toBe(false);
+
+    expect(
+      preserveCodexMetaModelCurrent(
+        { current: '', available: [] },
+        { type: 'session.meta', patch: { codexProviderId: 'deepseek', modelId: 'deepseek-chat' } },
+      ),
+    ).toEqual({ current: 'deepseek-chat', available: [] });
+
+    expect(
+      preserveCodexMetaModelCurrent(
+        { current: '', available: [] },
+        { type: 'session.meta', patch: { antigravityAccountSlot: 2, modelId: 'gemini' } },
+      ),
+    ).toEqual({ current: '', available: [] });
   });
 });

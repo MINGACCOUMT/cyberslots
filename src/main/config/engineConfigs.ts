@@ -12,11 +12,9 @@ import { binaryStatFingerprint, parseCliSemverToken } from '../engine/cliVersion
 import { kimiEffortDomain } from '@shared/kimiEfforts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 
 import type {
-  CodexCatalogModel,
-  CodexConfigProvider,
   CodexConfigSnapshot,
   EngineConfigsSnapshot,
   EngineId,
@@ -25,7 +23,6 @@ import type {
   KimiConfigSnapshot,
 } from '@shared/types';
 import { clearObservedEngineVersion, recordObservedEngineVersion } from '../engine/cliUpdateState';
-import { normalizeCodexMultiAgentVersion } from '@shared/codexMultiAgent';
 import { codexActiveCustomProvider } from '@shared/engines/codex.manifest';
 import { readOpencodeSnapshotAsync } from '../engine/opencode/resolveOpencode';
 import { L } from '../i18n';
@@ -38,6 +35,12 @@ import { readAntigravityCliSnapshotAsync } from '../engine/antigravity/resolveAn
 import { detectKap } from '../engine/kimi/KapServerHost';
 import { claudeConfigDir, claudeStateFile } from '../engine/claude/claudeHome';
 import { codexHomeDir } from '../engine/codex/codexHome';
+import {
+  invalidateCodexProviderCatalogCache,
+  parseCodexCatalogFile,
+  parseCodexProvidersFromDoc,
+  sanitizeTomlError,
+} from './codexProviders';
 import {
   getCachedCodexRuntime,
   invalidateCodexRuntimeProbe,
@@ -72,6 +75,7 @@ export function invalidateEngineConfigVersionCache(): void {
   versionCache.clear();
   versionProbes.clear();
   invalidateCodexRuntimeProbe();
+  invalidateCodexProviderCatalogCache();
 }
 
 function npmPkgHit(...segments: string[]) {
@@ -403,8 +407,9 @@ function readKimiConfigCore(version: string | undefined): KimiConfigSnapshot {
       snap.providers.push(entry);
     }
   } catch (err) {
-    log.warn('settings', 'engine config parse failed', { configPath: snap.configPath }, err);
-    snap.error = L('配置解析失败', 'Config parse failed') + `: ${err instanceof Error ? err.message : String(err)}`;
+    const safeErr = sanitizeTomlError(err);
+    log.warn('settings', 'engine config parse failed', { configPath: snap.configPath, reason: safeErr });
+    snap.error = L('配置解析失败', 'Config parse failed') + `: ${safeErr}`;
   }
   return snap;
 }
@@ -505,24 +510,19 @@ function readCodexConfigCore(version: string | undefined, useRuntimeCache = true
     const catalogRef = str(doc.model_catalog_json);
     if (catalogRef) {
       snap.catalogRef = catalogRef;
-      snap.catalogModels = readCodexCatalog(home, catalogRef);
+      snap.catalogModels = parseCodexCatalogFile(home, catalogRef);
     }
-    const providers = (doc.model_providers ?? {}) as Record<string, Json>;
-    for (const [id, p] of Object.entries(providers)) {
-      const envKey = str(p.env_key);
-      const entry: CodexConfigProvider = {
-        id,
-        name: str(p.name),
-        baseUrl: str(p.base_url) ?? '',
-        wireApi: str(p.wire_api) ?? 'responses',
-        envKey,
-        hasKey: envKey ? envHasValue(envKey) : true, // 无 env_key = 端点不要求 key
-      };
-      snap.providers.push(entry);
-    }
+    const parsedProviders = parseCodexProvidersFromDoc(doc, {
+      home,
+      authMode: snap.authMode,
+    });
+    snap.providers = parsedProviders.providers;
+    if (parsedProviders.explicitWebSearch) snap.explicitWebSearch = true;
+    if (parsedProviders.providerConfigIssue) snap.providerConfigIssue = parsedProviders.providerConfigIssue;
   } catch (err) {
-    log.warn('settings', 'engine config parse failed', { configPath: snap.configPath }, err);
-    snap.error = L('配置解析失败', 'Config parse failed') + `: ${err instanceof Error ? err.message : String(err)}`;
+    const safeErr = sanitizeTomlError(err);
+    log.warn('settings', 'engine config parse failed', { configPath: snap.configPath, reason: safeErr });
+    snap.error = L('配置解析失败', 'Config parse failed') + `: ${safeErr}`;
   }
   if (useRuntimeCache && version !== undefined) {
     applyRuntimeFallback(getCachedCodexRuntime(home, version));
@@ -546,7 +546,9 @@ export async function readCodexConfigAsync(opts?: {
   const needsCatalog = !snap.catalogModels?.length;
   // 仅当当前激活的 provider（缺省为 openai）显式命中一个已配密钥的自定义 provider 时才免除登录态探测；
   // 含未激活备用 [model_providers.xxx] 且实际走内置 openai + Keyring 的场景仍须触发探针。
-  const activeCustomHasKey = codexActiveCustomProvider(snap)?.hasKey === true;
+  const activeCustom = codexActiveCustomProvider(snap);
+  const activeCustomHasKey =
+    activeCustom !== undefined && !activeCustom.invalidReason && (activeCustom.ready ?? activeCustom.hasKey) === true;
   const needsAuth = snap.authMode === 'none' && snap.requiresOpenaiAuth !== false && !activeCustomHasKey;
   if (version !== undefined && (needsCatalog || needsAuth)) {
     const probe = opts?.probeRuntime ?? probeCodexRuntimeAsync;
@@ -587,41 +589,6 @@ function agentsFlag(doc: Json): boolean | undefined {
     return (agents as Json).enabled as boolean;
   }
   return undefined;
-}
-
-/** 解析 codex model_catalog_json（cc-switch 等工具生成）：目录里的 slug
- *  就是 codex `model` 参数值，附带上下文窗口/输入模态/思考深度档位。
- *  相对路径相对 CODEX_HOME 解析；解析失败返回 undefined（不阻断快照）。 */
-function readCodexCatalog(home: string, ref: string): CodexCatalogModel[] | undefined {
-  try {
-    const path = isAbsolute(ref) ? ref : join(home, ref);
-    if (!existsSync(path)) return undefined;
-    const doc = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) as Json;
-    const models = Array.isArray(doc.models) ? (doc.models as Json[]) : [];
-    const out: CodexCatalogModel[] = [];
-    for (const m of models) {
-      const slug = str(m.slug);
-      if (!slug || str(m.visibility) === 'hidden') continue;
-      const levels = Array.isArray(m.supported_reasoning_levels)
-        ? (m.supported_reasoning_levels as Json[]).map((l) => str(l.effort)).filter((e): e is string => !!e)
-        : [];
-      const multiAgentVersion = normalizeCodexMultiAgentVersion(m.multi_agent_version);
-      out.push({
-        slug,
-        displayName: str(m.display_name),
-        contextWindow: num(m.context_window),
-        inputModalities: Array.isArray(m.input_modalities)
-          ? (m.input_modalities as unknown[]).map(String)
-          : undefined,
-        efforts: levels.length ? levels : undefined,
-        defaultEffort: str(m.default_reasoning_level),
-        multiAgentVersion,
-      });
-    }
-    return out.length ? out : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function observeEngineSnapshot<T extends object>(engine: EngineId, promise: Promise<T>): Promise<T> {

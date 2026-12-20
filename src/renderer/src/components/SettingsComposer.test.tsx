@@ -311,4 +311,43 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
     expect(container.textContent).toContain('窄宽下当前共有 10 个内联项');
     expect(container.textContent).not.toContain('常用尺寸可完整放下当前输入框内联按钮');
   });
+
+  it('★ 输入框显示 Provider 名开关：默认开且实时预览更新；按设备独立写入 false / true', () => {
+    const commit = vi.fn();
+    const container = mount(makeSettings(), commit);
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    expect(toggle.className).toContain('bg-accent');
+    expect(container.textContent).toContain('Trae/Sonnet');
+
+    act(() => toggle.click());
+    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { desktop: { showModelProvider: false } } });
+
+    const offContainer = mount(makeSettings({ composerLayout: { desktop: { showModelProvider: false } } }), commit);
+    const offToggle = offContainer.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    expect(offToggle.className).toContain('bg-bg-active');
+    expect(offContainer.textContent).not.toContain('Trae/Sonnet');
+    expect(offContainer.textContent).toContain('Sonnet');
+
+    act(() => offToggle.click());
+    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { desktop: { showModelProvider: true } } });
+
+    // 窄宽预览提示必须挂载在 SettingRow 内部（不得作为 SettingGroup 的兄弟节点产生多余分割线）
+    const group = container.querySelector('[data-settings-group]')!;
+    expect(Array.from(group.children).every((el) => el.tagName !== 'P')).toBe(true);
+
+    // 切到手机端页签：独立写入 mobile.showModelProvider
+    commit.mockClear();
+    clickTextButton(container, '手机端');
+    const mobileToggle = container.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    act(() => mobileToggle.click());
+    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { mobile: { showModelProvider: false } } });
+  });
+
+  it('桌面端预览语音按钮仅随 enabled && desktopEnabled 显隐', () => {
+    const onlyMaster = mount(makeSettings({ stt: { enabled: true, desktopEnabled: false } as never }), vi.fn());
+    expect(onlyMaster.querySelector('[data-composer-preview-voice="on"]')).toBeNull();
+
+    const bothOn = mount(makeSettings({ stt: { enabled: true, desktopEnabled: true } as never }), vi.fn());
+    expect(bothOn.querySelector('[data-composer-preview-voice="on"]')).not.toBeNull();
+  });
 });

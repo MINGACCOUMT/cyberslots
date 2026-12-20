@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { dshPresetLabel } from '@shared/dshPresets';
 import { effortLabel } from '@shared/format';
-import { withCurrent } from '@shared/modelCatalog';
+import { formatSelectedModelLabel, summarizeModelProviders } from '@shared/modelCatalog';
 import { MAX_XAGENT_DISPATCH_TARGETS } from '@shared/xagentDispatch';
 import { normalizeLinkedOverride } from '@shared/engineTargetDefaults';
 import { engineLabel, type EngineId } from '@shared/types';
@@ -52,7 +52,7 @@ export function XAgentPopover({
   const { menuOpen, leaving } = useMenuAnimation(open);
   const dismiss = useCallback(() => onOpenChange(false), [onOpenChange]);
   const { catalogs, resolveTarget } = useEngineTargetResolver(open);
-  const { modelOptions } = catalogs;
+  const { effectiveModelOptions } = catalogs;
   usePiCatalogLazyLoad(open, concrete.map((target) => target.engine));
   const [view, setView] = useState<'root' | 'models'>('root');
   const [modelQuery, setModelQuery] = useState('');
@@ -82,17 +82,19 @@ export function XAgentPopover({
     : undefined;
   const modelChoices = useMemo(() => {
     if (!activeEngineId) return [];
-    return [...withCurrent(
-      modelOptions(activeEngineId),
-      resolved?.effectiveModelId || undefined,
-      (value) => ({ value, label: value }),
-    )];
-  }, [activeEngineId, modelOptions, resolved?.effectiveModelId]);
+    return effectiveModelOptions(activeEngineId, {
+      current: resolved?.effectiveModelId || undefined,
+    });
+  }, [activeEngineId, effectiveModelOptions, resolved?.effectiveModelId]);
+  const modelMultiProvider = useMemo(
+    () => summarizeModelProviders(modelChoices).isMultiProvider,
+    [modelChoices],
+  );
   const efforts = resolved?.efforts ?? [];
   const effortLabelOf = (effort: string): string =>
     EFFORT_LABEL_KEYS[effort] ? t(EFFORT_LABEL_KEYS[effort]!) : effortLabel(effort);
   const activeModelLabel = resolved?.effectiveModelId
-    ? (modelChoices.find((m) => m.value === resolved.effectiveModelId)?.label ?? resolved.effectiveModelId)
+    ? formatSelectedModelLabel(modelChoices, resolved.effectiveModelId, modelMultiProvider, resolved.effectiveModelId)
     : '';
 
   return (
@@ -112,6 +114,7 @@ export function XAgentPopover({
         {view === 'models' && activeEngineId && activeTarget ? (
           <ModelCatalogView
             choices={modelChoices}
+            showGroups={modelMultiProvider}
             modelQuery={modelQuery}
             activeId={resolved?.effectiveModelId ?? ''}
             onBack={() => setView('root')}

@@ -338,6 +338,7 @@ export function runNativeHandover(
   history: UnifiedMessage[],
   agentPreset?: string,
   userDataDir?: string,
+  modelProvider?: string,
 ): { engineSessionId: string; chars: number; path: string; stats: NativeCodecStats } | undefined {
   if (codec.available && !codec.available()) {
     const reason = codec.unavailableReason?.() ?? 'native transcript handover not supported by this CLI/build';
@@ -353,11 +354,13 @@ export function runNativeHandover(
   if (!codec.encode || !codec.materialize) {
     throw new Error(`codec ${codec.engine} is protocol-level (no encode/materialize) — use the pending-inject path`);
   }
+  const cleanProvider = modelProvider?.trim();
   const ctx: NativeCodecContext = {
     sessionId: randomUUID(),
     cwd,
     model,
     agentPreset,
+    ...(cleanProvider ? { modelProvider: cleanProvider } : {}),
     ...(userDataDir ? { userDataDir } : {}),
     now: Date.now(),
   };
@@ -473,6 +476,7 @@ export async function runPrepareCwdRehome(
       prepared.messages,
       s.meta.agentPreset,
       host.userDataDir,
+      s.meta.codexProviderId,
     );
     if (native) {
       s.meta.engineSessionId = native.engineSessionId;

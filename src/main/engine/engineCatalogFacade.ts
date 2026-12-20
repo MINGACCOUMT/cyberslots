@@ -27,6 +27,7 @@ import {
   engineDefaultEfforts,
   engineModelDefault,
   engineModelDefaultEffort,
+  mergeKimiProviderMap,
   type EngineModelSource,
 } from '@shared/engineModelCatalog';
 import type {
@@ -401,16 +402,20 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
     defaultEfforts: engineDefaultEfforts('codex'),
   })],
   ['kimi', ({ snap }) => {
-    const providerOf = new Map<string, string>();
-    for (const p of snap.kimi.providers ?? []) {
-      for (const m of p.models) providerOf.set(m.alias, p.id);
-    }
+    const providerOf = mergeKimiProviderMap(undefined, snap.kimi.providers);
     const entries = (snap.kimi.providers ?? []).flatMap((p) => p.models);
     const aliases = [...new Set(entries.map((m) => m.alias))];
     return {
       models: aliases.map((a) => {
         const entry = entries.find((m) => m.alias === a);
-        return opt(a, a, entry?.efforts && entry.efforts.length >= 2 ? entry.efforts : [], providerOf.get(a));
+        const pid = providerOf.get(a);
+        return opt(
+          a,
+          a,
+          entry?.efforts && entry.efforts.length >= 2 ? entry.efforts : [],
+          pid,
+          pid ? modelProviderLabel(pid) : undefined,
+        );
       }),
       defaultEfforts: engineDefaultEfforts('kimi'),
     };
@@ -422,16 +427,16 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
       models: ocCatalog.models
         .filter((m) => !hiddenOc.has(m.slug))
         .map((m) => {
-          const providerLabel = providerNames[m.providerID] ?? m.providerName ?? m.providerID;
-          return opt(m.slug, `${providerLabel} / ${m.displayName ?? m.modelID}`, m.efforts ?? [], m.providerID, providerLabel);
+          const providerLabel = modelProviderLabel(m.providerID, providerNames);
+          return opt(m.slug, `${providerLabel} / ${m.displayName || m.modelID}`, m.efforts ?? [], m.providerID, providerLabel);
         }),
       defaultEfforts: engineDefaultEfforts('opencode'),
       visibility: {
         rows: ocCatalog.models.map((m) => ({
           slug: m.slug,
           providerID: m.providerID,
-          providerName: providerNames[m.providerID] ?? m.providerName ?? m.providerID,
-          label: m.displayName ?? m.modelID,
+          providerName: modelProviderLabel(m.providerID, providerNames),
+          label: m.displayName || m.modelID,
           ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
         })),
       },
@@ -448,20 +453,23 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
     return {
       models: ompCatalog.models
         .filter((m) => !hiddenOmp.has(m.slug))
-        .map((m) => opt(
-          m.slug,
-          `${m.provider} / ${m.displayName ?? m.modelID}`,
-          m.reasoning === false ? [] : m.efforts?.length ? [...OMP_BASE_EFFORTS, ...m.efforts] : OMP_BASE_EFFORTS,
-          m.provider,
-          modelProviderLabel(m.provider, providerNames),
-        )),
+        .map((m) => {
+          const providerLabel = modelProviderLabel(m.provider, providerNames);
+          return opt(
+            m.slug,
+            `${providerLabel} / ${m.displayName || m.modelID}`,
+            m.reasoning === false ? [] : m.efforts?.length ? [...OMP_BASE_EFFORTS, ...m.efforts] : OMP_BASE_EFFORTS,
+            m.provider,
+            providerLabel,
+          );
+        }),
       defaultEfforts: engineDefaultEfforts('omp'),
       visibility: {
         rows: ompCatalog.models.map((m) => ({
           slug: m.slug,
           providerID: m.provider,
-          providerName: m.providerName ?? m.provider,
-          label: m.displayName ?? m.modelID,
+          providerName: modelProviderLabel(m.provider, providerNames),
+          label: m.displayName || m.modelID,
           ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
         })),
       },
@@ -477,14 +485,23 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
     return {
       models: piCatalog.models
         .filter((m) => !hiddenPi.has(m.slug))
-        .map((m) => opt(m.slug, `${m.provider} / ${m.displayName ?? m.modelID}`, m.efforts ?? [], m.provider)),
+        .map((m) => {
+          const providerLabel = m.provider ? modelProviderLabel(m.provider) : undefined;
+          return opt(
+            m.slug,
+            `${providerLabel ?? m.provider} / ${m.displayName || m.modelID}`,
+            m.efforts ?? [],
+            m.provider,
+            providerLabel,
+          );
+        }),
       defaultEfforts: engineDefaultEfforts('pi'),
       visibility: {
         rows: piCatalog.models.map((m) => ({
           slug: m.slug,
           providerID: m.provider,
-          providerName: modelProviderLabel(m.provider),
-          label: m.displayName ?? m.modelID,
+          providerName: m.provider ? modelProviderLabel(m.provider) : '',
+          label: m.displayName || m.modelID,
           ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
         })),
       },
@@ -493,16 +510,23 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
   ['antigravity', ({ agyCatalog }) => {
     if (!agyCatalog || (agyCatalog.error && agyCatalog.models.length === 0)) return undefined;
     return {
-      models: agyCatalog.models.map((m) => opt(m.slug, m.displayName ?? m.slug, m.efforts ?? [], undefined)),
+      models: agyCatalog.models.map((m) => opt(m.slug, m.displayName || m.slug, m.efforts ?? [], undefined)),
       defaultEfforts: engineDefaultEfforts('antigravity'),
     };
   }],
   ['dsh', ({ dshCatalog }) => {
     if (!dshCatalog || (dshCatalog.error && !(dshCatalog.presets?.length > 0))) return undefined;
     return {
-      models: (!dshCatalog.error ? dshCatalog.models : []).map((m) =>
-        opt(m.slug, `${m.provider} / ${m.displayName ?? m.model}`, m.efforts ?? [], m.provider),
-      ),
+      models: (!dshCatalog.error ? dshCatalog.models : []).map((m) => {
+        const providerLabel = m.provider ? modelProviderLabel(m.provider) : undefined;
+        return opt(
+          m.slug,
+          `${providerLabel ?? m.provider} / ${m.displayName || m.model}`,
+          m.efforts ?? [],
+          m.provider,
+          providerLabel,
+        );
+      }),
       defaultEfforts: engineDefaultEfforts('dsh'),
       presets: dshCatalog.presets.map((p) => ({
         id: p.id,

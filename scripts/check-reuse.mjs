@@ -163,9 +163,16 @@ const REPEAT_DENYLIST = [
   'withCurrent',
   'hiddenModelSlugs',
   'modelOptionsFromWire',
+  'resolveModelDisplayParts',
+  'summarizeModelProviders',
+  'formatSelectedModelLabel',
+  'buildEffectiveModelOptions',
   // 引擎枚举 / 档位 / 默认模型 / claude 别名槽位（2026-11-05 从 race/ 收口到
   // @shared/engineModelCatalog；再出现同名副本即第二份实现，契约 202）。
+  'enumerateRawEngineModelOptions',
   'enumerateEngineModelOptions',
+  'mergeKimiProviderMap',
+  'createEngineModelGroupResolver',
   'engineModelEfforts',
   'engineModelDefault',
   'engineModelDefaultEffort',

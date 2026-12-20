@@ -17,21 +17,20 @@ import {
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
   resolveComposerPlacement,
+  resolveComposerShowModelProvider,
   type ComposerActionId,
   type ComposerBarLayoutResult,
   type ComposerLayout,
   type ComposerPlacement,
 } from '@shared/composerLayout';
-import { usesClaudeModelLabels } from '@shared/claudeModelLabels';
-import { engineStripsModelPrefix } from '@shared/engineModelCatalog';
 import { effortLabel } from '@shared/format';
-import { modelDisplayLabel } from '@shared/modelCatalog';
 import { normalizeEngineId } from '@shared/domain/engine';
 import { permissionModesFor } from '@shared/permissionModes';
 
 import { useI18nStore, useT } from '../../i18n';
 import type { SessionRuntimeView } from '../../rpc/protocol';
 import { useRemoteStore } from '../../store/remoteStore';
+import { resolveMobileSessionModelPresentation } from '../../components/SessionToolbar';
 
 export { MOBILE_COMPOSER_BAR_METRICS } from '@shared/composerLayout';
 
@@ -65,6 +64,7 @@ export interface SessionComposerLayoutView {
   hide: Record<ComposerActionId, boolean>;
   hideEffort: boolean;
   hideContextRing: boolean;
+  hideModelProvider: boolean;
   /** 当前应出现在加号菜单里的动作（共享归属；auto expand 常驻）。 */
   menuActions: ComposerActionId[];
   /** 菜单内是否有激活项 → 加号高亮。 */
@@ -101,15 +101,25 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
   const layout = useRemoteStore((s) => s.settings?.composerLayout);
   const defaultPermissionMode = useRemoteStore((s) => s.settings?.defaultPermissionMode);
   const [cardWidth, setCardWidth] = useState(MOBILE_DEFAULT_CARD_WIDTH);
+  const [widthMeasured, setWidthMeasured] = useState(false);
   const prevRef = useRef<ComposerBarLayoutResult | null>(null);
+
+  useLayoutEffect(() => {
+    const el = input.cardRef.current;
+    if (!el || el.clientWidth <= 0) return;
+    setCardWidth(el.clientWidth);
+    setWidthMeasured(true);
+  }, [input.cardRef]);
 
   useEffect(() => {
     const el = input.cardRef.current;
     if (!el) return;
     const updateWidth = (): void => {
-      if (el.clientWidth > 0) setCardWidth(el.clientWidth);
+      if (el.clientWidth > 0) {
+        setCardWidth(el.clientWidth);
+        setWidthMeasured(true);
+      }
     };
-    updateWidth();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(updateWidth);
     observer.observe(el);
@@ -118,19 +128,16 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
 
   const { runtime, isPlan } = input;
   const engine = normalizeEngineId(input.engine);
-  const modelId = runtime?.models?.current ?? '';
-  const modelLabel = modelId
-    ? modelDisplayLabel(
-        modelId,
-        {
-          labels: runtime?.models?.labels,
-          claudeAliases: usesClaudeModelLabels(engine) ? (runtime?.models?.labels ?? {}) : undefined,
-          stripPrefix: engineStripsModelPrefix(engine),
-          lang: locale,
-        },
-        { short: true },
-      )
-    : t('langAuto');
+  const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
+  const modelPresentation = resolveMobileSessionModelPresentation({
+    runtime,
+    engine,
+    locale,
+    langAutoLabel: t('langAuto'),
+    showModelProvider,
+  });
+  const modelLabel = modelPresentation.activeShortParts.model;
+  const modelProviderLabel = widthMeasured ? modelPresentation.providerLabelForLayout : '';
 
   const effortAvailable = runtime?.thinking?.available.filter(Boolean) ?? [];
   const currentEffort = runtime?.thinking?.current ?? '';
@@ -203,6 +210,7 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
     mobileActiveShortcuts,
     hasVoice: voiceCapable,
     showCornerToggle: input.isOverThreeLines || input.showExpandedInput,
+    modelProviderLabel,
     modelLabel,
     effortLabel: effortName,
     hasContextRing,
@@ -214,6 +222,8 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
       hide: next.hide,
       hideEffort: next.hideEffort,
       hideContextRing: next.hideContextRing,
+      hideModelProvider: next.hideModelProvider,
+      hideVoice: next.hideVoice,
       orderedActions: next.orderedActions,
     };
   }, [next]);
@@ -242,6 +252,7 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
     hide,
     hideEffort: next.hideEffort,
     hideContextRing: next.hideContextRing,
+    hideModelProvider: next.hideModelProvider,
     menuActions,
     menuActive,
     placements,

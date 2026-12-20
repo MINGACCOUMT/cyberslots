@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compatAudit } from '../compatAudit';
 import { NdjsonRpc } from './rpc';
 import {
+  buildCodexProbeArgs,
   getCachedCodexRuntime,
   invalidateCodexRuntimeProbe,
   normalizeCodexAuthMode,
@@ -427,5 +428,41 @@ describe('probeCodexRuntimeAsync 分页、纯本地只读约束、缓存与并�
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('buildCodexProbeArgs 带齐短命探针隔离参数并按 (home, providerId) 隔离缓存桶', async () => {
+    const baseArgs = buildCodexProbeArgs();
+    expect(baseArgs).toContain('approval_policy=never');
+    expect(baseArgs).toContain('features.plugins=false');
+    expect(baseArgs).toContain('project_root_markers=[]');
+    expect(baseArgs.some((a) => a.startsWith('model_provider='))).toBe(false);
+
+    const dsArgs = buildCodexProbeArgs('deepseek');
+    expect(dsArgs).toContain("model_provider='deepseek'");
+
+    const a = await probeCodexRuntimeAsync({
+      home,
+      version: '0.179.0',
+      providerId: 'deepseek',
+      useCache: true,
+      requestRpc: async (method) =>
+        method === 'model/list'
+          ? { data: [{ model: 'deepseek-chat', isDefault: true }] }
+          : { authMethod: null, requiresOpenaiAuth: false },
+    });
+    const b = await probeCodexRuntimeAsync({
+      home,
+      version: '0.179.0',
+      providerId: 'kimi',
+      useCache: true,
+      requestRpc: async (method) =>
+        method === 'model/list'
+          ? { data: [{ model: 'kimi-k2.5', isDefault: true }] }
+          : { authMethod: null, requiresOpenaiAuth: false },
+    });
+    expect(getCachedCodexRuntime(home, '0.179.0', 'deepseek')).toBe(a);
+    expect(getCachedCodexRuntime(home, '0.179.0', 'kimi')).toBe(b);
+    expect(getCachedCodexRuntime(home, '0.179.0', 'deepseek')?.models[0]?.slug).toBe('deepseek-chat');
+    expect(getCachedCodexRuntime(home, '0.179.0', 'kimi')?.models[0]?.slug).toBe('kimi-k2.5');
   });
 });

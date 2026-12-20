@@ -8,6 +8,7 @@ import { app } from 'electron';
 import type { SearchHit } from '@shared/ipc';
 import type { SessionMeta, UnifiedMessage, WorkflowAgentTranscript } from '@shared/types';
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
+import { engineSupportsSessionProviderSwitch } from '@shared/codexProvider';
 import { subagentTranscriptFileLayoutOf } from '@shared/engineCapabilities';
 import { engineHasModelProvider } from '@shared/engineModelCatalog';
 import { ENGINE_MANIFESTS } from '@shared/engines';
@@ -22,6 +23,7 @@ import { RemoteError } from './deviceRegistry';
 import { USER_IMAGE_RETURN_MAX_BYTES } from './attachmentStore';
 import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
 import { toSafeMeta, toSessionDigest, toSessionSummary } from './settingsProjection';
+import { resolveRemoteCatalogScope } from './remoteCatalogFallbacks';
 import { readMessageStampForRemote } from './sessionRuntimeMirror';
 import { SCOPE, requireRemoteSessionOrSidechat, requireRemoteSessionOrSidechatAllowArchived, str, throwAsRemoteError, type RpcCtx, type RpcDeps, msgLang, messageBodyOf } from './rpcShared';
 
@@ -356,6 +358,34 @@ export async function sessionMarkPlanImplemented(host: RpcSessionReadHost, param
   return { ok: true };
 }
 
+/** `session.getRuntime` 对 `multiProvider === undefined` 的按会话补水合退避，
+ *  防止旧 Kimi CLI 无 provider 或探针持续失败时每次读取都重复 spawn。 */
+const PROVIDER_HYDRATE_RETRY_MS = 60_000;
+const PROVIDER_HYDRATE_CACHE_MAX = 128;
+const providerHydrateAttemptAt = new WeakMap<RpcSessionReadHost['deps']['service'], Map<string, number>>();
+
+function canRetryProviderHydrate(service: RpcSessionReadHost['deps']['service'], key: string, now: number): boolean {
+  let map = providerHydrateAttemptAt.get(service);
+  if (!map) {
+    map = new Map();
+    providerHydrateAttemptAt.set(service, map);
+  }
+  const last = map.get(key);
+  if (last !== undefined && now - last < PROVIDER_HYDRATE_RETRY_MS) return false;
+  if (map.size >= PROVIDER_HYDRATE_CACHE_MAX) {
+    for (const [k, ts] of map.entries()) {
+      if (now - ts >= PROVIDER_HYDRATE_RETRY_MS) map.delete(k);
+    }
+    if (map.size >= PROVIDER_HYDRATE_CACHE_MAX) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  map.delete(key);
+  map.set(key, now);
+  return true;
+}
+
 /** getRuntime 必须给手机端「打开会话即可见思考深度选择器」的确定视图：
  *  codex/claude/omp 由 buildRuntimeView 静态兜底；kimi/opencode/dsh 依赖
  *  模型目录，这里在缺省时补一次水合再返回（warmUp 并发水合只做去重），
@@ -377,13 +407,22 @@ export async function sessionGetRuntime(host: RpcSessionReadHost, params: Record
   const manifest = ENGINE_MANIFESTS[meta.engine];
   const needsThinking = !view.thinking && manifest.hydratesThinkingFallback;
   const needsLabels = !view.models.labels && manifest.hydratesRemoteCatalog;
+  // 主条件看三态 multiProvider === undefined（权威 false 绝不再补水合；去掉 hydratesRemoteCatalog
+  // 限制以覆盖 kimi）；失败/空映射按会话+模型做 60s 退避防反复探测。
   const needsProviders =
-    !view.models.providers && manifest.hydratesRemoteCatalog && engineHasModelProvider(meta.engine);
+    engineHasModelProvider(meta.engine) &&
+    view.models.multiProvider === undefined &&
+    canRetryProviderHydrate(host.deps.service, `${meta.engine}:${meta.id}:${meta.modelId}`, Date.now());
   const needsSlotFallback =
     antigravityAccountPoolSupported(meta.engine) &&
     typeof host.deps.service.hasCatalogFallback === 'function' &&
     !host.deps.service.hasCatalogFallback(meta.engine, meta.antigravityAccountSlot);
-  if (needsThinking || needsLabels || needsProviders || needsSlotFallback) {
+  const needsCodexProviderScope =
+    engineSupportsSessionProviderSwitch(meta.engine) &&
+    (!view.providerScope ||
+      (typeof host.deps.service.hasCatalogFallback === 'function' &&
+        !host.deps.service.hasCatalogFallback(meta.engine, resolveRemoteCatalogScope(meta))));
+  if (needsThinking || needsLabels || needsProviders || needsSlotFallback || needsCodexProviderScope) {
     await host.hydrateEngineCatalog(meta);
     view = host.deps.service.buildRuntimeView(meta);
   }

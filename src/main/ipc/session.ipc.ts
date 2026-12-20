@@ -4,6 +4,7 @@
 
 import { BrowserWindow, ipcMain } from 'electron';
 import type { AnswerPermissionRequest, MarkReadOptions, OutboxEnqueueRequest, SessionCreateRequest, SessionPromptRequest, SessionRaceResultPatchRequest, SessionSearchRequest, TrustCheckRequest, TrustConfirmRequest } from '@shared/ipc';
+import { CONFIRM_REBUILD_ERROR_TAG, CONFIRM_REBUILD_REQUIRED_CODE, type SwitchProviderRequest } from '@shared/codexProvider';
 import { IPC } from '@shared/ipc';
 import type { EngineId, EngineSwitchOptions, GoalControlAction, PermissionMode, QueuedMessage } from '@shared/types';
 import type { SessionLinkDraftItem } from '@shared/sessionLink';
@@ -90,6 +91,17 @@ export function registerSessionIpc({ sessions, settings, apps, xagent }: IpcRegi
   handle(IPC.sessionSetPlanMode, (_e, sessionId: string, active: boolean) =>
     sessions.setPlanMode(sessionId, active),
   );
+  handle(IPC.sessionSwitchProvider, async (_e, req: SwitchProviderRequest) => {
+    try {
+      return await sessions.switchProvider(req);
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === CONFIRM_REBUILD_REQUIRED_CODE) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`${CONFIRM_REBUILD_ERROR_TAG} ${msg}`);
+      }
+      throw err;
+    }
+  });
   handle(IPC.sessionAnswerPermission, (_e, req: AnswerPermissionRequest) =>
     apps.sessionDispatch.answerPermission(req),
   );

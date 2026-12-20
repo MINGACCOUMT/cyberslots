@@ -477,4 +477,115 @@ describe('SelectSheet 移动端选择器抽屉与系统返回键拦截', () => {
       host.remove();
     }
   });
+
+  it('★ listStyle="model" 按查询前多 provider 判定：搜 groupLabel 过滤、压到 1 组保留组头；单 provider 不分组', async () => {
+    useI18nStore.setState({ locale: 'zh' });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const multiOpts = [
+      { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'zen/b', label: 'Zen', group: 'zen', groupLabel: 'Zen' },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        value: `wb/m${i}`,
+        label: `Model ${i}`,
+        group: 'wb',
+        groupLabel: 'WB Studio',
+      })),
+    ];
+    try {
+      await act(async () => {
+        root.render(
+          <SelectSheet
+            open={true}
+            portal={false}
+            onClose={vi.fn()}
+            title="选择模型"
+            listStyle="model"
+            searchable
+            searchPlaceholder="搜索模型"
+            value="wb/a"
+            options={multiOpts}
+            onChange={vi.fn()}
+          />,
+        );
+      });
+      const input = host.querySelector<HTMLInputElement>('input[placeholder="搜索模型"]')!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, 'WB Studio');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      // 按 groupLabel 命中 wb 组，压到 1 组仍保留组头
+      expect(host.querySelectorAll('[data-model-group-header]')).toHaveLength(1);
+      expect(host.querySelector('[data-model-group-header]')?.textContent).toContain('WB Studio');
+      expect(host.querySelectorAll('[data-model-option]')).toHaveLength(8);
+
+      // 单 provider 不渲染组头
+      await act(async () => {
+        root.render(
+          <SelectSheet
+            open={true}
+            portal={false}
+            onClose={vi.fn()}
+            title="单模型"
+            listStyle="model"
+            value="wb/a"
+            options={[
+              { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+              { value: 'wb/b', label: 'GPT', group: 'wb', groupLabel: 'WB Studio' },
+            ]}
+            onChange={vi.fn()}
+          />,
+        );
+      });
+      expect(host.querySelectorAll('[data-model-group-header]')).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('★ MobileSelect 触发器多 provider 显示 `<provider>/短名`，单 provider 显示裸短名', async () => {
+    useI18nStore.setState({ locale: 'zh' });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <MobileSelect
+            title="选择模型"
+            listStyle="model"
+            value="wb/a"
+            options={[
+              { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+              { value: 'zen/b', label: 'Zen', group: 'zen', groupLabel: 'Zen' },
+            ]}
+            onChange={vi.fn()}
+          />,
+        );
+      });
+      expect(host.querySelector('button')?.textContent).toBe('WB Studio/Claude');
+
+      await act(async () => {
+        root.render(
+          <MobileSelect
+            title="选择模型"
+            listStyle="model"
+            value="wb/a"
+            options={[
+              { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+              { value: 'wb/b', label: 'GPT', group: 'wb', groupLabel: 'WB Studio' },
+            ]}
+            onChange={vi.fn()}
+          />,
+        );
+      });
+      expect(host.querySelector('button')?.textContent).toBe('Claude');
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
 });

@@ -142,6 +142,7 @@ const api: CyberSlotsApi = {
   sessionSetPlanMode: (sessionId, active) => ipcRenderer.invoke(IPC.sessionSetPlanMode, sessionId, active),
   sessionSwitchAntigravityAccount: (sessionId, slot) =>
     ipcRenderer.invoke(IPC.sessionSwitchAntigravityAccount, sessionId, slot),
+  sessionSwitchProvider: (req) => ipcRenderer.invoke(IPC.sessionSwitchProvider, req),
   sessionAnswerPermission: (req) => ipcRenderer.invoke(IPC.sessionAnswerPermission, req),
   sessionClose: (sessionId) => ipcRenderer.invoke(IPC.sessionClose, sessionId),
   sessionRename: (sessionId, title) => ipcRenderer.invoke(IPC.sessionRename, sessionId, title),
@@ -339,6 +340,8 @@ const api: CyberSlotsApi = {
   ompCatalogGet: (force) => ipcRenderer.invoke(IPC.ompCatalogGet, force),
   dshCatalogGet: (force) => ipcRenderer.invoke(IPC.dshCatalogGet, force),
   piCatalogGet: (force) => ipcRenderer.invoke(IPC.piCatalogGet, force),
+  codexProviderCatalog: (providerId, opts) =>
+    ipcRenderer.invoke(IPC.codexProviderCatalog, providerId, opts),
   antigravityCatalogGet: (force, slot) => ipcRenderer.invoke(IPC.antigravityCatalogGet, force, slot),
   antigravityAccountsGet: (refresh, prioritySlot) => ipcRenderer.invoke(IPC.antigravityAccountsGet, refresh, prioritySlot),
   antigravityAccountRefresh: (slot) => ipcRenderer.invoke(IPC.antigravityAccountRefresh, slot),
@@ -857,6 +860,8 @@ const api: CyberSlotsApi = {
     ipcRenderer.on(IPC.sessionLinkChanged, wrapped);
     return () => ipcRenderer.removeListener(IPC.sessionLinkChanged, wrapped);
   },
+  sttGetTencentSignedUrl: () => ipcRenderer.invoke(IPC.sttGetTencentSignedUrl),
+  sttGetVertexToken: () => ipcRenderer.invoke(IPC.sttGetVertexToken),
   /** Absolute path of a dropped File (drag-and-drop attachments). */
   getPathForFile: (file) => webUtils.getPathForFile(file),
 };

@@ -139,6 +139,18 @@ export function isEmptyModelProviderNotConfigured(err: unknown): boolean {
   return /uses model provider\s*(?:“”|""|'')/i.test(errorMessage(err));
 }
 
+/** 判定 `thread/resume` 错误是否属于非空 Provider 失配/缺失：
+ *  此类错误严禁静默降级 `thread/start`（那会清空原对话线程历史），必须原样向上抛出交由用户处理。 */
+export function isNonRecoverableProviderResumeError(err: unknown): boolean {
+  if (isEmptyModelProviderNotConfigured(err)) return false;
+  if (err instanceof RpcError && err.data && typeof err.data === 'object' && !Array.isArray(err.data)) {
+    const type = String((err.data as Record<string, unknown>).type ?? '');
+    if (type === 'modelProviderMismatch' || type === 'modelProviderNotConfigured') return true;
+  }
+  const msg = errorMessage(err);
+  return /modelProviderMismatch|modelProviderNotConfigured|model\s+provider\s+mismatch|uses model provider\s+["“'][^"”'\s]+["”']|Model provider\s+['"][^'"]+['"]\s+not found/i.test(msg);
+}
+
 /** Codex 协议档单源在 `plugins/codex.plugin.ts`（适配器直跑与真实插件路径共用）。 */
 export { DEFAULT_CODEX_FALLBACK_PROFILE } from '../plugins/codex.plugin';
 
@@ -405,10 +417,12 @@ export class CodexAdapter
           ...(this.opts.configOverrideArgs?.some((a) => a.includes('features.multi_agent=')) ? [] : ['-c', 'features.multi_agent=false']),
         ]
       : [];
+    const hasUnloadDelayArg = (this.opts.configOverrideArgs ?? []).some((a) => a.includes('thread_unload_delay_secs='));
     const spec = resolveCodexCli(
       [
         ...(this.opts.configOverrideArgs ?? []),
         ...readOnlyArgs,
+        ...(hasUnloadDelayArg ? [] : ['-c', 'thread_unload_delay_secs=0']),
         '-c',
         'features.default_mode_request_user_input=true',
         ...(this.readOnly ? [] : this.writableRootsArgs()),
@@ -597,11 +611,13 @@ export class CodexAdapter
         threadParams,
         INIT_TIMEOUT_MS,
         (res) => {
+          this.verifyThreadProvider(res);
           this.captureThreadModel(res);
           this.captureReadOnlyPolicyEcho(res);
         },
       );
     } catch (err) {
+      if (err instanceof EngineStartError) throw err;
       const reason = errorMessage(err);
       log.warn('engine.codex', 'lazy fork failed — falling back to a fresh thread with seeded history', {
         sourceThreadId,
@@ -649,12 +665,43 @@ export class CodexAdapter
         INIT_TIMEOUT_MS,
         timeoutMsg('thread/resume', INIT_TIMEOUT_MS),
       );
+      this.verifyThreadProvider(full);
       this.captureReadOnlyPolicyEcho(full);
       log.info('engine.codex', 'legacy thread resumed with full history for usage replay', { threadId: id });
     } catch (err) {
+      if (err instanceof EngineStartError) throw err;
       log.warn('engine.codex', 'legacy thread usage replay resume failed', { threadId: id, reason: errorMessage(err) });
     }
     return id;
+  }
+
+  private verifyThreadProvider(res: Json): void {
+    const raw = res.modelProvider;
+    const reported = typeof raw === 'string' ? raw.trim() : '';
+    if (!reported) return;
+    const expected = this.opts.modelProvider?.trim();
+    if (expected && reported !== expected) {
+      log.error('engine.codex', 'codex thread reported mismatched modelProvider', {
+        expected,
+        reported,
+      });
+      throw new EngineStartError(
+        {
+          source: 'engine',
+          cause: 'engine-config',
+          impact: 'blocking',
+          phase: 'handshake',
+          code: 'codex.provider-mismatch',
+        },
+        L(
+          `Codex 启动的实际 Provider（${reported}）与本会话绑定（${expected}）不一致，请检查 ~/.codex/config.toml 是否存在异常 Provider 配置`,
+          `Codex started with provider "${reported}" instead of session-bound "${expected}". Check ~/.codex/config.toml for invalid provider blocks.`,
+        ),
+      );
+    }
+    if (!expected && this.opts.autoPersistProvider === true) {
+      this.kernel.applyIntent({ kind: 'session.meta', patch: { codexProviderId: reported } });
+    }
   }
 
   private async openThread(
@@ -669,13 +716,15 @@ export class CodexAdapter
       if (capture) capture.thread = thread;
       const id = String(thread?.id ?? '');
       if (!id) throw new Error(L(`${method} 未返回 thread id`, `${method} returned no thread id`));
+      this.verifyThreadProvider(res);
       this.captureThreadModel(res);
       this.captureReadOnlyPolicyEcho(res);
       return id;
     } catch (err) {
+      if (err instanceof EngineStartError) throw err;
       if (method === 'thread/resume') {
         if (allowEmptyProviderRetry && isEmptyModelProviderNotConfigured(err)) {
-          const provider = await readCodexModelProviderAsync(codexHomeDir());
+          const provider = this.opts.modelProvider?.trim() || (await readCodexModelProviderAsync(codexHomeDir()));
           log.info('engine.codex', 'thread/resume hit empty modelProviderNotConfigured; retrying with config override', {
             resumeThreadId: params.threadId as string | undefined,
             provider,
@@ -692,6 +741,23 @@ export class CodexAdapter
             if (capture) capture.providerOverride = undefined;
             throw retryErr;
           }
+        }
+        if (isNonRecoverableProviderResumeError(err)) {
+          log.warn('engine.codex', 'thread/resume rejected due to modelProvider mismatch/unconfigured; refusing silent fresh start', {
+            resumeThreadId: params.threadId as string | undefined,
+            modelProvider: this.opts.modelProvider,
+            reason: errorMessage(err),
+          });
+          throw new EngineStartError(
+            {
+              source: 'engine',
+              cause: 'engine-config',
+              impact: 'blocking',
+              phase: 'handshake',
+              code: 'codex.provider-resume-failed',
+            },
+            `${L('无法恢复该 Codex 线程（Provider 配置失配或缺失）', 'Cannot resume Codex thread (model provider mismatch or missing)')}: ${errorMessage(err)}`,
+          );
         }
         const noRollout = /no rollout found/i.test(errorMessage(err));
         if (noRollout) {

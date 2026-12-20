@@ -12,7 +12,13 @@ import { describe, expect, it } from 'vitest';
 
 import type { KimiCatalogModel, OmpCatalog, OpencodeCatalog } from '@shared/types';
 
-import { activeModelHeading, buildModelChoices, createModelGroupResolver, type ModelGroupSource } from './modelPickerHelpers';
+import {
+  activeModelHeading,
+  buildModelChoices,
+  createModelGroupResolver,
+  resolveSessionModelPresentation,
+  type ModelGroupSource,
+} from './modelPickerHelpers';
 
 const src = (over: Partial<ModelGroupSource> = {}): ModelGroupSource => ({
   engine: undefined,
@@ -149,5 +155,103 @@ describe('buildModelChoices — 列表行口径', () => {
     expect(choices.map((o) => o.group)).toEqual(['wb', 'wb', 'zen']);
     // 同 provider 多条目组头统一（首条为准），不随条目 providerName 分裂。
     expect(choices.map((o) => o.groupLabel)).toEqual(['WB Studio', 'WB Studio', 'Zen']);
+  });
+});
+
+describe('resolveSessionModelPresentation — 三态 multiProvider', () => {
+  it('多 provider 返回 multiProvider=true 与带前缀 parts；单 provider 返回 false 与无前缀 parts', () => {
+    const multi = resolveSessionModelPresentation({
+      ...src({ engine: 'omp', ompCatalog: OMP }),
+      available: ['trae/minimax-m4', 'qoder/ultimate'],
+      activeId: 'trae/minimax-m4',
+      labelFor: (s) => (s === 'trae/minimax-m4' ? 'MiniMax M4' : 'Ultimate'),
+      shortLabelFor: (s) => (s === 'trae/minimax-m4' ? 'MiniMax M4' : 'Ultimate'),
+      showModelProvider: true,
+    });
+    expect(multi.multiProvider).toBe(true);
+    expect(multi.activeShortParts.combined).toBe('Trae/MiniMax M4');
+
+    const single = resolveSessionModelPresentation({
+      ...src({ engine: 'omp', ompCatalog: OMP }),
+      available: ['trae/minimax-m4'],
+      activeId: 'trae/minimax-m4',
+      labelFor: () => 'MiniMax M4',
+      shortLabelFor: () => 'MiniMax M4',
+      showModelProvider: true,
+    });
+    expect(single.multiProvider).toBe(false);
+    expect(single.activeShortParts.combined).toBe('MiniMax M4');
+  });
+
+  it('Kimi 缺少目录/providers 映射且已知 provider < 2 时返回 multiProvider=undefined（待水合）', () => {
+    const unknown = resolveSessionModelPresentation({
+      ...src({ engine: 'kimi' }),
+      available: ['GLM 5.3', 'Kimi K3'],
+      activeId: 'GLM 5.3',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+    });
+    expect(unknown.multiProvider).toBeUndefined();
+    expect(unknown.activeShortParts.combined).toBe('GLM 5.3');
+  });
+
+  it('无 provider 维度引擎（claude）恒 multiProvider=false 且不拼前缀', () => {
+    const claude = resolveSessionModelPresentation({
+      ...src({ engine: 'claude' }),
+      available: ['sonnet', 'opus'],
+      activeId: 'sonnet',
+      labelFor: () => 'wb/g:deepseek-flash（Sonnet）',
+      shortLabelFor: () => 'wb/g:deepseek-flash（Sonnet）',
+      showModelProvider: true,
+    });
+    expect(claude.multiProvider).toBe(false);
+    expect(claude.activeShortParts.combined).toBe('wb/g:deepseek-flash（Sonnet）');
+  });
+
+  it('Codex 会话级 providerScope：场景 A 单 provider 零改动；场景 B 多 provider 显示 provider 且保留 wb/ 模型前缀', () => {
+    const sceneA = resolveSessionModelPresentation({
+      ...src({ engine: 'codex' }),
+      available: ['wb/g:deepseek-flash', 'minimax-m4'],
+      activeId: 'wb/g:deepseek-flash',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+      providerScope: {
+        kind: 'codex-provider',
+        current: 'custom',
+        currentLabel: 'custom',
+        providers: [{ id: 'custom', label: 'custom', ready: true }],
+        effectiveMultiProvider: false,
+      },
+    });
+    expect(sceneA.multiProvider).toBe(false);
+    expect(sceneA.activeParts.combined).toBe('wb/g:deepseek-flash');
+    expect(sceneA.activeShortParts.provider).toBeUndefined();
+    expect(sceneA.activeShortParts.model).toBe('wb/g:deepseek-flash');
+
+    const sceneB = resolveSessionModelPresentation({
+      ...src({ engine: 'codex' }),
+      available: ['wb/g:deepseek-flash', 'minimax-m4'],
+      activeId: 'wb/g:deepseek-flash',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+      providerScope: {
+        kind: 'codex-provider',
+        current: 'custom',
+        currentLabel: 'wb',
+        providers: [
+          { id: 'custom', label: 'wb', ready: true },
+          { id: 'deepseek', label: 'DeepSeek', ready: true },
+        ],
+        effectiveMultiProvider: true,
+      },
+    });
+    expect(sceneB.multiProvider).toBe(true);
+    expect(sceneB.activeParts.combined).toBe('wb / wb/g:deepseek-flash');
+    expect(sceneB.activeShortParts.provider).toBe('wb');
+    expect(sceneB.activeShortParts.model).toBe('wb/g:deepseek-flash');
+    expect(sceneB.activeShortParts.alreadyPrefixed).toBe(false);
   });
 });

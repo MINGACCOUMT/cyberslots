@@ -32,6 +32,7 @@ import { Sheet } from './Sheet';
 import { BrandSpinner } from './BrandSpinner';
 import { BrandHero } from './BrandHero';
 import { VoiceInputOverlay } from './VoiceInputOverlay';
+import { useMobileSideChatBarLayout } from '../hooks/useMobileSideChatBarLayout';
 import { ContextRing, ModelEffortPicker } from './SessionToolbar';
 import { MobilePermissionTrigger } from './MobilePermissionTrigger';
 import { QuestionPin } from './QuestionPin';
@@ -45,6 +46,7 @@ import { buildTurnConclusions, hasTailOpenActivityGroup, hasVisibleActivity, sho
 import { hasActiveBackgroundWork } from '@shared/toolPresentation';
 import { summarizeTurnMetrics } from '@shared/usageSummary';
 import { useEnterLeave } from '../hooks/useEnterLeave';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useForeground } from '../hooks/useForeground';
 import { useSessionApproval } from '../hooks/useSessionApproval';
 import { useVoiceInput } from '../hooks/useVoiceInput';
@@ -1204,6 +1206,12 @@ export default function SideChatOverlay({
   // 键盘避让：整屏浮层根节点按系统输入法占高让出底部空间（resizes-content 生效时恒 0，零介入），
   // 让列尾 shrink-0 的 composer 抬到键盘上方；不依赖内核是否自动平移可视视口。
   const kbInset = useKeyboardInset();
+  const sideBarLayout = useMobileSideChatBarLayout({
+    engine: branch?.engine,
+    runtime,
+    canMutateMode: (runtime?.readOnlyPolicy ?? branch?.readOnlyPolicy)?.modeMutable === true,
+    hasVoice: Boolean(settings?.stt?.enabled),
+  });
 
   if (!mounted) return null;
 
@@ -1213,7 +1221,7 @@ export default function SideChatOverlay({
   if (!branch) {
     return (
       <div
-        className={`sheet-track fixed inset-0 z-40 flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out pointer-events-none' : 'sheet-dock-in'}`}
+        className={`sheet-track fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out pointer-events-none' : 'sheet-dock-in'}`}
         style={{ background: 'var(--bg)', paddingBottom: kbInset || undefined }}
       >
         <div
@@ -1332,7 +1340,7 @@ export default function SideChatOverlay({
 
   return (
     <div
-      className={`sheet-track fixed inset-0 z-40 flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out pointer-events-none' : 'sheet-dock-in'}`}
+      className={`sheet-track fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out pointer-events-none' : 'sheet-dock-in'}`}
       style={{ background: 'var(--bg)', paddingBottom: kbInset || undefined }}
     >
       {/* 头部：高通透毛玻璃、零分割线（移动端一体化规范） */}
@@ -1382,7 +1390,7 @@ export default function SideChatOverlay({
             {readOnlyTipOpen && (
               <div
                 role="tooltip"
-                className="absolute right-0 top-full z-50 mt-1 w-64 rounded-xl px-3 py-2 text-[11px] leading-relaxed shadow-lg"
+                className={`absolute right-0 top-full ${MOBILE_Z_CLASS.highSheet} mt-1 w-64 rounded-xl px-3 py-2 text-[11px] leading-relaxed shadow-lg`}
                 style={{ background: 'var(--bg-panel)', color: 'var(--ink-soft)', border: '1px solid var(--line)' }}
               >
                 {readOnlyBadge.lines.map((line) => (
@@ -1550,6 +1558,7 @@ export default function SideChatOverlay({
           onFiles={addFiles}
         />
         <div
+          ref={sideBarLayout.cardRef}
           className="relative rounded-modal shadow-sm transition"
           style={{
             border: '1px solid color-mix(in srgb, var(--line) 65%, transparent)',
@@ -1638,8 +1647,18 @@ export default function SideChatOverlay({
                   {/* busy 显式传层内 running（真在跑的回合）：分支会话不在会话列表里，
                       store 查不到它的 status，缺省判定会误判成空闲；口径与桌面
                       effectBusy（running/awaiting）同源。 */}
-                  <ModelEffortPicker sessionId={sessionId} runtime={runtime} engine={branch.engine} onToast={toast} busy={turnActive} />
-                  <ContextRing sessionId={sessionId} runtime={runtime} busy={busy} />
+                  <ModelEffortPicker
+                    sessionId={sessionId}
+                    runtime={runtime}
+                    engine={branch.engine}
+                    onToast={toast}
+                    busy={turnActive}
+                    hideEffort={sideBarLayout.hideEffort}
+                    hideModelProvider={sideBarLayout.hideModelProvider}
+                  />
+                  {!sideBarLayout.hideContextRing && (
+                    <ContextRing sessionId={sessionId} runtime={runtime} busy={busy} />
+                  )}
                 </>
               )}
               {settings?.stt?.enabled && (
@@ -1714,7 +1733,7 @@ export default function SideChatOverlay({
       {/* 删除确认：应用内自定义弹层（不用系统原生 confirm/alert） */}
       {showDeleteConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-8 backdrop-blur-sm"
+          className={`fixed inset-0 ${MOBILE_Z_CLASS.confirm} flex items-center justify-center bg-black/45 px-8 backdrop-blur-sm`}
           role="dialog"
           aria-modal="true"
           onClick={() => setShowDeleteConfirm(false)}

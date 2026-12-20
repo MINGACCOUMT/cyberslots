@@ -43,12 +43,23 @@ import type { ModelOption } from '@shared/modelCatalog';
 import {
   filterModelOptions,
   flattenModelGroups,
+  formatSelectedModelLabel,
   groupModelOptions,
   shouldShowModelSearch,
+  summarizeModelProviders,
 } from '@shared/modelCatalog';
+import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
+import { LayerScopeProvider } from '../layers/LayerScope';
+import {
+  useActivePopoverRegistration,
+  useDialogFocusPortal,
+  useWindowPortalLayer,
+} from '../layers/portalLayer';
+import { useSidebarOverlay, useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
 import { ModelList } from './ModelList';
+import { Tip } from './Tip';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
 interface SelectBase {
@@ -144,12 +155,15 @@ export function Select(props: SelectProps): JSX.Element {
   const [query, setQuery] = useState('');
   const listId = `sel-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
 
-  // items 模式：共享派生（分组 / 拍平 / 过滤 / 阈值）全部来自 `@shared/modelCatalog`；
-  // 键盘下标必须用分组后的渲染序（`flattenModelGroups`），不能用原数组下标。
+  // items 模式：共享派生（实际多 provider 判据 / 分组 / 拍平 / 过滤 / 阈值）全部来自 `@shared/modelCatalog`；
+  // 判据必须在搜索过滤前算好（防搜剩单组时组头自毁）；键盘下标须与渲染序同源。
   const itemsMode = !!items;
+  const itemsMultiProvider = items ? summarizeModelProviders(items).isMultiProvider : false;
   const searchMode = itemsMode && (searchable ?? shouldShowModelSearch(items.length));
   const filtered = items ? filterModelOptions(items, query) : [];
-  const flat = items ? flattenModelGroups(groupModelOptions(filtered)) : [];
+  const flat = items
+    ? (itemsMultiProvider ? flattenModelGroups(groupModelOptions(filtered)) : [...filtered])
+    : [];
   const listOptions: readonly (ModelOption | OptionItem)[] = items ? flat : options;
 
   // 选中项不在候选里时原样显示 value，绝不静默回落到第一项：原生 select 的该行为
@@ -157,6 +171,9 @@ export function Select(props: SelectProps): JSX.Element {
   const current = items
     ? items.find((o) => o.value === value)
     : options.find((o) => o.value === value);
+  const triggerText = items
+    ? formatSelectedModelLabel(items, value, itemsMultiProvider, current ? current.label : value)
+    : (current ? current.label : value);
   const enabledIndexes = listOptions.map((o, i) => (o.disabled ? -1 : i)).filter((i) => i >= 0);
   const activeItem = listOptions[active];
   const activeDescendant = items
@@ -257,6 +274,27 @@ export function Select(props: SelectProps): JSX.Element {
   // 正文流式输出等无关容器滚动不得打断已打开的下拉。
   const closeMenu = useCallback((): void => setOpen(false), []);
   useDismissOnAncestorScroll(open, btnRef, popRef, closeMenu);
+  // 下拉列表伸进右侧 dock 原生 WebContentsView 时自动隐藏网页，防止被原生层盖住。
+  useAirspaceIntersection(popRef, menuOpen, 'popover', 'select');
+  useActivePopoverRegistration(open && !leaving);
+  const sidebarOverlay = useSidebarOverlay();
+  useSidebarPeekLock(menuOpen && !!sidebarOverlay);
+  const {
+    inWindowScope,
+    resolvedScope,
+    effectivePriority,
+    panelZ,
+    backdropZIndex,
+    pointerRule,
+    portalTarget,
+  } = useWindowPortalLayer({
+    open: menuOpen,
+    leaving,
+    z: 'z-40',
+    backdropZ: 'z-40',
+    useShellDefaultZ: true,
+  });
+  useDialogFocusPortal(popRef, open && !leaving, portalTarget);
 
   const openMenu = useCallback((): void => {
     const at = listOptions.findIndex((o) => o.value === value && !o.disabled);
@@ -306,6 +344,9 @@ export function Select(props: SelectProps): JSX.Element {
         if (searchMode) btnRef.current?.focus({ preventScroll: true });
         return;
       case 'Tab':
+        // 可搜索 Select 焦点位于 portal 内的搜索框：先归还到触发钮再关闭，
+        // 避免 DialogFrame 的 Tab trap 误判为末元素而跳回弹窗顶部。
+        if (searchMode) btnRef.current?.focus({ preventScroll: true });
         setOpen(false);
         return;
       case 'ArrowDown':
@@ -370,33 +411,62 @@ export function Select(props: SelectProps): JSX.Element {
         onKeyDown={onKeyDown}
         className={`flex items-center gap-1.5 text-left ${className}`}
       >
-        <span className="min-w-0 flex-1 truncate">{current ? current.label : value}</span>
+        {itemsMode ? (
+          <Tip content={triggerText} onlyOverflow>
+            <span className="min-w-0 flex-1 truncate">{triggerText}</span>
+          </Tip>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{triggerText}</span>
+        )}
         <ChevronDown size={12} className="shrink-0 self-center text-ink-faint" />
       </button>
-      {menuOpen &&
+      {menuOpen && portalTarget &&
         createPortal(
           <ConversationSurfaceReset>
-            <>
-              <div
-                data-airspace-safe="select-popup"
-                className={`fixed inset-0 z-[60] ${leaving ? 'overlay-out' : 'overlay-in'}`}
-                onClick={() => setOpen(false)}
-              />
-              <div
-                ref={popRef}
-                id={listId}
-                role="listbox"
-                style={box ?? undefined}
-                className={
-                  items
-                    ? `z-[70] flex w-max max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl ${
-                        leaving ? 'pop-out pointer-events-none' : 'pop-in'
-                      }`
-                    : `z-[70] w-max max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain scroll-quiet rounded-xl border border-line/70 bg-bg-input py-1 shadow-xl ${
-                        leaving ? 'pop-out pointer-events-none' : 'pop-in'
-                      }`
+            {(() => {
+              const backdropStyle: CSSProperties | undefined =
+                backdropZIndex !== undefined || pointerRule
+                  ? { ...(backdropZIndex !== undefined ? { zIndex: backdropZIndex } : {}), ...pointerRule }
+                  : undefined;
+              const panelStyle: CSSProperties = {
+                ...(box ?? {}),
+                ...(panelZ !== undefined ? { zIndex: panelZ } : {}),
+                ...pointerRule,
+              };
+              const dismissFromBackdrop = (e: React.MouseEvent<HTMLDivElement>): void => {
+                if (inWindowScope) e.stopPropagation();
+                setOpen(false);
+                if (searchMode && popRef.current?.contains(document.activeElement)) {
+                  btnRef.current?.focus({ preventScroll: true });
                 }
-              >
+              };
+              const popupNodes = (
+                <>
+                  <div
+                    data-layer-popover=""
+                    data-airspace-safe="select-popup"
+                    style={backdropStyle}
+                    className={`fixed inset-0 ${leaving ? 'overlay-out' : 'overlay-in'}`}
+                    onClick={dismissFromBackdrop}
+                  />
+                  <div
+                    ref={popRef}
+                    id={listId}
+                    role="listbox"
+                    data-layer-popover=""
+                    data-airspace-safe="select-popup"
+                    style={panelStyle}
+                    onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
+                    className={
+                      items
+                        ? `fixed flex w-max max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl ${
+                            leaving ? 'pop-out pointer-events-none' : 'pop-in'
+                          }`
+                        : `fixed w-max max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain scroll-quiet rounded-xl border border-line/70 bg-bg-input py-1 shadow-xl ${
+                            leaving ? 'pop-out pointer-events-none' : 'pop-in'
+                          }`
+                    }
+                  >
                 {items ? (
                   <>
                     {/* 搜索行在滚动容器之外（吸顶）：列表滚到任何位置它都留在视口内。 */}
@@ -424,6 +494,7 @@ export function Select(props: SelectProps): JSX.Element {
                     >
                       <ModelList
                         items={filtered}
+                        showGroups={itemsMultiProvider}
                         current={value}
                         onPick={commit}
                         emptyText={emptyText}
@@ -460,8 +531,17 @@ export function Select(props: SelectProps): JSX.Element {
                 )}
               </div>
             </>
+              );
+              return resolvedScope ? (
+                <LayerScopeProvider scope={resolvedScope} priority={effectivePriority}>
+                  {popupNodes}
+                </LayerScopeProvider>
+              ) : (
+                popupNodes
+              );
+            })()}
           </ConversationSurfaceReset>,
-          document.body,
+          portalTarget,
         )}
     </>
   );

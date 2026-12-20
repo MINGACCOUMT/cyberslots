@@ -1,7 +1,9 @@
+import { buildCodexSessionProviderScope } from '@shared/codexProvider';
 import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engineCapabilities';
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
 import { ENGINE_TIER } from '@shared/engineTiers';
 import { sessionPolicyFor } from '@shared/sessionPolicy';
+import { log } from '../../log/logger';
 import { codexTrusted, codexTrustWrite } from '../../trust/trustDrivers';
 import { codexNativeCodec } from '../codec/codexCodec';
 import { resolveCodexCli } from '../codex/resolveCodex';
@@ -82,6 +84,8 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     const [
       { spawn },
       { readCodexConfigAsync },
+      { resolveCodexProviderLaunchPlan },
+      { tomlScalar },
       { mcpInjectedToolHint },
       { codexDeveloperInstructionsArgs },
       { createRuntimeRecordingProcess },
@@ -91,6 +95,8 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     ] = await Promise.all([
       import('node:child_process'),
       import('../../config/engineConfigs'),
+      import('../../config/codexProviders'),
+      import('../../extension/mcpProjection'),
       import('../mcpToolHints'),
       import('../mcpToolHints'),
       import('../runtimeWire/processTap'),
@@ -101,13 +107,39 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     const engineSysPrompt = settings.engineDefaults?.[meta.engine]?.systemPrompt;
     let availableModels: string[] = [];
     const codexCfg = await readCodexConfigAsync();
-    const catalog = codexCfg.catalogModels ?? [];
+    const providerScope = buildCodexSessionProviderScope({
+      snapshot: codexCfg,
+      sessionProviderId: meta.codexProviderId,
+    });
+    const rawLaunchPlan = resolveCodexProviderLaunchPlan({
+      codexCfg,
+      sessionProviderId: meta.codexProviderId,
+      modelId: meta.modelId,
+    });
+    const isEffectiveMultiProvider = providerScope?.effectiveMultiProvider === true;
+    const fallbackToActive = rawLaunchPlan.providerMissing && !isEffectiveMultiProvider;
+    const pinProvider = rawLaunchPlan.explicitPin && !fallbackToActive;
+    if (fallbackToActive) {
+      log.warn('engine.codex', 'single-provider codex session referenced missing provider; falling back to active config provider', {
+        sessionId: meta.id,
+        missingProvider: rawLaunchPlan.effectiveProviderId,
+      });
+    }
+    const launchPlan = fallbackToActive
+      ? resolveCodexProviderLaunchPlan({
+          codexCfg,
+          sessionProviderId: undefined,
+          modelId: meta.modelId,
+        })
+      : rawLaunchPlan;
+    const catalog = launchPlan.catalogModels;
     if (catalog.length) availableModels = catalog.map((m) => m.slug);
-    else if (codexCfg.model) availableModels = [codexCfg.model];
-    if (codexCfg.model && !availableModels.includes(codexCfg.model)) availableModels.unshift(codexCfg.model);
-    const catalogDefaultModel = catalog.find((m) => m.isDefault)?.slug;
-    const configuredModelId = meta.modelId || codexCfg.model || catalogDefaultModel || '';
-    const codexModelInputModalities = codexCfg.catalogModels?.find((m) => m.slug === configuredModelId)?.inputModalities;
+    else if (launchPlan.defaultModel) availableModels = [launchPlan.defaultModel];
+    if (launchPlan.defaultModel && !availableModels.includes(launchPlan.defaultModel)) {
+      availableModels.unshift(launchPlan.defaultModel);
+    }
+    const configuredModelId = meta.modelId || launchPlan.defaultModel || '';
+    const codexModelInputModalities = catalog.find((m) => m.slug === configuredModelId)?.inputModalities;
     const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
     const mcpOverrideArgs = readOnly
       ? []
@@ -117,11 +149,35 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
         ];
     if (!readOnly) builtinMcp.prewarm();
     const readOnlySystemPrompt = readOnly ? readOnlySystemInstruction() : '';
+    const providerPinArgs = pinProvider
+      ? [
+          '-c',
+          `model_provider=${tomlScalar(launchPlan.effectiveProviderId)}`,
+          ...(configuredModelId ? ['-c', `model=${tomlScalar(configuredModelId)}`] : []),
+          ...(!meta.effort && launchPlan.profileEffort
+            ? ['-c', `model_reasoning_effort=${tomlScalar(launchPlan.profileEffort)}`]
+            : []),
+        ]
+      : [];
+    const webSearchCompatArgs = launchPlan.disableWebSearch
+      ? ['-c', 'web_search="disabled"']
+      : [];
+    let catalogRefOverride: string | null = launchPlan.catalogRef ?? null;
+    if (mcpOverrideArgs.length && pinProvider && !launchPlan.catalogRef && codexCfg.catalogRef) {
+      // codex-cli 0.179.0 会拒收空的 model_catalog_json；非默认 provider 无独立目录时仍对顶层目录打直曝补丁，避免 MCP 工具退回 tool_search 延迟暴露。
+      log.warn('engine.codex', 'pinned codex provider has no dedicated model_catalog_json; patching top-level catalog for direct MCP exposure', {
+        sessionId: meta.id,
+        providerId: launchPlan.effectiveProviderId,
+      });
+      catalogRefOverride = codexCfg.catalogRef;
+    }
     return new CodexAdapter(
       {
         ...(runtimeWire ? { createProcess: createRuntimeRecordingProcess(spawn, runtimeWire) } : {}),
         cwd: meta.cwd,
         modelId: configuredModelId,
+        ...(pinProvider ? { modelProvider: launchPlan.effectiveProviderId } : {}),
+        autoPersistProvider: isEffectiveMultiProvider,
         permissionMode: meta.permissionMode,
         planMode: meta.planMode,
         resumeThreadId: resumeSessionId,
@@ -131,8 +187,15 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
         unattended: sessionPolicyFor(meta).unattended,
         readOnly,
         configOverrideArgs: [
+          ...providerPinArgs,
+          ...webSearchCompatArgs,
           ...mcpOverrideArgs,
-          ...(mcpOverrideArgs.length ? codexDirectCatalogArgs(codexCfg, userDataDir) : []),
+          ...(mcpOverrideArgs.length
+            ? codexDirectCatalogArgs(codexCfg, userDataDir, {
+                providerId: launchPlan.effectiveProviderId,
+                catalogRefOverride,
+              })
+            : []),
           ...codexDeveloperInstructionsArgs(
             codexCfg,
             mergeSystemPromptSafe(engineSysPrompt, toolHint, readOnlySystemPrompt),

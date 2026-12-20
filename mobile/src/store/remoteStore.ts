@@ -160,6 +160,7 @@ import { mlog, setSink } from '../log/logger';
 import { translate } from '../i18n';
 import { reconcileActivePushNotifications } from '../pushDismiss';
 import { sendTimeoutMs } from '../services/images';
+import { clearMobileProviderCatalogCache } from '../services/mobileProviderCatalogCache';
 import {
   COLD_START_PAGE_LIMIT,
   OLDER_PAGE_MAX_WITH_ANCHOR,
@@ -943,6 +944,7 @@ export const useRemoteStore = create<RemoteStore>()(
         client.resetResumeCursor();
         client.configure(relayUrl, hostId, '');
         resetMobileRuntimeCursors();
+        clearMobileProviderCatalogCache();
         resetAntigravityPoolCache(client.call);
         resetMobileXAgentStore();
         useMobileSessionLinkStore.getState().resetHostState();
@@ -1001,6 +1003,7 @@ export const useRemoteStore = create<RemoteStore>()(
         client.resetResumeCursor();
         client.disconnect();
         resetMobileRuntimeCursors();
+        clearMobileProviderCatalogCache();
         resetAntigravityPoolCache(client.call);
         resetMobileXAgentStore();
         useMobileSessionLinkStore.getState().resetHostState();
@@ -2567,6 +2570,7 @@ function ensureClientWiring(): void {
       failover?.stop();
       remoteSyncGate.resetAll();
       resetMobileRuntimeCursors();
+      clearMobileProviderCatalogCache();
       resetAntigravityPoolCache(client.call);
       resetMobileXAgentStore();
       useMobileSessionLinkStore.getState().resetHostState();

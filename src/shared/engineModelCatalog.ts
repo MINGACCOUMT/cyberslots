@@ -39,6 +39,7 @@ import {
 } from './types';
 import {
   applyHiddenModels,
+  collectProviderNames,
   formatModelHeadingWithProvider,
   hiddenModelSlugs,
   modelDisplayLabel as sharedModelDisplayLabel,
@@ -116,60 +117,70 @@ export function claudeModelOptions(
   return opts;
 }
 
-/** 引擎 → 模型选择项（短名 + provider 分组 + 隐藏过滤）的**唯一枚举入口**。
- *  纯函数：不读 store、不碰 DOM，数据全部由 `src` 注入。 */
-export function enumerateEngineModelOptions(engine: EngineId, src: EngineModelSource): ModelOption[] {
+/** 引擎 → **未过滤 hidden** 的完整模型选项枚举（短名 + 统一 provider 分组）。
+ *  纯函数：不读 store、不碰 DOM；供 `buildEffectiveModelOptions` 独占 hidden 过滤，
+ *  确保被隐藏的当前模型仍保留完整展示名与 `group/groupLabel`。 */
+export function enumerateRawEngineModelOptions(engine: EngineId, src: EngineModelSource): ModelOption[] {
   const { snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, lang } = src;
-  const hidden = hiddenModelSlugs(src.settings, engine);
-  const visible = (options: ModelOption[]): ModelOption[] => [...applyHiddenModels(options, hidden)];
   const source = engineManifest(engine)?.modelCatalogSource;
   if (!source) return [];
 
   const readers: Record<EngineModelCatalogSource, () => ModelOption[]> = {
-    'codex-config': () => visible((snap?.codex.catalogModels ?? []).map((m) => ({ value: m.slug, label: m.displayName ?? m.slug }))),
+    'codex-config': () => (snap?.codex.catalogModels ?? []).map((m) => ({ value: m.slug, label: m.displayName ?? m.slug })),
     'kimi-catalog': () => {
-      const providerOf = new Map<string, string>();
+      const providerOf = mergeKimiProviderMap(undefined, snap?.kimi.providers);
       const seen = new Set<string>();
       const out: ModelOption[] = [];
       for (const p of snap?.kimi.providers ?? []) {
         for (const m of p.models) {
-          if (!providerOf.has(m.alias)) providerOf.set(m.alias, p.id);
           if (seen.has(m.alias)) continue;
           seen.add(m.alias);
           const group = providerOf.get(m.alias);
           out.push({ value: m.alias, label: m.alias, ...(group ? { group, groupLabel: modelProviderLabel(group) } : {}) });
         }
       }
-      return visible(out);
+      return out;
     },
-    'omp-catalog': () => visible((ompCatalog?.models ?? []).map((m) => ({
+    'omp-catalog': () => {
+      const names: Record<string, string> = {};
+      for (const m of ompCatalog?.models ?? []) {
+        if (m.provider && m.providerName && !(m.provider in names)) names[m.provider] = m.providerName;
+      }
+      return (ompCatalog?.models ?? []).map((m) => ({
+        value: m.slug,
+        label: m.displayName || m.modelID || sharedModelDisplayLabel(m.slug, { lang }),
+        ...(m.provider ? { group: m.provider, groupLabel: modelProviderLabel(m.provider, names) } : {}),
+      }));
+    },
+    'claude-aliases': () => claudeModelOptions(snap?.claude, lang),
+    'dsh-catalog': () => (dshCatalog?.models ?? []).map((m) => ({
       value: m.slug,
-      label: m.displayName ?? m.modelID,
-      group: m.provider,
-      groupLabel: modelProviderLabel(m.provider),
-    }))),
-    'claude-aliases': () => visible(claudeModelOptions(snap?.claude, lang)),
-    'dsh-catalog': () => visible((dshCatalog?.models ?? []).map((m) => ({
+      label: m.displayName || m.model || sharedModelDisplayLabel(m.slug, { lang }),
+      ...(m.provider ? { group: m.provider, groupLabel: modelProviderLabel(m.provider) } : {}),
+    })),
+    'pi-probe': () => piModels.map((m) => ({
       value: m.slug,
-      label: m.displayName ?? m.model,
-      group: m.provider,
-      groupLabel: modelProviderLabel(m.provider),
-    }))),
-    'pi-probe': () => visible(piModels.map((m) => ({
-      value: m.slug,
-      label: m.displayName ?? m.modelID,
-      group: m.provider,
-      groupLabel: modelProviderLabel(m.provider),
-    }))),
-    'antigravity-probe': () => visible(antigravityModels.map((m) => ({ value: m.slug, label: m.displayName ?? m.slug }))),
-    'opencode-catalog': () => visible((ocCatalog?.models ?? []).map((m) => ({
-      value: m.slug,
-      label: m.displayName ?? m.modelID,
-      group: m.providerID,
-      groupLabel: m.providerName ?? m.providerID,
-    }))),
+      label: m.displayName || m.modelID || sharedModelDisplayLabel(m.slug, { lang }),
+      ...(m.provider ? { group: m.provider, groupLabel: modelProviderLabel(m.provider) } : {}),
+    })),
+    'antigravity-probe': () => antigravityModels.map((m) => ({ value: m.slug, label: m.displayName || m.slug })),
+    'opencode-catalog': () => {
+      const names = collectProviderNames(ocCatalog?.models ?? []);
+      return (ocCatalog?.models ?? []).map((m) => ({
+        value: m.slug,
+        label: m.displayName || m.modelID || sharedModelDisplayLabel(m.slug, { lang }),
+        ...(m.providerID ? { group: m.providerID, groupLabel: modelProviderLabel(m.providerID, names) } : {}),
+      }));
+    },
   };
   return readers[source]();
+}
+
+/** 引擎 → 模型选择项（短名 + provider 分组 + 隐藏过滤）的**唯一枚举入口**。
+ *  纯函数：不读 store、不碰 DOM，数据全部由 `src` 注入。 */
+export function enumerateEngineModelOptions(engine: EngineId, src: EngineModelSource): ModelOption[] {
+  const hidden = hiddenModelSlugs(src.settings, engine);
+  return [...applyHiddenModels(enumerateRawEngineModelOptions(engine, src), hidden)];
 }
 
 export function engineModelDefault(engine: EngineId, src: EngineModelSource): string {
@@ -446,6 +457,104 @@ export function engineUsesCatalogProvider(engine: string | undefined): boolean {
 
 export function engineUsesDshCatalog(engine: string | undefined): boolean {
   return engineManifest(engine)?.usesDshCatalog === true;
+}
+
+/** 合并 Kimi 双目录（优先级：runtime `catalog` > config `alias` > config 上游 `model`）。 */
+export function mergeKimiProviderMap(
+  runtimeCatalog: readonly KimiCatalogModel[] | null | undefined,
+  configProviders: readonly { id: string; models: readonly KimiConfigModel[] }[] | null | undefined,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of runtimeCatalog ?? []) {
+    if (entry.model && entry.provider && !out.has(entry.model)) {
+      out.set(entry.model, entry.provider);
+    }
+  }
+  for (const p of configProviders ?? []) {
+    if (!p.id) continue;
+    for (const m of p.models) {
+      if (m.alias && !out.has(m.alias)) out.set(m.alias, p.id);
+    }
+  }
+  for (const p of configProviders ?? []) {
+    if (!p.id) continue;
+    for (const m of p.models) {
+      if (m.model && !out.has(m.model)) out.set(m.model, p.id);
+    }
+  }
+  return out;
+}
+
+/** 引擎目录源（供分组解析器单一真源构建 `slug → { group, groupLabel }`）。 */
+export interface EngineModelGroupSource {
+  engine: EngineId | undefined;
+  ompCatalog?: OmpCatalog | null;
+  opencodeCatalog?: OpencodeCatalog | null;
+  dshCatalog?: DshCatalog | null;
+  piModels?: readonly PiConfigModelView[];
+  kimiCatalog?: readonly KimiCatalogModel[] | null;
+  kimiProviders?: readonly { id: string; models: readonly KimiConfigModel[] }[] | null;
+}
+
+/**
+ * 唯一引擎感知的 `slug → { group, groupLabel }` 解析器（替代端内重复的 `createModelGroupResolver`
+ * 与 `SUBAGENT_MODEL_ITEMS`）：
+ *  - 目录命中优先（同 slug 首条为准，同 provider 友好名取首条并过 `modelProviderLabel`）；
+ *  - 目录缺该 slug 时，仅 slug 恒为 `<provider>/<model>` 的引擎（omp / opencode / dsh / pi）回落首段 `/`；
+ *  - kimi 合并 runtime `catalog` 与 config `providers`（永不回落首段 `/`）；
+ *  - codex / claude / antigravity 恒返回空组。
+ */
+export function createEngineModelGroupResolver(
+  input: EngineModelGroupSource,
+): (slug: string) => { group: string; groupLabel: string } {
+  const { engine, ompCatalog, opencodeCatalog, dshCatalog, piModels, kimiCatalog, kimiProviders } = input;
+  const manifest = engineManifest(engine);
+  if (!manifest || !engineHasModelProvider(engine)) {
+    return () => ({ group: '', groupLabel: '' });
+  }
+
+  const bySlug = new Map<string, string>();
+  const names: Record<string, string> = {};
+  const nameBySlug = new Map<string, string>();
+  const prefixFallback = engineModelProviderPrefixFallback(engine);
+  const set = (key: string, provider: string | undefined): void => {
+    if (provider !== undefined && !bySlug.has(key)) bySlug.set(key, provider);
+  };
+
+  if (manifest.usesOmpCatalog) {
+    for (const m of ompCatalog?.models ?? []) {
+      set(m.slug, m.provider);
+      if (m.provider && m.providerName && !(m.provider in names)) names[m.provider] = m.providerName;
+    }
+  } else if (manifest.usesOpencodeCatalog) {
+    for (const m of opencodeCatalog?.models ?? []) {
+      if (m.providerID || !m.providerName) set(m.slug, m.providerID);
+      if (m.providerID && m.providerName && !(m.providerID in names)) names[m.providerID] = m.providerName;
+      else if (!m.providerID && m.providerName && !nameBySlug.has(m.slug)) nameBySlug.set(m.slug, m.providerName);
+    }
+  } else if (manifest.usesDshCatalog) {
+    for (const m of dshCatalog?.models ?? []) set(m.slug, m.provider);
+  } else if (manifest.usesPiProbeCatalog) {
+    for (const m of piModels ?? []) set(m.slug, m.provider);
+  } else if (manifest.usesCatalogProvider) {
+    const merged = mergeKimiProviderMap(kimiCatalog, kimiProviders);
+    for (const [key, provider] of merged.entries()) set(key, provider);
+  }
+
+  return (slug) => {
+    if (!slug) return { group: '', groupLabel: '' };
+    const known = bySlug.get(slug);
+    let group = known ?? '';
+    if (known === undefined && prefixFallback) {
+      const slash = slug.indexOf('/');
+      if (slash > 0) group = slug.slice(0, slash);
+    }
+    if (!group) return { group: '', groupLabel: '' };
+    const groupLabel = known === undefined && nameBySlug.has(slug)
+      ? modelProviderLabel(group, { ...names, [group]: nameBySlug.get(slug)! })
+      : modelProviderLabel(group, names);
+    return { group, groupLabel };
+  };
 }
 
 /** 引擎的模型目录是否具备 provider 维度（多 provider 引擎：omp / opencode / dsh / pi / kimi）。 */

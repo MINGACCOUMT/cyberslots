@@ -6,14 +6,30 @@
  * 面板宽度由 RightDock 统一管理（dock 左缘把手拖拽），此处只受控渲染。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, GitFork, Image as ImageIcon, Lock, Square } from 'lucide-react';
 
+import {
+  DESKTOP_SIDECHAT_BAR_METRICS,
+  estimateBarTextWidthPx,
+  resolveComposerBarLayout as resolveSharedComposerBarLayout,
+  resolveComposerShowModelProvider,
+  type ComposerBarLayoutResult as SharedComposerBarLayoutResult,
+} from '@shared/composerLayout';
 import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { readOnlyDisclosureKeys, sessionReadOnlyPolicyView } from '@shared/engines/readOnlySpec';
+import { useLang, useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
+import { useEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
+import { antigravityModelsForSession } from '../store/antigravityCatalogLoader';
+import { needsPiCatalog } from '../store/piCatalogLoader';
+import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '@shared/antigravity';
+import { modelDisplayLabel } from '@shared/engineModelCatalog';
+import { hiddenModelSlugs, modelPickerFallback } from './modelPickerFallback';
+import { formatComposerEffortDisplay } from './composerBarLayout';
+import { resolveSessionModelPresentation } from './composer/modelPickerHelpers';
+import { resolveEffectiveEffort } from '../effort';
 import { isPromptInFlightFlags } from '../store/promptDelivery';
-import { useT } from '../i18n';
 import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
 import {
@@ -35,11 +51,48 @@ import { dockWidthTransitionClass } from './rightDockWidth';
 
 export default function SideChatPanel({ sessionId, width, resizing = false }: { sessionId: string; width: number; resizing?: boolean }): JSX.Element {
   const t = useT();
+  const lang = useLang();
   const meta = useChatStore((s) => s.sessions.find((m) => m.id === sessionId));
   const ui = useChatStore((s) => s.ui[sessionId]);
+  const settings = useChatStore((s) => s.settings);
+  const catalog = useChatStore((s) => s.codexCatalog);
+  const ompCatalog = useChatStore((s) => s.ompCatalog);
+  const ocCatalog = useChatStore((s) => s.opencodeCatalog);
+  const dshCatalog = useChatStore((s) => s.dshCatalog);
+  const piModels = useChatStore((s) => s.piModels);
+  const kimiModels = useChatStore((s) => s.kimiModels);
+  const claudeLabels = useChatStore((s) => s.claudeModelLabels);
+  const overrideEffort = useChatStore((s) => s.efforts[sessionId]);
+  const cfgDefaultEffort = useChatStore((s) => s.codexDefaultEffort);
+  const codexDefaultModel = useChatStore((s) => s.codexDefaultModel);
+  const agySlot = meta?.antigravityAccountSlot;
+  const agyEngine = antigravityAccountPoolSupported(meta?.engine);
+  const antigravityModels = useChatStore((s) => antigravityModelsForSession(s, agySlot));
+  const antigravityPoolModels = useChatStore((s) => s.antigravityModels);
+  const antigravityLabelModels = useMemo(
+    () => (agyEngine ? mergeAntigravityCatalogModels(antigravityModels, antigravityPoolModels) : antigravityModels),
+    [agyEngine, antigravityModels, antigravityPoolModels],
+  );
+  const engineSnap = useEngineConfigsSnapshot();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const prevBarRef = useRef<SharedComposerBarLayoutResult | null>(null);
+  const [cardWidth, setCardWidth] = useState(() => Math.max(0, width - 32));
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (el && el.clientWidth > 0) setCardWidth(el.clientWidth);
+  }, []);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth > 0) setCardWidth(el.clientWidth);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const pending = useChatStore((s) => s.pendingMessages[sessionId]);
   const cancelling = useChatStore((s) => !!s.cancelling[sessionId]);
-  const sendKey = useChatStore((s) => s.settings?.sendKey ?? 'enter');
+  const sendKey = settings?.sendKey ?? 'enter';
   // 未发送草稿与图片附件按分支会话保留：初始化/卸载写回/图片预览恢复统一走
   // 共享 useComposerDraft（与主 Composer 同机制；分支输入框只接受图片，
   // 无行内文件胶囊/选区）。restoreInitialPreviews = 本面板原有的「缺预览草稿
@@ -174,6 +227,92 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
       })()
     : undefined;
 
+  const { current: curModel, available: availModels, active: fbActive } = modelPickerFallback({
+    engine: meta?.engine,
+    current: ui?.models?.current || meta?.modelId || '',
+    runtimeAvailable: ui?.models?.available ?? [],
+    codexSlugs: catalog.map((c) => c.slug),
+    codexDefaultModel: codexDefaultModel || catalog.find((c) => c.isDefault)?.slug,
+    ompCatalog,
+    opencodeCatalog: ocCatalog,
+    piModels,
+    antigravityModels,
+    hidden: hiddenModelSlugs(settings, meta?.engine),
+    settings,
+    dshCatalog,
+  });
+  const activeModelId = curModel || fbActive || availModels[0] || '';
+  const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const labelFor = (id: string, short?: boolean): string =>
+    modelDisplayLabel(meta?.engine, id, {
+      codexCatalog: catalog,
+      ompCatalog,
+      opencodeCatalog: ocCatalog,
+      dshCatalog,
+      piModels,
+      antigravityModels: antigravityLabelModels,
+      kimiCatalog: ui?.models?.catalog,
+      kimiModels,
+      claudeLabels,
+      lang,
+      short,
+    });
+  const modelPresentation = resolveSessionModelPresentation({
+    engine: meta?.engine,
+    available: availModels,
+    piCatalogEngine: needsPiCatalog(meta?.engine),
+    codexCatalog: catalog,
+    ompCatalog,
+    opencodeCatalog: ocCatalog,
+    dshCatalog,
+    piModels,
+    kimiCatalog: ui?.models?.catalog,
+    kimiProviders: engineSnap?.kimi.providers,
+    activeId: activeModelId,
+    showModelProvider,
+    labelFor: (slug) => labelFor(slug),
+    shortLabelFor: (slug) => labelFor(slug, true),
+  });
+  const resolvedEffort = resolveEffectiveEffort({
+    engine: meta?.engine,
+    override: overrideEffort,
+    activeModel: activeModelId,
+    kimiModels,
+    kimiCatalog: ui?.models?.catalog,
+    codexCatalog: catalog,
+    codexDefaultEffort: cfgDefaultEffort,
+    opencodeCatalog: ocCatalog,
+    ompCatalog,
+    dshCatalog,
+    piModels,
+    antigravityModels,
+    ompThinking: ui?.thinking,
+  });
+  const readOnlyBadgeReservePx = readOnlyBadge
+    ? Math.min(120, estimateBarTextWidthPx(readOnlyBadge.label)) + 34
+    : 0;
+  const sideBarLayout = resolveSharedComposerBarLayout({
+    platform: 'desktop',
+    engine: meta?.engine,
+    cardWidth,
+    supported: {},
+    modelProviderLabel: modelPresentation.providerLabelForLayout,
+    modelLabel: modelPresentation.activeShortParts.model,
+    effortLabel: formatComposerEffortDisplay(resolvedEffort, t),
+    hasContextRing: false,
+    metrics: {
+      ...DESKTOP_SIDECHAT_BAR_METRICS,
+      baseFixedPx:
+        DESKTOP_SIDECHAT_BAR_METRICS.baseFixedPx +
+        (policy.modeMutable ? 38 : 0) +
+        readOnlyBadgeReservePx,
+    },
+    prev: prevBarRef.current,
+  });
+  useLayoutEffect(() => {
+    prevBarRef.current = sideBarLayout;
+  }, [sideBarLayout]);
+
   return (
     <LayerScopeProvider scope="window">
       <ConversationColumnShell surface="sidechat">
@@ -197,7 +336,7 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
         {/* mini composer：横向列壳与外边距复用主对话单一真源（px-6 / max-w-3xl / px-4），pb-5 与底缘对齐 */}
         <div className={`shrink-0 ${layout.outerGutter} pb-5 pt-1`}>
           <div className={layout.cardFrame}>
-            <div className={`relative ${layout.cardRadiusClass} border border-line/70 bg-bg-input shadow-sm`}>
+            <div ref={cardRef} className={`relative ${layout.cardRadiusClass} border border-line/70 bg-bg-input shadow-sm`}>
               {/* 图片附件 — 输入框内顶部缩略图（点击放大，悬停右上角 × 移除，同主 Composer）*/}
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-2 px-3 pb-1 pt-3">
@@ -262,7 +401,12 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
                   </Tip>
                 )}
                 <div className="flex-1" />
-                <ModelPicker sessionId={sessionId} portal />
+                <ModelPicker
+                  sessionId={sessionId}
+                  hideEffort={sideBarLayout.hideEffort}
+                  hideModelProvider={sideBarLayout.hideModelProvider}
+                  portal
+                />
                 {busy ? (
                   <Tip content={cancelling ? t('stopping') : t('stop')}>
                     <button

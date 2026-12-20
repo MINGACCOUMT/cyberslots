@@ -246,6 +246,8 @@ export interface ChatState {
   archivedOpen: boolean;
   /** 用量统计视图（全屏覆盖层）。 */
   usageOpen: boolean;
+  /** 导航代次（每次导航/切换壳层覆盖层单调递增）：防切引擎预检或在途延时回调落地复活已关覆盖层。 */
+  navigationEpoch: number;
   /** 总控制台（Mission Control）看板 — 无活动会话时的首页视图。 */
   dashboardOpen: boolean;
   /** 总控制台 Quick Zoom 弹窗正在查看的会话 id（null = 关闭）。 */
@@ -431,6 +433,8 @@ export interface ChatState {
    *  归档覆盖层盖住导致「快捷键没反应」。engine 传入时直达该引擎子页
    *  （对话内「去引擎设置修改」跳转用），category 传入时直达对应工具/主分类页。 */
   openSettings: (opts?: { engine?: EngineId; category?: string }) => void;
+  /** 统一壳层覆盖视图打开入口（归档 / 用量 / 定时任务 / 设置）：互斥清理其它覆盖层并推进 navigationEpoch。 */
+  openShellView: (view: 'settings' | 'usage' | 'archived' | 'cron') => void;
   /** 一次性跳转目标：SettingsView 消费后即清（避免下次手动打开仍被拽走）。 */
   settingsFocusEngine: EngineId | null;
   clearSettingsFocusEngine: () => void;
@@ -440,6 +444,10 @@ export interface ChatState {
   openExternalFolder: (folderPath: string) => void;
   /** codex model_catalog_json 目录（init 时读取，↻/选择器打开时刷新；模型/思考深度选择器用）。 */
   codexCatalog: CodexCatalogModel[];
+  /** 按 Codex Provider ID 缓存的只读发现目录（点击其他 Provider Tab 浏览时懒加载）。 */
+  codexProviderCatalogs: Record<string, import('@shared/codexProvider').CodexProviderCatalog>;
+  codexProviderCatalogLoading: Record<string, boolean>;
+  codexProviderSwitching: Record<string, boolean>;
   /** ~/.codex/config.toml 的 model_reasoning_effort（codex 全局默认档）。 */
   codexDefaultEffort?: string;
   /** ~/.codex/config.toml 的默认 model（swarm 版本预测 fallback 用）。 */
@@ -799,6 +807,13 @@ export interface ChatState {
   setSubagentModel(sessionId: string, slug: string, model: string): Promise<void>;
   /** 手动切换单条 Antigravity 会话绑定的账号槽位（跨组件挂载保活在途状态与 Toast 提示）。 */
   switchAntigravityAccount(sessionId: string, slot: AntigravityAccountSlotId): Promise<boolean>;
+  /** 按 Codex Provider ID 懒加载该 Provider 的模型发现目录（纯浏览态，不改会话）。 */
+  loadCodexProviderCatalog(
+    providerId: string,
+    force?: boolean,
+  ): Promise<import('@shared/codexProvider').CodexProviderCatalog | null>;
+  /** 会话级切换 Codex Provider 与目标模型（零回合直切；有历史经确认后重建线程带上下文）。 */
+  switchSessionProvider(req: import('@shared/codexProvider').SwitchProviderRequest): Promise<boolean>;
 
   setMode(mode: PermissionMode, sessionId?: string): Promise<void>;
   /** 计划模式独立开关 — 与权限档正交；生效值由主进程返回后回写 meta/ui。 */

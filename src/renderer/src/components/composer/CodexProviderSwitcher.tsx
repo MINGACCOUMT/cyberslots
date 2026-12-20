@@ -1,0 +1,96 @@
+import { AlertTriangle } from 'lucide-react';
+import type { SessionProviderChoice, SessionProviderScope } from '@shared/codexProvider';
+import { useT } from '../../i18n';
+import { BrandSpinner } from '../brand';
+import { Tip } from '../Tip';
+
+function choiceStatusClass(choice: SessionProviderChoice): string {
+  if (choice.invalidReason) return 'bg-err';
+  if (!choice.ready) return 'bg-warn';
+  return 'bg-ok';
+}
+
+export function CodexProviderSwitcher({
+  scope,
+  browsingProviderId,
+  loading,
+  switching,
+  onSelectProvider,
+}: {
+  scope: SessionProviderScope;
+  browsingProviderId: string;
+  loading?: boolean;
+  switching?: boolean;
+  onSelectProvider: (providerId: string) => void;
+}): JSX.Element {
+  const t = useT();
+  const browsingChoice = scope.providers.find((p) => p.id === browsingProviderId);
+
+  return (
+    <div className="shrink-0 space-y-1.5 px-2.5 pb-1.5 pt-1.5" data-codex-provider-switcher="">
+      <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={t('codexProviderLabel')}>
+        {scope.providers.map((p) => {
+          const active = p.id === browsingProviderId;
+          const isCurrent = p.id === scope.current;
+          const tip = p.invalidReason
+            ? p.invalidReason
+            : p.unavailableReason === 'provider-not-found'
+              ? t('codexProviderUnavailableMissing')
+              : !p.ready
+                ? t('codexProviderUnavailableAuth')
+                : undefined;
+          const pill = (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-current={isCurrent ? 'true' : undefined}
+              data-codex-provider-tab={p.id}
+              disabled={switching}
+              onClick={() => onSelectProvider(p.id)}
+              className={`flex h-6 max-w-[140px] cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11.5px] transition disabled:cursor-default disabled:opacity-50 ${
+                active
+                  ? 'bg-accent/15 font-semibold text-accent'
+                  : 'bg-bg-hover/55 font-medium text-ink-soft hover:bg-bg-hover hover:text-ink'
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${choiceStatusClass(p)}`} aria-hidden="true" />
+              <span className="min-w-0 truncate">{p.label}</span>
+              {isCurrent && (
+                <span className="shrink-0 text-[9.5px] opacity-70" aria-hidden="true">●</span>
+              )}
+            </button>
+          );
+          return tip ? (
+            <Tip key={p.id} content={tip}>
+              {pill}
+            </Tip>
+          ) : (
+            pill
+          );
+        })}
+        {loading && <BrandSpinner size={11} color="var(--accent)" />}
+      </div>
+
+      {scope.configIssue && (
+        <div className="flex items-start gap-1.5 rounded-lg bg-warn/10 px-2 py-1 text-[10.5px] leading-4 text-warn">
+          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 break-words">
+            {t('codexProviderConfigIssueHint', { issue: scope.configIssue })}
+          </span>
+        </div>
+      )}
+
+      {browsingChoice && (!browsingChoice.ready || browsingChoice.invalidReason) && (
+        <div className="rounded-lg bg-err/10 px-2 py-1 text-[10.5px] leading-4 text-err">
+          {browsingChoice.invalidReason
+            ? browsingChoice.invalidReason
+            : browsingChoice.unavailableReason === 'provider-not-found'
+              ? t('codexProviderUnavailableMissing')
+              : t('codexProviderUnavailableAuth')}
+        </div>
+      )}
+    </div>
+  );
+}

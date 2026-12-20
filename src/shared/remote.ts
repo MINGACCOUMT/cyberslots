@@ -780,6 +780,8 @@ export interface SessionSummary {
   agentPreset?: string;
   /** Antigravity 多账号会话绑定的账号槽位（非 antigravity 会话缺省）。 */
   antigravityAccountSlot?: AntigravityAccountSlotId;
+  /** 会话级绑定的 Codex Provider ID（缺省跟随 ~/.codex/config.toml 默认）。 */
+  codexProviderId?: string;
   unread?: boolean;
   pinned: boolean;
   /** 锁定对话：锁定时禁止归档，手机端归档入口需据此禁用/提示。 */
@@ -824,6 +826,7 @@ export type SafeSessionMeta = Pick<
   | 'planMode'
   | 'agentPreset'
   | 'antigravityAccountSlot'
+  | 'codexProviderId'
   | 'status'
   | 'createdAt'
   | 'updatedAt'
@@ -1628,8 +1631,12 @@ export interface SessionRuntimeView {
      *  Studio`）与 `providerID`（`google`）不同名，只靠 slug 前缀会在同一台手机上
      *  出现「设置页显示友好名、抽屉显示技术 id」两种组头。缺省 = 无友好名。 */
     providerNames?: Record<string, string>;
+    /** 三态权威判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪或旧宿主。 */
+    multiProvider?: boolean;
     pending?: boolean;
   };
+  /** 会话级 Provider 作用域投影（Codex 多 `[model_providers.*]`，与模型级 `models.providers` 正交）。 */
+  providerScope?: import('./codexProvider').SessionProviderScope;
   /** 引擎后台任务计数（bgAlive/bgPending）：手机端「后台运行中」徽标与输入占位
    *  的数据源，与桌面 chatStore.bgPending 同源投影。缺省 = 无后台任务。 */
   bg?: { alive: number; pending: number };

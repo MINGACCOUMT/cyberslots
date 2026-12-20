@@ -123,6 +123,8 @@ export type ComposerActionPlacements = Partial<Record<ComposerActionId, Composer
 export interface ComposerDeviceLayout {
   placements?: Partial<Record<ComposerActionId, ComposerPlacement>>;
   order?: ComposerActionId[];
+  /** 是否在输入框模型名前显示 provider 名（仅实际多 provider 时生效，默认 true）。 */
+  showModelProvider?: boolean;
 }
 
 export interface ComposerLayout {
@@ -135,6 +137,8 @@ export interface ComposerLayout {
 export interface ComposerDeviceLayoutPatch {
   placements?: ComposerActionPlacements | null;
   order?: ComposerActionId[] | null;
+  /** true/null = 恢复默认开启（稀疏剥除）；false = 显式关闭。 */
+  showModelProvider?: boolean | null;
 }
 
 export interface ComposerLayoutPatch {
@@ -152,6 +156,8 @@ export interface ComposerActionAvailabilityInput {
 export interface ComposerBarMetrics {
   baseFixedPx: number;
   voiceSlotPx?: number;
+  /** 桌面端内联语音按钮退避进 + 菜单的卡片宽度下限（窄于此值时优先收纳麦克风）。 */
+  voiceMinCardWidthPx?: number;
   itemSlotPx: number;
   expandSlotPx: number;
   contextRingSlotPx: number;
@@ -168,12 +174,22 @@ export interface ComposerBarMetrics {
   ringMinCardWidthPx: number;
   effortReservedMaxPx: number;
   effortMinCardWidthPx: number;
+  /** 文本宽度估算缩放比（1 = 13px 桌面基准；手机 11.5px ≈ 11.5 / 13）。 */
+  charWidthScale?: number;
+  /** provider 前缀最小/最大预留宽度（最大对齐视觉 `max-w-[72px]` + `/`）。 */
+  providerMinPx?: number;
+  providerMaxPx?: number;
+  /** `/` 分隔符预留宽度。 */
+  providerSeparatorPx?: number;
+  /** 允许显示 provider 的最小卡片宽度。 */
+  providerMinCardWidthPx?: number;
 }
 
 /** 桌面既有像素口径（默认值保留，确保窄宽退避一致）。 */
 export const DESKTOP_COMPOSER_BAR_METRICS: Readonly<ComposerBarMetrics> = {
   baseFixedPx: 140,
-  voiceSlotPx: 0,
+  voiceSlotPx: 36,
+  voiceMinCardWidthPx: 360,
   itemSlotPx: 39,
   expandSlotPx: 38,
   contextRingSlotPx: 34,
@@ -190,6 +206,11 @@ export const DESKTOP_COMPOSER_BAR_METRICS: Readonly<ComposerBarMetrics> = {
   ringMinCardWidthPx: 320,
   effortReservedMaxPx: 220,
   effortMinCardWidthPx: 285,
+  charWidthScale: 1,
+  providerMinPx: 28,
+  providerMaxPx: 80,
+  providerSeparatorPx: 8,
+  providerMinCardWidthPx: 340,
 };
 
 /** 移动端像素口径：触控圆钮 30px、内边距更窄，且内联语音按钮也参与宽度收纳。 */
@@ -212,6 +233,32 @@ export const MOBILE_COMPOSER_BAR_METRICS: Readonly<ComposerBarMetrics> = {
   ringMinCardWidthPx: 280,
   effortReservedMaxPx: 184,
   effortMinCardWidthPx: 280,
+  charWidthScale: 11.5 / 13,
+  providerMinPx: 24,
+  providerMaxPx: 79,
+  providerSeparatorPx: 7,
+  providerMinCardWidthPx: 320,
+};
+
+/** 桌面 SideChat 迷你输入框口径（无 + 菜单，只有图片与发送钮固定占位；权限/只读徽标按 baseFixedPx 叠加）。 */
+export const DESKTOP_SIDECHAT_BAR_METRICS: Readonly<ComposerBarMetrics> = {
+  ...DESKTOP_COMPOSER_BAR_METRICS,
+  baseFixedPx: 100,
+  voiceSlotPx: 0,
+  voiceMinCardWidthPx: 0,
+  itemSlotPx: 0,
+  expandSlotPx: 0,
+  contextRingSlotPx: 0,
+};
+
+/** 手机 SideChat 迷你输入框口径（无 + 菜单，固定图片/文件/发送钮；权限钮按 baseFixedPx 叠加）。 */
+export const MOBILE_SIDECHAT_BAR_METRICS: Readonly<ComposerBarMetrics> = {
+  ...MOBILE_COMPOSER_BAR_METRICS,
+  baseFixedPx: 140,
+  voiceSlotPx: 42,
+  itemSlotPx: 0,
+  expandSlotPx: 0,
+  contextRingSlotPx: 34,
 };
 
 export interface ComposerBarLayoutInput {
@@ -225,10 +272,14 @@ export interface ComposerBarLayoutInput {
   /** 移动端「激活模式显示快捷图标」：缺省取 `resolveComposerMobileActiveShortcuts(layout)`（默认开启）。
    *  plan/goal/swarm/tower/race/xagent 在 placement=menu 且 active 时可作为额外内联快捷图标；菜单条目始终保留。 */
   mobileActiveShortcuts?: boolean;
-  /** 移动端语音开关开启时在发送钮左侧预留非配置型麦克风槽位。 */
+  /** 语音开关开启时在发送钮左侧预留非配置型麦克风槽位（移动端常驻；桌面端窄宽时退避进 + 菜单）。 */
   hasVoice?: boolean;
+  /** 桌面端正在录音或收尾冲刷中：强制保留内联停止按钮，不随宽度退避。 */
+  voiceActive?: boolean;
   /** 长文内容触发的展开按钮（仅 expand=auto 时生效）。 */
   showCornerToggle?: boolean;
+  /** 仅在「设置开启 && 实际多 provider && 当前模型有非重复 provider」时传入。 */
+  modelProviderLabel?: string;
   modelLabel?: string;
   effortLabel?: string;
   hasContextRing?: boolean;
@@ -241,6 +292,10 @@ export interface ComposerBarLayoutResult {
   hide: Record<ComposerActionId, boolean>;
   hideEffort: boolean;
   hideContextRing: boolean;
+  /** true = 不在胶囊模型名前显示 provider 前缀（未启用/单 provider 或被宽度优先退避）。 */
+  hideModelProvider: boolean;
+  /** true = 不在发送钮左侧内联显示麦克风（未开启语音，或桌面端被宽度退避进 + 菜单）。 */
+  hideVoice?: boolean;
   /** 当前设备解析后的动作展示顺序（同时决定底栏顺序与窄屏保留优先级）。 */
   orderedActions: ComposerActionId[];
 }
@@ -585,6 +640,19 @@ export function sanitizeComposerLayout(raw: unknown, forPatch = false): Composer
       }
     }
 
+    if (rawDevice.showModelProvider === null) {
+      if (forPatch) {
+        devicePatch.showModelProvider = null;
+        hasDeviceField = true;
+      }
+    } else if (typeof rawDevice.showModelProvider === 'boolean') {
+      // patch 必须保留显式 true（否则 false → true 会被吞掉）；持久化态才稀疏剥除默认 true。
+      if (forPatch || rawDevice.showModelProvider === false) {
+        devicePatch.showModelProvider = rawDevice.showModelProvider;
+        hasDeviceField = true;
+      }
+    }
+
     if (hasDeviceField) out[platform] = devicePatch;
   }
 
@@ -612,7 +680,7 @@ export function migrateLegacyComposerLayout(
   const isLegacyDevice = (dev: unknown): boolean => {
     if (!isPlainObject(dev)) return false;
     return Object.keys(dev).some(
-      (k) => k !== 'placements' && k !== 'order' && normalizeEngineId(k) !== undefined,
+      (k) => k !== 'placements' && k !== 'order' && k !== 'showModelProvider' && normalizeEngineId(k) !== undefined,
     );
   };
 
@@ -703,6 +771,9 @@ export function mergeComposerLayout(
     const currentDevice: ComposerDeviceLayout = {
       ...(out[platform]?.placements ? { placements: { ...out[platform]!.placements } } : {}),
       ...(out[platform]?.order ? { order: [...out[platform]!.order!] } : {}),
+      ...(out[platform]?.showModelProvider !== undefined
+        ? { showModelProvider: out[platform]!.showModelProvider }
+        : {}),
     };
 
     if (rawPatch.placements === null) {
@@ -738,14 +809,31 @@ export function mergeComposerLayout(
       }
     }
 
-    if (currentDevice.placements || currentDevice.order) out[platform] = currentDevice;
-    else delete out[platform];
+    if (rawPatch.showModelProvider === null || rawPatch.showModelProvider === true) {
+      delete currentDevice.showModelProvider;
+    } else if (rawPatch.showModelProvider === false) {
+      currentDevice.showModelProvider = false;
+    }
+
+    if (currentDevice.placements || currentDevice.order || currentDevice.showModelProvider !== undefined) {
+      out[platform] = currentDevice;
+    } else {
+      delete out[platform];
+    }
   }
 
   if (patch.mobileActiveShortcuts === null) delete out.mobileActiveShortcuts;
   else if (typeof patch.mobileActiveShortcuts === 'boolean') out.mobileActiveShortcuts = patch.mobileActiveShortcuts;
 
   return out;
+}
+
+/** 读取指定设备「输入框模型名前显示 Provider」开关（默认 true）。 */
+export function resolveComposerShowModelProvider(
+  layout: ComposerLayout | undefined,
+  platform: ComposerPlatform,
+): boolean {
+  return layout?.[platform]?.showModelProvider !== false;
 }
 
 export function resolveComposerMobileActiveShortcuts(layout: ComposerLayout | undefined): boolean {
@@ -920,8 +1008,8 @@ export function buildComposerWysiwygDropPatch(input: {
   return { [platform]: devicePatch };
 }
 
-/** 估算 13px font-medium UI 文本的像素宽度（区分 CJK 全角、窄标点与常规拉丁字符）。 */
-export function estimateBarTextWidthPx(text: string): number {
+/** 估算 13px font-medium UI 文本的像素宽度（可选 charWidthScale 按平台字号缩放）。 */
+export function estimateBarTextWidthPx(text: string, charWidthScale = 1): number {
   let width = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -933,12 +1021,17 @@ export function estimateBarTextWidthPx(text: string): number {
       width += 7.4;
     }
   }
-  return Math.ceil(width);
+  return Math.ceil(width * charWidthScale);
 }
 
 /**
  * 纯函数：按卡片宽度、可用动作、用户顺序及 placement 计算内联显隐。
- * 只有 placement=inline 的动作参与常规内联；用户顺序越靠前越晚退避，激活项优先保留。
+ * 退避优先级（先收 → 后收）：
+ *   未激活功能按钮 → 桌面非录音语音 → Provider 前缀 → 上下文环 → 思考深度 → 模型短名截断
+ *   （激活态按钮与录音停止钮高于非录音语音与 Provider，可合法挤掉 Provider）。
+ * 采用两阶段求解：Pass 1 尝试展示 Provider（常规未激活按钮预留 `rawVoiceSlotPx` 与
+ * `providerFloorPx + max(providerHysteresis, actionHysteresis)`，杜绝跨 360px 锯齿与空收）；
+ * 若 Pass 1 无法保住语音/环/思考深度/Provider，则回退 Pass 2（同样给常规按钮预留 `rawVoiceSlotPx`）。
  */
 export function resolveComposerBarLayout(input: ComposerBarLayoutInput): ComposerBarLayoutResult {
   const {
@@ -948,6 +1041,7 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     supported,
     active = {},
     showCornerToggle = false,
+    modelProviderLabel = '',
     modelLabel = '',
     effortLabel = '',
     hasContextRing = false,
@@ -958,28 +1052,42 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
   const defaultMetrics =
     platform === 'mobile' ? MOBILE_COMPOSER_BAR_METRICS : DESKTOP_COMPOSER_BAR_METRICS;
   const metrics: ComposerBarMetrics = { ...defaultMetrics, ...metricOverrides };
+  const charScale = metrics.charWidthScale ?? 1;
   const availability = resolveComposerActionAvailability({ platform, supported });
   const orderedActions = resolveComposerOrderedActions(layout, platform);
   const orderIndex = new Map<ComposerActionId, number>(orderedActions.map((id, i) => [id, i]));
 
-  const modelTextPx = modelLabel ? estimateBarTextWidthPx(modelLabel) : metrics.modelFallbackPx;
+  const modelTextPx = modelLabel ? estimateBarTextWidthPx(modelLabel, charScale) : metrics.modelFallbackPx;
   const naturalModelOnlyPx = clamp(
     metrics.modelPillPaddingPx + modelTextPx,
     metrics.modelMinPx,
     metrics.modelMaxPx,
   );
-  const effortSuffixPx = effortLabel ? metrics.effortSuffixPaddingPx + estimateBarTextWidthPx(effortLabel) : 0;
+  const effortSuffixPx = effortLabel
+    ? metrics.effortSuffixPaddingPx + estimateBarTextWidthPx(effortLabel, charScale)
+    : 0;
   const naturalFullPillPx = effortLabel
     ? clamp(naturalModelOnlyPx + effortSuffixPx, metrics.fullPillMinPx, metrics.fullPillMaxPx)
     : naturalModelOnlyPx;
 
-  const hide = actionMap(true);
+  const hasProviderCandidate = Boolean(modelProviderLabel);
+  const providerPrefixPx = hasProviderCandidate
+    ? clamp(
+        estimateBarTextWidthPx(modelProviderLabel, charScale) + (metrics.providerSeparatorPx ?? 8),
+        metrics.providerMinPx ?? 24,
+        metrics.providerMaxPx ?? 80,
+      )
+    : 0;
+  const effortKeepFloorPx = Math.min(naturalFullPillPx, metrics.effortReservedMaxPx);
+  const providerFloorPx = effortKeepFloorPx + providerPrefixPx;
+  const providerHysteresis = prev?.hideModelProvider === true ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+  const providerMinCard = metrics.providerMinCardWidthPx ?? 320;
+
   const expandPlacement = availability.expand
     ? resolveComposerPlacement(layout, platform, 'expand')
     : null;
   const expandAutoInline = expandPlacement === 'auto' && showCornerToggle === true;
   const expandPreferenceInline = expandPlacement === 'inline';
-  hide.expand = !(expandAutoInline || expandPreferenceInline);
 
   const mobileShortcuts =
     platform === 'mobile'
@@ -1004,57 +1112,148 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     return (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0);
   });
 
-  const voiceSlotPx = input.hasVoice ? (metrics.voiceSlotPx ?? 0) : 0;
+  const rawVoiceSlotPx = input.hasVoice ? (metrics.voiceSlotPx ?? 0) : 0;
   const fixedExpandSlotPx = expandAutoInline ? metrics.expandSlotPx : 0;
   const ringSlotPx = hasContextRing ? metrics.contextRingSlotPx : 0;
-  let keptSlotPx = 0;
 
-  for (const action of candidateIds) {
-    const slotPx = action === 'expand' ? metrics.expandSlotPx : metrics.itemSlotPx;
-    const isActive = active[action] === true;
-    const reservedPillPx = isActive
-      ? Math.min(naturalModelOnlyPx, metrics.activeReservedMaxPx)
-      : Math.min(naturalFullPillPx, metrics.inactiveReservedMaxPx);
-    const hysteresis = prev?.hide[action] === true ? COMPOSER_BAR_HYSTERESIS_PX : 0;
-    const requiredWidth =
-      metrics.baseFixedPx +
-      voiceSlotPx +
-      fixedExpandSlotPx +
-      keptSlotPx +
-      slotPx +
-      ringSlotPx +
-      reservedPillPx +
-      hysteresis;
+  const hasDesktopVoiceSlot = platform === 'desktop' && input.hasVoice && rawVoiceSlotPx > 0;
+  const activeCandidates = candidateIds.filter((action) => active[action] === true);
+  const inactiveCandidates = candidateIds.filter((action) => active[action] !== true);
 
-    if (cardWidth >= requiredWidth) {
-      hide[action] = false;
-      keptSlotPx += slotPx;
-    } else {
-      hide[action] = true;
+  const solvePass = (withProvider: boolean): ComposerBarLayoutResult => {
+    const hide = actionMap(true);
+    hide.expand = !(expandAutoInline || expandPreferenceInline);
+    const baseAvailPx = cardWidth - metrics.baseFixedPx - fixedExpandSlotPx;
+    const recordingVoice = hasDesktopVoiceSlot && input.voiceActive === true;
+
+    // 1) 录音停止钮最高优；否则先排激活态按钮（严禁非录音麦克风挤掉激活态按钮）。
+    // 若存在上下文环，激活按钮至少为环后模型名预留 ringModelFloorPx，避免 1px 扩宽挤掉已展示的环。
+    let activeKeptPx = 0;
+    const activeVoiceReservePx = recordingVoice ? rawVoiceSlotPx : platform === 'mobile' ? rawVoiceSlotPx : 0;
+    const activeBaseModelReservePx = Math.min(naturalModelOnlyPx, metrics.activeReservedMaxPx);
+    const activeModelReservePx = hasContextRing
+      ? Math.max(metrics.ringModelFloorPx, activeBaseModelReservePx)
+      : activeBaseModelReservePx;
+    for (const action of activeCandidates) {
+      const slotPx = action === 'expand' ? metrics.expandSlotPx : metrics.itemSlotPx;
+      const actionHysteresis = prev?.hide[action] === true ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+      const requiredWidth =
+        metrics.baseFixedPx +
+        activeVoiceReservePx +
+        fixedExpandSlotPx +
+        activeKeptPx +
+        slotPx +
+        ringSlotPx +
+        activeModelReservePx +
+        actionHysteresis;
+      if (cardWidth >= requiredWidth) {
+        hide[action] = false;
+        activeKeptPx += slotPx;
+      }
     }
+
+    // 2) 桌面非录音语音（仅当 voiceSlotPx > 0）：须先满足所有激活态按钮，再扣除其宽度判显隐。
+    const allActiveKept = activeCandidates.every((action) => !hide[action]);
+    let hideVoice = !input.hasVoice || rawVoiceSlotPx <= 0;
+    if (hasDesktopVoiceSlot) {
+      if (recordingVoice) {
+        hideVoice = false;
+      } else {
+        const voiceHysteresis = prev?.hideVoice === true ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+        const voiceMinCard = metrics.voiceMinCardWidthPx ?? 360;
+        const voiceBaseModelFloorPx = hasContextRing
+          ? Math.max(metrics.ringModelFloorPx, effortKeepFloorPx)
+          : effortKeepFloorPx;
+        const voiceFloor = withProvider
+          ? rawVoiceSlotPx + ringSlotPx + providerFloorPx + Math.max(providerHysteresis, voiceHysteresis)
+          : rawVoiceSlotPx + ringSlotPx + voiceBaseModelFloorPx + voiceHysteresis;
+        hideVoice =
+          !allActiveKept ||
+          baseAvailPx - activeKeptPx < voiceFloor ||
+          cardWidth < voiceMinCard + voiceHysteresis;
+      }
+    }
+
+    // 3) 常规未激活按钮：桌面非录音语音已退避时严禁保留低优未激活按钮（避免优先级倒置）；
+    // 仅在 Pass 1（withProvider=true）时预留 providerFloorPx，避免 Pass 2 无 Provider 重算名存实亡。
+    let inactiveKeptPx = 0;
+    const allowInactive = !(hasDesktopVoiceSlot && !recordingVoice && hideVoice);
+    const reserveProviderForInactive = withProvider;
+    if (allowInactive) {
+      const inactiveBaseReservePx = Math.max(
+        hasContextRing ? metrics.ringModelFloorPx : 0,
+        effortLabel ? effortKeepFloorPx : 0,
+        Math.min(naturalFullPillPx, metrics.inactiveReservedMaxPx),
+      );
+      for (const action of inactiveCandidates) {
+        const slotPx = action === 'expand' ? metrics.expandSlotPx : metrics.itemSlotPx;
+        const actionHysteresis = prev?.hide[action] === true ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+        const reservedWithHysteresis = reserveProviderForInactive
+          ? providerFloorPx + Math.max(providerHysteresis, actionHysteresis)
+          : inactiveBaseReservePx + actionHysteresis;
+        const requiredWidth =
+          metrics.baseFixedPx +
+          rawVoiceSlotPx +
+          fixedExpandSlotPx +
+          activeKeptPx +
+          inactiveKeptPx +
+          slotPx +
+          ringSlotPx +
+          reservedWithHysteresis;
+
+        if (cardWidth >= requiredWidth) {
+          hide[action] = false;
+          inactiveKeptPx += slotPx;
+        }
+      }
+    }
+
+    const effectiveVoiceSlotPx = hideVoice ? 0 : rawVoiceSlotPx;
+    const keptSlotPx = activeKeptPx + inactiveKeptPx;
+    const rightAvailPx = baseAvailPx - effectiveVoiceSlotPx - keptSlotPx;
+
+    const ringWasHidden = prev?.hideContextRing ?? false;
+    const ringHysteresis = ringWasHidden ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+    const hideContextRing =
+      hasContextRing &&
+      (rightAvailPx < metrics.ringModelFloorPx + metrics.contextRingSlotPx + ringHysteresis ||
+        cardWidth < metrics.ringMinCardWidthPx + ringHysteresis);
+
+    const effectiveRingPx = hasContextRing && !hideContextRing ? metrics.contextRingSlotPx : 0;
+    const pillAvailPx = rightAvailPx - effectiveRingPx;
+
+    const effortWasHidden = prev?.hideEffort ?? false;
+    const effortHysteresis = effortWasHidden ? COMPOSER_BAR_HYSTERESIS_PX : 0;
+    const hideEffort =
+      !!effortLabel &&
+      (pillAvailPx < effortKeepFloorPx + effortHysteresis ||
+        cardWidth < metrics.effortMinCardWidthPx + effortHysteresis);
+
+    // 未激活左项优先级低于 Provider；跨 providerMinCardWidthPx 时允许以收起未激活项换取 Provider 展示。
+    const canShowProvider =
+      withProvider &&
+      allActiveKept &&
+      !(hasDesktopVoiceSlot && !recordingVoice && hideVoice) &&
+      !hideContextRing &&
+      !hideEffort &&
+      cardWidth >= providerMinCard + providerHysteresis &&
+      pillAvailPx >= providerFloorPx + providerHysteresis;
+
+    return {
+      hide,
+      hideEffort,
+      hideContextRing,
+      hideModelProvider: !canShowProvider,
+      hideVoice,
+      orderedActions,
+    };
+  };
+
+  if (hasProviderCandidate && cardWidth > 0) {
+    const pass1 = solvePass(true);
+    if (!pass1.hideModelProvider) return pass1;
   }
-
-  const rightAvailPx = cardWidth - metrics.baseFixedPx - voiceSlotPx - fixedExpandSlotPx - keptSlotPx;
-
-  const ringWasHidden = prev?.hideContextRing ?? false;
-  const ringHysteresis = ringWasHidden ? COMPOSER_BAR_HYSTERESIS_PX : 0;
-  const hideContextRing =
-    hasContextRing &&
-    (rightAvailPx < metrics.ringModelFloorPx + metrics.contextRingSlotPx + ringHysteresis ||
-      cardWidth < metrics.ringMinCardWidthPx + ringHysteresis);
-
-  const effectiveRingPx = hasContextRing && !hideContextRing ? metrics.contextRingSlotPx : 0;
-  const pillAvailPx = rightAvailPx - effectiveRingPx;
-
-  const effortWasHidden = prev?.hideEffort ?? false;
-  const effortHysteresis = effortWasHidden ? COMPOSER_BAR_HYSTERESIS_PX : 0;
-  const effortKeepFloorPx = Math.min(naturalFullPillPx, metrics.effortReservedMaxPx);
-  const hideEffort =
-    !!effortLabel &&
-    (pillAvailPx < effortKeepFloorPx + effortHysteresis ||
-      cardWidth < metrics.effortMinCardWidthPx + effortHysteresis);
-
-  return { hide, hideEffort, hideContextRing, orderedActions };
+  return solvePass(false);
 }
 
 /**

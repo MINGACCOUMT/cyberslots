@@ -30,12 +30,12 @@ import { SessionPickerModal } from './cron/SessionPickerModal';
 import { CronBoundTargetsTree } from './cron/CronSessionTreeRows';
 import { RunDetailModal } from './cron/RunDetailModal';
 import { ConfirmTrashButton } from './ConfirmTrashButton';
+import { formatSelectedModelLabel, summarizeModelProviders } from '@shared/modelCatalog';
 import { modelDisplayLabel } from '@shared/engineModelCatalog';
 import { clampEffortToSupported, type EngineTargetSelectionLike } from '@shared/engineTargetDefaults';
 import { useAttachmentDraftPipeline } from '../hooks/useAttachmentDraftPipeline';
 import { usePiCatalogLazyLoad } from '../hooks/useEngineRoleSelection';
 import { useEngineTargetResolver } from '../hooks/useEngineTargetResolver';
-import { withCurrent } from '@shared/modelCatalog';
 import { dshPresetLabel } from '@shared/dshPresets';
 import { useCronEditorController } from '@shared-ui/hooks/useCronEditorController';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
@@ -656,10 +656,6 @@ function TaskForm({
   const settings = useChatStore((s) => s.settings);
 
   // 直接从「引擎设置默认值 → 目录默认 → 显式覆盖」解析有效模型与思考深度，不再显示「引擎默认 / 跟随默认」。
-  const rawModelOptions = useMemo(
-    () => (targetEngine ? catalogs.modelOptions(targetEngine) : []),
-    [targetEngine, catalogs],
-  );
   const resolved = useMemo(
     () =>
       targetEngine
@@ -676,28 +672,11 @@ function TaskForm({
   const effortOptions = resolved?.efforts ?? [];
   const effectiveEffort = resolved?.effectiveEffort;
 
-  // 模型选项（持久化但已从目录消失的 modelId 由共享 `withCurrent` 补一条可读幽灵行）。
+  // 模型选项（统一走 effectiveModelOptions：隐藏的当前模型保留原展示名与 group/groupLabel，3A）。
   const modelItems = useMemo(() => {
     if (!targetEngine) return [];
-    return withCurrent(
-      [...rawModelOptions],
-      effectiveModelId,
-      (value) => ({
-        value,
-        label: modelDisplayLabel(targetEngine, value, {
-          codexCatalog: catalogs.snap?.codex.catalogModels ?? [],
-          ompCatalog: catalogs.ompCatalog,
-          opencodeCatalog: catalogs.ocCatalog,
-          dshCatalog: catalogs.dshCatalog,
-          piModels,
-          antigravityModels,
-          kimiModels,
-          claudeLabels,
-          lang,
-        }),
-      }),
-    );
-  }, [targetEngine, rawModelOptions, effectiveModelId, catalogs.snap, catalogs.ompCatalog, catalogs.ocCatalog, catalogs.dshCatalog, piModels, antigravityModels, kimiModels, claudeLabels, lang]);
+    return catalogs.effectiveModelOptions(targetEngine, { current: effectiveModelId });
+  }, [targetEngine, catalogs, effectiveModelId]);
 
   const pickModel = (id: string): void => {
     // 换模型后若已选的思考档不在新模型支持列表，清空以回落引擎/模型默认。
@@ -726,7 +705,12 @@ function TaskForm({
     return defIdx >= 0 ? defIdx : displayEffortOptions.length - 1;
   }, [effectiveEffort, displayEffortOptions, resolved?.defaultEffort]);
 
-  const effectiveModelLabel = modelItems.find((m) => m.value === effectiveModelId)?.label ?? effectiveModelId;
+  const effectiveModelLabel = formatSelectedModelLabel(
+    modelItems,
+    effectiveModelId,
+    summarizeModelProviders(modelItems).isMultiProvider,
+    effectiveModelId,
+  );
 
   const renderModelAndEffortFields = (extraClass = ''): JSX.Element => (
     <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 ${extraClass}`}>

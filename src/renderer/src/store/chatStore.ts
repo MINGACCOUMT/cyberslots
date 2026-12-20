@@ -232,6 +232,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   worktreeMergeActionError: {},
   archivedOpen: false,
   usageOpen: false,
+  navigationEpoch: 0,
   dashboardOpen: true,
   missionZoomSessionId: null,
   lastActivity: {},
@@ -296,6 +297,9 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   sidebarSearchOpen: false,
   externalProjectTarget: readExternalProjectTarget(),
   codexCatalog: [],
+  codexProviderCatalogs: {},
+  codexProviderCatalogLoading: {},
+  codexProviderSwitching: {},
   codexDefaultEffort: undefined,
   codexDefaultModel: undefined,
   codexMultiAgentV2: undefined,
@@ -444,6 +448,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         activeSessionId: created.id,
         missionZoomSessionId: null,
         engineSwitchOver: null,
+        navigationEpoch: s.navigationEpoch + 1,
         efforts: created.effort ? { ...s.efforts, [created.id]: created.effort } : s.efforts,
         ...resolveDockFocusSidebarPatch(s, {
           activeSessionId: created.id,
@@ -475,6 +480,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
       activeSessionId: id,
       missionZoomSessionId: null,
       engineSwitchOver: s.engineSwitchOver && s.engineSwitchOver.sessionId !== id ? null : s.engineSwitchOver,
+      navigationEpoch: prevSessionId !== id || Boolean(currentRaceId) ? s.navigationEpoch + 1 : s.navigationEpoch,
       ...resolveDockFocusSidebarPatch(s, {
         activeSessionId: id,
         dockFocusBySession: s.dockFocusBySession,
@@ -803,31 +809,28 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     // 归因埋点（本函数是 sidebarSearchOpen 的唯一写入者）：「刚关掉的搜索框自己又
     // 弹出来」类反馈此前无任何日志可查，只能靠读代码猜。
     rlog.info('ui.search', 'search panel toggled', { open, cause });
-    set({ sidebarSearchOpen: open });
+    set((s) => ({
+      sidebarSearchOpen: open,
+      ...(open ? { navigationEpoch: s.navigationEpoch + 1 } : {}),
+    }));
   },
   closeNavigationOverlays() {
     get().cancelWarmUpSessionDebounced();
     // 搜索面板也走单一写入者（带 navigate 归因）；其余覆盖层仍是纯布尔位。
     get().setSearchPanelOpen(false, 'navigate');
-    set({
+    set((s) => ({
       settingsOpen: false,
       usageOpen: false,
       archivedOpen: false,
       cronOpen: false,
-      // 定时任务面板的会话作用域子状态与面板自身 close 同口径全清 ——
-      // 只关面板不清过滤/草稿，下次打开会带着上一个会话的残留（见 ScheduledView.close）。
       cronAttachSessionId: null,
       cronListSessionId: null,
       cronEditTask: null,
-      // worktree 合流面板自带「切会话即收」语义，但只在 activeSessionId 变化时触发；
-      // 停在落地页/看板（已经 null）时导航不会触发，必须由导航出口显式收起。
       worktreeMergeSessionId: null,
-      // 切引擎超窗决策框（会话作用域）：离开当前会话/打开落地页或覆盖层时同步关闭，
-      // 避免跟着新会话或其它主视图重新弹出。
       engineSwitchOver: null,
-      // 总控台 Quick Zoom 弹窗（window 级）：任何导航切换主视图/打开设置/选会话时同步关闭。
       missionZoomSessionId: null,
-    });
+      navigationEpoch: s.navigationEpoch + 1,
+    }));
     const raceStore = useRaceStore.getState();
     raceStore.closeSetup();
     raceStore.closeTune();

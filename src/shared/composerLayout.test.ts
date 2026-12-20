@@ -7,6 +7,7 @@ import {
   COMPOSER_PLATFORM_ACTIONS,
   DESKTOP_COMPOSER_BAR_METRICS,
   DESKTOP_PREVIEW_CARD_WIDTH,
+  DESKTOP_SIDECHAT_BAR_METRICS,
   MOBILE_ACTIVE_SHORTCUTS_DEFAULT,
   MOBILE_ACTIVE_SHORTCUT_ACTIONS,
   MOBILE_COMPOSER_BAR_METRICS,
@@ -31,6 +32,7 @@ import {
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
   resolveComposerPlacement,
+  resolveComposerShowModelProvider,
   resolveComposerWysiwygDropIndex,
   resolveComposerWysiwygZones,
   sanitizeComposerLayout,
@@ -676,5 +678,369 @@ describe('WYSIWYG helpers & mobile metrics auto-selection', () => {
     });
     // 移动端 Option B 禁止常驻 inline
     expect(buildComposerZoneTogglePatch(layout, 'mobile', 'files', 'inline')).toBeNull();
+  });
+
+  it('桌面端 hasVoice：宽屏内联、窄屏退避进 + 菜单并带 ±6px 迟滞、录音态强制保留内联', () => {
+    const wide = solveDesktop(640, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    });
+    expect(wide.hideVoice).toBe(false);
+
+    // 340px：左端模式全收起，语音退避进 + 菜单，保全上下文环与模型/思考深度
+    const narrow = solveDesktop(340, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    });
+    expect(narrow.hideVoice).toBe(true);
+    expect(narrow.hideContextRing).toBe(false);
+    expect(narrow.hideEffort).toBe(false);
+
+    // 迟滞：从 340px 扩到 364px（未越过 360 + 6 = 366）仍留在 + 菜单
+    const withinHysteresis = solveDesktop(364, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+      prev: narrow,
+    });
+    expect(withinHysteresis.hideVoice).toBe(true);
+
+    // 越过 366px 恢复内联
+    const recovered = solveDesktop(368, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+      prev: narrow,
+    });
+    expect(recovered.hideVoice).toBe(false);
+
+    // 长模型名下 395px 先退避语音（255 < 36+34+195），保全上下文环与完整模型胶囊
+    const longModelNarrow = solveDesktop(395, {
+      hasVoice: true,
+      modelLabel: 'DeepSeek V4.1 Flash',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    });
+    expect(longModelNarrow.hideVoice).toBe(true);
+    expect(longModelNarrow.hideContextRing).toBe(false);
+    expect(longModelNarrow.hideEffort).toBe(false);
+
+    // 录音态即使极窄也强制保留内联停止钮
+    const recording = solveDesktop(320, {
+      hasVoice: true,
+      voiceActive: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+      prev: narrow,
+    });
+    expect(recording.hideVoice).toBe(false);
+
+    // 关闭桌面语音时 hideVoice 恒为 true 且不占用宽度
+    const disabled = solveDesktop(640, {
+      hasVoice: false,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    });
+    expect(disabled.hideVoice).toBe(true);
+  });
+
+  it('桌面端 hideVoice 在两个活跃左项、Low 思考深度及 prev 迟滞下对 300..700px 严格单调', () => {
+    const prevBase = solveDesktop(350, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Low',
+      hasContextRing: true,
+      active: { plan: true, goal: true },
+    });
+    const prevWithSecondHidden = {
+      ...prevBase,
+      hide: { ...prevBase.hide, plan: false, goal: true },
+    };
+
+    for (const prev of [null, prevBase, prevWithSecondHidden]) {
+      let seenVisible = false;
+      for (let w = 300; w <= 700; w++) {
+        const res = solveDesktop(w, {
+          hasVoice: true,
+          modelLabel: 'Sonnet',
+          effortLabel: 'Low',
+          hasContextRing: true,
+          active: { plan: true, goal: true },
+          prev,
+        });
+        if (!res.hideVoice) seenVisible = true;
+        else expect(seenVisible, `width=${w} 不得在扩宽后反向隐藏语音`).toBe(false);
+      }
+    }
+
+    // 单一非活跃左项 + Sonnet+Max + 上下文环 + 359px：常规未激活按钮优先于非录音语音退避，
+    // 绝不抢在语音前切入造成 359→360 锯齿。
+    const singleInactive = solveDesktop(359, {
+      hasVoice: true,
+      modelLabel: 'Sonnet',
+      effortLabel: 'Max',
+      hasContextRing: true,
+      supported: { plan: true, permission: false, swarm: false, tower: false, race: false, xagent: false, sessionLink: false, goal: false, files: false, expand: false },
+    });
+    expect(singleInactive.hideVoice).toBe(true);
+    expect(singleInactive.hide.plan).toBe(true);
+  });
+});
+
+describe('showModelProvider 设置与两阶段单调宽度退避', () => {
+  it('sanitizeComposerLayout / mergeComposerLayout 往返：patch 保留 true/false/null，落盘稀疏省略 true，无关补丁保留 false', () => {
+    expect(resolveComposerShowModelProvider(undefined, 'desktop')).toBe(true);
+    expect(resolveComposerShowModelProvider(undefined, 'mobile')).toBe(true);
+
+    // forPatch=true 必须保留显式 true / false / null
+    expect(sanitizeComposerLayout({ desktop: { showModelProvider: true } }, true)).toEqual({
+      desktop: { showModelProvider: true },
+    });
+    expect(sanitizeComposerLayout({ mobile: { showModelProvider: false } }, true)).toEqual({
+      mobile: { showModelProvider: false },
+    });
+    expect(sanitizeComposerLayout({ mobile: { showModelProvider: null } }, true)).toEqual({
+      mobile: { showModelProvider: null },
+    });
+
+    // 落盘（omit forPatch）稀疏省略 true（默认开），保留 false
+    expect(sanitizeComposerLayout({ desktop: { showModelProvider: true } })).toEqual({});
+    expect(sanitizeComposerLayout({ desktop: { showModelProvider: false } })).toEqual({
+      desktop: { showModelProvider: false },
+    });
+
+    // merge: undefined → false → 无关补丁保留 false → true 清回默认 → null 清回默认
+    const off = mergeComposerLayout(undefined, { mobile: { showModelProvider: false } });
+    expect(resolveComposerShowModelProvider(off, 'mobile')).toBe(false);
+    expect(resolveComposerShowModelProvider(off, 'desktop')).toBe(true);
+
+    const unrelated = mergeComposerLayout(off, { mobileActiveShortcuts: false });
+    expect(resolveComposerShowModelProvider(unrelated, 'mobile')).toBe(false);
+
+    const onAgain = mergeComposerLayout(off, { mobile: { showModelProvider: true } });
+    expect(resolveComposerShowModelProvider(onAgain, 'mobile')).toBe(true);
+    expect(onAgain.mobile).toBeUndefined();
+
+    const resetNull = mergeComposerLayout(off, { mobile: { showModelProvider: null } });
+    expect(resolveComposerShowModelProvider(resetNull, 'mobile')).toBe(true);
+    expect(resetNull.mobile).toBeUndefined();
+  });
+
+  it('两阶段单调矩阵（桌面 320..680px 步长 1px）：无锯齿、非空收、语音先于 Provider、激活态优先于 Provider', () => {
+    const base = {
+      hasVoice: true,
+      modelProviderLabel: 'Trae',
+      modelLabel: 'MiniMax M4',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    };
+    let prev: ReturnType<typeof solveDesktop> | null = null;
+    for (let w = 320; w <= 680; w += 1) {
+      const r = solveDesktop(w, base);
+      // 严禁在 Provider 仍可见时把非录音语音/上下文环/思考深度折掉
+      if (!r.hideModelProvider) {
+        expect(r.hideVoice).toBe(false);
+        expect(r.hideContextRing).toBe(false);
+        expect(r.hideEffort).toBe(false);
+      }
+      // 单调性：宽度每增大 1px，已展示的 Provider / 语音 / 环 / 思考深度不得回退为隐藏
+      if (prev) {
+        if (!prev.hideModelProvider) expect(r.hideModelProvider).toBe(false);
+        if (!prev.hideVoice) expect(r.hideVoice).toBe(false);
+        if (!prev.hideContextRing) expect(r.hideContextRing).toBe(false);
+        if (!prev.hideEffort) expect(r.hideEffort).toBe(false);
+      }
+      // 常规非激活按钮全收后若未保住 Provider 不得因 Pass 1 造成比 Pass 2 更少的内联项
+      const pass2 = solveDesktop(w, { ...base, modelProviderLabel: '' });
+      const keptCount = (res: typeof r) => Object.values(res.hide).filter((v) => !v).length;
+      if (r.hideModelProvider) {
+        expect(keptCount(r)).toBe(keptCount(pass2));
+      }
+      prev = r;
+    }
+
+    // 激活按钮在窄宽下仍高于 Provider：plan 激活时先收 Provider，保住激活钮
+    const activeNarrow = solveDesktop(390, {
+      ...base,
+      active: { plan: true },
+    });
+    expect(activeNarrow.hide.plan).toBe(false);
+    expect(activeNarrow.hideModelProvider).toBe(true);
+
+    // 桌面非录音语音与 Provider 的顺序：找到恰折叠语音的最窄宽度，此时 Provider 必已隐藏
+    const voiceHidden = solveDesktop(350, base);
+    expect(voiceHidden.hideVoice).toBe(true);
+    expect(voiceHidden.hideModelProvider).toBe(true);
+
+    // 录音态（voiceActive）即使较窄也强留内联语音，同时收起 Provider
+    const voiceActive = solveDesktop(350, { ...base, voiceActive: true });
+    expect(voiceActive.hideVoice).toBe(false);
+    expect(voiceActive.hideModelProvider).toBe(true);
+  });
+
+  it('±6px 迟滞与移动端 charWidthScale (11.5/13)：347/362/402px 行为稳定', () => {
+    const mobileBase = {
+      hasVoice: true,
+      modelProviderLabel: 'Trae',
+      modelLabel: 'MiniMax M4',
+      effortLabel: 'Max',
+      hasContextRing: true,
+    };
+    // 找到移动端刚能显示 provider 的精确阈值
+    let threshold = -1;
+    for (let w = 280; w <= 500; w += 1) {
+      if (!solveMobile(w, mobileBase).hideModelProvider) {
+        threshold = w;
+        break;
+      }
+    }
+    expect(threshold).toBeGreaterThan(300);
+    const hiddenAt = solveMobile(threshold - 1, mobileBase);
+    expect(hiddenAt.hideModelProvider).toBe(true);
+    // 迟滞窗内（threshold + 4 < threshold + 6）仍维持隐藏
+    expect(solveMobile(threshold + 4, { ...mobileBase, prev: hiddenAt }).hideModelProvider).toBe(true);
+    // 越过迟滞窗（threshold + 6）恢复显示
+    expect(solveMobile(threshold + 6, { ...mobileBase, prev: hiddenAt }).hideModelProvider).toBe(false);
+
+    // 11.5/13 缩放比 1 更省宽：同字符串在 mobile metrics 下估算宽度 <= desktop
+    expect(estimateBarTextWidthPx('MiniMax M4', MOBILE_COMPOSER_BAR_METRICS.charWidthScale)).toBeLessThanOrEqual(
+      estimateBarTextWidthPx('MiniMax M4', 1),
+    );
+    // 347 / 362 / 402 单调推进
+    const r347 = solveMobile(347, mobileBase);
+    const r362 = solveMobile(362, mobileBase);
+    const r402 = solveMobile(402, mobileBase);
+    if (!r347.hideModelProvider) expect(r362.hideModelProvider).toBe(false);
+    if (!r362.hideModelProvider) expect(r402.hideModelProvider).toBe(false);
+
+    // 桌面含语音 + 激活态跨 359→360：严禁非录音语音反向挤掉思考深度/激活按钮或产生常规按钮锯齿
+    for (const active of [{}, { plan: true }, { plan: true, goal: true }]) {
+      let prevD: ReturnType<typeof solveDesktop> | null = null;
+      for (let w = 320; w <= 560; w += 1) {
+        const r = solveDesktop(w, {
+          hasVoice: true,
+          voiceActive: false,
+          modelProviderLabel: 'Trae',
+          modelLabel: 'Sonnet',
+          effortLabel: 'Max',
+          hasContextRing: false,
+          active,
+        });
+        if (!r.hideModelProvider) {
+          expect(r.hideVoice).toBe(false);
+          expect(r.hideEffort).toBe(false);
+        }
+        if (prevD) {
+          for (const k of Object.keys(r.hide) as ComposerActionId[]) {
+            if (!prevD.hide[k]) expect(r.hide[k]).toBe(false);
+          }
+          if (!prevD.hideEffort) expect(r.hideEffort).toBe(false);
+        }
+        prevD = r;
+      }
+    }
+
+    // DESKTOP_SIDECHAT_BAR_METRICS (voiceSlotPx=0) 即使 hasVoice=true 也不得在 350px 封死 Provider
+    const side = solveDesktop(350, {
+      metrics: DESKTOP_SIDECHAT_BAR_METRICS,
+      hasVoice: true,
+      voiceActive: false,
+      modelProviderLabel: 'Trae',
+      modelLabel: 'o3',
+      effortLabel: '',
+      hasContextRing: false,
+    });
+    expect(side.hideModelProvider).toBe(false);
+
+    // migrateLegacyComposerLayout 识别 showModelProvider 为新版 v2 字段
+    expect(migrateLegacyComposerLayout({ desktop: { showModelProvider: false } })).toEqual({
+      desktop: { showModelProvider: false },
+    });
+  });
+
+  it('宽 Provider（OpenRouter / DeepSeek）：Pass 2 隐藏 Provider 时不得再预留其宽度，且非录音语音隐藏时零未激活钮反转', () => {
+    for (const provider of ['OpenRouter', 'DeepSeek']) {
+      for (const [modelLabel, effortLabel] of [
+        ['DeepSeek V4.1 Flash', 'Max'],
+        ['Sonnet', 'Max'],
+        ['o3', ''],
+      ] as const) {
+        for (const hasContextRing of [false, true]) {
+          for (const hasVoice of [false, true]) {
+            for (const voiceActive of hasVoice ? [false, true] : [false]) {
+              for (let w = 300; w <= 680; w += 1) {
+                const withProv = solveDesktop(w, {
+                  modelProviderLabel: provider,
+                  modelLabel,
+                  effortLabel,
+                  hasContextRing,
+                  hasVoice,
+                  voiceActive,
+                });
+                if (withProv.hideModelProvider) {
+                  const noProv = solveDesktop(w, {
+                    modelProviderLabel: '',
+                    modelLabel,
+                    effortLabel,
+                    hasContextRing,
+                    hasVoice,
+                    voiceActive,
+                  });
+                  expect(withProv.hide, `${provider}/${modelLabel}/ring=${hasContextRing}/voice=${hasVoice}/w=${w}`).toEqual(
+                    noProv.hide,
+                  );
+                  expect(withProv.hideContextRing).toBe(noProv.hideContextRing);
+                  expect(withProv.hideEffort).toBe(noProv.hideEffort);
+                  expect(withProv.hideVoice).toBe(noProv.hideVoice);
+                }
+                if (hasVoice && !voiceActive && withProv.hideVoice) {
+                  const anyInactive = Object.values(withProv.hide).some((v) => !v);
+                  expect(anyInactive, `voice hidden yet inactive kept at w=${w}`).toBe(false);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 未激活按钮不得顶掉思考深度（effortNotByRing = 0）
+    let prevEffortVisible = false;
+    for (let w = 285; w <= 680; w += 1) {
+      const r = solveDesktop(w, {
+        modelLabel: 'Claude Opus 4.6 Extended',
+        effortLabel: 'Follow default',
+        hasContextRing: false,
+        hasVoice: false,
+      });
+      if (!r.hideEffort) prevEffortVisible = true;
+      else expect(prevEffortVisible, `effort regressed at w=${w}`).toBe(false);
+    }
+
+    // 非录音语音不得在 GPT-5 + 上下文环 + 3 激活钮下挤掉更高优先级的上下文环（ringReg = 0）
+    let prevRingVisible = false;
+    let prevRingSeq: ReturnType<typeof solveDesktop> | null = null;
+    for (let w = 320; w <= 680; w += 1) {
+      const r = solveDesktop(w, {
+        modelLabel: 'GPT-5',
+        effortLabel: '',
+        hasContextRing: true,
+        hasVoice: true,
+        voiceActive: false,
+        active: { plan: true, goal: true, swarm: true },
+        prev: prevRingSeq,
+      });
+      if (!r.hideContextRing) prevRingVisible = true;
+      else expect(prevRingVisible, `context ring regressed at w=${w}`).toBe(false);
+      prevRingSeq = r;
+    }
   });
 });

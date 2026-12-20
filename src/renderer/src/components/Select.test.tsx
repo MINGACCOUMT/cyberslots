@@ -404,4 +404,40 @@ describe('Select items 模式（共享 ModelList 模型目录）', () => {
       buttonFocus.mockRestore();
     }
   });
+
+  it('★ 多 provider 触发钮自动补 `<provider>/` 且搜索压到 1 组仍保留组头；单 provider 保持裸短名', async () => {
+    const multiItems: Item[] = [
+      { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'zen/b', label: 'Zen', group: 'zen', groupLabel: 'Zen' },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        value: `wb/m${i}`,
+        label: `Model ${i}`,
+        group: 'wb',
+        groupLabel: 'WB Studio',
+      })),
+    ];
+    const multiHost = await mount(
+      <Select value="wb/a" items={multiItems} onChange={() => {}} searchPlaceholder="搜索模型" />,
+    );
+    expect(itemsTrigger(multiHost).textContent).toBe('WB Studio/Claude');
+
+    await fire(itemsTrigger(multiHost), 'click');
+    const input = searchInput();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'Claude');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.body.querySelectorAll('[data-model-group-header]')).toHaveLength(1);
+    expect(document.body.querySelector('[data-model-group-header]')?.textContent).toContain('WB Studio');
+
+    const singleItems: Item[] = [
+      { value: 'wb/a', label: 'Claude', group: 'wb', groupLabel: 'WB Studio' },
+      { value: 'wb/b', label: 'GPT', group: 'wb', groupLabel: 'WB Studio' },
+    ];
+    const singleHost = await mount(
+      <Select value="wb/a" items={singleItems} onChange={() => {}} />,
+    );
+    expect(snapshot(singleHost).label).toBe('Claude');
+  });
 });

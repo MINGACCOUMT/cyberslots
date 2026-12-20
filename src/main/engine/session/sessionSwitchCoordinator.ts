@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { antigravityAccountPoolSupported, formatAntigravityAccountLabel } from '@shared/antigravity';
+import { engineSupportsSessionProviderSwitch } from '@shared/codexProvider';
 import type {
   AppSettings,
   EngineEvent,
@@ -279,6 +280,7 @@ export class SessionSwitchCoordinator {
     modelId: string,
     cwd: string,
     agentPreset?: string,
+    modelProvider?: string,
   ): Promise<RaceSessionHandover> {
     const prepared = await prepareHandoverDocuments(snapshot.messages, new Set());
     const preparedSnapshot = prepared.messages === snapshot.messages
@@ -293,9 +295,11 @@ export class SessionSwitchCoordinator {
       agentPreset,
       {
         resolveWindow: (target, model) => this.forkWindowFor(target, model),
-        encodeNative: (codec, dir, model, history, preset) => this.nativeHandover(codec, dir, model, history, preset),
+        encodeNative: (codec, dir, model, history, preset, mp) =>
+          this.nativeHandover(codec, dir, model, history, preset, mp),
       },
       initialContextSeed,
+      modelProvider,
     );
     return plan.messages === snapshot.messages ? plan : { ...plan, messages: snapshot.messages };
   }
@@ -404,6 +408,9 @@ export class SessionSwitchCoordinator {
       id,
       engine: src.meta.engine,
       antigravityAccountSlot: inheritedSlot.slot,
+      ...(engineSupportsSessionProviderSwitch(src.meta.engine) && src.meta.codexProviderId?.trim()
+        ? { codexProviderId: src.meta.codexProviderId.trim() }
+        : {}),
       cwd,
       chatMode: src.meta.chatMode,
       workspaceId: src.meta.workspaceId,
@@ -675,8 +682,9 @@ export class SessionSwitchCoordinator {
     model: string,
     history: UnifiedMessage[],
     agentPreset?: string,
+    modelProvider?: string,
   ): { engineSessionId: string; chars: number; path: string; stats: NativeCodecStats } | undefined {
-    return runNativeHandover(codec, cwd, model, history, agentPreset, this.host.userDataDir);
+    return runNativeHandover(codec, cwd, model, history, agentPreset, this.host.userDataDir, modelProvider);
   }
 
   async injectPendingNativeHandover(s: LiveSession, adapter: FacetedEngineAdapter): Promise<void> {
@@ -912,6 +920,9 @@ export class SessionSwitchCoordinator {
     }
     await this.host.close(sessionId);
     src.meta.engine = engine;
+    const clearedCodexProvider =
+      src.meta.codexProviderId !== undefined && !engineSupportsSessionProviderSwitch(engine);
+    if (clearedCodexProvider) delete src.meta.codexProviderId;
     const inheritedSlot = this.resolveInheritedAntigravitySlot(src.meta, engine, target.targetModel);
     if (inheritedSlot.changed) src.meta.antigravityAccountSlot = inheritedSlot.slot;
     src.meta.engineSessionId = undefined;
@@ -933,7 +944,7 @@ export class SessionSwitchCoordinator {
     src.meta.permissionMode = target.targetPermissionMode;
     if (plan.window && plan.window > 0) src.meta.contextWindow = plan.window;
     else delete src.meta.contextWindow;
-    if (target.engineChanged || inheritedSlot.changed || opts?.modelId || opts?.effort !== undefined || opts?.agentPreset !== undefined) {
+    if (target.engineChanged || inheritedSlot.changed || clearedCodexProvider || opts?.modelId || opts?.effort !== undefined || opts?.agentPreset !== undefined) {
       this.host.runtimeSnaps.delete(src.meta.id);
       this.host.persistMetas();
       this.host.forward(src.meta.id, {
@@ -942,6 +953,7 @@ export class SessionSwitchCoordinator {
           engine: src.meta.engine,
           modelId: src.meta.modelId,
           ...(inheritedSlot.changed ? { antigravityAccountSlot: src.meta.antigravityAccountSlot } : {}),
+          ...(clearedCodexProvider ? { codexProviderId: undefined } : {}),
           effort: src.meta.effort,
           permissionMode: src.meta.permissionMode,
           planMode: src.meta.planMode,
@@ -1084,9 +1096,13 @@ export class SessionSwitchCoordinator {
         }
       }
     }
+    const inheritedCodexProviderId =
+      engine === src.meta.engine && engineSupportsSessionProviderSwitch(engine)
+        ? src.meta.codexProviderId?.trim() || undefined
+        : undefined;
     const native =
       nativeCodec?.encode
-        ? this.nativeHandover(nativeCodec, cwd, targetModelId, handoverForEncoding, targetPreset)
+        ? this.nativeHandover(nativeCodec, cwd, targetModelId, handoverForEncoding, targetPreset, inheritedCodexProviderId)
         : undefined;
     const nativeish = !!native || !!pendingInject;
     if (handover.mode === 'full' && plan.nativeCapable && !nativeish) {
@@ -1149,6 +1165,7 @@ export class SessionSwitchCoordinator {
       id,
       engine,
       antigravityAccountSlot: inheritedSlot.slot,
+      ...(inheritedCodexProviderId ? { codexProviderId: inheritedCodexProviderId } : {}),
       cwd,
       chatMode: src.meta.chatMode,
       workspaceId: src.meta.workspaceId,

@@ -295,8 +295,12 @@ export interface SessionRuntimeView {
     labels?: Record<string, string>;
     providers?: Record<string, string>;
     providerNames?: Record<string, string>;
+    /** 三态权威判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪或旧宿主。 */
+    multiProvider?: boolean;
     pending?: boolean;
   };
+  /** 会话级 Provider 作用域投影（Codex 多 `[model_providers.*]`）。 */
+  providerScope?: import('@shared/codexProvider').SessionProviderScope;
   bg?: { alive: number; pending: number };
   backgroundTasks?: RemoteBackgroundTask[];
   hasEngineBackgroundLedger?: boolean;
@@ -340,6 +344,14 @@ export interface SessionRuntimeView {
   producerEpoch?: number;
   runtimeSeq?: number;
 }
+
+export type {
+  CodexProviderCatalog,
+  SessionProviderChoice,
+  SessionProviderScope,
+  SwitchProviderRequest,
+  SwitchProviderResult,
+} from '@shared/codexProvider';
 
 export type {
   RaceStage as RemoteRaceStage,

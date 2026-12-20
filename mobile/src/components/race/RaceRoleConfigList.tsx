@@ -28,6 +28,7 @@ import { haptics } from '../../services/haptics';
 import { EngineIcon } from '../EngineIcon';
 import { EnginePickerSheet } from '../EnginePickerSheet';
 import { Segmented } from '../Segmented';
+import { ModelPillLabel } from '../ModelPillLabel';
 import { SelectSheet } from '../SelectSheet';
 import {
   buildRoleEngineSwitchPatch,
@@ -239,7 +240,7 @@ export function RaceRoleConfigList({
                   </div>
                 )}
 
-                <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,0.85fr)_minmax(0,1.35fr)_minmax(0,0.8fr)] items-center gap-1">
+                <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,0.72fr)_minmax(0,1.56fr)_minmax(0,0.72fr)] items-center gap-1">
                   <button
                     type="button"
                     data-role-field="engine"
@@ -261,9 +262,21 @@ export function RaceRoleConfigList({
                       modelMuted ? 'text-ink-faint' : 'text-ink-soft'
                     } hover:bg-bg-hover/70 active:scale-[0.98] active:bg-bg-hover`}
                   >
-                    <span className="block overflow-hidden whitespace-nowrap font-mono fade-text-right">
-                      {modelDisplay}
-                    </span>
+                    {state.selectedModelParts && !modelMuted ? (
+                      <span className="block overflow-hidden whitespace-nowrap">
+                        <ModelPillLabel
+                          parts={state.selectedModelParts}
+                          showProvider={state.isMultiProvider}
+                          providerMaxWidthClass="max-w-[44px]"
+                          modelClassName="text-ink-soft"
+                          providerClassName="text-ink-faint"
+                        />
+                      </span>
+                    ) : (
+                      <span className="block overflow-hidden whitespace-nowrap fade-text-right">
+                        {modelDisplay}
+                      </span>
+                    )}
                   </button>
 
                   <button

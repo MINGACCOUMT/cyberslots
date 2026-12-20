@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { EngineConfigsSnapshot, KimiCatalogModel, KimiConfigModel } from './types';
 import {
   claudeModelOptions,
+  createEngineModelGroupResolver,
   engineDefaultEfforts,
   engineHasModelProvider,
   engineModelCatalogKnown,
@@ -19,6 +20,8 @@ import {
   engineModelEfforts,
   engineModelProviderPrefixFallback,
   enumerateEngineModelOptions,
+  enumerateRawEngineModelOptions,
+  mergeKimiProviderMap,
   modelDisplayLabel,
   resolveWireModelGroup,
   wireActiveModelHeading,
@@ -455,6 +458,106 @@ describe('resolveWireModelGroup / wireActiveModelHeading', () => {
     expect(wireActiveModelHeading('claude', 'sonnet', 'wb/g:deepseek-flash（Sonnet）')).toBe(
       'wb/g:deepseek-flash（Sonnet）',
     );
+  });
+});
+
+describe('mergeKimiProviderMap / createEngineModelGroupResolver / enumerateRawEngineModelOptions', () => {
+  it('mergeKimiProviderMap 运行时 catalog 优先，config providers 同时补充 alias 与 model 双键', () => {
+    const merged = mergeKimiProviderMap(
+      [{ model: 'GLM 5.3', displayName: 'GLM 5.3', provider: 'runtime-p' }],
+      [
+        {
+          id: 'wb',
+          models: [
+            { alias: 'GLM 5.3', model: 'glm-upstream' },
+            { alias: 'Kimi K3', model: 'k3-upstream' },
+          ],
+        },
+      ],
+    );
+    expect(merged.get('GLM 5.3')).toBe('runtime-p');
+    expect(merged.get('glm-upstream')).toBe('wb');
+    expect(merged.get('Kimi K3')).toBe('wb');
+    expect(merged.get('k3-upstream')).toBe('wb');
+
+    // 三遍优先级：Provider A 的上游 model 'X' 不得压掉 Provider B 的 alias 'X'
+    const priority = mergeKimiProviderMap(undefined, [
+      { id: 'prov-a', models: [{ alias: 'a1', model: 'X' }] },
+      { id: 'prov-b', models: [{ alias: 'X', model: 'b-upstream' }] },
+    ]);
+    expect(priority.get('X')).toBe('prov-b');
+    expect(priority.get('a1')).toBe('prov-a');
+    expect(priority.get('b-upstream')).toBe('prov-b');
+  });
+
+  it('createEngineModelGroupResolver 对 omp/opencode/kimi/codex 统一解析且不误猜 kimi 前缀', () => {
+    const ompRes = createEngineModelGroupResolver({
+      engine: 'omp',
+      ompCatalog: {
+        models: [
+          { slug: 'trae/m1', provider: 'trae', providerName: 'TRAEWORK', modelID: 'm1', displayName: 'M1' },
+        ],
+      },
+    });
+    expect(ompRes('trae/m1')).toEqual({ group: 'trae', groupLabel: 'Trae' });
+    expect(ompRes('qoder/m2')).toEqual({ group: 'qoder', groupLabel: 'qoder' });
+
+    const ocRes = createEngineModelGroupResolver({
+      engine: 'opencode',
+      opencodeCatalog: {
+        models: [
+          { slug: 'wb/a', providerID: 'wb', providerName: 'WB Studio', modelID: 'a', displayName: 'A' },
+          { slug: 'wb/b', providerID: 'wb', providerName: 'WB Alt', modelID: 'b', displayName: 'B' },
+        ],
+        defaults: {},
+      },
+    });
+    expect(ocRes('wb/b')).toEqual({ group: 'wb', groupLabel: 'WB Studio' });
+
+    const kimiRes = createEngineModelGroupResolver({
+      engine: 'kimi',
+      kimiProviders: [{ id: 'wb', models: [{ alias: 'GLM 5.3', model: 'glm-5.3' }] }],
+    });
+    expect(kimiRes('GLM 5.3')).toEqual({ group: 'wb', groupLabel: 'wb' });
+    expect(kimiRes('unknown/slug')).toEqual({ group: '', groupLabel: '' });
+
+    const codexRes = createEngineModelGroupResolver({ engine: 'codex' });
+    expect(codexRes('openai/gpt-5')).toEqual({ group: '', groupLabel: '' });
+  });
+
+  it('enumerateRawEngineModelOptions 不过滤 hidden，并归一 omp/opencode providerName 且缺失 label 回落短名', () => {
+    const rawOmp = enumerateRawEngineModelOptions(
+      'omp',
+      source({
+        ompCatalog: {
+          models: [
+            { slug: 'trae/m1', provider: 'trae', providerName: 'TRAEWORK', modelID: 'm1', displayName: 'M1' },
+            { slug: 'wb/g:glm-5.3' } as never,
+          ],
+        },
+        settings: { ompHiddenModels: ['trae/m1'] } as never,
+      }),
+    );
+    expect(rawOmp).toEqual([
+      { value: 'trae/m1', label: 'M1', group: 'trae', groupLabel: 'Trae' },
+      { value: 'wb/g:glm-5.3', label: 'g:glm-5.3' },
+    ]);
+
+    const rawOc = enumerateRawEngineModelOptions(
+      'opencode',
+      source({
+        ocCatalog: {
+          models: [
+            { slug: 'deepseek/r1', providerID: 'deepseek', providerName: 'DS RAW', modelID: 'r1', displayName: 'R1' },
+          ],
+          defaults: {},
+        },
+      }),
+    );
+    // 静态品牌表优先（deepseek → DeepSeek）
+    expect(rawOc).toEqual([
+      { value: 'deepseek/r1', label: 'R1', group: 'deepseek', groupLabel: 'DeepSeek' },
+    ]);
   });
 });
 

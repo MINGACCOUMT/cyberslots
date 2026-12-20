@@ -214,6 +214,24 @@ export class SessionRuntimeLifecycle {
     return this.handshakes.stateOf(sessionId);
   }
 
+  isHandovering(sessionId: string): boolean {
+    return this.handshakes.isHandovering(sessionId);
+  }
+
+  serializeProviderHandover<T>(
+    sessionId: string,
+    s: LiveSession,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    return this.handshakes.serializeHandover(
+      sessionId,
+      'provider',
+      s.meta.engine,
+      task,
+      { gen: s.runtimeGen, epoch: s.adapterEpoch },
+    );
+  }
+
   private currencyContext(s: LiveSession): RuntimeCurrencyContext {
     return {
       liveInMap: this.host.sessions.get(s.meta.id),

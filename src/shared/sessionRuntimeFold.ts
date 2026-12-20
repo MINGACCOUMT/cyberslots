@@ -317,6 +317,10 @@ export function foldSessionRuntime(
         patch.thinking = undefined;
         patch.swarmSnapshot = undefined;
         dirty = true;
+      } else if ('codexProviderId' in event.patch) {
+        patch.models = undefined;
+        patch.thinking = undefined;
+        dirty = true;
       } else if (state.models && typeof event.patch.modelId === 'string') {
         patch.models = { ...state.models, current: event.patch.modelId };
         dirty = true;
@@ -362,4 +366,34 @@ export function decodeRuntimeFoldWirePatch(
     }
   }
   return patch as Partial<SessionRuntimeFoldState>;
+}
+
+/** 合并 `session.meta` 增量补丁（规范化空串清除哨兵与显式 `codexProviderId: undefined` 删除）。 */
+export function mergeSessionMetaPatch<
+  T extends { engineSessionId?: string; engineSessionCwd?: string; codexProviderId?: string },
+>(prev: T, patch: Partial<T>): T {
+  const merged = { ...prev, ...patch };
+  if (patch.engineSessionId === '') delete merged.engineSessionId;
+  if (patch.engineSessionCwd === '') delete merged.engineSessionCwd;
+  if ('codexProviderId' in patch && patch.codexProviderId === undefined) {
+    delete merged.codexProviderId;
+  }
+  return merged;
+}
+
+/** 桌面 `session.meta` 同时携带 `codexProviderId` 与 `modelId` 时，保留 `ui.models.current` 防回滚到 `''`（不动 `antigravityAccountSlot` 既有行为）。 */
+export function preserveCodexMetaModelCurrent<T extends { current: string; available: string[] }>(
+  models: T,
+  event: EngineEvent,
+): T {
+  if (
+    event.type === 'session.meta' &&
+    'codexProviderId' in event.patch &&
+    typeof event.patch.modelId === 'string' &&
+    event.patch.modelId &&
+    !models.current
+  ) {
+    return { ...models, current: event.patch.modelId };
+  }
+  return models;
 }

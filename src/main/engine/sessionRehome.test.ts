@@ -40,6 +40,7 @@ import {
   buildUnexpectedSeedDowngradeNote,
   formatNativeStatsSummary,
   hasConversationalHistory,
+  runNativeHandover,
   runPendingNativeHandover,
   shouldWarnMergeReturnTrimsContext,
   stripPriorHistorySeed,
@@ -475,5 +476,32 @@ describe('runPendingNativeHandover：文档提取后复闸（含预留带）与 
     await runPendingNativeHandover(host, s);
     expect(mockInject.calls).toBe(0);
     expect(getFallbackCount()).toBe(1);
+  });
+
+  it('runNativeHandover 透传 session 显式绑定的 modelProvider 到 NativeCodecContext', () => {
+    let capturedProvider: string | undefined;
+    const out = runNativeHandover(
+      {
+        engine: 'codex',
+        capability: { images: false, toolTurns: true, note: 'test' },
+        available: () => true,
+        encode: (_msgs, ctx) => {
+          capturedProvider = ctx.modelProvider;
+          return {
+            artifact: '{}',
+            stats: { turns: 1, toolCalls: 0, images: 0, imagesSkipped: 0, skipped: { thinking: 0, turnEnd: 0, system: 0 } },
+          };
+        },
+        materialize: () => '/tmp/fake.jsonl',
+      },
+      '/repo',
+      'deepseek-chat',
+      [userMsg(1), textMsg(1)],
+      undefined,
+      undefined,
+      'deepseek',
+    );
+    expect(out).toBeDefined();
+    expect(capturedProvider).toBe('deepseek');
   });
 });
