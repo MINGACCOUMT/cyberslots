@@ -136,6 +136,38 @@ function runSelftest() {
       throw new Error(`[check:seam --selftest] 修改 sessionPort.ts 未同时命中 ${id}`);
     }
   }
+  for (const trigger of [
+    'src/shared/sessionTree.ts',
+    'src/renderer/src/components/sidebar/sidebarModel.ts',
+    'mobile/src/components/sessionTree.tsx',
+    'mobile/src/components/AtSessionSheet.tsx',
+  ]) {
+    const treePlan = planSeamExecution([trigger], config);
+    if (!treePlan.matched.some((p) => p.id === 'session-tree-geometry')) {
+      throw new Error(`[check:seam --selftest] 修改 ${trigger} 未命中 session-tree-geometry`);
+    }
+    for (const reqTest of [
+      'src/shared/sessionTree.test.ts',
+      'src/shared/sessionLinkTree.test.ts',
+      'src/renderer/src/components/sidebar/sidebarModel.test.ts',
+      'src/renderer/src/components/Sidebar.arrange.test.tsx',
+      'src/renderer/src/components/ScheduledView.boundTree.test.tsx',
+      'src/renderer/src/components/cron/SessionPickerModal.test.tsx',
+      'src/renderer/src/components/sessionLink/sessionLinkUi.test.tsx',
+      'mobile/src/components/sessionTree.test.ts',
+      'mobile/src/components/sessionTree.rail.test.tsx',
+      'mobile/src/components/SessionCard.branch.test.tsx',
+      'mobile/src/components/cron/SessionPickerSheet.test.tsx',
+      'mobile/src/components/CronSheet.boundTree.test.tsx',
+    ]) {
+      if (!treePlan.vitestTargets.includes(reqTest)) {
+        throw new Error(`[check:seam --selftest] session-tree-geometry 缺少跨消费者回归：${reqTest}`);
+      }
+    }
+  }
+  if (planSeamExecution(['src/main/usage/pricing.ts'], config).matched.some((p) => p.id === 'session-tree-geometry')) {
+    throw new Error('[check:seam --selftest] 无关文件 src/main/usage/pricing.ts 不应误命中 session-tree-geometry');
+  }
 
   // 2) 反例（BP-PROC-005）：指向不存在的测试文件必须 fail-closed 报错
   let missingThrew = false;

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "接缝路径表（7 大跨模块接缝包）：修改命中接缝触发包时，run-seam-tests.mjs / land.mjs 自动强制跑对应内存级契约与场景回归，避免跨层静默回归。",
+  "description": "接缝路径表（跨模块接缝包）：修改命中接缝触发包时，run-seam-tests.mjs / land.mjs 自动强制跑对应内存级契约与场景回归，避免跨层静默回归。",
   "packs": [
     {
       "id": "engine-pipeline-conformance",
@@ -465,6 +465,41 @@
         "scripts/arch-hub-guard.mjs",
         "scripts/check-deps.mjs"
       ]
+    },
+    {
+      "id": "session-tree-geometry",
+      "description": "共享会话树几何与导轨常量改动触发双端（Sidebar / Cron / SessionPicker / SessionLink / Mobile）树缩进回归",
+      "patterns": [
+        "src/shared/sessionTree.ts",
+        "src/shared/sessionLinkTree.ts",
+        "src/renderer/src/components/sidebar/sidebarModel.ts",
+        "src/renderer/src/components/sidebar/SessionRow.tsx",
+        "src/renderer/src/components/Sidebar.tsx",
+        "src/renderer/src/components/cron/CronSessionTreeRows.tsx",
+        "src/renderer/src/components/cron/SessionPickerModal.tsx",
+        "src/renderer/src/components/sessionLink/AtSessionMenu.tsx",
+        "src/renderer/src/components/ScheduledView.tsx",
+        "mobile/src/components/sessionTree.tsx",
+        "mobile/src/components/SessionListRows.tsx",
+        "mobile/src/components/AtSessionSheet.tsx",
+        "mobile/src/components/cron/SessionPickerSheet.tsx",
+        "mobile/src/components/cron/MobileCronTargetTree.tsx"
+      ],
+      "vitest": [
+        "src/shared/sessionTree.test.ts",
+        "src/shared/sessionLinkTree.test.ts",
+        "src/renderer/src/components/sidebar/sidebarModel.test.ts",
+        "src/renderer/src/components/Sidebar.arrange.test.tsx",
+        "src/renderer/src/components/ScheduledView.boundTree.test.tsx",
+        "src/renderer/src/components/cron/SessionPickerModal.test.tsx",
+        "src/renderer/src/components/sessionLink/sessionLinkUi.test.tsx",
+        "mobile/src/components/sessionTree.test.ts",
+        "mobile/src/components/sessionTree.rail.test.tsx",
+        "mobile/src/components/SessionCard.branch.test.tsx",
+        "mobile/src/components/cron/SessionPickerSheet.test.tsx",
+        "mobile/src/components/CronSheet.boundTree.test.tsx"
+      ],
+      "scripts": []
     }
   ]
 }
