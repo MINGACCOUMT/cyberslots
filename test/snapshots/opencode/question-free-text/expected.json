@@ -1,43 +1,73 @@
 [
   {
-    "text": "<text:length=123>",
+    "text": "<text:length=3>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=654>",
+    "text": "<text:length=351>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=196>",
+    "text": "<text:length=98>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=92>",
+    "text": "<text:length=114>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=58>",
+    "text": "<text:length=54>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=283>",
+    "text": "<text:length=56>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=37>",
+    "text": "<text:length=94>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=215>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=50>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=39>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=174>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=53>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=2>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call-<uuid>",
+    "toolCallId": "call_1a254b2b9fda490daa5c61d6",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -46,7 +76,7 @@
   {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call-<uuid>",
+    "toolCallId": "call_1a254b2b9fda490daa5c61d6",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -54,23 +84,18 @@
   },
   {
     "allowFreeText": true,
-    "body": "<text:length=15>\n• <text:length=20> — <text:length=54>",
+    "body": "<text:length=13>",
     "canBack": false,
     "isQuestion": true,
     "options": [
-      {
-        "kind": "allow_once",
-        "name": "<text:length=20>",
-        "optionId": "<text:length=20>"
-      },
       {
         "kind": "reject_once",
         "name": "跳过",
         "optionId": "skip"
       }
     ],
-    "requestId": "frm_279688e69001kjv48XQYJPhKDr#0",
-    "title": "<text:length=100>",
+    "requestId": "frm_291c0d340001cWN07iKMXJWxIa#0",
+    "title": "<text:length=56>",
     "turnId": 1,
     "type": "permission.request"
   },
@@ -79,7 +104,7 @@
     "type": "session.status"
   },
   {
-    "requestId": "frm_279688e69001kjv48XQYJPhKDr#0",
+    "requestId": "frm_291c0d340001cWN07iKMXJWxIa#0",
     "type": "permission.resolved"
   },
   {
@@ -88,11 +113,11 @@
   },
   {
     "content": {
-      "text": "<text:length=215>"
+      "text": "<text:length=171>"
     },
     "status": "completed",
     "title": "question",
-    "toolCallId": "call-<uuid>",
+    "toolCallId": "call_1a254b2b9fda490daa5c61d6",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -101,7 +126,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 12107
+    "used": 14937
   },
   {
     "text": "<text:length=17>",
@@ -111,7 +136,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 12177
+    "used": 14997
   },
   {
     "backgroundPending": false,
@@ -120,12 +145,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 19840,
-      "contextUsed": 12177,
-      "inputTokens": 23849,
-      "outputTokens": 435,
-      "totalTokens": 24284,
-      "untimedOutputTokens": 435
+      "cachedInputTokens": 16896,
+      "contextUsed": 14997,
+      "inputTokens": 29596,
+      "outputTokens": 338,
+      "totalTokens": 29934,
+      "untimedOutputTokens": 338
     }
   }
 ]

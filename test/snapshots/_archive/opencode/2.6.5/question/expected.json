@@ -1,0 +1,101 @@
+[
+  {
+    "status": "in_progress",
+    "title": "question",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "status": "in_progress",
+    "title": "question",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "allowFreeText": true,
+    "body": "<text:length=9>\n• <text:length=8> — <text:length=30>\n• <text:length=8> — <text:length=31>",
+    "canBack": false,
+    "isQuestion": true,
+    "options": [
+      {
+        "kind": "allow_once",
+        "name": "<text:length=8>",
+        "optionId": "<text:length=8>"
+      },
+      {
+        "kind": "allow_once",
+        "name": "<text:length=8>",
+        "optionId": "<text:length=8>"
+      },
+      {
+        "kind": "reject_once",
+        "name": "跳过",
+        "optionId": "skip"
+      }
+    ],
+    "requestId": "frm_291c01870001USi3p3UFxM0zjr#0",
+    "title": "<text:length=57>",
+    "turnId": 1,
+    "type": "permission.request"
+  },
+  {
+    "status": "awaiting",
+    "type": "session.status"
+  },
+  {
+    "requestId": "frm_291c01870001USi3p3UFxM0zjr#0",
+    "type": "permission.resolved"
+  },
+  {
+    "status": "running",
+    "type": "session.status"
+  },
+  {
+    "content": {
+      "text": "<text:length=159>"
+    },
+    "status": "completed",
+    "title": "question",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "question",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14639
+  },
+  {
+    "text": "<text:length=16>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14690
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 25344,
+      "contextUsed": 14690,
+      "inputTokens": 29221,
+      "outputTokens": 108,
+      "totalTokens": 29329,
+      "untimedOutputTokens": 108
+    }
+  }
+]

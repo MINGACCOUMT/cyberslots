@@ -1,0 +1,82 @@
+[
+  {
+    "text": "<text:length=3>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=68>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=1>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=12>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14598
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 1,
+      "cachedInputTokens": 2304,
+      "contextUsed": 14598,
+      "inputTokens": 14572,
+      "outputTokens": 26,
+      "totalTokens": 14598,
+      "untimedOutputTokens": 26
+    }
+  },
+  {
+    "turnId": 2,
+    "type": "turn.started"
+  },
+  {
+    "status": "running",
+    "type": "session.status"
+  },
+  {
+    "text": "<text:length=15>",
+    "turnId": 2,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14637
+  },
+  {
+    "backgroundKind": "task",
+    "backgroundPending": false,
+    "durationMs": 0,
+    "showStats": true,
+    "stopReason": "background",
+    "turnId": 2,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 1,
+      "cachedInputTokens": 14336,
+      "contextUsed": 14637,
+      "inputTokens": 14629,
+      "outputTokens": 8,
+      "totalTokens": 14637,
+      "untimedOutputTokens": 8
+    }
+  },
+  {
+    "status": "idle",
+    "type": "session.status"
+  }
+]

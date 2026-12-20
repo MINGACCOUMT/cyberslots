@@ -1,0 +1,71 @@
+[
+  {
+    "text": "<text:length=3>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=110>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=80>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=105>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=9>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "entries": [
+      {
+        "content": "<text:length=51>",
+        "status": "in_progress"
+      },
+      {
+        "content": "<text:length=49>",
+        "status": "pending"
+      }
+    ],
+    "turnId": 1,
+    "type": "plan.update"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14704
+  },
+  {
+    "text": "<text:length=12>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14755
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 25344,
+      "contextUsed": 14755,
+      "inputTokens": 29288,
+      "outputTokens": 171,
+      "totalTokens": 29459,
+      "untimedOutputTokens": 171
+    }
+  }
+]

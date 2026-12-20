@@ -1,13 +1,8 @@
 [
   {
-    "text": "<text:length=82>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_d6151e775b554e6c84b42a7d",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -16,7 +11,7 @@
   {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_d6151e775b554e6c84b42a7d",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -24,7 +19,7 @@
   },
   {
     "allowFreeText": true,
-    "body": "<text:length=5>\n• <text:length=3> — <text:length=8>\n• <text:length=4> — <text:length=9>",
+    "body": "<text:length=5>\n• <text:length=3> — <text:length=10>\n• <text:length=4> — <text:length=11>",
     "canBack": false,
     "isQuestion": true,
     "options": [
@@ -44,7 +39,7 @@
         "optionId": "skip"
       }
     ],
-    "requestId": "frm_27968b6d10017Y08S92tdFFIEq#0",
+    "requestId": "frm_291c120be001YjrJGrZzAYBC2I#0",
     "title": "(1/2) <text:length=26>",
     "turnId": 1,
     "type": "permission.request"
@@ -54,7 +49,7 @@
     "type": "session.status"
   },
   {
-    "requestId": "frm_27968b6d10017Y08S92tdFFIEq#0",
+    "requestId": "frm_291c120be001YjrJGrZzAYBC2I#0",
     "type": "permission.resolved"
   },
   {
@@ -67,7 +62,7 @@
     },
     "status": "completed",
     "title": "question",
-    "toolCallId": "call_d6151e775b554e6c84b42a7d",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -76,7 +71,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11868
+    "used": 14730
   },
   {
     "text": "<text:length=14>",
@@ -86,7 +81,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11924
+    "used": 14786
   },
   {
     "backgroundPending": false,
@@ -95,12 +90,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 12416,
-      "contextUsed": 11924,
-      "inputTokens": 23633,
-      "outputTokens": 159,
-      "totalTokens": 23792,
-      "untimedOutputTokens": 159
+      "cachedInputTokens": 25472,
+      "contextUsed": 14786,
+      "inputTokens": 29370,
+      "outputTokens": 146,
+      "totalTokens": 29516,
+      "untimedOutputTokens": 146
     }
   }
 ]

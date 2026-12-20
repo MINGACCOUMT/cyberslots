@@ -191,6 +191,7 @@
         "line": "<text:length=26>",
         "transcript": [
           {
+            "input": "{\"command\":\"<text:length=26>\"}",
             "kind": "tool_call",
             "seq": 2,
             "text": "shell",
@@ -236,6 +237,7 @@
         "line": "<text:length=26>",
         "transcript": [
           {
+            "input": "{\"command\":\"<text:length=26>\"}",
             "kind": "tool_call",
             "ok": true,
             "output": "<text:length=13>",

@@ -9,10 +9,15 @@ describe('opencode dialect catalog and wire classification', () => {
       expect(OPENCODE_SSE_CATALOG.isIgnored(h)).toBe(false);
     }
     expect(OPENCODE_SSE_CATALOG.isHandled('form.cancelled')).toBe(true);
+    expect(OPENCODE_SSE_CATALOG.isHandled('session.step.failed')).toBe(true);
     expect(OPENCODE_SSE_CATALOG.isIgnored('session.step.first-token')).toBe(true);
     // 2.5.x 新增帧已登记为 known-ignored（不得落 unknown）：durable execute 续跑数据与 env_secret 特性遥测。
     expect(OPENCODE_SSE_CATALOG.isIgnored('session.tool.durable')).toBe(true);
     expect(OPENCODE_SSE_CATALOG.isIgnored('env_secret.updated')).toBe(true);
+    // 2.6.x 新增帧已登记为 known-ignored（不得落 unknown）：session_asset 特性（opt-in）的媒体资源索引事件。
+    expect(OPENCODE_SSE_CATALOG.isIgnored('session.asset.added')).toBe(true);
+    expect(OPENCODE_SSE_CATALOG.isIgnored('session.asset.updated')).toBe(true);
+    expect(OPENCODE_SSE_CATALOG.isIgnored('session.asset.removed')).toBe(true);
     expect(OPENCODE_CHILD_SSE_EXTRA_HANDLED.has('session.model.selected')).toBe(true);
   });
 

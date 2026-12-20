@@ -1,38 +1,113 @@
 [
   {
-    "text": "<text:length=56>",
+    "text": "<text:length=3>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=196>",
+    "text": "<text:length=69>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=85>",
+    "text": "<text:length=98>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=89>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=70>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=143>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=33>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=58>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=59>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=8>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=29>",
+    "text": "<text:length=78>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=361>",
+    "text": "<text:length=50>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
-    "text": "<text:length=189>",
+    "text": "<text:length=54>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=260>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=72>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=86>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=81>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=83>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=57>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=83>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=37>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11970
+    "used": 15001
   },
   {
     "backgroundPending": false,
@@ -41,12 +116,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 7808,
-      "contextUsed": 11970,
-      "inputTokens": 11763,
-      "outputTokens": 207,
-      "totalTokens": 11970,
-      "untimedOutputTokens": 207
+      "cachedInputTokens": 10752,
+      "contextUsed": 15001,
+      "inputTokens": 14638,
+      "outputTokens": 363,
+      "totalTokens": 15001,
+      "untimedOutputTokens": 363
     }
   }
 ]

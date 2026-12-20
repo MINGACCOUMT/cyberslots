@@ -1,0 +1,414 @@
+[
+  {
+    "text": "<text:length=3>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=43>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=315>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=39>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=222>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=117>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=42>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=83>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=149>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=41>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=115>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=105>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=82>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "status": "in_progress",
+    "title": "execute",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "execute",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "status": "in_progress",
+    "title": "execute",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "execute",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "text": "<text:length=4109>"
+    },
+    "status": "completed",
+    "title": "execute",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "other",
+    "toolName": "execute",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14954
+  },
+  {
+    "text": "<text:length=2>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=120>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=81>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=89>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "status": "in_progress",
+    "title": "subagent",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "status": "in_progress",
+    "title": "<text:length=25>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "subagent": {
+        "agentType": "general"
+      },
+      "taskPrompt": "<text:length=264>",
+      "taskPromptTruncated": false
+    },
+    "status": "in_progress",
+    "title": "<text:length=25>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "subagent": {
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine"
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "alive": 1,
+    "change": "started",
+    "pending": 0,
+    "title": "<text:length=25>",
+    "type": "background.status"
+  },
+  {
+    "content": {
+      "background": true,
+      "receipt": true,
+      "subagent": {
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine"
+      },
+      "text": "<text:length=502>"
+    },
+    "status": "in_progress",
+    "title": "<text:length=25>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 16322
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "",
+        "transcript": [
+          {
+            "kind": "tool_call",
+            "seq": 1,
+            "text": "shell",
+            "toolCallId": "call-<uuid>",
+            "toolKind": "execute",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "",
+        "transcript": [
+          {
+            "input": "{\"command\":\"<text:length=26>\"}",
+            "kind": "tool_call",
+            "seq": 1,
+            "text": "shell",
+            "toolCallId": "call-<uuid>",
+            "toolKind": "execute",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "text": "<text:length=10>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 16456
+  },
+  {
+    "backgroundPending": true,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 3,
+      "cachedInputTokens": 41856,
+      "contextUsed": 16456,
+      "inputTokens": 47121,
+      "outputTokens": 611,
+      "totalTokens": 47732,
+      "untimedOutputTokens": 611
+    }
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "",
+        "transcript": [
+          {
+            "input": "{\"command\":\"<text:length=26>\"}",
+            "kind": "tool_call",
+            "ok": true,
+            "output": "<text:length=13>",
+            "seq": 1,
+            "text": "shell",
+            "toolCallId": "call-<uuid>",
+            "toolKind": "execute",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=34>"
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=34>",
+        "transcript": [
+          {
+            "kind": "text",
+            "seq": 2,
+            "text": "<text:length=34>",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=7>",
+        "transcript": [
+          {
+            "kind": "text",
+            "seq": 2,
+            "text": "<text:length=34><text:length=7>",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "alive": 0,
+    "change": "terminated",
+    "pending": 0,
+    "title": "<text:length=25>",
+    "type": "background.status"
+  },
+  {
+    "content": {
+      "background": false,
+      "progress": {
+        "line": "<text:length=7>",
+        "transcript": [
+          {
+            "kind": "text",
+            "seq": 2,
+            "text": "<text:length=34><text:length=7>",
+            "ts": "<ts>"
+          }
+        ]
+      },
+      "receipt": false,
+      "subagent": {
+        "agentType": "general",
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine",
+        "stats": {
+          "totalTokens": 28601
+        }
+      },
+      "taskPrompt": "<text:length=264>",
+      "taskPromptTruncated": false,
+      "text": "子代理已结束（结果随后自动汇报）"
+    },
+    "status": "completed",
+    "title": "<text:length=25>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "turnId": 2,
+    "type": "turn.started"
+  },
+  {
+    "status": "running",
+    "type": "session.status"
+  },
+  {
+    "text": "<text:length=10>",
+    "turnId": 2,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 16524
+  },
+  {
+    "backgroundKind": "task",
+    "backgroundPending": false,
+    "durationMs": 0,
+    "showStats": true,
+    "stopReason": "background",
+    "turnId": 2,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 1,
+      "cachedInputTokens": 16384,
+      "contextUsed": 16524,
+      "inputTokens": 16517,
+      "outputTokens": 7,
+      "totalTokens": 16524,
+      "untimedOutputTokens": 7
+    }
+  },
+  {
+    "status": "idle",
+    "type": "session.status"
+  }
+]

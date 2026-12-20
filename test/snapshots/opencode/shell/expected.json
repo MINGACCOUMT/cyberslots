@@ -1,11 +1,11 @@
 [
   {
-    "text": "<text:length=32>",
+    "text": "<text:length=3>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "text": "<text:length=27>",
+    "text": "<text:length=79>",
     "turnId": 1,
     "type": "thinking.delta"
   },
@@ -15,9 +15,19 @@
     "type": "thinking.delta"
   },
   {
+    "text": "<text:length=45>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=26>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
     "status": "in_progress",
     "title": "shell",
-    "toolCallId": "call_845a9410a0774f90ba31cf35",
+    "toolCallId": "call_583b8fbee7844e1c96614d55",
     "toolKind": "execute",
     "toolName": "shell",
     "turnId": 1,
@@ -29,7 +39,7 @@
     },
     "status": "in_progress",
     "title": "<text:length=18>",
-    "toolCallId": "call_845a9410a0774f90ba31cf35",
+    "toolCallId": "call_583b8fbee7844e1c96614d55",
     "toolKind": "execute",
     "toolName": "shell",
     "turnId": 1,
@@ -41,7 +51,7 @@
     },
     "status": "completed",
     "title": "<text:length=18>",
-    "toolCallId": "call_845a9410a0774f90ba31cf35",
+    "toolCallId": "call_583b8fbee7844e1c96614d55",
     "toolKind": "execute",
     "toolName": "shell",
     "turnId": 1,
@@ -50,7 +60,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11721
+    "used": 14669
   },
   {
     "text": "<text:length=31>",
@@ -60,7 +70,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11752
+    "used": 14700
   },
   {
     "backgroundPending": false,
@@ -69,12 +79,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 2262,
-      "contextUsed": 11752,
-      "inputTokens": 23391,
-      "outputTokens": 82,
-      "totalTokens": 23473,
-      "untimedOutputTokens": 82
+      "cachedInputTokens": 25088,
+      "contextUsed": 14700,
+      "inputTokens": 29265,
+      "outputTokens": 104,
+      "totalTokens": 29369,
+      "untimedOutputTokens": 104
     }
   }
 ]

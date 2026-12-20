@@ -1,0 +1,109 @@
+[
+  {
+    "text": "<text:length=3>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=116>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "status": "in_progress",
+    "title": "shell",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "text": "<text:length=21>"
+    },
+    "status": "in_progress",
+    "title": "<text:length=21>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "body": "<text:length=21>",
+    "isQuestion": false,
+    "options": [
+      {
+        "kind": "allow_once",
+        "name": "允许一次",
+        "optionId": "once"
+      },
+      {
+        "kind": "allow_always",
+        "name": "本会话总是允许",
+        "optionId": "always"
+      },
+      {
+        "kind": "reject_once",
+        "name": "拒绝",
+        "optionId": "reject"
+      }
+    ],
+    "requestId": "per_291bd57f8001SW7IpVZVFv8rky",
+    "title": "shell",
+    "turnId": 1,
+    "type": "permission.request"
+  },
+  {
+    "status": "awaiting",
+    "type": "session.status"
+  },
+  {
+    "content": {
+      "text": "<text:length=17>"
+    },
+    "status": "completed",
+    "title": "<text:length=21>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "execute",
+    "toolName": "shell",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14608
+  },
+  {
+    "text": "<text:length=51>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=12>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14646
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 2,
+      "cachedInputTokens": 17024,
+      "contextUsed": 14646,
+      "inputTokens": 29163,
+      "outputTokens": 91,
+      "totalTokens": 29254,
+      "untimedOutputTokens": 91
+    }
+  }
+]

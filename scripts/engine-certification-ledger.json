@@ -3043,7 +3043,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -3420,6 +3420,88 @@
           "total": 24
         }
       }
+    },
+    {
+      "engine": "opencode",
+      "version": "2.6.5",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "steer-ack",
+        "steer-cancel",
+        "subagent",
+        "todowrite"
+      ],
+      "evidenceSha256": "570d5e9dcb30b8047339fe3045297843f221e6637144346b7b24b0b60abd29a6",
+      "recordedAt": "2026-12-20T05:05:07.569Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 逐条审阅 opencode 2.6.5 全 19 场景 wire 结构差异（approval、background、basic-turn、cancel、capability-probe、compact、edit、plan、question、question-free-text、question-multi、resume、shell、shell-error、steer、steer-ack、steer-cancel、subagent、todowrite）：① 19 场景均只在 in:ws:session.instructions.updated 新增 $.data.delta.core/temp-dir（上游 core/instructions/builtins.ts 新增的服务器临时目录指令段，该帧在 dialect 目录已登记 known-ignored，无适配器投影）；② background 在 in:ws:session.tool.called 新增 $.data.input.code，在 in:ws:session.tool.progress 与 in:ws:session.tool.success 新增 $.data.metadata.toolCalls[]（tool/status/input.query），系模型改走 Code Mode execute 路由的纯加性工具元数据（与 2.4.4 基线已接受形态一致），session.inbox.enqueued、session.execution.* 与 background.status 起收帧完整；③ question-free-text 的 in:ws:form.created $.data.form.fields[].options[] 与 in:ws:session.tool.called $.data.input.questions[].options[] 缺失系模型本次返回空 options（run1 空 / run2 有，方差 7），上游 packages/schema/src/form.ts 与 question.ts 在 v2.5.1..v2.6.5 零改动。无删除帧类型、无类型变化、无搬家、unclassifiedFrames 为空，19 场景回放 drive=ok。 (approval:1, background:14, basic-turn:1, cancel:1, capability-probe:1, compact:1, edit:1, plan:1, question:1, question-free-text:8, question-multi:1, resume:1, shell:1, shell-error:1, steer:1, steer-ack:1, steer-cancel:1, subagent:1, todowrite:1)",
+        "accepted-review: 已逐场景审阅 opencode 2.6.5 全 19 场景 staging expected.json 与真实回放（19/19 drive=ok、runtimeInvariantViolations=0）：approval 首帧 text.delta→thinking.delta、permission.request/resolved 完整；background 由 direct subagent 改走 Code Mode execute（tool.upsert toolName=execute + metadata.toolCalls）但 background.status alive=1→0、session.inbox.enqueued 与子会话卡完整；basic-turn、capability-probe、plan、steer、steer-ack、steer-cancel、todowrite 仅 usage.update 的 used 值上移（约 11.6k→14.5k，模型上下文与系统提示变化）；compact 仅 used 值与压缩卡文案数字变化，压缩卡边界正常；edit、question、question-multi、shell-error 仅首帧 thinking.delta→tool.upsert、事件条数与正文分片长度变化，工具卡终态与提问卡结构不变；question-free-text 的 options 由 1 项变空（模型非确定性，方差 7）与 requestId/toolCallId 字面值变化，form 流程与跳过选项不变；resume 仅事件条数 9→10、usage.update→text.delta 分片与 backgroundPending 时序变化，续接会话 id 与两阶段语义不变；shell 仅 toolCallId 字面值与 used 值变化；subagent 仅 toolCallId 字面值、used 值与 transcript[].kind think→text 分片差异，子代理卡 receipt/background/stats 完整；cancel 为 VALUE_ONLY（仅 _chunkCount/_mergedLength 文本长度波动）。全部差异为值级波动（用量 used、toolCallId/requestId 字面值、thinking/text 分片次序与长度、模型工具路由）与已接受的纯加性字段，无 IR 映射退化，卡片/提问/审批/子代理外观无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "930cf79cc0b089052e9547a621307c7546e2736e",
+        "dirty": true,
+        "filesSha256": "59830042e2c806df7918f6d88a66fc0375656e33c8530a79764130d092538661"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation"
+    },
+    {
+      "engine": "opencode",
+      "version": "2.6.5",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "steer-ack",
+        "steer-cancel",
+        "subagent",
+        "todowrite"
+      ],
+      "evidenceSha256": "570d5e9dcb30b8047339fe3045297843f221e6637144346b7b24b0b60abd29a6",
+      "recordedAt": "2026-12-20T05:05:07.569Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 逐条审阅 opencode 2.6.5 全 19 场景 wire 结构差异（approval、background、basic-turn、cancel、capability-probe、compact、edit、plan、question、question-free-text、question-multi、resume、shell、shell-error、steer、steer-ack、steer-cancel、subagent、todowrite）：① 19 场景均只在 in:ws:session.instructions.updated 新增 $.data.delta.core/temp-dir（上游 core/instructions/builtins.ts 新增的服务器临时目录指令段，该帧在 dialect 目录已登记 known-ignored，无适配器投影）；② background 在 in:ws:session.tool.called 新增 $.data.input.code，在 in:ws:session.tool.progress 与 in:ws:session.tool.success 新增 $.data.metadata.toolCalls[]（tool/status/input.query），系模型改走 Code Mode execute 路由的纯加性工具元数据（与 2.4.4 基线已接受形态一致），session.inbox.enqueued、session.execution.* 与 background.status 起收帧完整；③ question-free-text 的 in:ws:form.created $.data.form.fields[].options[] 与 in:ws:session.tool.called $.data.input.questions[].options[] 缺失系模型本次返回空 options（run1 空 / run2 有，方差 7），上游 packages/schema/src/form.ts 与 question.ts 在 v2.5.1..v2.6.5 零改动。无删除帧类型、无类型变化、无搬家、unclassifiedFrames 为空，19 场景回放 drive=ok。",
+        "accepted-review: 已逐场景审阅 opencode 2.6.5 全 19 场景 staging expected.json 与真实回放（19/19 drive=ok、runtimeInvariantViolations=0）：approval 首帧 text.delta→thinking.delta、permission.request/resolved 完整；background 由 direct subagent 改走 Code Mode execute（tool.upsert toolName=execute + metadata.toolCalls）但 background.status alive=1→0、session.inbox.enqueued 与子会话卡完整；basic-turn、capability-probe、plan、steer、steer-ack、steer-cancel、todowrite 仅 usage.update 的 used 值上移（约 11.6k→14.5k，模型上下文与系统提示变化）；compact 仅 used 值与压缩卡文案数字变化，压缩卡边界正常；edit、question、question-multi、shell-error 仅首帧 thinking.delta→tool.upsert、事件条数与正文分片长度变化，工具卡终态与提问卡结构不变；question-free-text 的 options 由 1 项变空（模型非确定性，方差 7）与 requestId/toolCallId 字面值变化，form 流程与跳过选项不变；resume 仅事件条数 9→10、usage.update→text.delta 分片与 backgroundPending 时序变化，续接会话 id 与两阶段语义不变；shell 仅 toolCallId 字面值与 used 值变化；subagent 仅 toolCallId 字面值、used 值与 transcript[].kind think→text 分片差异，子代理卡 receipt/background/stats 完整；cancel 为 VALUE_ONLY（仅 _chunkCount/_mergedLength 文本长度波动）。全部差异为值级波动（用量 used、toolCallId/requestId 字面值、thinking/text 分片次序与长度、模型工具路由）与已接受的纯加性字段，无 IR 映射退化，卡片/提问/审批/子代理外观无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "ff35865701dc37821b7cebde5ec6a262110c9b15",
+        "dirty": true,
+        "filesSha256": "e6a1d816b32af18c6dd553018ec3fb92f0541405d614ec409c6a472c499fc4b2"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
     }
   ]
 }

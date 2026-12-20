@@ -23,6 +23,7 @@ export const OPENCODE_SSE_CATALOG = defineDialectCatalog({
     'session.tool.failed': 'settles tool card as failed',
     'session.step.started': 'tracks step execution for retry state machine',
     'session.step.ended': 'records incremental step token usage and cost',
+    'session.step.failed': 'records incremental step token usage and cost when present on failed/interrupted steps',
     'session.usage.updated': 'updates cumulative session token usage and context window',
     'session.compaction.started': 'opens compaction state / spontaneous compact envelope',
     'session.compaction.ended': 'settles compaction card as succeeded',
@@ -92,12 +93,16 @@ export const OPENCODE_SSE_CATALOG = defineDialectCatalog({
     'session.tool.durable': 'durable execute resume payload has no adapter projection',
     // v2.5.x 新增：env_secret 特性（默认关闭、需显式开关）的写入元数据事件，无会话投影需求。
     'env_secret.updated': 'env-secret feature telemetry (opt-in flag) has no adapter projection',
+    // v2.6.x 新增：session_asset 特性（默认关闭、需显式开关）的会话媒体资源索引事件，只服务
+    // GET /api/experimental/session/:id/asset 列表，无会话卡片投影需求。
+    'session.asset.added': 'session-asset index telemetry (opt-in flag) has no adapter projection',
+    'session.asset.updated': 'session-asset index telemetry (opt-in flag) has no adapter projection',
+    'session.asset.removed': 'session-asset index telemetry (opt-in flag) has no adapter projection',
     'server.connected': 'SSE stream handshake telemetry',
     'global.disposed': 'server disposal marker',
     'location.shutdown': 'location shutdown marker',
     'session.step.first-token': 'step TTFT telemetry has no card surface',
     'session.step.streamed': 'step chunk telemetry superseded by session.step.ended',
-    'session.step.failed': 'step failure telemetry superseded by session.execution.failed',
     'permission.replied': 'echo of outbound permission reply (already resolved locally)',
   },
 });

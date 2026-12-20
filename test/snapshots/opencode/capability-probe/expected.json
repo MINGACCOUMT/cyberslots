@@ -7,7 +7,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11642
+    "used": 14517
   },
   {
     "backgroundPending": false,
@@ -16,11 +16,11 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 1,
-      "cachedInputTokens": 7808,
-      "contextUsed": 11642,
-      "inputTokens": 11635,
+      "cachedInputTokens": 10752,
+      "contextUsed": 14517,
+      "inputTokens": 14510,
       "outputTokens": 7,
-      "totalTokens": 11642,
+      "totalTokens": 14517,
       "untimedOutputTokens": 7
     }
   }

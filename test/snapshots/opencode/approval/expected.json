@@ -1,8 +1,13 @@
 [
   {
-    "text": "<text:length=28>",
+    "text": "<text:length=3>",
     "turnId": 1,
-    "type": "text.delta"
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=116>",
+    "turnId": 1,
+    "type": "thinking.delta"
   },
   {
     "status": "in_progress",
@@ -45,7 +50,7 @@
         "optionId": "reject"
       }
     ],
-    "requestId": "per_27965b3bc001FJ5qrUOR59VPI3",
+    "requestId": "per_291bd57f8001SW7IpVZVFv8rky",
     "title": "shell",
     "turnId": 1,
     "type": "permission.request"
@@ -69,17 +74,22 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11712
+    "used": 14608
   },
   {
-    "text": "<text:length=63>",
+    "text": "<text:length=51>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=12>",
     "turnId": 1,
     "type": "text.delta"
   },
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11750
+    "used": 14646
   },
   {
     "backgroundPending": false,
@@ -88,12 +98,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 12800,
-      "contextUsed": 11750,
-      "inputTokens": 23392,
-      "outputTokens": 70,
-      "totalTokens": 23462,
-      "untimedOutputTokens": 70
+      "cachedInputTokens": 17024,
+      "contextUsed": 14646,
+      "inputTokens": 29163,
+      "outputTokens": 91,
+      "totalTokens": 29254,
+      "untimedOutputTokens": 91
     }
   }
 ]

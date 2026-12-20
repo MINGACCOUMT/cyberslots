@@ -1,23 +1,8 @@
 [
   {
-    "text": "<text:length=24>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=141>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
-    "text": "<text:length=24>",
-    "turnId": 1,
-    "type": "thinking.delta"
-  },
-  {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_e573c6a551804c89923b02f7",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -26,7 +11,7 @@
   {
     "status": "in_progress",
     "title": "question",
-    "toolCallId": "call_e573c6a551804c89923b02f7",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -34,7 +19,7 @@
   },
   {
     "allowFreeText": true,
-    "body": "<text:length=10>\n• <text:length=8> — <text:length=17>\n• <text:length=8> — <text:length=18>",
+    "body": "<text:length=9>\n• <text:length=8> — <text:length=30>\n• <text:length=8> — <text:length=31>",
     "canBack": false,
     "isQuestion": true,
     "options": [
@@ -54,8 +39,8 @@
         "optionId": "skip"
       }
     ],
-    "requestId": "frm_2796854310012fBhgb2heIFFC4#0",
-    "title": "<text:length=27>",
+    "requestId": "frm_291c01870001USi3p3UFxM0zjr#0",
+    "title": "<text:length=57>",
     "turnId": 1,
     "type": "permission.request"
   },
@@ -64,7 +49,7 @@
     "type": "session.status"
   },
   {
-    "requestId": "frm_2796854310012fBhgb2heIFFC4#0",
+    "requestId": "frm_291c01870001USi3p3UFxM0zjr#0",
     "type": "permission.resolved"
   },
   {
@@ -73,11 +58,11 @@
   },
   {
     "content": {
-      "text": "<text:length=129>"
+      "text": "<text:length=159>"
     },
     "status": "completed",
     "title": "question",
-    "toolCallId": "call_e573c6a551804c89923b02f7",
+    "toolCallId": "call-<uuid>",
     "toolKind": "other",
     "toolName": "question",
     "turnId": 1,
@@ -86,7 +71,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11794
+    "used": 14639
   },
   {
     "text": "<text:length=16>",
@@ -96,7 +81,7 @@
   {
     "size": 0,
     "type": "usage.update",
-    "used": 11840
+    "used": 14690
   },
   {
     "backgroundPending": false,
@@ -105,12 +90,12 @@
     "type": "turn.ended",
     "usage": {
       "apiCalls": 2,
-      "cachedInputTokens": 8568,
-      "contextUsed": 11840,
-      "inputTokens": 23497,
-      "outputTokens": 137,
-      "totalTokens": 23634,
-      "untimedOutputTokens": 137
+      "cachedInputTokens": 25344,
+      "contextUsed": 14690,
+      "inputTokens": 29221,
+      "outputTokens": 108,
+      "totalTokens": 29329,
+      "untimedOutputTokens": 108
     }
   }
 ]

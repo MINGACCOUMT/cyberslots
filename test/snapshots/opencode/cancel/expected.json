@@ -1,6 +1,11 @@
 [
   {
-    "text": "<text:length=102>",
+    "text": "<text:length=2>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=289>",
     "turnId": 1,
     "type": "thinking.delta"
   },

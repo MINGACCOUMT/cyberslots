@@ -1,0 +1,208 @@
+[
+  {
+    "text": "<text:length=3>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=134>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "text": "<text:length=65>",
+    "turnId": 1,
+    "type": "thinking.delta"
+  },
+  {
+    "status": "in_progress",
+    "title": "subagent",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "status": "in_progress",
+    "title": "<text:length=22>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "subagent": {
+        "agentType": "general"
+      },
+      "taskPrompt": "<text:length=198>",
+      "taskPromptTruncated": false
+    },
+    "status": "in_progress",
+    "title": "<text:length=22>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "subagent": {
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine"
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "alive": 1,
+    "change": "started",
+    "pending": 0,
+    "title": "<text:length=22>",
+    "type": "background.status"
+  },
+  {
+    "content": {
+      "background": true,
+      "receipt": true,
+      "subagent": {
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine"
+      },
+      "text": "<text:length=502>"
+    },
+    "status": "in_progress",
+    "title": "<text:length=22>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14718
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=11>"
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "content": {
+      "progress": {
+        "line": "<text:length=11>",
+        "transcript": [
+          {
+            "kind": "text",
+            "seq": 1,
+            "text": "<text:length=11>",
+            "ts": "<ts>"
+          }
+        ]
+      }
+    },
+    "toolCallId": "call-<uuid>",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "alive": 0,
+    "change": "terminated",
+    "pending": 0,
+    "title": "<text:length=22>",
+    "type": "background.status"
+  },
+  {
+    "content": {
+      "background": false,
+      "progress": {
+        "line": "<text:length=11>",
+        "transcript": [
+          {
+            "kind": "text",
+            "seq": 1,
+            "text": "<text:length=11>",
+            "ts": "<ts>"
+          }
+        ]
+      },
+      "receipt": false,
+      "subagent": {
+        "agentType": "general",
+        "model": "<text:length=8>/deepseek-v4.1-flash-free",
+        "modelSource": "engine",
+        "stats": {
+          "totalTokens": 14198
+        }
+      },
+      "taskPrompt": "<text:length=198>",
+      "taskPromptTruncated": false,
+      "text": "子代理已结束（结果随后自动汇报）"
+    },
+    "status": "completed",
+    "title": "<text:length=22>",
+    "toolCallId": "call-<uuid>",
+    "toolKind": "task",
+    "toolName": "subagent",
+    "turnId": 1,
+    "type": "tool.upsert"
+  },
+  {
+    "text": "<text:length=34>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=81>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "text": "<text:length=47>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14896
+  },
+  {
+    "text": "<text:length=30>",
+    "turnId": 1,
+    "type": "text.delta"
+  },
+  {
+    "size": 0,
+    "type": "usage.update",
+    "used": 14961
+  },
+  {
+    "backgroundPending": false,
+    "stopReason": "end_turn",
+    "turnId": 1,
+    "type": "turn.ended",
+    "usage": {
+      "apiCalls": 4,
+      "cachedInputTokens": 52096,
+      "contextUsed": 14961,
+      "inputTokens": 58537,
+      "outputTokens": 236,
+      "totalTokens": 58773,
+      "untimedOutputTokens": 236,
+      "untimedSubagentOutputTokens": 6
+    }
+  }
+]
