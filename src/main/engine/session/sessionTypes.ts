@@ -109,6 +109,7 @@ export interface EngineHandoverReceipt {
   keptToolOutputs?: number;
   droppedToolOutputs?: number;
   keptSubagentOutputs?: number;
+  compactedDiffOutputs?: number;
 }
 
 /** 会话工作目录缺失（被删除/重命名/盘符离线）时 spawn 前的类型化错误。 */

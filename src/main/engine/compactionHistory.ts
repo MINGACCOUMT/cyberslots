@@ -41,7 +41,7 @@ import {
 } from './compactionReaders';
 import { codecFor } from './codec';
 import { DEFAULT_MAX_IMAGES } from './codec/inlineImages';
-import { userMessageTextWithSelections } from './codec/nativeShared';
+import { toolResultParts, userMessageTextWithSelections } from './codec/nativeShared';
 import { isSubagentCard } from './codec/subagentCard';
 import { prepareHandoverDocuments } from './handoverDocuments';
 import {
@@ -508,6 +508,7 @@ export function serializeHandoverHistory(
         keptToolOutputs: 0,
         droppedToolOutputs: res.keptToolOutputs + res.droppedToolOutputs,
         keptSubagentOutputs: 0,
+        compactedDiffOutputs: 0,
       };
     }
     return res;
@@ -537,6 +538,7 @@ export function serializeHandoverHistory(
       keptToolOutputs: clipped ? pinned.keptToolOutputs : 0,
       droppedToolOutputs: clipped ? pinned.droppedToolOutputs : pinned.keptToolOutputs + pinned.droppedToolOutputs,
       keptSubagentOutputs: clipped ? pinned.keptSubagentOutputs : 0,
+      compactedDiffOutputs: clipped ? pinned.compactedDiffOutputs : 0,
     };
   }
   const sepLen = split.rest.length ? 2 : 0;
@@ -550,6 +552,7 @@ export function serializeHandoverHistory(
       keptToolOutputs: pinned.keptToolOutputs,
       droppedToolOutputs: pinned.droppedToolOutputs,
       keptSubagentOutputs: pinned.keptSubagentOutputs,
+      compactedDiffOutputs: pinned.compactedDiffOutputs,
     };
   }
   const rest: SeedStats = serializeHistoryFitted(split.rest, restBudget);
@@ -564,6 +567,7 @@ export function serializeHandoverHistory(
       keptToolOutputs: pinned.keptToolOutputs,
       droppedToolOutputs: pinned.droppedToolOutputs,
       keptSubagentOutputs: pinned.keptSubagentOutputs,
+      compactedDiffOutputs: pinned.compactedDiffOutputs,
     };
   }
   return {
@@ -574,6 +578,7 @@ export function serializeHandoverHistory(
     keptToolOutputs: pinned.keptToolOutputs + rest.keptToolOutputs,
     droppedToolOutputs: pinned.droppedToolOutputs + rest.droppedToolOutputs,
     keptSubagentOutputs: pinned.keptSubagentOutputs + rest.keptSubagentOutputs,
+    compactedDiffOutputs: pinned.compactedDiffOutputs + rest.compactedDiffOutputs,
   };
 }
 
@@ -620,6 +625,7 @@ export function fitHandoverHistoryForWindow(
         keptToolOutputs: 0,
         droppedToolOutputs: 0,
         keptSubagentOutputs: 0,
+        compactedDiffOutputs: 0,
       },
       budgetChars: 0,
       estTokens: 0,
@@ -745,16 +751,15 @@ export function estimateNativeTranscriptTokens(
         break;
       case 'tool_call': {
         if (m.toolKind === 'think' || m.toolKind === 'compact') break;
-        const text = m.content?.text ?? '';
-        const patch = m.content?.patch ?? '';
-        // 所有共用 nativeShared.toolResultBody / subagentResultText 的原生 codec 在 text 与 patch 不同时均会双留量。
+        const parts = toolResultParts(m);
+        // 与 nativeShared.toolResultBody 同源：text 与 patch（原始或由 diff 派生的紧凑 unified diff）不同时双留量。
         const outTokens =
           accounting.includeDualTextAndPatch !== false &&
-          text.trim() &&
-          patch.trim() &&
-          text.trim() !== patch.trim()
-            ? countTextTokens(text) + countTextTokens(patch)
-            : countTextTokens(patch.trim() ? patch : text);
+          parts.text &&
+          parts.patch &&
+          parts.text !== parts.patch
+            ? countTextTokens(parts.text) + countTextTokens(parts.patch)
+            : countTextTokens(parts.patch ?? parts.text ?? '');
         if (isSubagentCard(m)) {
           if (accounting.duplicateSubagentGoal) {
             // 无内置子代理工具的 codec（Pi / DSH）同时写入降级注记与工具命令，任务书实际占两份。
@@ -777,9 +782,12 @@ export function estimateNativeTranscriptTokens(
           const diffTokens = diff
             ? countTextTokens(diff.oldText ?? '') + countTextTokens(diff.newText ?? '')
             : 0;
+          // OMP / DSH 命令侧只读原始 patch / text（不读 content.diff），故此处严禁使用 parts.patch 防误双计。
+          const rawPatch = m.content?.patch?.trim() ?? '';
+          const rawText = m.content?.text?.trim() ?? '';
           const editBodyDupTokens =
             accounting.duplicateEditBody && m.toolKind === 'edit'
-              ? countTextTokens(patch.trim() || text.trim())
+              ? countTextTokens(rawPatch || rawText)
               : 0;
           total +=
             countTextTokens(m.title) +

@@ -114,12 +114,18 @@ export const zh = {
   engineSwitchOverBodyLimit:
     "全量交接文本种子约 {chars} 字符（估算 ≈ {tokens} tokens），超过目标引擎单次投递字符上限，本次切换已取消。请选一种交接口径 —— 原会话都完整保留，可随时重切：",
   engineSwitchOverKeepProse: "正文全留（保留 {kept} 条完整输出）",
+  engineSwitchOverKeepProseWithDiff: "正文全留（保留 {kept} 条完整输出 + {diff} 条紧凑 diff）",
+  engineSwitchOverKeepProseDiffOnly: "正文全留（保留 {diff} 条紧凑 diff）",
   // kept=0 的变体：真实存在这种会话（本机 77M 字符级会话实测 —— 地板本身超预算，
   // 一条输出都留不下）。此时「保留 0 条」读起来像故障，而它其实是这一档的正常态。
   engineSwitchOverKeepProseNone: "正文全留（工具输出只留标题行）",
   engineSwitchOverKeepProseDesc:
     "全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去；为避免超出窗口，较早的 {dropped} 条工具输出只保留标题行与改动标记（命令行、改了哪些文件、±行数仍在）。",
   engineSwitchOverKeepProseDescAll: "全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去，工具输出一条不裁。",
+  engineSwitchOverKeepProseDescAllWithDiff:
+    "全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去；{kept} 条原始输出完整保留，{diff} 条编辑改动由前后快照合成紧凑 unified diff 随行（原快照仍完整留在原会话）。",
+  engineSwitchOverKeepProseDiffNote:
+    "其中 {diff} 条编辑改动由前后快照合成紧凑 unified diff 随行（原快照仍完整留在原会话）。",
   engineSwitchOverKeepProseSub: "子代理/任务卡结论 {sub} 条不受裁剪，原文全部保留。",
   engineSwitchOverKeepProseOverflow: "注意：正文本身已超出窗口，最早 {dropped} 轮仍会整轮省略。",
   engineSwitchOverKeepProseTruncated: "带过来的部分尾部还会截断。",
@@ -310,11 +316,17 @@ export const en: Record<keyof typeof zh, string> = {
   engineSwitchOverBodyLimit:
     "A full handover text seed is about {chars} characters (estimated ~{tokens} tokens), exceeding the target engine's single-message character delivery limit. The switch was cancelled — pick a handover mode (the original conversation is kept intact either way):",
   engineSwitchOverKeepProse: "Keep all prose ({kept} full tool outputs kept)",
+  engineSwitchOverKeepProseWithDiff: "Keep all prose ({kept} full outputs + {diff} compact diffs)",
+  engineSwitchOverKeepProseDiffOnly: "Keep all prose ({diff} compact diffs)",
   engineSwitchOverKeepProseNone: "Keep all prose (tool outputs trimmed to headlines)",
   engineSwitchOverKeepProseDesc:
     "All {turns} turns of questions and answers plus every tool call headline are carried; to stay within the window, the earliest {dropped} tool outputs keep only their headline and change marks (command line, files touched, ±lines are still there).",
   engineSwitchOverKeepProseDescAll:
     "All {turns} turns of questions and answers plus every tool call headline are carried, with no tool output trimmed.",
+  engineSwitchOverKeepProseDescAllWithDiff:
+    "All {turns} turns of questions and answers plus every tool call headline are carried; {kept} raw outputs are kept in full and {diff} edits are synthesized as compact unified diffs from before/after snapshots (originals stay intact in the source chat).",
+  engineSwitchOverKeepProseDiffNote:
+    "{diff} edits are synthesized as compact unified diffs from before/after snapshots (originals stay intact in the source chat).",
   engineSwitchOverKeepProseSub: "{sub} subagent/task results are exempt from the cutoff and kept in full.",
   engineSwitchOverKeepProseOverflow: "Note: the prose alone already exceeds the window — the earliest {dropped} turns will still be omitted whole.",
   engineSwitchOverKeepProseTruncated: "The carried part will also be tail-truncated.",

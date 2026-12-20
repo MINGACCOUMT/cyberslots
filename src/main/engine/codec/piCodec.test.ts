@@ -184,9 +184,17 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
       expect(PI_DEFAULT_TOOL_NAMES).toContain(tc.name);
     }
     expect(toolCalls[1]).toMatchObject({
-      name: 'edit',
-      arguments: { path: 'src/app.ts', edits: [{ oldText: 'const x = 1;', newText: 'const x = 2;' }] },
+      name: 'bash',
+      arguments: { command: 'git diff -- "src/app.ts"' },
     });
+    // diff 变更正文唯一落在配对的 toolResult 中，不再重复写入 edit 入参
+    const editResult = rows
+      .filter((r) => r.type === 'message')
+      .map((r) => r.message as { role?: string; toolName?: string; content?: Array<{ text?: string }> })
+      .find((m) => m.role === 'toolResult' && m.toolName === 'bash');
+    expect(editResult?.content?.[0]?.text).toContain('--- a/src/app.ts');
+    expect(editResult?.content?.[0]?.text).toContain('-const x = 1;');
+    expect(editResult?.content?.[0]?.text).toContain('+const x = 2;');
 
     // 子代理降级注记与计划均走 custom_message
     const customNotes = rows.filter((r) => r.type === 'custom_message');
@@ -242,7 +250,22 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
         content: { diff: { path: 'src/new.ts', oldText: '', newText: 'export const n = 1;\n' } },
         createdAt: 1,
       }),
-    ).toEqual({ name: 'write', args: { path: 'src/new.ts', content: 'export const n = 1;\n' } });
+    ).toEqual({ name: 'bash', args: { command: 'git diff -- "src/new.ts"' } });
+    // 仅空内容新建（content=''，零载荷膨胀）保留 write
+    expect(
+      piToolCall({
+        kind: 'tool_call',
+        id: '2b-empty',
+        turnId: 1,
+        toolCallId: 'c2b-empty',
+        title: 'src/empty.ts',
+        toolKind: 'edit',
+        locations: ['src/empty.ts'],
+        status: 'completed',
+        content: { diff: { path: 'src/empty.ts', oldText: '', newText: '' } },
+        createdAt: 1,
+      }),
+    ).toEqual({ name: 'write', args: { path: 'src/empty.ts', content: '' } });
     expect(
       piToolCall({
         kind: 'tool_call',
@@ -260,7 +283,7 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
     expect(
       piToolCall({ kind: 'tool_call', id: '3', turnId: 1, toolCallId: 'c3', title: 'custom action', toolKind: 'other', status: 'completed', createdAt: 1 }),
     ).toEqual({ name: 'bash', args: { command: 'custom action' } });
-    // edit 缺 locations 时回落 diff.path，而非误用 title
+    // edit 缺 locations 或仅空串时回落 diff.path，而非误用 title（由 toolResult 唯一承载紧凑 diff）
     expect(
       piToolCall({
         kind: 'tool_call',
@@ -269,11 +292,27 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
         toolCallId: 'c2d',
         title: 'Update helper',
         toolKind: 'edit',
+        locations: [''],
         status: 'completed',
         content: { diff: { path: 'src/helper.ts', oldText: 'a', newText: 'b' } },
         createdAt: 1,
       }),
-    ).toEqual({ name: 'edit', args: { path: 'src/helper.ts', edits: [{ oldText: 'a', newText: 'b' }] } });
+    ).toEqual({ name: 'bash', args: { command: 'git diff -- "src/helper.ts"' } });
+    // 非空 patch 搭配空 diff 时仍走 bash，不误落 write
+    expect(
+      piToolCall({
+        kind: 'tool_call',
+        id: '2e',
+        turnId: 1,
+        toolCallId: 'c2e',
+        title: 'src/patched-empty.ts',
+        toolKind: 'edit',
+        locations: ['src/patched-empty.ts'],
+        status: 'completed',
+        content: { patch: '@@ -1 +1 @@\n-a\n+b', diff: { path: 'src/patched-empty.ts', oldText: '', newText: '' } },
+        createdAt: 1,
+      }),
+    ).toEqual({ name: 'bash', args: { command: 'git diff -- "src/patched-empty.ts"' } });
   });
 
   it('readPiCompaction 沿活跃 parentId 链读取 compaction（忽略废弃分支上的旧压缩条目），readOmpCompaction 异常安全', () => {
@@ -342,7 +381,7 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
     expect(readPiCompaction(rootForked)).toBeUndefined();
   });
 
-  it('piToolCall：oldText=undefined 新建文件映射 write、不完整 diff 回落 bash、无 locations 搜索映射 rg', () => {
+  it('piToolCall：非空新建走 bash（toolResult 唯一承载 diff）、空新建映射 write、不完整 diff 回落 bash、无 locations 搜索映射 rg', () => {
     const createNoOld = piToolCall({
       kind: 'tool_call',
       id: 'w1',
@@ -356,8 +395,8 @@ describe('piNativeCodec：接口契约与 JSONL v3 编码', () => {
       createdAt: 1,
     });
     expect(createNoOld).toEqual({
-      name: 'write',
-      args: { path: 'src/new.ts', content: 'export const x = 1;\n' },
+      name: 'bash',
+      args: { command: 'git diff -- "src/new.ts"' },
     });
 
     const createEmpty = piToolCall({

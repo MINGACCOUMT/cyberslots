@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { UnifiedMessage } from '@shared/types';
 
-import { answeredLabel, toolResultBody, userMessageTextWithSelections } from './nativeShared';
+import { answeredLabel, toolResultBody, toolResultParts, userMessageTextWithSelections } from './nativeShared';
 import { subagentResultBody } from './subagentCard';
 
 type ToolCallMsg = Extract<UnifiedMessage, { kind: 'tool_call' }>;
@@ -80,6 +80,50 @@ describe('toolResultBody', () => {
     expect(toolResultBody(toolCall())).toBe('');
     expect(toolResultBody(toolCall({ text: '   ', patch: '  ' }))).toBe('');
   });
+
+  it('仅 diff（无 text / 无 patch）→ 派生紧凑 unified diff 并标记 synthesizedDiff', () => {
+    const msg = toolCall({
+      diff: { path: 'src/a.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
+    });
+    const parts = toolResultParts(msg);
+    expect(parts.synthesizedDiff).toBe(true);
+    expect(parts.text).toBeUndefined();
+    expect(parts.patch).toContain('--- a/src/a.ts');
+    expect(parts.patch).toContain('-const a = 1;');
+    expect(parts.patch).toContain('+const a = 2;');
+    expect(toolResultBody(msg)).toBe(parts.patch);
+  });
+
+  it('diff + text（无 patch）→ text 与派生 diff 并列保留（覆盖 768 条非 diff-only 真实语料）', () => {
+    const msg = toolCall({
+      text: 'Edited src/a.ts',
+      diff: { path: 'src/a.ts', oldText: 'old\n', newText: 'new\n' },
+    });
+    const parts = toolResultParts(msg);
+    expect(parts.synthesizedDiff).toBe(true);
+    expect(parts.text).toBe('Edited src/a.ts');
+    expect(toolResultBody(msg)).toContain('Edited src/a.ts\n\n');
+    expect(toolResultBody(msg)).toContain('+new');
+  });
+
+  it('diff + 原始 patch 同时存在 → 原始 patch 优先且不合成', () => {
+    const msg = toolCall({
+      patch: '@@ -1 +1 @@\n-rawOld\n+rawNew',
+      diff: { path: 'src/a.ts', oldText: 'old\n', newText: 'new\n' },
+    });
+    const parts = toolResultParts(msg);
+    expect(parts.synthesizedDiff).toBe(false);
+    expect(parts.patch).toBe('@@ -1 +1 @@\n-rawOld\n+rawNew');
+    expect(toolResultBody(msg)).toBe('@@ -1 +1 @@\n-rawOld\n+rawNew');
+  });
+
+  it('diff 前后完全相同 → 空串且不误报 synthesizedDiff', () => {
+    const msg = toolCall({
+      diff: { path: 'src/a.ts', oldText: 'same\n', newText: 'same\n' },
+    });
+    expect(toolResultParts(msg)).toEqual({ synthesizedDiff: false });
+    expect(toolResultBody(msg)).toBe('');
+  });
 });
 
 
@@ -89,6 +133,8 @@ describe('subagentResultBody 委托单一真源（契约 202）', () => {
     ['仅 patch', { patch: 'diff --git a/x b/x' }],
     ['text===patch', { text: 'same', patch: 'same' }],
     ['text+patch', { text: 'edited', patch: 'diff --git a/x b/x' }],
+    ['仅 diff', { diff: { path: 'src/x.ts', oldText: 'a\n', newText: 'b\n' } }],
+    ['diff+text', { text: 'edited', diff: { path: 'src/x.ts', oldText: 'a\n', newText: 'b\n' } }],
     ['空', {}],
   ] as const)('与 toolResultBody 逐字一致：%s', (_label, content) => {
     expect(subagentResultBody(toolCall(content))).toBe(toolResultBody(toolCall(content)));

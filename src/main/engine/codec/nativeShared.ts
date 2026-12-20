@@ -13,6 +13,7 @@ import { serializeSelections } from '@shared/selectionChips';
 import { expandSessionLinkDisplayText, formatSessionLinkPlainText } from '@shared/sessionLinkChips';
 import type { UnifiedMessage } from '@shared/types';
 import { L, mainLang } from '../../i18n';
+import { synthesizeHandoverDiff } from './handoverDiff';
 
 /** 工具调用消息（IR）。 */
 type ToolCallMsg = Extract<UnifiedMessage, { kind: 'tool_call' }>;
@@ -39,15 +40,52 @@ export function userMessageTextWithSelections(m: Pick<UserMsg, 'text' | 'selecti
   return raw.trim() ? `${envelope}${raw}` : envelope.trimEnd();
 }
 
-/** 工具结果正文：IR 的 `content.text` / `content.patch` **全文，不截断** —— 这正是
- *  原生 transcript 档相对文本种子（工具输出 700 字符预览）的核心增益。两者都在时并列
- *  （text 常是「已编辑」这类短标签，patch 才是真 diff），都不在时返回空串（调用方给占位）。
+export interface ToolResultParts {
+  /** 原始输出正文（`content.text`，已 trim）。 */
+  text?: string;
+  /** 补丁正文：原始 `content.patch` 优先；缺失时由 `content.diff` 派生紧凑 unified diff。 */
+  patch?: string;
+  /** `patch` 是否由 `content.diff` 合成（供披露与估算区分原始 patch 与派生 diff）。 */
+  synthesizedDiff: boolean;
+}
+
+/**
+ * 工具结果分段单一真源（供 `toolResultBody`、`estimateNativeTranscriptTokens` 与 `historySeed` 共用）：
+ * 原始 `content.patch` 永远优先；无原始 patch 且存在 `content.diff` 时派生紧凑 unified diff，
+ * 并与 `content.text` 并列保留（覆盖 Claude / Kimi / OMP / Pi / DSH 常见的 `diff + text` 形态）。
+ */
+export function toolResultParts(m: ToolCallMsg): ToolResultParts {
+  const rawText = m.content?.text?.trim();
+  const rawPatch = m.content?.patch?.trim();
+  if (rawPatch) {
+    return {
+      ...(rawText ? { text: rawText } : {}),
+      patch: rawPatch,
+      synthesizedDiff: false,
+    };
+  }
+  const derived = synthesizeHandoverDiff(m);
+  if (derived) {
+    return {
+      ...(rawText ? { text: rawText } : {}),
+      patch: derived,
+      synthesizedDiff: true,
+    };
+  }
+  return {
+    ...(rawText ? { text: rawText } : {}),
+    synthesizedDiff: false,
+  };
+}
+
+/** 工具结果正文：IR 的 `content.text` / `content.patch`（或由 `content.diff` 派生的紧凑 unified diff）
+ *  **全文，不截断** —— 这正是原生 transcript 档相对文本种子（工具输出 700 字符预览）的核心增益。
+ *  两者都在且不同时并列（text 常是「已编辑」这类短标签，patch 才是真 diff），都不在时返回空串（调用方给占位）。
  *  **子代理卡不走这里**：它用 `./subagentCard` 的 `subagentResultText`（多一条
  *  「派发回执 ≠ 结果」的标注），普通工具卡的口径与它逐字一致。 */
 export function toolResultBody(m: ToolCallMsg): string {
+  const { text, patch } = toolResultParts(m);
   const parts: string[] = [];
-  const text = m.content?.text?.trim();
-  const patch = m.content?.patch?.trim();
   if (text) parts.push(text);
   if (patch && patch !== text) parts.push(patch);
   return parts.join('\n\n');

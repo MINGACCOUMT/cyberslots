@@ -1363,6 +1363,8 @@ export interface CronRunItem {
     keptToolOutputs?: number;
     droppedToolOutputs?: number;
     keptSubagentOutputs?: number;
+    /** `keptToolOutputs` 中由 `content.diff` 合成紧凑 unified diff 的编辑卡条数。 */
+    compactedDiffOutputs?: number;
   };
   startedAt?: number;
   endedAt?: number;

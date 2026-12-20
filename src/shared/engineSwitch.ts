@@ -111,6 +111,8 @@ export interface EngineSwitchDetailParams {
   droppedToolOutputs?: number;
   /** keep-prose 保留的子代理任务卡数。 */
   keptSubagents?: number;
+  /** 由 `content.diff` 合成紧凑 unified diff 的编辑卡条数（`keptToolOutputs` 的子集）。 */
+  compactedDiffOutputs?: number;
   /** 是否有尾部硬截断。 */
   truncated?: boolean;
   /** 原生交接的补充细节（如格式精简情况）。 */
@@ -133,10 +135,12 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
     keptToolOutputs,
     droppedToolOutputs = 0,
     keptSubagents = 0,
+    compactedDiffOutputs = 0,
     truncated = false,
     nativeDetail,
     completed = false,
   } = params;
+  const rawKept = keptToolOutputs !== undefined ? Math.max(0, keptToolOutputs - compactedDiffOutputs) : undefined;
 
   if (lang === 'en') {
     if (mode === 'keep-prose') {
@@ -147,9 +151,17 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
       const tools =
         droppedToolOutputs > 0
           ? `To stay within the target window, the earliest ${droppedToolOutputs} tool outputs kept only their headline and change marks (command line, touched files, ±lines still preserved)${
-              keptToolOutputs !== undefined ? `; the latest ${keptToolOutputs} tool outputs were kept in full` : ''
+              compactedDiffOutputs > 0 && rawKept !== undefined
+                ? `; the latest ${rawKept} raw outputs were kept in full and ${compactedDiffOutputs} edits were compacted into unified diffs`
+                : keptToolOutputs !== undefined
+                  ? `; the latest ${keptToolOutputs} tool outputs were kept in full`
+                  : ''
             }.`
-          : 'Every tool output was carried.';
+          : compactedDiffOutputs > 0
+            ? rawKept !== undefined && rawKept > 0
+              ? `${rawKept} raw tool outputs were carried in full, and ${compactedDiffOutputs} edits were synthesized as compact unified diffs from before/after snapshots.`
+              : `${compactedDiffOutputs} edits were synthesized as compact unified diffs from before/after snapshots.`
+            : 'Every tool output was carried.';
       const sub = keptSubagents > 0 ? ` ${keptSubagents} subagent/task results were exempt from cutoff and kept in full.` : '';
       const trunc = truncated ? ' Note: the tail of the carried content was also truncated.' : '';
       return `Mode: Keep all prose.\n• ${prose}\n• ${tools}${sub}${trunc}\n• The original conversation is kept intact and you can switch back anytime.`;
@@ -157,7 +169,11 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
 
     if (mode === 'native') {
       const detail = nativeDetail ? ` (${nativeDetail})` : '';
-      return `Mode: Native transcript handover.\n• Carried ${turns} turns${detail}, natively parsed and resumed by the target engine.\n• Highest fidelity; the original conversation is kept intact.`;
+      const diffNote =
+        compactedDiffOutputs > 0
+          ? ` ${compactedDiffOutputs} edits were synthesized as compact unified diffs from before/after snapshots.`
+          : '';
+      return `Mode: Native transcript handover.\n• Carried ${turns} turns${detail}, natively parsed and resumed by the target engine.${diffNote}\n• Highest fidelity; the original conversation is kept intact.`;
     }
 
     if (mode === 'pending-inject') {
@@ -178,8 +194,12 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
             ? ` (≈${chars.toLocaleString()} characters)`
             : '';
     const dropped = droppedTurns > 0 ? ` Earliest ${droppedTurns} turns omitted due to window limit.` : '';
+    const diffNote =
+      compactedDiffOutputs > 0
+        ? ` ${compactedDiffOutputs} edits were synthesized as compact unified diffs from before/after snapshots.`
+        : '';
     const trunc = truncated ? ' Carried content was tail-truncated.' : '';
-    return `Mode: Full handover.\n• Carried ${turns} turns${tok}.${dropped}${trunc}\n• The original conversation is kept intact and you can switch back anytime.`;
+    return `Mode: Full handover.\n• Carried ${turns} turns${tok}.${diffNote}${dropped}${trunc}\n• The original conversation is kept intact and you can switch back anytime.`;
   }
 
   // zh
@@ -191,9 +211,17 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
     const tools =
       droppedToolOutputs > 0
         ? `为避免超出目标窗口，较早的 ${droppedToolOutputs} 条工具输出只保留了标题行与改动标记（命令行、改动文件、±行数均在）${
-            keptToolOutputs !== undefined ? `，最近 ${keptToolOutputs} 条完整保留` : ''
+            compactedDiffOutputs > 0 && rawKept !== undefined
+              ? `，最近 ${rawKept} 条原始输出完整保留，${compactedDiffOutputs} 条编辑改动压成紧凑 unified diff 随行`
+              : keptToolOutputs !== undefined
+                ? `，最近 ${keptToolOutputs} 条完整保留`
+                : ''
           }。`
-        : '全部工具输出完整带入。';
+        : compactedDiffOutputs > 0
+          ? rawKept !== undefined && rawKept > 0
+            ? `${rawKept} 条原始输出完整带入，${compactedDiffOutputs} 条编辑改动由前后快照合成紧凑 unified diff 随行。`
+            : `${compactedDiffOutputs} 条编辑改动由前后快照合成紧凑 unified diff 随行。`
+          : '全部工具输出完整带入。';
     const sub = keptSubagents > 0 ? ` 子代理/任务卡结论 ${keptSubagents} 条全留不受裁剪。` : '';
     const trunc = truncated ? ' 另外带过来的部分尾部还有硬截断。' : '';
     return `本次为「正文全留」交接：\n• ${prose}\n• ${tools}${sub}${trunc}\n• 原会话完整保留，可随时回切或改用其他档位重切。`;
@@ -201,7 +229,11 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
 
   if (mode === 'native') {
     const detail = nativeDetail ? `（${nativeDetail}）` : '';
-    return `本次为「原生会话」交接：\n• 成功交接 ${turns} 轮${detail}，由目标引擎原生解析并接续历史。\n• 结构保真度最高；原会话完整保留，可随时回切。`;
+    const diffNote =
+      compactedDiffOutputs > 0
+        ? ` 其中 ${compactedDiffOutputs} 条编辑改动由前后快照合成紧凑 unified diff 随行。`
+        : '';
+    return `本次为「原生会话」交接：\n• 成功交接 ${turns} 轮${detail}，由目标引擎原生解析并接续历史。${diffNote}\n• 结构保真度最高；原会话完整保留，可随时回切。`;
   }
 
   if (mode === 'pending-inject') {
@@ -222,8 +254,12 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
           ? ` ≈${chars.toLocaleString()} 字符`
           : '';
   const dropped = droppedTurns > 0 ? ` 较早 ${droppedTurns} 轮因超出窗口未随行。` : '';
+  const diffNote =
+    compactedDiffOutputs > 0
+      ? ` 其中 ${compactedDiffOutputs} 条编辑改动由前后快照合成紧凑 unified diff 随行。`
+      : '';
   const trunc = truncated ? ' 带过来的部分存在尾部截断。' : '';
-  return `本次为「全量交接」：\n• 完整交接 ${turns} 轮${tok}。${dropped}${trunc}\n• 原会话完整保留，可随时回切。`;
+  return `本次为「全量交接」：\n• 完整交接 ${turns} 轮${tok}。${diffNote}${dropped}${trunc}\n• 原会话完整保留，可随时回切。`;
 }
 
 /** 预定义模式关键词匹配列表（用于从老文本中提取模式名）。 */

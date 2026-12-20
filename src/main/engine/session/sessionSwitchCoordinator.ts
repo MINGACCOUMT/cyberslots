@@ -38,6 +38,7 @@ import {
   type FacetedEngineAdapter,
 } from '../EngineAdapter';
 import { codecFor, type NativeCodec, type NativeCodecStats } from '../codec';
+import { countSynthesizedHandoverDiffs } from '../codec/handoverDiff';
 import {
   estimateNativeTranscriptTokens,
   fitHandoverHistoryForWindow,
@@ -663,6 +664,7 @@ export class SessionSwitchCoordinator {
         droppedTurns: fit.droppedTurns,
         truncated: fit.truncated,
         keptSubagentOutputs: fit.keptSubagentOutputs,
+        ...(fit.compactedDiffOutputs > 0 ? { compactedDiffOutputs: fit.compactedDiffOutputs } : {}),
       },
     };
   }
@@ -869,6 +871,7 @@ export class SessionSwitchCoordinator {
         droppedToolOutputs: stats.droppedToolOutputs,
         keptToolOutputs: stats.keptToolOutputs,
         keptSubagentOutputs: stats.keptSubagentOutputs,
+        compactedDiffOutputs: stats.compactedDiffOutputs > 0 ? stats.compactedDiffOutputs : undefined,
         pending: true,
       };
       this.host.forward(sessionId, { type: 'session.meta', patch: { raceHandoverReceipt: s.meta.raceHandoverReceipt } });
@@ -1131,6 +1134,9 @@ export class SessionSwitchCoordinator {
     const keptOut = seed?.keptToolOutputs ?? 0;
     const droppedOut = seed?.droppedToolOutputs ?? 0;
     const keptSub = seed?.keptSubagentOutputs ?? 0;
+    const compactedDiff = native
+      ? countSynthesizedHandoverDiffs(handoverForEncoding)
+      : (seed?.compactedDiffOutputs ?? 0);
     const handoverTokens = nativeish
       ? estimateNativeTranscriptTokens(handoverForEncoding, engine)
       : estimateSeedTokens(seedText);
@@ -1195,8 +1201,15 @@ export class SessionSwitchCoordinator {
         seedChars: carriedChars,
         seedTokens: handoverTokens,
         ...(handover.mode === 'keep-prose' && !native
-          ? { keptToolOutputs: keptOut, droppedToolOutputs: droppedOut, keptSubagentOutputs: keptSub }
-          : {}),
+          ? {
+              keptToolOutputs: keptOut,
+              droppedToolOutputs: droppedOut,
+              keptSubagentOutputs: keptSub,
+              ...(compactedDiff > 0 ? { compactedDiffOutputs: compactedDiff } : {}),
+            }
+          : compactedDiff > 0
+            ? { compactedDiffOutputs: compactedDiff }
+            : {}),
         native: !!native,
         ...(native
           ? {
@@ -1230,6 +1243,7 @@ export class SessionSwitchCoordinator {
         keptToolOutputs: keptOut,
         droppedToolOutputs: droppedOut,
         keptSubagents: keptSub,
+        ...(compactedDiff > 0 ? { compactedDiffOutputs: compactedDiff } : {}),
         truncated: seed?.truncated ?? false,
         nativeDetail: nativeSummary?.[lang] ?? '',
       }),
@@ -1265,8 +1279,15 @@ export class SessionSwitchCoordinator {
       nativeCodec: nativeCodec?.engine,
       handoverTurns: native ? native.stats.turns : pendingInject ? plan.turns : seedCarriedTurns,
       ...(handover.mode === 'keep-prose' && !native && !pendingInject
-        ? { keptToolOutputs: keptOut, droppedToolOutputs: droppedOut, keptSubagentOutputs: keptSub }
-        : {}),
+        ? {
+            keptToolOutputs: keptOut,
+            droppedToolOutputs: droppedOut,
+            keptSubagentOutputs: keptSub,
+            ...(compactedDiff > 0 ? { compactedDiffOutputs: compactedDiff } : {}),
+          }
+        : compactedDiff > 0 && !pendingInject
+          ? { compactedDiffOutputs: compactedDiff }
+          : {}),
       engineSessionId: native?.engineSessionId,
       toolCalls: native?.stats.toolCalls,
       images: native?.stats.images,

@@ -750,10 +750,18 @@ export function SessionOverlays(props: SessionOverlaysProps): JSX.Element {
           .join('\n\n')}
         {...(swKeep
           ? {
-              secondaryLabel:
-                swKeep.keptToolOutputs > 0
+              secondaryLabel: (() => {
+                const diffKept = swKeep.compactedDiffOutputs ?? 0;
+                const rawKept = Math.max(0, swKeep.keptToolOutputs - diffKept);
+                if (diffKept > 0) {
+                  return rawKept > 0
+                    ? t('engineSwitchOverKeepProseWithDiff', { kept: String(rawKept), diff: String(diffKept) })
+                    : t('engineSwitchOverKeepProseDiffOnly', { diff: String(diffKept) });
+                }
+                return swKeep.keptToolOutputs > 0
                   ? t('engineSwitchOverKeepProse', { kept: String(swKeep.keptToolOutputs) })
-                  : t('engineSwitchOverKeepProseNone'),
+                  : t('engineSwitchOverKeepProseNone');
+              })(),
               onSecondary: () => {
                 const target = engineSwitchOver?.engineId;
                 const preset = engineSwitchOver?.agentPreset;

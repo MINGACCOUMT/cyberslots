@@ -46,6 +46,7 @@ export interface RaceHandoverReceipt {
   droppedToolOutputs?: number;
   keptToolOutputs?: number;
   keptSubagentOutputs?: number;
+  compactedDiffOutputs?: number;
 }
 
 /** SessionManager 只接收数据，不反向依赖赛马存储或编排器。 */

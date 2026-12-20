@@ -363,4 +363,76 @@ describe('engineSwitch', () => {
       expect(ids.size).toBe(0);
     });
   });
+
+  describe('formatEngineSwitchDetail compactedDiffOutputs', () => {
+    it('keep-prose 含紧凑 diff 时区分原始完整输出与紧凑 diff（中英双语）', () => {
+      const zhAll = formatEngineSwitchDetail({
+        mode: 'keep-prose',
+        lang: 'zh',
+        turns: 1,
+        keptToolOutputs: 141,
+        droppedToolOutputs: 0,
+        compactedDiffOutputs: 19,
+      });
+      expect(zhAll).toContain('122 条原始输出完整带入');
+      expect(zhAll).toContain('19 条编辑改动由前后快照合成紧凑 unified diff');
+
+      const enCut = formatEngineSwitchDetail({
+        mode: 'keep-prose',
+        lang: 'en',
+        turns: 3,
+        keptToolOutputs: 10,
+        droppedToolOutputs: 4,
+        compactedDiffOutputs: 2,
+      });
+      expect(enCut).toContain('8 raw outputs were kept in full');
+      expect(enCut).toContain('2 edits were compacted into unified diffs');
+
+      const zhFull = formatEngineSwitchDetail({
+        mode: 'full',
+        lang: 'zh',
+        turns: 1,
+        tokens: 321_519,
+        compactedDiffOutputs: 19,
+      });
+      expect(zhFull).toContain('19 条编辑改动由前后快照合成紧凑 unified diff');
+
+      const zhNative = formatEngineSwitchDetail({
+        mode: 'native',
+        lang: 'zh',
+        turns: 1,
+        compactedDiffOutputs: 19,
+      });
+      expect(zhNative).toContain('19 条编辑改动由前后快照合成紧凑 unified diff');
+
+      const enNative = formatEngineSwitchDetail({
+        mode: 'native',
+        lang: 'en',
+        turns: 1,
+        compactedDiffOutputs: 3,
+      });
+      expect(enNative).toContain('3 edits were synthesized as compact unified diffs');
+
+      // rawKept === 0 / keptToolOutputs 缺省时不得误报「0 条原始输出」或「全部完整带入」
+      const enDiffOnly = formatEngineSwitchDetail({
+        mode: 'keep-prose',
+        lang: 'en',
+        turns: 1,
+        droppedToolOutputs: 0,
+        compactedDiffOutputs: 4,
+      });
+      expect(enDiffOnly).toContain('4 edits were synthesized as compact unified diffs');
+      expect(enDiffOnly).not.toContain('Every tool output was carried');
+      const zhDiffOnly = formatEngineSwitchDetail({
+        mode: 'keep-prose',
+        lang: 'zh',
+        turns: 1,
+        keptToolOutputs: 4,
+        droppedToolOutputs: 0,
+        compactedDiffOutputs: 4,
+      });
+      expect(zhDiffOnly).toContain('4 条编辑改动由前后快照合成紧凑 unified diff');
+      expect(zhDiffOnly).not.toContain('0 条原始输出');
+    });
+  });
 });

@@ -46,6 +46,7 @@ export function textRaceHandover(
       droppedToolOutputs: seed.droppedToolOutputs,
       keptToolOutputs: seed.keptToolOutputs,
       keptSubagentOutputs: seed.keptSubagentOutputs,
+      ...(seed.compactedDiffOutputs > 0 ? { compactedDiffOutputs: seed.compactedDiffOutputs } : {}),
     },
     handover: { channel: 'text', seed: seed.text },
     seedTokens: estTokens,

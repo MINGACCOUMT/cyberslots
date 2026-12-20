@@ -545,11 +545,17 @@ const mobileOnlyEn: MobileOnlyTranslations = {
   engineSwitchOverBodyLimit:
     "This chat's full handover text is about {chars} characters (estimated ~{tokens} tokens), exceeding the target engine's single-message character delivery limit, so the switch was cancelled. Pick a handover mode — the original chat stays intact either way:",
   engineSwitchOverKeepProse: 'Keep all prose ({kept} full tool outputs kept)',
+  engineSwitchOverKeepProseWithDiff: 'Keep all prose ({kept} full outputs + {diff} compact diffs)',
+  engineSwitchOverKeepProseDiffOnly: 'Keep all prose ({diff} compact diffs)',
   engineSwitchOverKeepProseNone: 'Keep all prose (tool outputs trimmed to headlines)',
   engineSwitchOverKeepProseDesc:
     'All {turns} turns of questions and answers plus every tool call headline are carried; to stay within the window, the earliest {dropped} tool outputs keep only their headline and change marks.',
   engineSwitchOverKeepProseDescAll:
     'All {turns} turns of questions and answers plus every tool call headline are carried, with no tool output trimmed.',
+  engineSwitchOverKeepProseDescAllWithDiff:
+    'All {turns} turns of questions and answers plus every tool call headline are carried; {kept} raw outputs are kept in full and {diff} edits are synthesized as compact unified diffs from before/after snapshots (originals stay intact in the source chat).',
+  engineSwitchOverKeepProseDiffNote:
+    '{diff} edits are synthesized as compact unified diffs from before/after snapshots (originals stay intact in the source chat).',
   engineSwitchOverKeepProseSub: '{sub} subagent/task results are exempt from the cutoff and kept in full.',
   engineSwitchOverKeepProseOverflow: 'Note: the prose alone already exceeds the window — the earliest {dropped} turns will still be omitted whole.',
   engineSwitchOverKeepProseTruncated: 'The carried part will also be tail-truncated.',

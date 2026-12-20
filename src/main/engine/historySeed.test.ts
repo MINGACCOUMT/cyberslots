@@ -717,4 +717,90 @@ describe('historySeed (English localization)', () => {
     expect(returnSeed).toContain('修复已完成。');
     expect(returnSeed).not.toContain('<session_link_return');
   });
+
+  it('content.diff 无原始 patch 时派生紧凑 unified diff 并计数 compactedDiffOutputs（diff+text 双留、原始 patch 优先、fit 贪心一致）', () => {
+    const bigLines = Array.from({ length: 800 }, (_, i) => `const v_${i} = ${i};\n`);
+    const nextLines = [...bigLines];
+    nextLines[400] = 'const v_400 = 999;\n';
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u-d1', turnId: 1, text: '修改并读文件', createdAt: 1 },
+      {
+        kind: 'tool_call',
+        id: 't-read',
+        turnId: 1,
+        toolCallId: 'c-read',
+        title: 'src/r.ts',
+        toolKind: 'read',
+        status: 'completed',
+        content: { text: 'read output body' },
+        createdAt: 2,
+      },
+      {
+        kind: 'tool_call',
+        id: 't-diff-only',
+        turnId: 1,
+        toolCallId: 'c-diff-only',
+        title: 'src/big.ts',
+        toolKind: 'edit',
+        locations: ['src/big.ts'],
+        status: 'completed',
+        content: { diff: { path: 'src/big.ts', oldText: bigLines.join(''), newText: nextLines.join('') } },
+        createdAt: 3,
+      },
+      {
+        kind: 'tool_call',
+        id: 't-diff-text',
+        turnId: 1,
+        toolCallId: 'c-diff-text',
+        title: 'src/small.ts',
+        toolKind: 'edit',
+        locations: ['src/small.ts'],
+        status: 'completed',
+        content: {
+          text: 'Edited small.ts',
+          diff: { path: 'src/small.ts', oldText: 'old\n', newText: 'new\n' },
+        },
+        createdAt: 4,
+      },
+      {
+        kind: 'tool_call',
+        id: 't-raw-patch',
+        turnId: 1,
+        toolCallId: 'c-raw-patch',
+        title: 'src/raw.ts',
+        toolKind: 'edit',
+        locations: ['src/raw.ts'],
+        status: 'completed',
+        content: {
+          patch: '@@ -1 +1 @@\n-rawA\n+rawB',
+          diff: { path: 'src/raw.ts', oldText: 'ignoredA\n', newText: 'ignoredB\n' },
+        },
+        createdAt: 5,
+      },
+    ];
+    const full = serializeHistoryWithStats(msgs, { budget: 'full' });
+    expect(full.keptToolOutputs).toBe(4);
+    expect(full.compactedDiffOutputs).toBe(2);
+    expect(full.text).toContain('read output body');
+    expect(full.text).toContain('-const v_400 = 400;');
+    expect(full.text).toContain('+const v_400 = 999;');
+    expect(full.text).not.toContain('const v_0 = 0;');
+    expect(full.text).toContain('Edited small.ts');
+    expect(full.text).toContain('+new');
+    expect(full.text).toContain('-rawA');
+    expect(full.text).not.toContain('ignoredA');
+
+    const prevFallbacks = seedFittedDiagnostics.binaryFallbacks;
+    const fitted = serializeHistoryFitted(msgs, full.text.length);
+    expect(seedFittedDiagnostics.binaryFallbacks).toBe(prevFallbacks);
+    expect(fitted.keptToolOutputs).toBe(4);
+    expect(fitted.compactedDiffOutputs).toBe(2);
+
+    // 真正触发裁剪时：最早的 diff-only 卡被裁掉，compactedDiffOutputs 同步递减且仍命中贪心快路径
+    const trimmed = serializeHistoryFitted(msgs, full.text.length - 120);
+    expect(seedFittedDiagnostics.binaryFallbacks).toBe(prevFallbacks);
+    expect(trimmed.droppedToolOutputs).toBeGreaterThan(0);
+    expect(trimmed.keptToolOutputs).toBe(4 - trimmed.droppedToolOutputs);
+    expect(trimmed.compactedDiffOutputs).toBeLessThan(2);
+  });
 });

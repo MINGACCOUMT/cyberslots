@@ -542,9 +542,13 @@ export interface MobileOnlyTranslations {
   engineSwitchOverBody: string;
   engineSwitchOverBodyLimit: string;
   engineSwitchOverKeepProse: string;
+  engineSwitchOverKeepProseWithDiff: string;
+  engineSwitchOverKeepProseDiffOnly: string;
   engineSwitchOverKeepProseNone: string;
   engineSwitchOverKeepProseDesc: string;
   engineSwitchOverKeepProseDescAll: string;
+  engineSwitchOverKeepProseDescAllWithDiff: string;
+  engineSwitchOverKeepProseDiffNote: string;
   engineSwitchOverKeepProseSub: string;
   engineSwitchOverKeepProseOverflow: string;
   engineSwitchOverKeepProseTruncated: string;

@@ -11,7 +11,9 @@
  *   3. 工具名严格收敛至 Pi 默认活跃四件套（`read` / `edit` / `write` / `bash`），避免在严格
  *      OpenAI/Anthropic/Google 代理上因历史里出现未声明工具名而触发 400：
  *        - `read` → `{ path }`；
- *        - `edit` → `{ path, edits: [{ oldText, newText }] }`（对齐 Pi `editSchema`）；
+ *        - `edit` → 存在原始 patch 或可派生紧凑 unified diff 时统一走只读 `bash` `git diff -- <path>`，
+ *          由配对的 `toolResult` 唯一承载变更正文（避免整文件 `oldText/newText` 虚膨与 `editSchema` 唯一性约束冲突）；
+ *          仅空内容新建（`content: ''`）保留 `write`；
  *        - `search` / `execute` / `fetch` / 其余 → `bash` `{ command }`；
  *        - 子代理卡（Pi 无内置 `task` 工具）：先发 `custom_message` 显式声明「子代理降级为命令文本」，
  *          再配对 `bash` toolCall + 完整 `subagentResultText` toolResult（不伪造 `task` 工具名）；
@@ -57,20 +59,19 @@ export function piToolCall(
       return { name: 'read', args: { path: firstPath } };
     case 'edit': {
       const diff = m.content?.diff;
-      const editPath = m.locations?.[0] ?? diff?.path ?? m.title;
-      if (diff) {
-        if ((diff.oldText === undefined || diff.oldText === '') && typeof diff.newText === 'string') {
-          return { name: 'write', args: { path: editPath, content: diff.newText } };
-        }
-        if (typeof diff.oldText === 'string' && typeof diff.newText === 'string') {
-          return {
-            name: 'edit',
-            args: { path: editPath, edits: [{ oldText: diff.oldText, newText: diff.newText }] },
-          };
-        }
+      const editPath = m.locations?.[0]?.trim() || diff?.path?.trim() || m.title;
+      // 存在原始 patch、可派生 diff 或缺损 diff 时均统一由配对的 toolResult 承载唯一一份正文：
+      // 避免把整文件 oldText/newText 再塞进 edit/write 入参（单行改动可虚膨数十至上百倍，且统一 hunk
+      // 不满足 Pi editSchema 唯一匹配 / 非重叠 / 非空 oldText 约束）；仅无原始 patch 的空内容新建
+      // （content=''，零载荷膨胀）保留 write；无副作用 bash 仅作历史上下文展示，Pi 恢复时不会自动重新执行。
+      if (
+        !m.content?.patch?.trim() &&
+        diff &&
+        (diff.oldText === undefined || diff.oldText === '') &&
+        diff.newText === ''
+      ) {
+        return { name: 'write', args: { path: editPath, content: '' } };
       }
-      // 仅有 unified patch / 文本结果、或 diff 缺少必填 oldText/newText 时不伪造违反 editSchema 的 edit；
-      // 补丁正文已在配对的 toolResult 中完整保留，命令侧用只读 git diff 表达文件变更。
       return { name: 'bash', args: { command: `git diff -- ${JSON.stringify(editPath)}` } };
     }
     case 'search': {
@@ -172,7 +173,6 @@ export const piNativeCodec: NativeCodec = {
   resumeTargetFromPath: true,
   tokenAccounting: {
     duplicateSubagentGoal: true,
-    includeEditDiffArgs: true,
     includeDualTextAndPatch: true,
   },
   capability: {

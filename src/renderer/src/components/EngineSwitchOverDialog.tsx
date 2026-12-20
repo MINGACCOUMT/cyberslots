@@ -61,14 +61,25 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
   const fit = plan?.keepProseFit;
   const fitUnavailableByWindow = !!plan && plan.tier === 'over' && plan.window == null && !fit;
   const fitTurns = plan && fit ? Math.max(0, plan.turns - fit.droppedTurns) : 0;
+  const fitDiffKept = fit ? (fit.compactedDiffOutputs ?? 0) : 0;
+  const fitRawKept = fit ? Math.max(0, fit.keptToolOutputs - fitDiffKept) : 0;
   const fitEstTokens = fit ? (fit.estTokens ?? fit.seedChars) : 0;
   const fitPct = fit && plan?.window ? `${Math.round((fitEstTokens / plan.window) * 100)}%` : '—';
-  // 披露句子按**真实取舍**拼：一条不裁 / 裁了几条 / 正文自身超窗 / 尾部截断 / 子代理保底。
+  // 披露句子按**真实取舍**拼：一条不裁 / 裁了几条 / 紧凑 diff / 正文自身超窗 / 尾部截断 / 子代理保底。
   const fitDetail = fit
     ? [
         fit.droppedToolOutputs > 0
           ? t('engineSwitchOverKeepProseDesc', { turns: String(fitTurns), dropped: String(fit.droppedToolOutputs) })
-          : t('engineSwitchOverKeepProseDescAll', { turns: String(fitTurns) }),
+          : fitDiffKept > 0
+            ? t('engineSwitchOverKeepProseDescAllWithDiff', {
+                turns: String(fitTurns),
+                kept: String(fitRawKept),
+                diff: String(fitDiffKept),
+              })
+            : t('engineSwitchOverKeepProseDescAll', { turns: String(fitTurns) }),
+        fit.droppedToolOutputs > 0 && fitDiffKept > 0
+          ? t('engineSwitchOverKeepProseDiffNote', { diff: String(fitDiffKept) })
+          : '',
         fit.keptSubagentOutputs > 0 ? t('engineSwitchOverKeepProseSub', { sub: String(fit.keptSubagentOutputs) }) : '',
         fit.droppedTurns > 0 ? t('engineSwitchOverKeepProseOverflow', { dropped: String(fit.droppedTurns) }) : '',
         fit.truncated ? t('engineSwitchOverKeepProseTruncated') : '',
@@ -111,10 +122,14 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
             }}
             className="w-full rounded-lg bg-accent px-4 py-1.5 text-ui font-medium text-white transition hover:opacity-90"
           >
-            {/* kept=0 是会真实出现的（地板本身超预算）→ 换一句读得通的文案。 */}
-            {fit.keptToolOutputs > 0
-              ? t('engineSwitchOverKeepProse', { kept: String(fit.keptToolOutputs) })
-              : t('engineSwitchOverKeepProseNone')}
+            {/* kept=0 是会真实出现的（地板本身超预算）→ 换一句读得通的文案；含紧凑 diff 时显式区分。 */}
+            {fitDiffKept > 0
+              ? fitRawKept > 0
+                ? t('engineSwitchOverKeepProseWithDiff', { kept: String(fitRawKept), diff: String(fitDiffKept) })
+                : t('engineSwitchOverKeepProseDiffOnly', { diff: String(fitDiffKept) })
+              : fit.keptToolOutputs > 0
+                ? t('engineSwitchOverKeepProse', { kept: String(fit.keptToolOutputs) })
+                : t('engineSwitchOverKeepProseNone')}
           </button>
           <p className="mt-2 text-xs leading-5 text-ink-soft">{fitDetail}</p>
         </div>

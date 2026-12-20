@@ -543,11 +543,17 @@ const mobileOnlyZh: MobileOnlyTranslations = {
   engineSwitchOverBodyLimit:
     '本对话全量交接文本约 {chars} 字符（估算 ≈ {tokens} tokens），超过目标引擎单次投递字符上限，已取消切换。请选一种交接口径 —— 原对话都完整保留，可随时重切：',
   engineSwitchOverKeepProse: '正文全留（保留 {kept} 条完整输出）',
+  engineSwitchOverKeepProseWithDiff: '正文全留（保留 {kept} 条完整输出 + {diff} 条紧凑 diff）',
+  engineSwitchOverKeepProseDiffOnly: '正文全留（保留 {diff} 条紧凑 diff）',
   // kept=0 变体：地板本身超预算的会话真实存在（实测 77M 字符级），「保留 0 条」像故障。
   engineSwitchOverKeepProseNone: '正文全留（工具输出只留标题行）',
   engineSwitchOverKeepProseDesc:
     '全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去；为避免超出窗口，较早的 {dropped} 条工具输出只保留标题行与改动标记。',
   engineSwitchOverKeepProseDescAll: '全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去，工具输出一条不裁。',
+  engineSwitchOverKeepProseDescAllWithDiff:
+    '全部 {turns} 轮的提问与回答、每条工具调用的标题都会带过去；{kept} 条原始输出完整保留，{diff} 条编辑改动由前后快照合成紧凑 unified diff 随行（原快照仍完整留在原会话）。',
+  engineSwitchOverKeepProseDiffNote:
+    '其中 {diff} 条编辑改动由前后快照合成紧凑 unified diff 随行（原快照仍完整留在原会话）。',
   engineSwitchOverKeepProseSub: '子代理/任务卡结论 {sub} 条不受裁剪，原文全部保留。',
   engineSwitchOverKeepProseOverflow: '注意：正文本身已超出窗口，最早 {dropped} 轮仍会整轮省略。',
   engineSwitchOverKeepProseTruncated: '带过来的部分尾部还会截断。',

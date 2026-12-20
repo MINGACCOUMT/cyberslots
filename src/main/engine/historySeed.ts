@@ -26,7 +26,7 @@ import { L } from '../i18n';
 // 子代理/任务卡的判据（五引擎单一真源）—— 「结果永远保留」档要按它挑出不参与回填的卡。
 // 单向依赖：本模块只认 IR，subagentCard 也只 import @shared/types（无环，见其文件头）。
 import { isSubagentCard } from './codec/subagentCard';
-import { answeredLabel } from './codec/nativeShared';
+import { answeredLabel, toolResultParts } from './codec/nativeShared';
 import {
   computeUnfinishedSubagentBudgets,
   formatUnfinishedSubagentProgress,
@@ -127,6 +127,40 @@ export interface SeedStats {
    *  渲染出来**的张数。未打开该档时恒等于「有结果的子代理卡数」，供调用方判断该档
    *  在多大程度上依赖这条规则。 */
   keptSubagentOutputs: number;
+  /** `keptToolOutputs` 中由 `content.diff` 合成紧凑 unified diff 的编辑卡条数
+   *  （用于双端如实区分「原始完整输出」与「紧凑 diff」，避免「一条不裁」文案失实）。 */
+  compactedDiffOutputs: number;
+}
+
+interface SeedToolOutput {
+  text?: string;
+  synthesizedDiff: boolean;
+}
+
+/** 文本种子工具输出解析单一真源（`seedLine` / `renderTurn` / `cutoffByGreedy` 共用）：
+ *  原始 `content.patch` 优先；缺失时若存在 `content.diff` 则派生紧凑 unified diff
+ *  并与 `content.text` 并列保留（不漏 Claude / Kimi / OMP / Pi / DSH 的 `diff + text`）；
+ *  再其次回落 `content.text` / `content.command`。 */
+function resolveSeedToolOutput(
+  m: Extract<UnifiedMessage, { kind: 'tool_call' }>,
+  cache?: Map<UnifiedMessage, SeedToolOutput>,
+): SeedToolOutput {
+  const hit = cache?.get(m);
+  if (hit) return hit;
+  const parts = toolResultParts(m);
+  let res: SeedToolOutput;
+  if (parts.patch) {
+    const combined =
+      parts.text && parts.text !== parts.patch && parts.synthesizedDiff
+        ? `${parts.text}\n\n${parts.patch}`
+        : parts.patch;
+    res = { text: combined, synthesizedDiff: parts.synthesizedDiff };
+  } else {
+    const fallback = parts.text || m.content?.command?.trim();
+    res = { ...(fallback ? { text: fallback } : {}), synthesizedDiff: false };
+  }
+  cache?.set(m, res);
+  return res;
 }
 
 function clip(s: string, max: number): string {
@@ -159,6 +193,7 @@ function seedLine(
    *  回填」档靠它把两个语义拆开：正文上限看 full/uncapped，工具输出看它。 */
   keepOutput = full,
   unfinishedProgressMaxChars?: number,
+  resolvedOutput?: SeedToolOutput,
 ): string | null {
   switch (m.kind) {
     case 'user': {
@@ -230,9 +265,9 @@ function seedLine(
           ? `· [${toolLabel}]${marksBlock}`
           : `· [${toolLabel ?? m.toolKind}] ${rawTitle}${marksBlock}`;
       if (keepOutput) {
-        // 补丁优于输出预览（编辑类工具的 patch 信息密度更高）；命令卡在结果到达前
-        // 只有 command（如 dsh 的参数文本），补它作兜底，别让种子丢这一段。
-        const out = m.content?.patch ?? m.content?.text ?? m.content?.command;
+        // 统一经 resolveSeedToolOutput：原始 patch 优先，缺 patch 但有 diff 时派生紧凑 unified diff
+        //（与 text 并列保留），再其次回落 text / command。
+        const out = (resolvedOutput ?? resolveSeedToolOutput(m)).text;
         if (m.content?.receipt === true) {
           // **派发回执 ≠ 结果**：回执卡的 text 是回执文案（`Background task X complete.`
           // 之类），把原文当输出贴进种子会让接续的模型以为「活儿干完且有产出」。与
@@ -285,6 +320,14 @@ export function serializeHistoryWithStats(
   messages: UnifiedMessage[],
   opts?: SeedOptions,
 ): SeedStats {
+  return serializeHistoryWithStatsInternal(messages, opts);
+}
+
+function serializeHistoryWithStatsInternal(
+  messages: UnifiedMessage[],
+  opts?: SeedOptions,
+  sharedToolOutputCache?: Map<UnifiedMessage, SeedToolOutput>,
+): SeedStats {
   // fullMode = 全量档（无预算、不丢轮次、单条也放开）。proseUncapped 只放开**单条上限**
   // （正文与保留下来的工具输出都按原文长度），不豁免预算与转轮省略 —— 「正文全留、
   // 工具输出按预算回填」档要的正是这个组合：预算与省略阶梯照旧在，只是不再砍单条。
@@ -331,10 +374,12 @@ export function serializeHistoryWithStats(
   const unfinishedBudgets = computeUnfinishedSubagentBudgets(messages);
 
   // 披露计数：只数**实际渲染出来**的轮次（assemble 每次重跑都从 0 起算，被整轮省略的
-  // 轮次不会进来）—— 见 SeedStats.keptToolOutputs / droppedToolOutputs / keptSubagentOutputs。
+  // 轮次不会进来）—— 见 SeedStats.keptToolOutputs / droppedToolOutputs / keptSubagentOutputs / compactedDiffOutputs。
   let keptOutputs = 0;
   let strippedOutputs = 0;
   let keptSubagent = 0;
+  let compactedDiff = 0;
+  const toolOutputCache = sharedToolOutputCache ?? new Map<UnifiedMessage, SeedToolOutput>();
 
   const renderTurn = (turn: UnifiedMessage[], full: boolean): string =>
     turn
@@ -344,15 +389,20 @@ export function serializeHistoryWithStats(
         const subagent =
           exemptSubagent && m.kind === 'tool_call' && m.toolKind !== 'think' && m.toolKind !== 'compact' && isSubagentCard(m);
         const keep = byCutoff || subagent;
-        if (m.kind === 'tool_call' && m.toolKind !== 'think' && m.toolKind !== 'compact') {
-          const out = m.content?.patch ?? m.content?.text ?? m.content?.command;
-          if (typeof out === 'string' && out.trim()) {
-            if (keep) keptOutputs += 1;
-            else strippedOutputs += 1;
-            if (subagent && keep) keptSubagent += 1;
+        const resolvedOut =
+          m.kind === 'tool_call' && m.toolKind !== 'think' && m.toolKind !== 'compact'
+            ? resolveSeedToolOutput(m, toolOutputCache)
+            : undefined;
+        if (resolvedOut?.text) {
+          if (keep) {
+            keptOutputs += 1;
+            if (resolvedOut.synthesizedDiff) compactedDiff += 1;
+          } else {
+            strippedOutputs += 1;
           }
+          if (subagent && keep) keptSubagent += 1;
         }
-        return seedLine(m, full, lastPlanId, uncapped, keep, unfinishedBudgets.get(m));
+        return seedLine(m, full, lastPlanId, uncapped, keep, unfinishedBudgets.get(m), resolvedOut);
       })
       .filter((l): l is string => l !== null)
       .join('\n');
@@ -368,11 +418,11 @@ export function serializeHistoryWithStats(
    *  它是一次探针渲染，不能污染「最终那次渲染才是统计真源」这条约定。 */
   const renderAtFits = (n: number, limit: number): boolean => {
     const prevDropped = dropped;
-    const snap: [number, number, number] = [keptOutputs, strippedOutputs, keptSubagent];
+    const snap: [number, number, number, number] = [keptOutputs, strippedOutputs, keptSubagent, compactedDiff];
     dropped = n;
     const len = assemble().length;
     dropped = prevDropped;
-    [keptOutputs, strippedOutputs, keptSubagent] = snap;
+    [keptOutputs, strippedOutputs, keptSubagent, compactedDiff] = snap;
     return len <= limit;
   };
 
@@ -403,6 +453,7 @@ export function serializeHistoryWithStats(
     keptOutputs = 0;
     strippedOutputs = 0;
     keptSubagent = 0;
+    compactedDiff = 0;
     const parts: string[] = [];
     if (dropped > 0) parts.push(omissionLine(dropped, omissionJoined(dropped))); // 被省略轮次不默默蒸发
     for (let i = dropped; i < turns.length; i++) {
@@ -550,6 +601,7 @@ export function serializeHistoryWithStats(
     keptToolOutputs: keptOutputs,
     droppedToolOutputs: strippedOutputs,
     keptSubagentOutputs: keptSubagent,
+    compactedDiffOutputs: compactedDiff,
   };
 }
 
@@ -648,18 +700,22 @@ export function serializeHistoryFitted(
   messages: UnifiedMessage[],
   budgetChars: number,
 ): SeedStats {
+  const toolOutputCache = new Map<UnifiedMessage, SeedToolOutput>();
   // 量尺与产出**同一个开关**（keepSubagentOutputs:true 两处都开）：子代理输出豁免切点，
   // 若只在产出侧打开，量出的长度就不含这批豁免 → 切点偏晚、真种子超预算。
   const sizeAt = (k: number): number =>
-    serializeHistoryWithStats(messages, { budget: 'full', toolOutputFromIndex: k, keepSubagentOutputs: true })
-      .text.length;
+    serializeHistoryWithStatsInternal(
+      messages,
+      { budget: 'full', toolOutputFromIndex: k, keepSubagentOutputs: true },
+      toolOutputCache,
+    ).text.length;
   // **地板必须是实测渲染量**（不是估算）：`lo === messages.length` 那一支不自校，
   // 它成立全靠「floor 是真渲染量的 + delta ≥ 0 ⇒ floor > 预算时丢光是唯一可行解」。
   // 若哪天把这里换成估算/近似量尺，那条分支立刻失效。
   const floor = sizeAt(messages.length); // 地板：只带正文 + 标题行 + 子代理输出（豁免恒在）
   seedFittedDiagnostics.floorMeasurements += 1;
-  const cut = cutoffByGreedy(messages, budgetChars, floor);
-  const fitted = renderFitted(messages, budgetChars, cut.lo);
+  const cut = cutoffByGreedy(messages, budgetChars, floor, toolOutputCache);
+  const fitted = renderFitted(messages, budgetChars, cut.lo, toolOutputCache);
   // 自校：预测与实际不符 → 退回二分。判据不能只比长度：预测偏低时真渲染会溢出并被
   // 尾部硬截断，而截断后的**长度恰好等于预算**（见预算口径），于是「预测 = 预算」与
   // 「真值 = 预算」长度相等而内容不同 —— 只比长度就漏过去了（结果是多留一张卡并白截
@@ -667,7 +723,7 @@ export function serializeHistoryFitted(
   // 两条判据都只在**渲染口径漂移**时触发，正常路径永不发生；留着是因为预检框的数字要当承诺用。
   if (cut.lo < messages.length && (fitted.truncated || fitted.text.length !== cut.predicted)) {
     seedFittedDiagnostics.binaryFallbacks += 1;
-    return fittedByBinarySearch(messages, budgetChars);
+    return fittedByBinarySearch(messages, budgetChars, toolOutputCache);
   }
   seedFittedDiagnostics.greedyHits += 1;
   return fitted;
@@ -688,13 +744,18 @@ function renderFitted(
   messages: UnifiedMessage[],
   budgetChars: number,
   lo: number,
+  toolOutputCache?: Map<UnifiedMessage, SeedToolOutput>,
 ): SeedStats {
-  return serializeHistoryWithStats(messages, {
-    budget: budgetChars,
-    proseUncapped: true,
-    toolOutputFromIndex: lo,
-    keepSubagentOutputs: true,
-  });
+  return serializeHistoryWithStatsInternal(
+    messages,
+    {
+      budget: budgetChars,
+      proseUncapped: true,
+      toolOutputFromIndex: lo,
+      keepSubagentOutputs: true,
+    },
+    toolOutputCache,
+  );
 }
 
 /** 二分切点（原实现，逐字保留）：长度对起点单调不增，收敛到**最小可行起点**。
@@ -704,10 +765,14 @@ function renderFitted(
 function fittedByBinarySearch(
   messages: UnifiedMessage[],
   budgetChars: number,
+  toolOutputCache?: Map<UnifiedMessage, SeedToolOutput>,
 ): SeedStats {
   const sizeAt = (k: number): number =>
-    serializeHistoryWithStats(messages, { budget: 'full', toolOutputFromIndex: k, keepSubagentOutputs: true })
-      .text.length;
+    serializeHistoryWithStatsInternal(
+      messages,
+      { budget: 'full', toolOutputFromIndex: k, keepSubagentOutputs: true },
+      toolOutputCache,
+    ).text.length;
   let lo = 0;
   let hi = messages.length;
   while (lo < hi) {
@@ -715,7 +780,7 @@ function fittedByBinarySearch(
     if (sizeAt(mid) <= budgetChars) hi = mid;
     else lo = mid + 1;
   }
-  return renderFitted(messages, budgetChars, lo);
+  return renderFitted(messages, budgetChars, lo, toolOutputCache);
 }
 
 /** 贪心求切点：返回最小可行起点 `lo` 与该起点下的**预测**总长度。
@@ -733,14 +798,16 @@ function cutoffByGreedy(
   messages: UnifiedMessage[],
   budgetChars: number,
   floor: number,
+  sharedToolOutputCache?: Map<UnifiedMessage, SeedToolOutput>,
 ): { lo: number; predicted: number } {
   const lastPlanId = [...messages].reverse().find((m) => m.kind === 'plan')?.id;
   const unfinishedBudgets = computeUnfinishedSubagentBudgets(messages);
+  const toolOutputCache = sharedToolOutputCache ?? new Map<UnifiedMessage, SeedToolOutput>();
   const droppable: { index: number; delta: number }[] = [];
   messages.forEach((m, index) => {
     if (m.kind !== 'tool_call' || m.toolKind === 'think' || m.toolKind === 'compact') return;
-    const raw = m.content?.patch ?? m.content?.text ?? m.content?.command;
-    const hasOut = typeof raw === 'string' && raw.trim().length > 0;
+    const resolvedOut = resolveSeedToolOutput(m, toolOutputCache);
+    const hasOut = typeof resolvedOut.text === 'string' && resolvedOut.text.length > 0;
     const progressCap = unfinishedBudgets.get(m);
     // 候选面必须与**渲染**逐条对齐：派发回执卡即使一个字都没有 `content.text`，只要
     // `receipt === true` 就会渲染一行「（派发回执：结果未回传）」（真实形状：
@@ -756,8 +823,8 @@ function cutoffByGreedy(
     if (isSubagentCard(m)) return; // 豁免项恒在，不进裁剪面（见 keepSubagentOutputs）
     // `full` 只影响 keepOutput 的缺省值与正文上限；后者被 uncapped=true 覆盖，前者此处
     // 显式给出 —— 故这条差值对 full 的取值不敏感（若将来不再成立，自校会兜住）。
-    const withOut = seedLine(m, true, lastPlanId, true, true, progressCap);
-    const withoutOut = seedLine(m, true, lastPlanId, true, false, progressCap);
+    const withOut = seedLine(m, true, lastPlanId, true, true, progressCap, resolvedOut);
+    const withoutOut = seedLine(m, true, lastPlanId, true, false, progressCap, resolvedOut);
     if (withOut === null || withoutOut === null) return;
     droppable.push({ index, delta: withOut.length - withoutOut.length });
   });

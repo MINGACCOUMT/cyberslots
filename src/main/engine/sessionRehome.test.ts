@@ -138,6 +138,7 @@ describe('sessionRehome 纯函数契约', () => {
         keptToolOutputs: 53,
         droppedToolOutputs: 0,
         keptSubagentOutputs: 0,
+        compactedDiffOutputs: 0,
       },
     });
     expect(tierB.text).toBe(
@@ -157,6 +158,7 @@ describe('sessionRehome 纯函数契约', () => {
         keptToolOutputs: 12,
         droppedToolOutputs: 40,
         keptSubagentOutputs: 1,
+        compactedDiffOutputs: 0,
       },
     });
     expect(tierC.text).toContain('· 早期工具输出已精简。');
@@ -185,6 +187,7 @@ describe('sessionRehome 纯函数契约', () => {
         keptToolOutputs: 5,
         droppedToolOutputs: 0,
         keptSubagentOutputs: 0,
+        compactedDiffOutputs: 0,
       },
     });
     expect(note?.text).toMatch(/^ℹ 工作目录已切换/);
@@ -204,6 +207,7 @@ describe('sessionRehome 纯函数契约', () => {
         keptToolOutputs: 53,
         droppedToolOutputs: 0,
         keptSubagentOutputs: 0,
+        compactedDiffOutputs: 0,
       },
       524_288,
     )!;
@@ -211,6 +215,35 @@ describe('sessionRehome 纯函数契约', () => {
     expect(note.text).not.toContain('524288');
     expect(note.detail).toContain('最近 53 条工具输出原文');
     expect(note.detail).toContain('524288');
+    const noteWithDiff = buildUnexpectedSeedDowngradeNote(
+      'omp',
+      {
+        text: 'x',
+        turns: 2,
+        droppedTurns: 0,
+        truncated: false,
+        keptToolOutputs: 53,
+        droppedToolOutputs: 0,
+        keptSubagentOutputs: 0,
+        compactedDiffOutputs: 7,
+      },
+      524_288,
+    )!;
+    expect(noteWithDiff.detail).toContain('最近 53 条工具输出（含 7 条紧凑 diff）');
+    const enRehomeTrim = applyRehomeToMergeNote('✅ Merged.', 'pi', {
+      kind: 'text-seed',
+      stats: {
+        text: 'x',
+        turns: 4,
+        droppedTurns: 0,
+        truncated: false,
+        keptToolOutputs: 10,
+        droppedToolOutputs: 2,
+        keptSubagentOutputs: 0,
+        compactedDiffOutputs: 3,
+      },
+    });
+    expect(enRehomeTrim.detail).toContain('含 3 条由快照合成的紧凑 diff');
   });
 
   it('shouldWarnMergeReturnTrimsContext：仅无 NativeCodec 的 cwd 绑死引擎且超重播预算时告警', () => {
@@ -262,6 +295,7 @@ describe('sessionRehome 纯函数契约', () => {
       keptToolOutputs: 4,
       droppedToolOutputs: 0,
       keptSubagentOutputs: 0,
+      compactedDiffOutputs: 0,
     };
     const merged = applyRehomeToMergeNote('✅ 已合并。', 'pi', { kind: 'text-seed', stats: truncated });
     expect(merged.text).toContain('· 上下文尾部已截断。');

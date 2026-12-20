@@ -127,27 +127,31 @@ function formatRehomeSeedDetail(engine: EngineId, stats: SeedStats, returnedToSo
   const trimmed = isSeedTrimmed(stats);
   const subZh = stats.keptSubagentOutputs > 0 ? `、${stats.keptSubagentOutputs} 条子代理结论` : '';
   const subEn = stats.keptSubagentOutputs > 0 ? `, ${stats.keptSubagentOutputs} subagent conclusions` : '';
+  const diffZh =
+    stats.compactedDiffOutputs > 0 ? `（含 ${stats.compactedDiffOutputs} 条由快照合成的紧凑 diff）` : '';
+  const diffEn =
+    stats.compactedDiffOutputs > 0 ? ` (${stats.compactedDiffOutputs} compact diffs synthesized from snapshots)` : '';
   const leadZh = returnedToSource ? '工作目录已切回源仓库' : '工作目录已切换';
   const leadEn = returnedToSource ? 'Working directory returned to the source repository' : 'Working directory changed';
 
   if (!trimmed) {
     return L(
       `${leadZh}，已在新目录建立 ${label} 会话并完整同步本地历史：\n` +
-        `• 全部 ${kept}/${stats.turns} 轮提问与回答原文${subZh}、${stats.keptToolOutputs} 条工具输出均已带入。`,
+        `• 全部 ${kept}/${stats.turns} 轮提问与回答原文${subZh}、${stats.keptToolOutputs} 条工具输出${diffZh}均已带入。`,
       `${leadEn}; started a ${label} session in the new directory with full local history:\n` +
-        `• All ${kept}/${stats.turns} turns of Q&A${subEn} and ${stats.keptToolOutputs} tool outputs carried in full.`,
+        `• All ${kept}/${stats.turns} turns of Q&A${subEn} and ${stats.keptToolOutputs} tool outputs${stats.compactedDiffOutputs > 0 ? `${diffEn} carried` : ' carried in full'}.`,
     );
   }
 
   return L(
     `${leadZh}，已在新目录建立 ${label} 会话并按窗口同步本地历史：\n` +
-      `• 保留 ${kept}/${stats.turns} 轮问答原文${subZh}、最近 ${stats.keptToolOutputs} 条工具输出原文` +
+      `• 保留 ${kept}/${stats.turns} 轮问答原文${subZh}、最近 ${stats.keptToolOutputs} 条工具输出${diffZh}` +
       (stats.droppedToolOutputs > 0 ? `；较早 ${stats.droppedToolOutputs} 条工具输出仅保留标题行` : '') +
       (stats.droppedTurns > 0 ? `；最早 ${stats.droppedTurns} 轮仅保留提问清单` : '') +
       (stats.truncated ? '；另有尾部截断' : '') +
       `。\n• 磁盘上的文件是当前真实状态、不受影响；需要早期文件细节时可让模型重新读取。`,
     `${leadEn}; started a ${label} session in the new directory with window-fitted local history:\n` +
-      `• Kept ${kept}/${stats.turns} turns of Q&A${subEn} and the latest ${stats.keptToolOutputs} tool outputs verbatim` +
+      `• Kept ${kept}/${stats.turns} turns of Q&A${subEn} and the latest ${stats.keptToolOutputs} tool outputs${stats.compactedDiffOutputs > 0 ? diffEn : ' verbatim'}` +
       (stats.droppedToolOutputs > 0 ? `; earlier ${stats.droppedToolOutputs} tool outputs kept as headlines` : '') +
       (stats.droppedTurns > 0 ? `; earliest ${stats.droppedTurns} turns reduced to their question list` : '') +
       (stats.truncated ? '; plus a tail truncation' : '') +
@@ -262,16 +266,20 @@ export function buildUnexpectedSeedDowngradeNote(
     `⚠ ${label} 未能恢复自己的会话记录，已按新会话继续（${kept}/${stats.turns} 轮历史已重播${trimTagZh}）`,
     `⚠ ${label} could not restore its own session; continuing in a fresh one (${kept}/${stats.turns} turns replayed${trimTagEn})`,
   );
+  const replayDiffZh =
+    stats.compactedDiffOutputs > 0 ? `（含 ${stats.compactedDiffOutputs} 条紧凑 diff）` : '原文';
+  const replayDiffEn =
+    stats.compactedDiffOutputs > 0 ? ` (${stats.compactedDiffOutputs} compact diffs)` : '';
   const detail = L(
     `本地历史已重播为新会话上下文：\n` +
-      `• ${kept}/${stats.turns} 轮完整带上（提问与回答原文、${stats.keptSubagentOutputs} 条子代理结论、最近 ${stats.keptToolOutputs} 条工具输出原文）` +
+      `• ${kept}/${stats.turns} 轮完整带上（提问与回答原文、${stats.keptSubagentOutputs} 条子代理结论、最近 ${stats.keptToolOutputs} 条工具输出${replayDiffZh}）` +
       (stats.droppedToolOutputs > 0 ? `；较早的 ${stats.droppedToolOutputs} 条工具输出只留标题行` : '') +
       (stats.droppedTurns > 0 ? `；最早 ${stats.droppedTurns} 轮只保留提问清单` : '') +
       (stats.truncated ? '；另有尾部截断' : '') +
       `（预算 ${budget ?? 0} 字符）。\n` +
       `• 磁盘上的文件是当前真实状态、不受影响；若回答缺少早期工具输出原文，可在本机查看或让它重新读取文件。`,
     `Local history was replayed as context in a fresh session:\n` +
-      `• ${kept}/${stats.turns} turns carried in full (questions and answers verbatim, ${stats.keptSubagentOutputs} subagent conclusions, latest ${stats.keptToolOutputs} tool outputs)` +
+      `• ${kept}/${stats.turns} turns carried in full (questions and answers verbatim, ${stats.keptSubagentOutputs} subagent conclusions, latest ${stats.keptToolOutputs} tool outputs${replayDiffEn})` +
       (stats.droppedToolOutputs > 0 ? `; earlier ${stats.droppedToolOutputs} tool outputs kept only as headlines` : '') +
       (stats.droppedTurns > 0 ? `; earliest ${stats.droppedTurns} turns reduced to their question list` : '') +
       (stats.truncated ? '; plus a tail truncation' : '') +

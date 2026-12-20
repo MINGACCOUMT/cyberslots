@@ -310,4 +310,58 @@ describe('EngineSwitchOverDialog · 正文全留档（keep-prose）', () => {
     expect(text).toContain('20000');
     expect(text).toContain('2%');
   });
+
+  it('compactedDiffOutputs > 0 时区分原始完整输出与紧凑 diff（含纯 diff 与混合场景）', async () => {
+    useChatStore.setState({
+      engineSwitchOver: {
+        sessionId: SID,
+        engine: 'pi',
+        plan: {
+          ...PLAN,
+          turns: 1,
+          estTokens: 321_519,
+          window: 1_000_000,
+          ratio: 0.32,
+          keepProseFit: {
+            ...FIT,
+            keptToolOutputs: 141,
+            droppedToolOutputs: 0,
+            keptSubagentOutputs: 0,
+            compactedDiffOutputs: 19,
+            seedChars: 875_397,
+            estTokens: 321_519,
+            budgetChars: 1_200_000,
+          },
+        },
+      },
+    });
+    const mixed = (await mount(<EngineSwitchOverDialog sessionId={SID} />)).textContent ?? '';
+    expect(mixed).toContain('保留 122 条完整输出 + 19 条紧凑 diff');
+    expect(mixed).toContain('122 条原始输出完整保留');
+    expect(mixed).toContain('19 条编辑改动由前后快照合成紧凑 unified diff');
+    expect(mixed).not.toContain('工具输出一条不裁');
+
+    await act(async () => {
+      useChatStore.setState({
+        engineSwitchOver: {
+          sessionId: SID,
+          engine: 'pi',
+          plan: {
+            ...PLAN,
+            turns: 1,
+            keepProseFit: {
+              ...FIT,
+              keptToolOutputs: 5,
+              droppedToolOutputs: 2,
+              keptSubagentOutputs: 0,
+              compactedDiffOutputs: 5,
+            },
+          },
+        },
+      });
+    });
+    const diffOnly = document.body.textContent ?? '';
+    expect(diffOnly).toContain('保留 5 条紧凑 diff');
+    expect(diffOnly).toContain('其中 5 条编辑改动由前后快照合成紧凑 unified diff');
+  });
 });

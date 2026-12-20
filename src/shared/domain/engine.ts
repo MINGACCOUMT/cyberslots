@@ -292,6 +292,8 @@ export interface EngineSwitchFit {
    *  单列是因为它是本档「信息密度最高的那部分一定在场」的凭据：用户据此判断这次
    *  交接有没有把「另一条会话的结论」带过去。 */
   keptSubagentOutputs: number;
+  /** `keptToolOutputs` 中由 `content.diff` 合成紧凑 unified diff 的编辑卡条数（老主进程缺席时按 0）。 */
+  compactedDiffOutputs?: number;
   /** 轮内尾部硬截断（正文自身超窗的极端情形）。 */
   truncated: boolean;
 }

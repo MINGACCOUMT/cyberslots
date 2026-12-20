@@ -194,12 +194,17 @@ export function keepProseFitDetail(
   const fit = plan?.keepProseFit;
   if (!plan || !fit) return '';
   const turns = Math.max(0, plan.turns - fit.droppedTurns);
+  const diffKept = fit.compactedDiffOutputs ?? 0;
+  const rawKept = Math.max(0, fit.keptToolOutputs - diffKept);
   const fitEstTokens = fit.estTokens ?? fit.seedChars;
   const pct = plan.window ? `${Math.round((fitEstTokens / plan.window) * 100)}%` : '—';
   return [
     fit.droppedToolOutputs > 0
       ? t('engineSwitchOverKeepProseDesc', { turns, dropped: fit.droppedToolOutputs })
-      : t('engineSwitchOverKeepProseDescAll', { turns }),
+      : diffKept > 0
+        ? t('engineSwitchOverKeepProseDescAllWithDiff', { turns, kept: rawKept, diff: diffKept })
+        : t('engineSwitchOverKeepProseDescAll', { turns }),
+    fit.droppedToolOutputs > 0 && diffKept > 0 ? t('engineSwitchOverKeepProseDiffNote', { diff: diffKept }) : '',
     fit.keptSubagentOutputs > 0 ? t('engineSwitchOverKeepProseSub', { sub: fit.keptSubagentOutputs }) : '',
     fit.droppedTurns > 0 ? t('engineSwitchOverKeepProseOverflow', { dropped: fit.droppedTurns }) : '',
     fit.truncated ? t('engineSwitchOverKeepProseTruncated') : '',

@@ -222,8 +222,11 @@ export async function switchCronTargetEngine(
                     keptToolOutputs: receipt.keptToolOutputs,
                     droppedToolOutputs: receipt.droppedToolOutputs ?? 0,
                     keptSubagentOutputs: receipt.keptSubagentOutputs ?? 0,
+                    ...(receipt.compactedDiffOutputs ? { compactedDiffOutputs: receipt.compactedDiffOutputs } : {}),
                   }
-                : {}),
+                : receipt.compactedDiffOutputs
+                  ? { compactedDiffOutputs: receipt.compactedDiffOutputs }
+                  : {}),
               ...(plan?.window !== undefined ? { window: plan.window } : {}),
             },
       });
