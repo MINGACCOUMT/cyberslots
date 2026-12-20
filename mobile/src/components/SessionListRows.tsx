@@ -5,7 +5,7 @@
  *  1. 编排父子树形层级（arrangeSessions）、沿深度栈支持分支折叠/展开（filterCollapsedBranches）；
  *  2. 透传分支导轨（computeMobileRailProps + BranchRailWrapper）；
  *  3. 大组展开限流（sliceSessionTreeRows）：默认限制展示前 limit 棵树，
- *     但「运行中的对话应该不受默认展示的对话数量限制」—— 任何含运行中会话的树始终完整可见；
+ *     但「运行中/待处理/被打断或未读的对话应该不受默认展示的对话数量限制」—— 命中豁免的树始终完整可见；
  *  4. 截断尾部轻量展开/收起按钮。
  */
 
@@ -30,8 +30,8 @@ import {
   GROUP_VISIBLE_ALL_STEP,
   GROUP_VISIBLE_DEFAULT,
   GROUP_VISIBLE_STEPS,
-  groupStepIncrement,
   groupVisibleLimitForStep,
+  resolveNextGroupExpandJump,
 } from '@shared/groupExpand';
 
 /** 大组默认展示的会话树棵数（共享阶梯单一真源：默认 7 棵）。 */
@@ -45,8 +45,8 @@ export const TREE_ALL_STEP = GROUP_VISIBLE_ALL_STEP;
 export const treeLimitForStep = groupVisibleLimitForStep;
 /**
  * 大组展开时的会话树限流切片：
- * 默认展示前 limit 棵树；但「运行中的对话应该不受默认展示的对话数量限制」——
- * 任何包含处于运行态/在途态/待决策态会话的树，必须始终保留展示，绝不截断！
+ * 默认展示前 limit 棵树；但「运行中/待处理/被打断或未读的对话应该不受默认展示的对话数量限制」——
+ * 任何包含命中豁免谓词会话的树，必须始终保留展示，绝不截断！
  */
 export function sliceSessionTreeRows(
   rows: Array<ArrangedSessionRow & { childrenCollapsed: boolean }>,
@@ -78,7 +78,7 @@ export function sliceSessionTreeRows(
   let hidden = 0;
 
   trees.forEach((tree, idx) => {
-    // 运行中的对话应该不受默认展示的对话数量限制：树内包含任何运行中会话则永不截断
+    // 命中豁免谓词（活跃/可见未读）的对话不受默认展示数量限制：整棵树永不截断
     const hasActive = tree.some((r) => isSessionActive(r.session));
     if (idx < limit || hasActive) {
       kept.push(...tree);
@@ -97,8 +97,9 @@ export interface SessionListRowsProps {
   onToggleBranch: (id: string) => void;
   hideFolder?: boolean;
   step?: number;
-  onExpandStep?: () => void;
+  onExpandStep?: (nextStep?: number) => void;
   onCollapseReset?: () => void;
+  /** 豁免自动折叠的判据（活跃态 running/awaiting/interrupted 或可见未读）。 */
   isSessionActive?: (s: SessionSummary) => boolean;
 }
 
@@ -121,15 +122,22 @@ export function SessionListRows({
   );
 
   const effectiveLimit = treeLimitForStep(step);
-  const { displayedRows, hiddenCount, nextHiddenCount } = useMemo(() => {
-    if (step === undefined || !isSessionActive) return { displayedRows: visibleRows, hiddenCount: 0, nextHiddenCount: 0 };
+  const { displayedRows, hiddenCount, jump } = useMemo(() => {
+    if (step === undefined || !isSessionActive) {
+      return {
+        displayedRows: visibleRows,
+        hiddenCount: 0,
+        jump: { nextStep: TREE_ALL_STEP, nextLimit: Infinity, nextHiddenCount: 0, plannedInc: 0 },
+      };
+    }
     const current = sliceSessionTreeRows(visibleRows, effectiveLimit, isSessionActive);
-    // 下一档仍隐藏多少条 = 本次「增量」口径；0 表示这一跳就是「展开剩余全部」。
-    const next =
-      current.hiddenCount > 0
-        ? sliceSessionTreeRows(visibleRows, treeLimitForStep((step ?? 0) + 1), isSessionActive)
-        : { hiddenCount: 0 };
-    return { ...current, nextHiddenCount: next.hiddenCount };
+    // 跳过因豁免树已可见而导致的空档台阶，文案增量与点击后实际新露出条数严格一致。
+    const resolvedJump = resolveNextGroupExpandJump(
+      effectiveLimit,
+      current.hiddenCount,
+      (candLimit) => sliceSessionTreeRows(visibleRows, candLimit, isSessionActive).hiddenCount,
+    );
+    return { ...current, jump: resolvedJump };
   }, [visibleRows, effectiveLimit, isSessionActive, step]);
 
   const activities = useSessionActivityMap();
@@ -189,7 +197,7 @@ export function SessionListRows({
             onClick={(e) => {
               e.stopPropagation();
               haptics.impact('light');
-              onExpandStep();
+              onExpandStep(jump.nextStep);
             }}
             className="flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium text-ink-faint hover:text-ink active:scale-95 transition"
             style={{ background: 'color-mix(in srgb, var(--bg-panel) 60%, transparent)' }}
@@ -198,11 +206,11 @@ export function SessionListRows({
               <span aria-hidden="true" className="mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
             )}
             <span>
-              {nextHiddenCount === 0 || !groupStepIncrement(step ?? 0)
+              {jump.nextHiddenCount === 0 || jump.plannedInc <= 0
                 ? (isZh ? `展开剩余 ${hiddenCount} 条` : `Show remaining ${hiddenCount}`)
                 : isZh
-                  ? `展开 ${groupStepIncrement(step ?? 0)} 条（剩余 ${hiddenCount} 条）`
-                  : `Show ${groupStepIncrement(step ?? 0)} more (${hiddenCount} left)`}
+                  ? `展开 ${jump.plannedInc} 条（剩余 ${hiddenCount} 条）`
+                  : `Show ${jump.plannedInc} more (${hiddenCount} left)`}
             </span>
             <Ic name="chevD" size={11} className="opacity-75" />
           </button>

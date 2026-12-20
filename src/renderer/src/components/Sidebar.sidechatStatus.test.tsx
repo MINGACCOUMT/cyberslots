@@ -238,7 +238,7 @@ describe('Sidebar · Sidechat 状态/未读透出与方案 A 直达', () => {
     expect(markReadMock).toHaveBeenCalledWith('b-unread');
   });
 
-  it('折叠工作区组头与「展开更多」同步透出 sidechat 运行态与未读金点', async () => {
+  it('折叠工作区组头同步透出 sidechat 未读金点，且分页外含 sidechat 未读的宿主行直接豁免可见', async () => {
     const now = Date.now();
     const sessions = Array.from({ length: 9 }, (_, i) =>
       makeMeta(`p-${i}`, { updatedAt: now - i * 1000 }),
@@ -250,9 +250,15 @@ describe('Sidebar · Sidechat 状态/未读透出与方案 A 直达', () => {
     });
     await mountSidebar();
 
-    // 第 9 条隐藏在分页之外，展开更多按钮必须亮未读金点
-    const showMoreBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 2 条'));
-    expect(showMoreBtn?.querySelector('span.bg-accent')).not.toBeNull();
+    // p-8（含未读 sidechat 分支）被豁免自动折叠，直接可见并带 sidechat 微标；
+    // 仅已读空闲的 p-7 留在分页尾段，「展开剩余 1 条」无未读金点
+    const hostRow = host.querySelector('[data-session-id="p-8"]');
+    expect(hostRow).not.toBeNull();
+    expect(hostRow!.querySelector('svg.lucide-messages-square')).not.toBeNull();
+    expect(host.querySelector('[data-session-id="p-7"]')).toBeNull();
+    const showMoreBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 1 条'));
+    expect(showMoreBtn).toBeTruthy();
+    expect(showMoreBtn!.querySelector('span.bg-accent')).toBeNull();
 
     // 折叠工作区组头必须亮未读金点
     const wsBtn = [...host.querySelectorAll('span')].find((s) => s.textContent === 'workspace')?.closest('button');

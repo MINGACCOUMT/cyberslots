@@ -14,7 +14,7 @@
  * （避免 Sidebar ↔ 子模块循环依赖）。
  */
 
-import { GROUP_VISIBLE_DEFAULT } from '@shared/groupExpand';
+import { GROUP_VISIBLE_DEFAULT, isSessionPinnedOpenInGroup } from '@shared/groupExpand';
 import {
   arrangeSessionTree,
   computeTreeRailLines,
@@ -412,27 +412,153 @@ export function groupLimitKey(kind: 'ws' | 'proj', key: string): string {
   return `${kind}:${key}`;
 }
 
+export interface SlicedArrangedRows {
+  /** 传给 ArrangedRows 的切片行（含前 limit 行、未折叠豁免行及其祖先链，以及已保留折叠父行的后代以保住 chevron 与 hasActiveDescendant）。 */
+  visibleRows: ArrangedRow[];
+  /** 未进入 visibleRows 的隐藏行（供未读金点判定的隐藏段：已排除可见折叠父行的后代，但保留分页外折叠父行的后代）。 */
+  hiddenRows: ArrangedRow[];
+  /** hiddenRows 中不被任何手动折叠分支遮住的行 —— 展开分页后真正会新出现的行（计数真源）。 */
+  hiddenExpandableRows: ArrangedRow[];
+  /** 全部 arranged 行中不被手动折叠分支遮住的行数（与手机端 filterCollapsedBranches 后长度同口径）。 */
+  expandableTotal: number;
+}
+
 /**
- * 按渲染期「分页切片 + 嵌套分支折叠」过滤 arrange 行 —— 与 `ArrangedRows` 的
- * 可见性算法逐行同构：先按上限切片，再沿深度栈剔除被折叠父行的整棵子树。
- * （渲染处 `visibleRows = rows.slice(0, visibleCount)`，此处顺序必须一致。）
+ * 桌面侧栏行级自动折叠豁免判据（渲染、`reveal` 与 `flattenVisibleSidebarIds` 单一真源）：
+ * 当前选中会话、活跃态（running/awaiting/interrupted）或可见未读均不自动折叠。
+ */
+export function isArrangedRowPinnedOpen(
+  row: ArrangedRow,
+  activities: ReadonlyMap<string, SessionActivitySnapshot> | undefined,
+  activeSessionId?: string | null,
+): boolean {
+  if (activeSessionId && row.meta.id === activeSessionId) return true;
+  return isSessionPinnedOpenInGroup(row.meta, activities?.get(row.meta.id));
+}
+
+/**
+ * 桌面侧栏组内分页切片（按编排行数限流 + 豁免行及其祖先链保活，防导轨断裂）：
+ *  - 保留：① 前 `limit` 行；② 任何命中 `keep` 的**可见**行（未落入手动折叠分支内）
+ *    及其全部祖先链（保证 `ArrangedRows` 的 `hasChildren` 与树形导轨不断链）；
+ *    ③ 已被保留的手动折叠父行的后代（仅作 `ArrangedRows` 折叠箭头与 `hasActiveDescendant`
+ *    元数据，渲染与 `visibleArrangedRows` 仍按折叠栈隐藏，不计入 `expandableTotal`/`hiddenExpandableRows`）；
+ *  - 分页外手动折叠分支内的后代不自动拉起父行，留在 `hiddenRows` 中供「展开更多」未读金点提示；
+ *  - 分页计数只计 `hiddenExpandableRows`（展开后真正会露出的行），避免幽灵「展开剩余」按钮。
+ */
+export function sliceArrangedRows(
+  rows: ArrangedRow[],
+  limit: number,
+  collapsedBranches: ReadonlySet<string> | undefined,
+  keep: (row: ArrangedRow) => boolean,
+): SlicedArrangedRows {
+  const keepIndices = new Set<number>();
+  const hiddenByBranchSet = new Set<number>();
+  const ancestorStack: { index: number; depth: number; collapsed: boolean }[] = [];
+  let expandableTotal = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    while (ancestorStack.length && ancestorStack[ancestorStack.length - 1]!.depth >= row.depth) {
+      ancestorStack.pop();
+    }
+    const hiddenByBranch = ancestorStack.some((a) => a.collapsed);
+    if (hiddenByBranch) {
+      hiddenByBranchSet.add(i);
+    } else {
+      expandableTotal++;
+    }
+    if (i < limit) {
+      keepIndices.add(i);
+    } else if (!hiddenByBranch && keep(row)) {
+      for (const a of ancestorStack) keepIndices.add(a.index);
+      keepIndices.add(i);
+    } else if (ancestorStack.some((a) => a.collapsed && keepIndices.has(a.index))) {
+      // 已保留的折叠父行需带着后代进入 visibleRows，否则 ArrangedRows 会误判 hasChildren=false
+      // 并丢掉折叠箭头与 hasActiveDescendant（后代本身仍由折叠栈隐藏，不进 hiddenRows/expandableTotal）。
+      keepIndices.add(i);
+    }
+    ancestorStack.push({
+      index: i,
+      depth: row.depth,
+      collapsed: collapsedBranches?.has(row.meta.id) ?? false,
+    });
+  }
+  const visibleRows: ArrangedRow[] = [];
+  const hiddenRows: ArrangedRow[] = [];
+  const hiddenExpandableRows: ArrangedRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (keepIndices.has(i)) {
+      visibleRows.push(row);
+    } else {
+      hiddenRows.push(row);
+      if (!hiddenByBranchSet.has(i)) {
+        hiddenExpandableRows.push(row);
+      }
+    }
+  }
+  return { visibleRows, hiddenRows, hiddenExpandableRows, expandableTotal };
+}
+
+/** 过滤出折叠栈展开后真正会呈现的行（与 `ArrangedRows` 隐藏逻辑同构）。 */
+function filterCollapsedArrangedRows(
+  rows: ArrangedRow[],
+  collapsedBranches: ReadonlySet<string> | undefined,
+): ArrangedRow[] {
+  if (!collapsedBranches || collapsedBranches.size === 0) return rows;
+  const out: ArrangedRow[] = [];
+  const stack: { depth: number; collapsed: boolean }[] = [];
+  for (const row of rows) {
+    while (stack.length && stack[stack.length - 1]!.depth >= row.depth) stack.pop();
+    if (!stack.some((e) => e.collapsed)) out.push(row);
+    stack.push({ depth: row.depth, collapsed: collapsedBranches.has(row.meta.id) });
+  }
+  return out;
+}
+
+/**
+ * 判定侧栏 `reveal` 定位是否需要放大分页上限（`WorkspaceGroup` / `ProjectGroup` 共用）：
+ *  - 目标当前已渲染可见（含豁免行与豁免祖先）：不改分页；
+ *  - 目标在分页外或父行不在切片内：需要放大；
+ *  - 目标虽因「已保留的折叠父行」留在 `visibleRows` 内，但 `idx >= limit` 且自身未豁免：
+ *    展开父行后会立刻掉回隐藏段，故仍需放大；若 `idx < limit` 或自身已豁免，则不改分页，
+ *    直接由 `ArrangedRows` 展开祖先链即可。
+ */
+export function shouldBumpRevealLimit(
+  arranged: ArrangedRow[],
+  targetId: string,
+  limit: number,
+  collapsedBranches: ReadonlySet<string> | undefined,
+  activities: ReadonlyMap<string, SessionActivitySnapshot> | undefined,
+  activeSessionId?: string | null,
+): boolean {
+  const idx = arranged.findIndex((r) => r.meta.id === targetId);
+  if (idx < 0) return false;
+  const isKeep = (r: ArrangedRow): boolean =>
+    isArrangedRowPinnedOpen(r, activities, activeSessionId);
+  const { visibleRows } = sliceArrangedRows(arranged, limit, collapsedBranches, isKeep);
+  if (filterCollapsedArrangedRows(visibleRows, collapsedBranches).some((r) => r.meta.id === targetId)) {
+    return false;
+  }
+  const inVisibleRows = visibleRows.some((r) => r.meta.id === targetId);
+  if (!inVisibleRows) return true;
+  return idx >= limit && !isKeep(arranged[idx]!);
+}
+
+/**
+ * 按渲染期「分页切片（含活跃/未读/选中豁免） + 嵌套分支折叠」过滤 arrange 行 —— 与
+ * `GroupRowsWithMore` / `ArrangedRows` 的可见性算法逐行同构。
  */
 function visibleArrangedRows(
   rows: ArrangedRow[],
   limit: number,
   collapsedBranches: ReadonlySet<string> | undefined,
+  activities: ReadonlyMap<string, SessionActivitySnapshot> | undefined,
+  activeSessionId?: string | null,
 ): ArrangedRow[] {
-  const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
-  if (!collapsedBranches || collapsedBranches.size === 0) return sliced;
-  const out: ArrangedRow[] = [];
-  const stack: { depth: number; collapsed: boolean }[] = [];
-  for (const row of sliced) {
-    while (stack.length && stack[stack.length - 1]!.depth >= row.depth) stack.pop();
-    const hidden = stack.some((e) => e.collapsed);
-    if (!hidden) out.push(row);
-    stack.push({ depth: row.depth, collapsed: collapsedBranches.has(row.meta.id) });
-  }
-  return out;
+  const { visibleRows } = sliceArrangedRows(rows, limit, collapsedBranches, (r) =>
+    isArrangedRowPinnedOpen(r, activities, activeSessionId),
+  );
+  return filterCollapsedArrangedRows(visibleRows, collapsedBranches);
 }
 
 /**
@@ -442,7 +568,8 @@ function visibleArrangedRows(
  * **可见性判据与渲染严格同源**（缺一不可，否则会出现「导航进看不见的会话」）：
  *   1. 一级分类折叠（pinned / workspaces / projects / chats）整段让位；
  *   2. 二级工作区/项目折叠整组让位；
- *   3. 组内「展开更多」分页上限（`groupVisibleLimits`，缺省 `GROUP_VISIBLE_LIMIT`）；
+ *   3. 组内「展开更多」分页上限（`groupVisibleLimits`，缺省 `GROUP_VISIBLE_LIMIT`），
+ *      但活跃态 / 可见未读 / 当前选中会话豁免自动折叠（未落入手动折叠分支内）；
  *   4. 嵌套分支折叠（`collapsedBranches`，父行收起后其后代不参与导航）。
  * 前两条状态原先是组件本地 state，现与 3/4 一并上收到 `sidebarLayoutStore`。
  */
@@ -457,6 +584,10 @@ export interface SidebarTreeOrder {
   groupVisibleLimits?: Record<string, number>;
   /** 嵌套分支折叠集合（与 ArrangedRows 同源）。 */
   collapsedBranches?: ReadonlySet<string>;
+  /** 会话活跃快照整表（与 GroupRowsWithMore 活跃/未读折叠豁免同源）。 */
+  activities?: ReadonlyMap<string, SessionActivitySnapshot>;
+  /** 当前选中会话 id（标已读后仍保持侧栏可见与 Alt 导航连续）。 */
+  activeSessionId?: string | null;
   /** 家族宇宙（arrange 找最近可见祖先用，与展示集同源）。 */
   allSessions: SessionMeta[];
 }
@@ -465,7 +596,13 @@ export function flattenVisibleSidebarIds(groups: Groups, order: SidebarTreeOrder
   const ids: string[] = [];
   const limitOf = (key: string): number => order.groupVisibleLimits?.[key] ?? GROUP_VISIBLE_LIMIT;
   const push = (list: SessionMeta[], limit: number): void => {
-    for (const row of visibleArrangedRows(arrange(list, order.allSessions), limit, order.collapsedBranches)) {
+    for (const row of visibleArrangedRows(
+      arrange(list, order.allSessions),
+      limit,
+      order.collapsedBranches,
+      order.activities,
+      order.activeSessionId,
+    )) {
       ids.push(row.meta.id);
     }
   };

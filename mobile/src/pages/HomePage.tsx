@@ -22,6 +22,7 @@ export { sliceSessionTreeRows, DEFAULT_TREE_LIMIT, TREE_ALL_STEP, TREE_STEP_LIMI
 import { PositionGroupHeader, type GroupNewChatTarget } from '../components/PositionGroupHeader';
 import { computeSessionSortData, mergeSessionUniverse, sortSessionsWithData } from '../components/sessionTree';
 import { baseName } from '@shared/format';
+import { isSessionPinnedOpenInGroup } from '@shared/groupExpand';
 import { compareRaceViewModelPriority, isRaceViewModelDismissed } from '@shared/raceViewModel';
 import { isKnownEngineId } from '@shared/types';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
@@ -112,6 +113,7 @@ export default function HomePage(): JSX.Element {
   );
   const dispatching = useRemoteStore((s) => s.dispatching);
   const digests = useRemoteStore((s) => s.digests);
+  const locallyRead = useRemoteStore((s) => s.locallyRead);
   const xagentLiveSignals = useMobileXAgentStore((s) => s.parentSignals);
   const approvals = useRemoteStore((s) => s.approvals);
   const cronRuns = useRemoteStore((s) => s.cronRuns);
@@ -749,14 +751,12 @@ export default function HomePage(): JSX.Element {
     () => sortSessionsWithData(sessions, sortKey, sortData),
     [sessions, sortKey, sortData],
   );
-  // 运行中的对话应该不受默认展示的对话数量限制：只认共享裁决的
-  // isRunning / isAwaiting / isInterrupted；error/starting/idle 不豁免。
+  // 运行中/待处理/被打断或可见未读的对话不受默认展示数量限制（共享单一真源）：
+  // error/starting 安静态（含残留 unread）不豁免；本机已读账即时生效。
   const isSessionActive = useCallback(
-    (s: SessionSummary): boolean => {
-      const activity = activities.get(s.id);
-      return Boolean(activity?.isRunning || activity?.isAwaiting || activity?.isInterrupted);
-    },
-    [activities],
+    (s: SessionSummary): boolean =>
+      isSessionPinnedOpenInGroup(s, activities.get(s.id), locallyRead[s.id]),
+    [activities, locallyRead],
   );
   // 「仅看待合流」：只留有待合流（merging / ahead>0 / dirty 未提交改动）的
   // worktree 会话；快照缺失（null）/会话无条目一律滤掉（视为无待合流）。
@@ -1129,10 +1129,10 @@ export default function HomePage(): JSX.Element {
                         onToggleBranch={toggleBranch}
                         hideFolder
                         step={groupSteps[g.key] ?? 0}
-                        onExpandStep={() => {
+                        onExpandStep={(nextStep) => {
                           setGroupSteps((prev) => ({
                             ...prev,
-                            [g.key]: Math.min(TREE_ALL_STEP, (prev[g.key] ?? 0) + 1),
+                            [g.key]: Math.min(TREE_ALL_STEP, nextStep ?? (prev[g.key] ?? 0) + 1),
                           }));
                         }}
                         onCollapseReset={() => {

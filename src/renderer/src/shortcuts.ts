@@ -105,6 +105,8 @@ export const orderedSessionIds = (): string[] => {
     collapsedProjects: s.collapsedProjects,
     groupVisibleLimits: layout.groupVisibleLimits,
     collapsedBranches: layout.collapsedBranches,
+    activities,
+    activeSessionId: s.activeSessionId,
     allSessions: s.sessions,
   });
 };

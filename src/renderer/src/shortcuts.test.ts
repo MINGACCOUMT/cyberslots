@@ -219,6 +219,7 @@ describe('快捷键 Alt 导航 · 与侧栏真实渲染树序同源', () => {
     } finally {
       useChatStore.setState({
         sessions: prev.sessions,
+        activeSessionId: prev.activeSessionId,
         settings: prev.settings,
         filter: prev.filter,
         worktreePending: prev.worktreePending,
@@ -297,6 +298,7 @@ describe('快捷键 Alt 导航 · 折叠/分页/分支折叠的会话不可达�
       useSidebarLayoutStore.setState({ pinnedCollapsed: false, chatsCollapsed: false, collapsedBranches: new Set(), groupVisibleLimits: {} });
       useChatStore.setState({
         sessions: prev.sessions,
+        activeSessionId: prev.activeSessionId,
         settings: prev.settings,
         filter: prev.filter,
         worktreePending: prev.worktreePending,
@@ -328,12 +330,24 @@ describe('快捷键 Alt 导航 · 折叠/分页/分支折叠的会话不可达�
       useSidebarLayoutStore.setState({ pinnedCollapsed: false, chatsCollapsed: false, collapsedBranches: new Set(), groupVisibleLimits: {} });
       expect(orderedSessionIds()).toEqual(many.slice(0, 7).map((m) => m.id));
 
+      // 超出默认上限的未读会话直接可见并进入快捷键导航序列
+      useChatStore.setState({
+        sessions: many.map((m, i) => (i === 9 ? { ...m, unread: true } : m)),
+      });
+      expect(orderedSessionIds()).toEqual([...many.slice(0, 7).map((m) => m.id), 'm9']);
+      // 选中后即使已标已读，当前活动会话仍留在导航序列；切走后才退出
+      useChatStore.setState({ sessions: many, activeSessionId: 'm9' });
+      expect(orderedSessionIds()).toEqual([...many.slice(0, 7).map((m) => m.id), 'm9']);
+      useChatStore.setState({ activeSessionId: 'm0' });
+      expect(orderedSessionIds()).toEqual(many.slice(0, 7).map((m) => m.id));
+
       useSidebarLayoutStore.setState({ groupVisibleLimits: { 'ws:ws-many': 12 } });
       expect(orderedSessionIds()).toEqual(many.map((m) => m.id));
     } finally {
       useSidebarLayoutStore.setState({ groupVisibleLimits: {}, collapsedBranches: new Set() });
       useChatStore.setState({
         sessions: prev.sessions,
+        activeSessionId: prev.activeSessionId,
         settings: prev.settings,
         filter: prev.filter,
         worktreePending: prev.worktreePending,
@@ -370,6 +384,7 @@ describe('快捷键 Alt 导航 · 折叠/分页/分支折叠的会话不可达�
       useSidebarLayoutStore.setState({ collapsedBranches: new Set(), groupVisibleLimits: {} });
       useChatStore.setState({
         sessions: prev.sessions,
+        activeSessionId: prev.activeSessionId,
         settings: prev.settings,
         filter: prev.filter,
         worktreePending: prev.worktreePending,

@@ -22,6 +22,8 @@ import {
   indexRacesByHost,
   projectWorkspaceName,
   sessionRankForSort,
+  shouldBumpRevealLimit,
+  sliceArrangedRows,
 } from './sidebarModel';
 import { DEFAULT_FILTER } from '../../store/chatStore';
 
@@ -230,6 +232,105 @@ describe('flattenVisibleSidebarIds · 与渲染可见性严格同源（一级折
     const all = [p, c];
     expect(flattenVisibleSidebarIds(g, { allSessions: all })).toEqual(['p2', 'c2']);
     expect(flattenVisibleSidebarIds(g, { allSessions: all, collapsedBranches: new Set(['p2']) })).toEqual(['p2']);
+  });
+
+  it('sliceArrangedRows & flattenVisibleSidebarIds：超过上限的活跃/未读行及其祖先链保活，手动折叠分支内后代不拉起父行', () => {
+    const flat = Array.from({ length: 10 }, (_, i) =>
+      meta(`f-${i}`, {
+        workspaceId: 'w-many',
+        chatMode: 'work',
+        updatedAt: 1000 - i,
+        unread: i === 8,
+        status: i === 9 ? 'running' : 'idle',
+      }),
+    );
+    const activities = new Map(flat.map((m) => [m.id, resolveSessionActivity({ status: m.status })]));
+    const fg = groupSessions(flat, [w], flat);
+    expect(flattenVisibleSidebarIds(fg, { allSessions: flat, activities })).toEqual([
+      ...flat.slice(0, 7).map((m) => m.id),
+      'f-8',
+      'f-9',
+    ]);
+
+    // 当前选中会话即使超出上限且已读也保持可见
+    const readFlat = flat.map((m) => ({ ...m, unread: false, status: 'idle' as const }));
+    const readActivities = new Map(readFlat.map((m) => [m.id, resolveSessionActivity({ status: 'idle' })]));
+    const readFg = groupSessions(readFlat, [w], readFlat);
+    expect(
+      flattenVisibleSidebarIds(readFg, { allSessions: readFlat, activities: readActivities, activeSessionId: 'f-8' }),
+    ).toEqual([...readFlat.slice(0, 7).map((m) => m.id), 'f-8']);
+
+    // 子分支未读（父行 f-7 在上限外）：未手动折叠时保活父行 f-7 与未读子行 f-child，同级已读 f-sib 仍隐藏
+    const base = Array.from({ length: 8 }, (_, i) =>
+      meta(`r-${i}`, { workspaceId: 'w-many', chatMode: 'work', updatedAt: 1000 - i }),
+    );
+    const childUnread = meta('r-7-u', { workspaceId: 'w-many', chatMode: 'work', parentId: 'r-7', unread: true, updatedAt: 500 });
+    const childRead = meta('r-7-r', { workspaceId: 'w-many', chatMode: 'work', parentId: 'r-7', updatedAt: 400 });
+    const rows = arrange([...base, childUnread, childRead], [...base, childUnread, childRead]);
+    const uncollapsed = sliceArrangedRows(rows, 7, new Set(), (r) => Boolean(r.meta.unread));
+    expect(uncollapsed.visibleRows.map((r) => r.meta.id)).toEqual([
+      ...base.slice(0, 7).map((m) => m.id),
+      'r-7',
+      'r-7-u',
+    ]);
+    expect(uncollapsed.hiddenRows.map((r) => r.meta.id)).toEqual(['r-7-r']);
+    expect(uncollapsed.hiddenExpandableRows.map((r) => r.meta.id)).toEqual(['r-7-r']);
+
+    // 父行 r-7 手动折叠时：不拉起父行；hiddenExpandableRows 只计父行 r-7（与手机端同口径），
+    // 未读子行仍留在 hiddenRows 供「展开更多」亮金点
+    const collapsedOutside = sliceArrangedRows(rows, 7, new Set(['r-7']), (r) => Boolean(r.meta.unread));
+    expect(collapsedOutside.visibleRows.map((r) => r.meta.id)).toEqual(base.slice(0, 7).map((m) => m.id));
+    expect(collapsedOutside.hiddenExpandableRows.map((r) => r.meta.id)).toEqual(['r-7']);
+    expect(collapsedOutside.hiddenRows.map((r) => r.meta.id)).toEqual(['r-7', 'r-7-u', 'r-7-r']);
+
+    // 父行 r-7 手动折叠且在分页外时：子行 activeSessionId 不拉起父行；父行 activeSessionId 时父行与折叠子行均进 visibleRows（保箭头），但导航序列不含子行
+    const branchList = [...base, childUnread, childRead];
+    const bg = groupSessions(branchList, [w], branchList);
+    const branchActs = new Map(branchList.map((m) => [m.id, resolveSessionActivity({ status: 'idle' })]));
+    expect(
+      flattenVisibleSidebarIds(bg, { allSessions: branchList, activities: branchActs, collapsedBranches: new Set(['r-7']), activeSessionId: 'r-7-r' }),
+    ).toEqual(base.slice(0, 7).map((m) => m.id));
+    const activeParentSliced = sliceArrangedRows(rows, 7, new Set(['r-7']), (r) => r.meta.id === 'r-7');
+    expect(activeParentSliced.visibleRows.map((r) => r.meta.id)).toEqual([
+      ...base.slice(0, 7).map((m) => m.id),
+      'r-7',
+      'r-7-u',
+      'r-7-r',
+    ]);
+    expect(activeParentSliced.hiddenExpandableRows).toEqual([]);
+    expect(
+      flattenVisibleSidebarIds(bg, { allSessions: branchList, activities: branchActs, collapsedBranches: new Set(['r-7']), activeSessionId: 'r-7' }),
+    ).toEqual([...base.slice(0, 7).map((m) => m.id), 'r-7']);
+
+    // 已可见父行 r-6 手动折叠时：折叠子行 r-6-u 留在 visibleRows 保住箭头与 hasActiveDescendant，
+    // 但不进入 hiddenRows / hiddenExpandableRows（避免「展开更多」误亮金点或虚增计数）
+    const visParent = meta('r-6-u', { workspaceId: 'w-many', chatMode: 'work', parentId: 'r-6', unread: true, updatedAt: 450 });
+    const rows2 = arrange([...base, visParent], [...base, visParent]);
+    const collapsedInside = sliceArrangedRows(rows2, 7, new Set(['r-6']), (r) => Boolean(r.meta.unread));
+    expect(collapsedInside.visibleRows.map((r) => r.meta.id)).toContain('r-6-u');
+    expect(collapsedInside.hiddenRows.map((r) => r.meta.id)).toEqual(['r-7']);
+    expect(collapsedInside.hiddenExpandableRows.map((r) => r.meta.id)).toEqual(['r-7']);
+
+    // 幽灵计数边界：7 个 root + 第 7 个 root 的折叠子行，expandableTotal=7、无任何可展开隐藏行，且折叠子行留在 visibleRows 保箭头
+    const ghostBase = base.slice(0, 7);
+    const ghostRows = arrange([...ghostBase, visParent], [...ghostBase, visParent]);
+    const ghostSliced = sliceArrangedRows(ghostRows, 7, new Set(['r-6']), (r) => Boolean(r.meta.unread));
+    expect(ghostSliced.visibleRows.map((r) => r.meta.id)).toContain('r-6-u');
+    expect(ghostSliced.expandableTotal).toBe(7);
+    expect(ghostSliced.hiddenExpandableRows).toEqual([]);
+    expect(ghostSliced.hiddenRows).toEqual([]);
+
+    // shouldBumpRevealLimit：覆盖已渲染豁免、可见折叠父行下的已读/未读/分页内目标、分页外折叠父行下的目标
+    const visParentRead = meta('r-6-r', { workspaceId: 'w-many', chatMode: 'work', parentId: 'r-6', unread: false, updatedAt: 450 });
+    const rows3 = arrange([...base, visParentRead], [...base, visParentRead]);
+    const idleActs = new Map(rows3.map((r) => [r.meta.id, resolveSessionActivity({ status: 'idle' })]));
+    expect(shouldBumpRevealLimit(rows3, 'r-6-r', 7, new Set(['r-6']), idleActs, null)).toBe(true);
+    expect(shouldBumpRevealLimit(rows3, 'r-6-r', 7, new Set(['r-6']), idleActs, 'r-6-r')).toBe(false);
+    expect(shouldBumpRevealLimit(rows2, 'r-6-u', 7, new Set(['r-6']), idleActs, null)).toBe(false);
+    expect(shouldBumpRevealLimit(rows, 'r-7-u', 7, new Set(['r-7']), idleActs, null)).toBe(true);
+    const frontChild = meta('r-0-r', { workspaceId: 'w-many', chatMode: 'work', parentId: 'r-0', updatedAt: 999 });
+    const rows4 = arrange([...base, frontChild], [...base, frontChild]);
+    expect(shouldBumpRevealLimit(rows4, 'r-0-r', 7, new Set(['r-0']), idleActs, null)).toBe(false);
   });
 });
 

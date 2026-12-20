@@ -24,7 +24,7 @@ import { useSidebarLayoutStore } from '../../store/sidebarLayoutStore';
 import { summarizeDesktopSessionDeleteWarning } from '../hostRaceDeleteWarn';
 import { rlog } from '../../log/logger';
 import { useT } from '../../i18n';
-import { GROUP_VISIBLE_DEFAULT, GROUP_VISIBLE_STEPS, groupShowMoreCopyKind, groupStepIncrement, nextGroupVisibleLimit } from '@shared/groupExpand';
+import { GROUP_VISIBLE_DEFAULT, resolveNextGroupExpandJump } from '@shared/groupExpand';
 import { pathKey } from '../../workspaceContext';
 import {
   getSessionActivitySnapshot,
@@ -48,11 +48,15 @@ import {
   arrange,
   groupLimitKey,
   inProject,
+  isArrangedRowPinnedOpen,
   isLiveProjectMember,
   isLiveWorkspaceMember,
   liveProjectKeySet,
   liveWorkspaceIdSet,
   projectWorkspaceName,
+  shouldBumpRevealLimit,
+  sliceArrangedRows,
+  type ArrangedRow,
 } from './sidebarModel';
 
 interface ArchiveAllResult {
@@ -343,26 +347,28 @@ function useGroupRunning(
 
 /** 组内会话的「展开更多 / 收起」分页尾部按钮（Workspace / Project 共用）。 */
 function ShowMoreToggle({
-  total,
-  visibleCount,
+  canCollapse,
+  hiddenCount,
+  plannedInc,
+  nextHiddenCount,
   hasUnread = false,
   onMore,
   onLess,
 }: {
-  total: number;
-  visibleCount: number;
+  canCollapse: boolean;
+  hiddenCount: number;
+  plannedInc: number;
+  nextHiddenCount: number;
   hasUnread?: boolean;
   onMore: () => void;
   onLess: () => void;
 }): JSX.Element | null {
   const t = useT();
-  if (total <= GROUP_VISIBLE_DEFAULT) return null;
-  const hiddenCount = total - visibleCount;
+  // 展开按钮只以 hiddenCount > 0 为准：折叠子行占原始分页预算时 expandableTotal 可能 <= 7，
+  // 若先按 total <= 7 早退会吞掉「展开剩余」按钮并让靠后的可展开会话永久不可达。
   if (hiddenCount > 0) {
-    // 阶梯口径与手机端同构（共享 `@shared/groupExpand`）：中间档报本次增量，
-    const kind = groupShowMoreCopyKind(total, visibleCount);
-    const curStep = (GROUP_VISIBLE_STEPS as readonly number[]).indexOf(visibleCount);
-    const plannedInc = curStep >= 0 ? groupStepIncrement(curStep) : Math.max(1, Math.min(nextGroupVisibleLimit(visibleCount), total) - visibleCount);
+    // 增量口径与手机端同源（resolveNextGroupExpandJump）：中间档报本次实际增量，最后一跳报剩余。
+    const isLastJump = nextHiddenCount === 0 || plannedInc <= 0;
     return (
       <button
         onClick={onMore}
@@ -370,12 +376,13 @@ function ShowMoreToggle({
         style={{ paddingLeft: 32 }}
       >
         {hasUnread && <span aria-hidden="true" className="mr-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
-        {kind === 'all' || !plannedInc
+        {isLastJump
           ? t('sidebarShowMoreRest', { n: hiddenCount })
           : t('sidebarShowMoreSteps', { n: plannedInc, m: hiddenCount })}
       </button>
     );
   }
+  if (!canCollapse) return null;
   return (
     <button
       onClick={onLess}
@@ -409,19 +416,41 @@ function GroupRowsWithMore({
   setGroupVisibleLimit: (key: string, limit: number) => void;
   reveal: { sessionId: string; nonce: number } | null;
 }): JSX.Element {
-  const rows = arrange(sessions, allSessions);
-  const hasMore = rows.length > visibleCount;
-  const visibleRows = hasMore ? rows.slice(0, visibleCount) : rows;
-  const hiddenHasUnread =
-    hasMore && rows.slice(visibleCount).some((r) => isSessionUnreadVisible(r.meta, activities.get(r.meta.id)));
+  const collapsedBranches = useSidebarLayoutStore((s) => s.collapsedBranches);
+  const { visibleRows, hiddenExpandableRows, canCollapse, jump, hiddenHasUnread } = useMemo(() => {
+    const rows = arrange(sessions, allSessions);
+    const isKeep = (r: ArrangedRow): boolean =>
+      isArrangedRowPinnedOpen(r, activities, activeSessionId);
+    const sliced = sliceArrangedRows(rows, visibleCount, collapsedBranches, isKeep);
+    const hiddenCount = sliced.hiddenExpandableRows.length;
+    const resolvedJump = resolveNextGroupExpandJump(
+      visibleCount,
+      hiddenCount,
+      (candLimit) =>
+        sliceArrangedRows(rows, candLimit, collapsedBranches, isKeep).hiddenExpandableRows.length,
+    );
+    // 只有收起回默认档后确实会隐藏可展开行时才显示「收起」，避免无作用按钮；
+    // 同时覆盖「折叠子行占原始预算导致 expandableTotal<=7 但点展开确实露出了靠后 root」的对称收起场景。
+    const showLess =
+      hiddenCount === 0 &&
+      visibleCount > GROUP_VISIBLE_DEFAULT &&
+      sliceArrangedRows(rows, GROUP_VISIBLE_DEFAULT, collapsedBranches, isKeep)
+        .hiddenExpandableRows.length > 0;
+    const hasUnread = sliced.hiddenRows.some((r) =>
+      isSessionUnreadVisible(r.meta, activities.get(r.meta.id)),
+    );
+    return { ...sliced, canCollapse: showLess, jump: resolvedJump, hiddenHasUnread: hasUnread };
+  }, [sessions, allSessions, visibleCount, collapsedBranches, activities, activeSessionId]);
   return (
     <>
       <ArrangedRows rows={visibleRows} activeSessionId={activeSessionId} onSelect={onSelect} depthOffset={0} reveal={reveal} />
       <ShowMoreToggle
-        total={rows.length}
-        visibleCount={visibleRows.length}
+        canCollapse={canCollapse}
+        hiddenCount={hiddenExpandableRows.length}
+        plannedInc={jump.plannedInc}
+        nextHiddenCount={jump.nextHiddenCount}
         hasUnread={hiddenHasUnread}
-        onMore={() => setGroupVisibleLimit(limitKey, nextGroupVisibleLimit(visibleCount))}
+        onMore={() => setGroupVisibleLimit(limitKey, jump.nextLimit)}
         onLess={() => setGroupVisibleLimit(limitKey, GROUP_VISIBLE_DEFAULT)}
       />
     </>
@@ -475,15 +504,17 @@ export function WorkspaceGroup({
   // 定位请求：目标在本组则展开分组；落在「显示更多」分页切片外的把切片放大到包含它。
   useEffect(() => {
     if (!reveal || reveal.nonce === revealHandled.current) return;
-    const idx = arrange(sessions, allSessions).findIndex((r) => r.meta.id === reveal.sessionId);
+    const arranged = arrange(sessions, allSessions);
+    const idx = arranged.findIndex((r) => r.meta.id === reveal.sessionId);
     if (idx < 0) return;
     revealHandled.current = reveal.nonce;
     if (collapsed) toggleWorkspaceCollapse(workspace.id);
-    const cur = useSidebarLayoutStore.getState().groupVisibleLimits[limitKey] ?? GROUP_VISIBLE_LIMIT;
-    // 目标已在切片内就不动用户的分页；在切片外则放大到「目标 + 下方几行上下文」——
-    // 只放大到 idx+1 会让目标成为最后一行，居中落点永远被夹到列表底部。
-    if (idx >= cur) setGroupVisibleLimit(limitKey, Math.max(cur, idx + 1 + REVEAL_PAGE_CONTEXT_ROWS));
-  }, [reveal, sessions, allSessions, collapsed, toggleWorkspaceCollapse, workspace.id, limitKey, setGroupVisibleLimit]);
+    const { groupVisibleLimits, collapsedBranches } = useSidebarLayoutStore.getState();
+    const cur = groupVisibleLimits[limitKey] ?? GROUP_VISIBLE_LIMIT;
+    if (shouldBumpRevealLimit(arranged, reveal.sessionId, cur, collapsedBranches, activities, activeSessionId)) {
+      setGroupVisibleLimit(limitKey, Math.max(cur, idx + 1 + REVEAL_PAGE_CONTEXT_ROWS));
+    }
+  }, [reveal, sessions, allSessions, collapsed, toggleWorkspaceCollapse, workspace.id, limitKey, setGroupVisibleLimit, activities, activeSessionId]);
 
   // 工作区主名称投影（首目录基名，去除尾部 +xx 项目挤占；契约 318 只读投影）。
   const { main } = projectWorkspaceName(workspace, allWorkspaces);
@@ -637,14 +668,17 @@ export function ProjectGroup({
   // 定位请求：目标在本组则展开分组；落在「显示更多」分页切片外的把切片放大到包含它。
   useEffect(() => {
     if (!reveal || reveal.nonce === revealHandled.current) return;
-    const idx = arrange(sessions, allSessions).findIndex((r) => r.meta.id === reveal.sessionId);
+    const arranged = arrange(sessions, allSessions);
+    const idx = arranged.findIndex((r) => r.meta.id === reveal.sessionId);
     if (idx < 0) return;
     revealHandled.current = reveal.nonce;
     if (collapsed) toggleProjectCollapse(projectKey);
-    const cur = useSidebarLayoutStore.getState().groupVisibleLimits[limitKey] ?? GROUP_VISIBLE_LIMIT;
-    // 同 WorkspaceGroup：分页切片外放大到「目标 + 下方几行上下文」，避免目标成为最后一行。
-    if (idx >= cur) setGroupVisibleLimit(limitKey, Math.max(cur, idx + 1 + REVEAL_PAGE_CONTEXT_ROWS));
-  }, [reveal, sessions, allSessions, collapsed, toggleProjectCollapse, projectKey, limitKey, setGroupVisibleLimit]);
+    const { groupVisibleLimits, collapsedBranches } = useSidebarLayoutStore.getState();
+    const cur = groupVisibleLimits[limitKey] ?? GROUP_VISIBLE_LIMIT;
+    if (shouldBumpRevealLimit(arranged, reveal.sessionId, cur, collapsedBranches, activities, activeSessionId)) {
+      setGroupVisibleLimit(limitKey, Math.max(cur, idx + 1 + REVEAL_PAGE_CONTEXT_ROWS));
+    }
+  }, [reveal, sessions, allSessions, collapsed, toggleProjectCollapse, projectKey, limitKey, setGroupVisibleLimit, activities, activeSessionId]);
 
   /** 从侧栏移除空项目：删除该 cwd 下全部已归档会话（项目按 cwd 派生，
    *  归档会话清空后项目自然消失）。组内还有未归档对话时禁用——先归档。

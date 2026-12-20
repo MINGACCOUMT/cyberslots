@@ -707,22 +707,22 @@ describe('折叠摘要未读口径与展开更多未读透出（契约 202）', 
     expect(headerBtn!.querySelector('span.bg-accent')).toBeNull();
   });
 
-  it('第 8 条及之后隐藏会话含真实未读时，「展开更多」按钮同步显示未读金点', async () => {
+  it('第 8 条及之后：真实未读与运行中对话不被自动折叠；手动折叠分支内的未读子会话在「展开更多」亮金点', async () => {
     const now = Date.now();
     useChatStore.setState({
-      sessions: Array.from({ length: 9 }, (_, i) =>
+      sessions: Array.from({ length: 10 }, (_, i) =>
         baseSession({
           id: `s-${i}`,
           workspaceId: 'ws-1',
           chatMode: 'work',
-          status: 'idle',
-          unread: i === 8,
+          status: i === 8 ? 'running' : i === 9 ? 'starting' : 'idle',
+          unread: i === 7 || i === 9,
           updatedAt: now - i * 1000,
         }),
       ),
       activeSessionId: null,
       archivedOpen: false,
-      filter: DEFAULT_FILTER,
+      filter: { ...DEFAULT_FILTER, sort: 'updated' },
       collapsedWorkspaces: {},
       wsCollapsed: false,
       projCollapsed: false,
@@ -734,15 +734,253 @@ describe('折叠摘要未读口径与展开更多未读透出（契约 202）', 
       root!.render(<Sidebar />);
     });
 
-    const showMoreBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 2 条'));
+    // s-7（未读空闲）与 s-8（running）均直接保留；s-9（starting 残留 unread）仍折叠且无金点
+    expect(container.querySelector('[data-session-id="s-7"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s-8"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s-9"]')).toBeNull();
+    const showMoreBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 1 条'));
     expect(showMoreBtn).toBeTruthy();
-    expect(showMoreBtn!.querySelector('span.bg-accent')).not.toBeNull();
+    expect(showMoreBtn!.querySelector('span.bg-accent')).toBeNull();
 
+    // s-7 标记已读后立即回落到折叠尾段
     await act(async () => {
-      showMoreBtn!.click();
+      useChatStore.setState((s) => ({
+        sessions: s.sessions.map((x) => (x.id === 's-7' ? { ...x, unread: false } : x)),
+      }));
     });
-    const showLessBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === '收起');
-    expect(showLessBtn).toBeTruthy();
-    expect(showLessBtn!.querySelector('span.bg-accent')).toBeNull();
+    expect(container.querySelector('[data-session-id="s-7"]')).toBeNull();
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('展开剩余 2 条'))).toBe(true);
+
+    // 全部剩余（s-7/s-8）均未读且用户未点过展开（limit=7）：不出现多余「收起」按钮
+    await act(async () => {
+      useChatStore.setState({
+        sessions: Array.from({ length: 9 }, (_, i) =>
+          baseSession({
+            id: `u-${i}`,
+            workspaceId: 'ws-1',
+            chatMode: 'work',
+            status: 'idle',
+            unread: i >= 7,
+            updatedAt: now - i * 1000,
+          }),
+        ),
+      });
+    });
+    expect(container.querySelector('[data-session-id="u-8"]')).not.toBeNull();
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('展开') || b.textContent?.trim() === '收起')).toBe(false);
+
+    // 超过默认上限且手动折叠的分支内含未读子会话：不拉起父行，在「展开剩余」按钮亮金点
+    const branchSessions: SessionMeta[] = [
+      ...Array.from({ length: 8 }, (_, i) =>
+        baseSession({
+          id: `b-${i}`,
+          workspaceId: 'ws-1',
+          chatMode: 'work',
+          status: 'idle',
+          updatedAt: now - i * 1000,
+        }),
+      ),
+      baseSession({
+        id: 'b-7-child',
+        parentId: 'b-7',
+        workspaceId: 'ws-1',
+        chatMode: 'work',
+        status: 'idle',
+        unread: true,
+        updatedAt: now - 9000,
+      }),
+    ];
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(['b-7']), groupVisibleLimits: {} });
+      useChatStore.setState({ sessions: branchSessions });
+    });
+    expect(container.querySelector('[data-session-id="b-7"]')).toBeNull();
+    // 与手机端同口径：折叠子行不计入「展开剩余」条数（仅计 b-7 一行），但未读金点仍亮
+    const branchMore = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 1 条'));
+    expect(branchMore).toBeTruthy();
+    expect(branchMore!.querySelector('span.bg-accent')).not.toBeNull();
+
+    // 幽灵按钮边界：7 个 root + 第 7 个 root 的折叠子行，无展开/收起按钮
+    const ghostSessions: SessionMeta[] = [
+      ...Array.from({ length: 7 }, (_, i) =>
+        baseSession({ id: `g-${i}`, workspaceId: 'ws-1', chatMode: 'work', status: 'idle', updatedAt: now - i * 1000 }),
+      ),
+      baseSession({
+        id: 'g-6-child',
+        parentId: 'g-6',
+        workspaceId: 'ws-1',
+        chatMode: 'work',
+        status: 'idle',
+        unread: true,
+        updatedAt: now - 9000,
+      }),
+    ];
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(['g-6']), groupVisibleLimits: {} });
+      useChatStore.setState({ sessions: ghostSessions });
+    });
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('展开') || b.textContent?.trim() === '收起')).toBe(false);
+    // 被保留的折叠父行 g-6 必须仍带折叠箭头，点击后可展开 g-6-child
+    const g6Chevron = container.querySelector('[data-session-id="g-6"] svg.lucide-chevron-right')?.closest('button');
+    expect(g6Chevron).toBeTruthy();
+    await act(async () => {
+      g6Chevron!.click();
+    });
+    expect(container.querySelector('[data-session-id="g-6-child"]')).not.toBeNull();
+
+    // P1 回归：7 个 root + 靠前 root（p-0）的折叠子行占原始预算导致 p-6 被隐藏，
+    // 即使 expandableTotal === 7 也必须显示「展开剩余 1 条」，且展开后可对称「收起」
+    const frontBranchSessions: SessionMeta[] = [
+      ...Array.from({ length: 7 }, (_, i) =>
+        baseSession({ id: `p-${i}`, workspaceId: 'ws-1', chatMode: 'work', status: 'idle', updatedAt: now - i * 1000 }),
+      ),
+      baseSession({
+        id: 'p-0-child',
+        parentId: 'p-0',
+        workspaceId: 'ws-1',
+        chatMode: 'work',
+        status: 'idle',
+        updatedAt: now - 500,
+      }),
+    ];
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(['p-0']), groupVisibleLimits: {} });
+      useChatStore.setState({ sessions: frontBranchSessions, activeSessionId: null, sidebarReveal: null });
+    });
+    expect(container.querySelector('[data-session-id="p-6"]')).toBeNull();
+    const frontMore = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 1 条'));
+    expect(frontMore).toBeTruthy();
+    await act(async () => {
+      frontMore!.click();
+    });
+    expect(container.querySelector('[data-session-id="p-6"]')).not.toBeNull();
+    const frontLess = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === '收起');
+    expect(frontLess).toBeTruthy();
+    await act(async () => {
+      frontLess!.click();
+    });
+    expect(container.querySelector('[data-session-id="p-6"]')).toBeNull();
+
+    // P2 回归：分页外被豁免/保活的折叠父行仍保留折叠箭头，且点击可展开其子行
+    const exemptCollapsedSessions: SessionMeta[] = [
+      ...Array.from({ length: 8 }, (_, i) =>
+        baseSession({
+          id: `e-${i}`,
+          workspaceId: 'ws-1',
+          chatMode: 'work',
+          status: 'idle',
+          unread: i === 7,
+          updatedAt: now - i * 1000,
+        }),
+      ),
+      baseSession({
+        id: 'e-7-child',
+        parentId: 'e-7',
+        workspaceId: 'ws-1',
+        chatMode: 'work',
+        status: 'idle',
+        updatedAt: now - 9000,
+      }),
+    ];
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(['e-7']), groupVisibleLimits: {} });
+      useChatStore.setState({ sessions: exemptCollapsedSessions, activeSessionId: null, sidebarReveal: null });
+    });
+    expect(container.querySelector('[data-session-id="e-7"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="e-7-child"]')).toBeNull();
+    const e7Chevron = container.querySelector('[data-session-id="e-7"] svg.lucide-chevron-right')?.closest('button');
+    expect(e7Chevron).toBeTruthy();
+    // 展开前 e-0..e-7 全可见且 e-7-child 折叠在 e-7 下，无「展开剩余」按钮
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('展开剩余'))).toBe(false);
+    await act(async () => {
+      e7Chevron!.click();
+    });
+    // 按编排行数限流：展开 e-7 后已读子行进入可展开队列（「展开剩余 1 条」），再点展开即可见
+    expect(useSidebarLayoutStore.getState().collapsedBranches.has('e-7')).toBe(false);
+    const eMore = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 1 条'));
+    expect(eMore).toBeTruthy();
+    await act(async () => {
+      eMore!.click();
+    });
+    expect(container.querySelector('[data-session-id="e-7-child"]')).not.toBeNull();
+
+    // 跳过空档台阶：20 条且索引 7..16 全未读 → 文案为「展开剩余 3 条」（不报「展开 10 条（剩余 3 条）」），一次点击全部露出
+    const stepSkipSessions = Array.from({ length: 20 }, (_, i) =>
+      baseSession({
+        id: `k-${i}`,
+        workspaceId: 'ws-1',
+        chatMode: 'work',
+        status: 'idle',
+        unread: i >= 7 && i <= 16,
+        updatedAt: now - i * 1000,
+      }),
+    );
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(), groupVisibleLimits: {} });
+      useChatStore.setState({ sessions: stepSkipSessions, activeSessionId: null, sidebarReveal: null });
+    });
+    expect(container.querySelector('[data-session-id="k-16"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="k-17"]')).toBeNull();
+    const skipBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('展开剩余 3 条'));
+    expect(skipBtn).toBeTruthy();
+    await act(async () => {
+      skipBtn!.click();
+    });
+    expect(container.querySelector('[data-session-id="k-17"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="k-19"]')).not.toBeNull();
+
+    // reveal 命中已豁免可见的未读行时不得放大 groupVisibleLimits；命中隐藏已读行时才放大
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(), groupVisibleLimits: {} });
+      useChatStore.setState({
+        sessions: Array.from({ length: 12 }, (_, i) =>
+          baseSession({
+            id: `v-${i}`,
+            workspaceId: 'ws-1',
+            chatMode: 'work',
+            status: 'idle',
+            unread: i === 8,
+            updatedAt: now - i * 1000,
+          }),
+        ),
+        activeSessionId: null,
+        sidebarReveal: { sessionId: 'v-8', nonce: 1 },
+      });
+    });
+    expect(useSidebarLayoutStore.getState().groupVisibleLimits['ws:ws-1']).toBeUndefined();
+    await act(async () => {
+      useChatStore.setState({ sidebarReveal: { sessionId: 'v-10', nonce: 2 } });
+    });
+    expect(useSidebarLayoutStore.getState().groupVisibleLimits['ws:ws-1']).toBeGreaterThan(7);
+
+    // 点击/选中分页外的未读行后标已读，当前活动行仍保持可见；切走后才回落折叠尾段
+    await act(async () => {
+      useSidebarLayoutStore.setState({ collapsedBranches: new Set(), groupVisibleLimits: {} });
+      useChatStore.setState({
+        sessions: Array.from({ length: 10 }, (_, i) =>
+          baseSession({
+            id: `a-${i}`,
+            workspaceId: 'ws-1',
+            chatMode: 'work',
+            status: 'idle',
+            unread: i === 8,
+            updatedAt: now - i * 1000,
+          }),
+        ),
+        activeSessionId: 'a-8',
+        sidebarReveal: null,
+      });
+    });
+    expect(container.querySelector('[data-session-id="a-8"]')).not.toBeNull();
+    await act(async () => {
+      useChatStore.setState((s) => ({
+        sessions: s.sessions.map((x) => (x.id === 'a-8' ? { ...x, unread: false } : x)),
+      }));
+    });
+    expect(container.querySelector('[data-session-id="a-8"]')).not.toBeNull();
+    await act(async () => {
+      useChatStore.setState({ activeSessionId: 'a-0' });
+    });
+    expect(container.querySelector('[data-session-id="a-8"]')).toBeNull();
   });
 });
