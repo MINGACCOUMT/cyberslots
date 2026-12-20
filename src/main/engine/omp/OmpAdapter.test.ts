@@ -10,7 +10,7 @@
  *   · `prompt` 的终局信号是 `prompt_result`（ack 不是终局）；被拒 prompt 的「双 response +
  *     prompt_result{error}」按 error 收口；空载荷（无正文无图片）前置拦截；
  *   · `cancel()` 先撤挂起输入再发协议中断；`setMode` 跨审批档才重启（按会话文件路径恢复）；
- *   · `setPlanMode` 诚实 no-op（不下发、不 respawn、planMode 恒 false）；
+ *   · `setPlanMode` 经 `/plan on|off` 切换并由 `get_state.planModeEnabled` 核验（拒绝/缺字段显式报错）；
  *   · 逐消息 usage = **增量**（禁差分）——两帧相同用量必须累加；
  *   · 子代理卡 8 字段抽样 + `<task-result>` 匹配键 = id；task 工具卡工具名取自帧 `toolName`
  *     （**不是** `rawInput.name` 实例名 —— omp ACP 已知坑）；
@@ -279,17 +279,78 @@ describe('OmpAdapter cancel 与审批档', () => {
     expect(transport.requests[0]).toMatchObject({ type: 'abort_and_restore_queue' });
   });
 
-  it('setPlanMode 诚实 no-op：不下发引擎动作、不 respawn、planMode 恒 false', async () => {
-    const { adapter, events, transport } = await makeAdapter({ permissionMode: 'yolo' });
+  it('setPlanMode 经 /plan on|off 切换并校验 get_state.planModeEnabled，拒绝或旧版缺字段显式报错', async () => {
+    const { adapter, events, transport, emitFrame } = await makeAdapter({ permissionMode: 'yolo' });
+    let enginePlan = false;
+    transport.request = async (command) => {
+      transport.requests.push(command);
+      if (command.type === 'prompt' && (command.message === '/plan on' || command.message === '/plan off')) {
+        enginePlan = command.message === '/plan on';
+        emitFrame({ type: 'command_output', text: enginePlan ? 'Plan mode on.' : 'Plan mode off.' });
+        return { success: true, data: { agentInvoked: false } };
+      }
+      if (command.type === 'get_state') {
+        return { success: true, data: { planModeEnabled: enginePlan } };
+      }
+      return { success: true, data: {} };
+    };
+
     await adapter.setPlanMode(true);
-    await adapter.setPlanMode(false);
-    expect(transport.requests).toHaveLength(0);
-    expect(transport.sent).toHaveLength(0);
+    expect(modesUpdates(events).at(-1)).toMatchObject({ current: 'yolo', planMode: true });
     expect(transport.disposed).toBe(0);
-    const modes = modesUpdates(events);
-    expect(modes.length).toBeGreaterThanOrEqual(2);
-    expect(modes.every((m) => m.planMode === false)).toBe(true);
-    expect(modes.every((m) => m.current === 'yolo')).toBe(true);
+    expect(events.some((e) => e.type === 'system.notice')).toBe(false);
+
+    // 引擎拒绝切换（如 goal 活跃）：显式抛错且不伪造 planMode。
+    transport.request = async (command) => {
+      transport.requests.push(command);
+      if (command.type === 'prompt' && command.message === '/plan off') {
+        emitFrame({ type: 'command_output', text: 'Plan mode is unavailable in a --plan-yolo session.' });
+        return { success: true, data: { agentInvoked: false } };
+      }
+      if (command.type === 'get_state') {
+        return { success: true, data: { planModeEnabled: true } };
+      }
+      return { success: true, data: {} };
+    };
+    await expect(adapter.setPlanMode(false)).rejects.toThrow(/--plan-yolo/);
+    expect(modesUpdates(events).at(-1)).toMatchObject({ current: 'yolo', planMode: true });
+
+    // 旧版 OMP 缺 planModeEnabled：显式报错提示升级。
+    transport.request = async (command) => {
+      transport.requests.push(command);
+      if (command.type === 'get_state') return { success: true, data: {} };
+      return { success: true, data: { agentInvoked: false } };
+    };
+    await expect(adapter.setPlanMode(false)).rejects.toThrow(/19\.8\.3/);
+  });
+
+  it('promptInner 收到本地 /plan 命令（agentInvoked:false）直接收口不挂死，且 propose 结束后刷新 planModeEnabled', async () => {
+    const { adapter, events, transport, emitFrame } = await makeAdapter({ permissionMode: 'yolo' });
+    let enginePlan = false;
+    transport.request = async (command) => {
+      transport.requests.push(command);
+      if (command.type === 'prompt' && command.message === '/plan on') {
+        enginePlan = true;
+        emitFrame({ type: 'command_output', text: 'Plan mode on.' });
+        return { success: true, data: { agentInvoked: false } };
+      }
+      if (command.type === 'get_state') {
+        return { success: true, data: { planModeEnabled: enginePlan } };
+      }
+      return { success: true, data: {} };
+    };
+
+    await adapter.prompt('/plan on');
+    await flush();
+    expect(turnEnds(events)).toHaveLength(0);
+    expect(modesUpdates(events).at(-1)).toMatchObject({ current: 'yolo', planMode: true });
+    expect(events.filter((e) => e.type === 'session.status').at(-1)).toMatchObject({ status: 'idle' });
+
+    // propose 审批结束后引擎退出 plan 模式：tool_execution_end 刷新 get_state 对齐。
+    enginePlan = false;
+    emitFrame({ type: 'tool_execution_end', toolCallId: 'prop-1', toolName: 'propose', result: { content: [] } });
+    await flush();
+    expect(modesUpdates(events).at(-1)).toMatchObject({ current: 'yolo', planMode: false });
   });
 
   it('setMode 审批档映射单一真源：档位 → bucket → spawn flag', () => {

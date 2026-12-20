@@ -65,6 +65,7 @@ import { OmpApprovalMode } from './approvalMode';
 import { TOOL_APPROVAL_APPROVE } from './approvalTitle';
 import { isReadOnlyToolName, readOnlyToolCategory } from '../readOnlyPolicy';
 import { OmpCompactCards } from './compactCard';
+import { extractOmpDataRecord } from './dialect/wireParse';
 import { ompAudit, ompSpawnEnv, resolveOmpCli } from './identity';
 import type { HostToolCallOutcome, OmpHostToolsBridge } from './hostToolsBridge';
 import { prepareOmpPromptFrame, prepareOmpSteerFrame } from './outboundPayload';
@@ -294,6 +295,11 @@ export class OmpAdapter
         this.emitError(source, message, code, status, transient),
       emitQuestionRequest: (req) =>
         this.kernel.applyIntent({ kind: 'permission.request', ...req, isQuestion: true }),
+      emitPlanDocument: (turnId, text) =>
+        this.kernel.applyIntent({ kind: 'plan.document', turnId, text }),
+      onPlanApprovalSettled: () => {
+        void this.runtimeSync.refreshPlanMode();
+      },
     });
     this.runtimeSync = new OmpRuntimeSync({
       emitFrame: (frame) => this.kernel.applyIntent(frame),
@@ -318,6 +324,7 @@ export class OmpAdapter
       emitGoalUpdate: (goal: GoalInfo | null) => this.kernel.applyIntent(decodeOmpGoalUpdateFrame(goal)),
       emitThinkingUpdate: (current, available, model) =>
         this.kernel.applyIntent(decodeOmpThinkingUpdateFrame(current, available, model)),
+      emitModes: () => this.emitModes(),
     });
     this.commandsReady = this.runtimeSync.commandsReady;
     this.turnLifecycle = new OmpTurnLifecycle({
@@ -337,6 +344,9 @@ export class OmpAdapter
       emitError: (source, message, code, status, transient, retry) =>
         this.emitError(source, message, code, status, transient, retry),
       refreshContextUsage: (origin) => this.refreshContextUsage(origin),
+      refreshPlanMode: () => {
+        void this.runtimeSync.refreshPlanMode();
+      },
       notifySteerBoundary: () => this.steerBoundaryListener?.(),
       isManualCompactInFlight: () => this.runtimeSync.manualCompactInFlight,
       isCurrentTransport: (t) => this.transport === t,
@@ -583,6 +593,15 @@ export class OmpAdapter
     if (ack.success === false) {
       log.warn('engine.omp', 'prompt ack reported failure', { detail: str(ack.error) ?? '' });
     }
+    const ackData = extractOmpDataRecord(ack.data);
+    if (ack.success === true && ackData?.agentInvoked === false) {
+      this.turnLifecycle.completeLocalPrompt(pending);
+      void this.runtimeSync.refreshPlanMode();
+      return;
+    }
+    if (ack.success === true && /^\/plan(?:\s|$)/i.test(text.trimStart())) {
+      void this.runtimeSync.refreshPlanMode();
+    }
     await this.turnLifecycle.waitPromptSettled(pending);
   }
 
@@ -649,9 +668,9 @@ export class OmpAdapter
     return this.subagentCoord.listSubagents();
   }
 
-  async setPlanMode(_active: boolean): Promise<void> {
+  async setPlanMode(active: boolean): Promise<void> {
     if (this.readOnly) throw new Error(L('只读分支不可切换 Plan 模式', 'Read-only branch cannot toggle Plan mode'));
-    this.emitModes();
+    await this.runtimeSync.setPlanMode(active);
   }
 
   async assertReadOnlyEnforced(): Promise<{ enforcement: 'native-tool-fence'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
@@ -1105,7 +1124,7 @@ export class OmpAdapter
   }
 
   private emitModes(): void {
-    this.kernel.applyIntent(decodeOmpModesFrame(this.approvalMode.mode));
+    this.kernel.applyIntent(decodeOmpModesFrame(this.approvalMode.mode, this.runtimeSync.planMode));
   }
 
   private emitError(

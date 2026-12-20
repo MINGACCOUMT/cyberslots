@@ -11,6 +11,7 @@ import {
   batchTaskOf,
   commandInfoFrom,
   engineProgressLine,
+  extractPlanApprovalHeader,
   frameBytes,
   goalInfoFrom,
   mapOmpTodoPhases,
@@ -18,6 +19,8 @@ import {
   outputTailLines,
   parseOmpDurationMs,
   parseTaskResultEnvelopes,
+  RPC_PLAN_APPROVE_OPTION,
+  RPC_PLAN_REFINE_OPTION,
   singleValueResponse,
   splitModelRef,
   subagentBackgroundTaskId,
@@ -41,6 +44,17 @@ describe('ompWire', () => {
     ]);
     expect(approvalTitle({ toolName: 'bash', known: true, args: {}, truncated: false })).toMatch(/命令|command/);
     expect(approvalBody({ toolName: 'bash', known: true, args: {}, body: 'ls', truncated: true })).toContain('ls');
+
+    const planViews = approvalOptionViews([RPC_PLAN_APPROVE_OPTION, RPC_PLAN_REFINE_OPTION], true);
+    expect(planViews.map((v) => [v.optionId, v.kind])).toEqual([
+      [RPC_PLAN_APPROVE_OPTION, 'allow_once'],
+      [RPC_PLAN_REFINE_OPTION, 'reject_once'],
+    ]);
+    expect(extractPlanApprovalHeader('Approve plan "Auth refactor" and start implementation?\n\n# Step 1\nDo X')).toEqual({
+      planTitle: 'Auth refactor',
+      preview: '# Step 1\nDo X',
+    });
+    expect(extractPlanApprovalHeader('Custom prompt text')).toEqual({ preview: 'Custom prompt text' });
   });
 
   it('maps todos, todoPhases, commands, and goal states cleanly', () => {

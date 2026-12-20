@@ -142,13 +142,19 @@ export interface ActiveTurn {
   backgroundPending: boolean;
 }
 
-/** 挂起审批（`extension_ui_request{method:"select",options:<审批选项族>}`）。 */
+/** 计划审批 select 的合法 option 文本（对齐 omp `src/modes/rpc/rpc-plan.ts`）。 */
+export const RPC_PLAN_APPROVE_OPTION = 'Approve and execute';
+export const RPC_PLAN_REFINE_OPTION = 'Refine plan';
+
+/** 挂起审批（`extension_ui_request{method:"select",options:<审批选项族>}` 或计划审批）。 */
 export interface PendingApproval {
   kind: 'approval';
   /** 引擎给出的**全部** option 文本（应答即选中项原样回传）。 */
   options: string[];
   /** title 解析出的工具信息（未知工具也有 —— 正文原样透传）。 */
   descriptor: ToolApprovalDescriptor;
+  /** true = omp 原生计划审批（`approval:true` + `planFilePath`），绝不随权限档热切自动批准。 */
+  planReview?: boolean;
 }
 
 /** 富 `ask` 帧的整单流程（逐问出卡，收齐后一次性 `answers[]`）。 */
@@ -498,9 +504,33 @@ export function approvalBody(descriptor: ToolApprovalDescriptor | undefined): st
   return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
 
+/** 解析 omp `rpc-plan.ts` 计划审批 `title`（`Approve plan "<title>" and start implementation?\n\n<preview>`）。 */
+export function extractPlanApprovalHeader(rawTitle: string | undefined): { planTitle?: string; preview?: string } {
+  if (!rawTitle) return {};
+  const match = /^Approve plan "(.+?)" and start implementation\?(?:\r?\n\r?\n([\s\S]*))?$/.exec(rawTitle);
+  if (!match) {
+    const trimmed = rawTitle.trim();
+    return trimmed ? { preview: trimmed } : {};
+  }
+  const planTitle = match[1]?.trim() || undefined;
+  const preview = match[2]?.trim() || undefined;
+  return {
+    ...(planTitle ? { planTitle } : {}),
+    ...(preview ? { preview } : {}),
+  };
+}
+
 /** 引擎审批选项 → 卡片选项：**逐项、原序、原文**映射。 */
-export function approvalOptionViews(options: readonly string[]): PermissionOptionView[] {
+export function approvalOptionViews(options: readonly string[], isPlanApproval = false): PermissionOptionView[] {
   return options.map((option) => {
+    if (isPlanApproval) {
+      if (option === RPC_PLAN_APPROVE_OPTION) {
+        return { optionId: option, name: L('批准并执行', 'Approve and execute'), kind: 'allow_once' };
+      }
+      if (option === RPC_PLAN_REFINE_OPTION) {
+        return { optionId: option, name: L('修改计划', 'Refine plan'), kind: 'reject_once' };
+      }
+    }
     if (option === TOOL_APPROVAL_APPROVE) {
       return { optionId: option, name: L('批准', 'Approve'), kind: 'allow_once' };
     }

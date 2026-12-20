@@ -537,7 +537,7 @@ describe('omp 模型/模式热切（公开管线）', () => {
     expect(harness.driver.finalize().violations).toEqual([]);
   });
 
-  it('plan 轴：omp 无原生 plan，setPlanMode(true) 只如实回 false（不伪造）', async () => {
+  it('plan 轴：omp 通过 /plan on|off 切换并经 get_state.planModeEnabled 核验回流', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cs-switch-omp-plan-'));
     roots.push(root);
     const ompCwd = join(root, 'work');
@@ -556,10 +556,16 @@ describe('omp 模型/模式热切（公开管线）', () => {
     await harness.driver.setPlanMode(true);
     expect(eventsOf(harness.driver.events, 'modes.update').at(-1)).toMatchObject({
       current: 'default',
+      planMode: true,
+    });
+    expect(harness.fake.requests.slice(before).map((r) => r.type)).toEqual(['prompt', 'get_state']);
+    expect(harness.fake.requests[before]).toMatchObject({ type: 'prompt', message: '/plan on' });
+
+    await harness.driver.setPlanMode(false);
+    expect(eventsOf(harness.driver.events, 'modes.update').at(-1)).toMatchObject({
+      current: 'default',
       planMode: false,
     });
-    // 没有任何引擎动作（RPC 面完全不可达 plan）。
-    expect(harness.fake.requests).toHaveLength(before);
     expect(harness.driver.finalize().violations).toEqual([]);
   });
 });

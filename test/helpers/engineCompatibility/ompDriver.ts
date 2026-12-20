@@ -109,6 +109,7 @@ export class FakeOmpTransport extends OmpTransport {
   private interactedCount = 0;
   private afterAbortReplayed = false;
   private pendingTurnEvents = false;
+  private planModeEnabled = false;
   /** holdCompact 模式下挂起的 compact reject（dispose 时兑现，模拟传输销毁）。 */
   private heldCompactReject: ((error: Error) => void) | undefined;
 
@@ -186,10 +187,19 @@ export class FakeOmpTransport extends OmpTransport {
         return Promise.reject(new Error(`omp replay: 缺少 ${type} id=${id} 的 response`));
       }
       if (type === 'prompt') {
-        this.promptId = id;
-        this.promptOpen = true;
-        if (replay.holdTurnEvents === true) this.pendingTurnEvents = true;
-        else this.later(() => this.replayFrames(replay.turnEvents));
+        // 本地斜杠控制命令（如 `/plan on|off`）回执 agentInvoked:false，不开启模型回合，
+        // 也不能提前消费真实用户 prompt 的 turnEvents 或覆盖 promptId。
+        const isLocalControlPrompt =
+          typeof response.data === 'object' &&
+          response.data !== null &&
+          !Array.isArray(response.data) &&
+          (response.data as Record<string, unknown>).agentInvoked === false;
+        if (!isLocalControlPrompt) {
+          this.promptId = id;
+          this.promptOpen = true;
+          if (replay.holdTurnEvents === true) this.pendingTurnEvents = true;
+          else this.later(() => this.replayFrames(replay.turnEvents));
+        }
       } else if (
         (type === 'abort_and_restore_queue' || type === 'abort') &&
         replay.afterAbort &&
@@ -205,6 +215,19 @@ export class FakeOmpTransport extends OmpTransport {
     }
 
     if (type === 'prompt') {
+      const message = typeof command.message === 'string' ? command.message.trim() : '';
+      if (message === '/plan on' || message === '/plan off') {
+        const next = message === '/plan on';
+        this.planModeEnabled = next;
+        this.emit({ type: 'command_output', text: next ? 'Plan mode on.' : 'Plan mode off.' });
+        return Promise.resolve({
+          id,
+          type: 'response',
+          command: 'prompt',
+          success: true,
+          data: { agentInvoked: false },
+        });
+      }
       this.promptId = id;
       this.promptOpen = true;
       this.later(() => {
@@ -349,6 +372,7 @@ export class FakeOmpTransport extends OmpTransport {
           model: MODEL,
           contextUsage: { tokens: 2048, contextWindow: MODEL.contextWindow },
           hasPendingAsyncWork: false,
+          planModeEnabled: this.planModeEnabled,
         });
       case 'get_session_stats':
         return ok({ contextUsage: { tokens: 2048, contextWindow: MODEL.contextWindow } });

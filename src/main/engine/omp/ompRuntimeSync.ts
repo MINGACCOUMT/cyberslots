@@ -111,7 +111,11 @@ export interface OmpRuntimeSyncHost {
   emitUsageUpdate: (used: number, size: number, origin?: 'model-switch') => void;
   emitGoalUpdate: (goal: GoalInfo | null) => void;
   emitThinkingUpdate: (current: string, available: string[], model?: string) => void;
+  emitModes?: () => void;
 }
+
+const PLAN_MODE_ON_OUTPUT = 'Plan mode on.';
+const PLAN_MODE_OFF_OUTPUT = 'Plan mode off.';
 
 export class OmpRuntimeSync {
   overrideResumePath: string | undefined;
@@ -120,6 +124,7 @@ export class OmpRuntimeSync {
   modelValues: string[] = [];
   modelEfforts: string[] | undefined;
   currentThinkingLevel = '';
+  planMode = false;
   lastDumpTools: string[] | undefined;
   engineContextWindow = 0;
   fallbackContextWindow = 0;
@@ -127,6 +132,10 @@ export class OmpRuntimeSync {
   manualCompactInFlight = false;
   private contextUsageReadSeq = 0;
   private contextUsageAppliedSeq = 0;
+  private planModeReadSeq = 0;
+  private planModeAppliedSeq = 0;
+  private planModeChain: Promise<void> = Promise.resolve();
+  private activePlanModeCapture: string[] | undefined;
   private directoryRefreshInFlight = false;
   private goalKey = '';
   private commandsSettled = false;
@@ -204,6 +213,7 @@ export class OmpRuntimeSync {
 
     this.applyModelInfo(extractOmpDataRecord(state.model));
     if (!this.currentModelId && this.modelValues.length > 0) this.currentModelId = this.modelValues[0];
+    this.planMode = state.planModeEnabled === true;
 
     const todoEntries = mapOmpTodoPhases(state.todoPhases);
     if (todoEntries) this.host.emitPlanUpdate(0, todoEntries, true);
@@ -394,9 +404,100 @@ export class OmpRuntimeSync {
     else this.host.emitPlanUpdate(0, entries, true);
   }
 
+  setPlanMode(active: boolean): Promise<void> {
+    const run = this.planModeChain.then(() => this.setPlanModeInner(active));
+    this.planModeChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async setPlanModeInner(active: boolean): Promise<void> {
+    const transport = this.host.requireTransport();
+    const captured: string[] = [];
+    this.activePlanModeCapture = captured;
+    let res: OmpFrame;
+    try {
+      res = await transport.request(
+        { type: 'prompt', message: active ? '/plan on' : '/plan off' },
+        { timeoutMs: CONTROL_REQUEST_TIMEOUT_MS },
+      );
+    } finally {
+      if (this.activePlanModeCapture === captured) this.activePlanModeCapture = undefined;
+    }
+    const flushNonPlanOutput = (): void => {
+      for (const text of captured) {
+        if (text === PLAN_MODE_ON_OUTPUT || text === PLAN_MODE_OFF_OUTPUT) continue;
+        this.host.emitFrame(decodeOmpNoticeFrame(-1, text));
+      }
+    };
+    if (res.success !== true) {
+      flushNonPlanOutput();
+      throw new Error(str(res.error) ?? L('切换 Plan 模式被引擎拒绝', 'Plan mode toggle rejected by the engine'));
+    }
+    const readSeq = ++this.planModeReadSeq;
+    const state = await this.getState();
+    if (this.host.isDisposed()) return;
+    if (typeof state.planModeEnabled !== 'boolean') {
+      flushNonPlanOutput();
+      ompAudit('protocol-mismatch', 'get_state-without-planModeEnabled', state);
+      throw new Error(
+        L(
+          '当前 OMP 版本不支持 RPC Plan 模式（请升级到 19.8.3+）',
+          'Current OMP version does not support RPC Plan mode (upgrade to 19.8.3+)',
+        ),
+      );
+    }
+    const enabled = state.planModeEnabled;
+    if (readSeq >= this.planModeAppliedSeq) {
+      this.planModeAppliedSeq = readSeq;
+      this.planMode = enabled;
+      this.host.emitModes?.();
+    }
+    if (enabled !== active) {
+      const reason = captured
+        .filter((text) => text !== PLAN_MODE_ON_OUTPUT && text !== PLAN_MODE_OFF_OUTPUT)
+        .join('\n')
+        .trim();
+      throw new Error(reason || L('引擎未切换 Plan 模式', 'Engine did not switch Plan mode'));
+    }
+    flushNonPlanOutput();
+  }
+
+  async refreshPlanMode(): Promise<boolean | undefined> {
+    const transport = this.host.getTransport();
+    if (!transport || this.host.isDisposed()) return undefined;
+    const readSeq = ++this.planModeReadSeq;
+    let state: Record<string, unknown>;
+    try {
+      state = await this.getState(undefined, transport);
+    } catch {
+      return undefined;
+    }
+    if (this.host.getTransport() !== transport || this.host.isDisposed()) return undefined;
+    if (typeof state.planModeEnabled !== 'boolean') return undefined;
+    if (readSeq < this.planModeAppliedSeq) return this.planMode;
+    this.planModeAppliedSeq = readSeq;
+    const changed = this.planMode !== state.planModeEnabled;
+    this.planMode = state.planModeEnabled;
+    if (changed) this.host.emitModes?.();
+    return this.planMode;
+  }
+
   onCommandOutput(frame: OmpFrame): void {
     const text = str(frame.text);
     if (!text) return;
+    if (this.activePlanModeCapture) {
+      this.activePlanModeCapture.push(text);
+      return;
+    }
+    const trimmed = text.trim();
+    if (trimmed === PLAN_MODE_ON_OUTPUT || trimmed === PLAN_MODE_OFF_OUTPUT) {
+      const next = trimmed === PLAN_MODE_ON_OUTPUT;
+      if (this.planMode !== next) {
+        this.planModeAppliedSeq = ++this.planModeReadSeq;
+        this.planMode = next;
+        this.host.emitModes?.();
+      }
+    }
     this.host.emitFrame(decodeOmpNoticeFrame(-1, text));
   }
 

@@ -149,8 +149,8 @@ export function decodeOmpSessionStatusFrame(
   };
 }
 
-export function decodeOmpModesFrame(current: PermissionMode): CanonicalFrame {
-  return { kind: 'modes.update', current, available: [...AVAILABLE_MODES], planMode: false };
+export function decodeOmpModesFrame(current: PermissionMode, planMode = false): CanonicalFrame {
+  return { kind: 'modes.update', current, available: [...AVAILABLE_MODES], planMode };
 }
 
 export function decodeOmpModelsFrame(current: string, available: string[]): CanonicalFrame {

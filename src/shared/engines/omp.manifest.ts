@@ -9,7 +9,7 @@ export const OMP_MANIFEST = {
   permissionEffectKey: 'settingEffectPermOmp',
   trustConsequenceKey: 'trustConsequenceOmp',
   mcpToolSupport: 'supported',
-  planModeSupport: false,
+  planModeSupport: true,
   supportsAgentPreset: false,
   planStreamsAsText: false,
   planReviewCarriesNote: false,

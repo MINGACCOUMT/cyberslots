@@ -100,6 +100,7 @@ describe('ompWireDecoder (pure wire -> CanonicalFrame)', () => {
       decodeOmpSessionStatusFrame('running'),
       decodeOmpTurnStartedFrame(1),
       decodeOmpModesFrame('default'),
+      decodeOmpModesFrame('yolo', true),
       decodeOmpModelsFrame('anthropic/claude-4', ['anthropic/claude-4']),
       decodeOmpThinkingUpdateFrame('high', ['low', 'high'], 'claude-4'),
       decodeOmpUsageFrame(1500, 200000, 'model-switch'),

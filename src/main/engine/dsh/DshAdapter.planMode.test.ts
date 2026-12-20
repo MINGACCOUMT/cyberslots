@@ -87,9 +87,9 @@ describe('dsh Plan 闸口（planModeSupported 按 preset 分档）', () => {
     expect(planModeEngineSupported('dsh')).toBe(true);
     // 实例可用性仍按 preset 分档（轴在，但 minimal 档不可用）。
     expect(planModeSupported('dsh', 'minimal')).toBe(false);
-    // 引擎级无 Plan 轴的 omp：UI Plan 入口整条隐藏。
-    expect(planModeEngineSupported('omp')).toBe(false);
-    expect(planModeSupported('omp', undefined)).toBe(false);
+    // 19.8.3 起 omp RPC 支持原生 Plan 轴（/plan on|off + get_state.planModeEnabled）。
+    expect(planModeEngineSupported('omp')).toBe(true);
+    expect(planModeSupported('omp', undefined)).toBe(true);
     // 矩阵为 true 的引擎在轴与实例两侧一致。
     expect(planModeEngineSupported('claude')).toBe(true);
     expect(planModeEngineSupported('codex')).toBe(true);

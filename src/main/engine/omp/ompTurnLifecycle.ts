@@ -127,6 +127,7 @@ export interface OmpTurnLifecycleHost {
     retry?: { text?: string; displayText?: string; maxAttempts?: number },
   ) => void;
   refreshContextUsage: (origin: undefined) => Promise<number | undefined>;
+  refreshPlanMode?: () => void;
   notifySteerBoundary?: () => void;
   isManualCompactInFlight?: () => boolean;
   isCurrentTransport?: (transport: Pick<OmpTransport, 'request'>) => boolean;
@@ -264,6 +265,20 @@ export class OmpTurnLifecycle {
     pendingRef.cancelledBeforeAwait = true;
     if (this.pendingPrompt === pendingRef) this.pendingPrompt = undefined;
     pendingRef.handle.reject(reason);
+  }
+
+  /** 本地斜杠命令回执（`prompt` ack 含 `agentInvoked: false`）：不会有 `prompt_result`，静默收口且不发假 `turn.ended`。 */
+  completeLocalPrompt(pendingRef: OmpPendingPrompt): void {
+    pendingRef.cancelledBeforeAwait = true;
+    if (this.pendingPrompt === pendingRef) this.pendingPrompt = undefined;
+    pendingRef.handle.reject('local-command');
+    this.toolPlaceholders.discardPending();
+    this.activeBackgroundPending = false;
+    this.lastCompletedStopMessage = undefined;
+    this.host.turnWatchdog.disarm();
+    this.turnSettlement.submit({ kind: 'turn.settlement', op: 'turn-abandoned' });
+    if (this.host.kernel.state() === 'running') this.host.kernel.setStatus('idle');
+    this.host.approvalMode.turnSettled();
   }
 
   rejectPendingPrompt(error: Error, reason = error.message): void {
@@ -462,6 +477,7 @@ export class OmpTurnLifecycle {
     this.host.turnWatchdog.releaseTool(toolCallId);
     const toolName = str(frame.toolName) ?? '';
     if (toolName === 'ask') this.host.controlPlane.clearPendingSelectOtherNote();
+    if (toolName === 'propose') this.host.refreshPlanMode?.();
     const text = resultText(frame.result);
     const locations = toolResultLocationsFor(toolName, frame.result) ?? resolvedToolLocationsFor(toolName, frame.result);
     if (text !== undefined) this.host.background.scanToolResultText(toolCallId, toolName, text, 'end');

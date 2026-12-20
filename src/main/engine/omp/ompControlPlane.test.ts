@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
@@ -14,9 +18,14 @@ import type { OmpFrame } from './rpcTransport';
 
 type PermissionRequest = Extract<EngineEvent, { type: 'permission.request' }>;
 
-function setup(unattended = false) {
+function setup(opts: boolean | { unattended?: boolean; readOnly?: boolean; mode?: 'default' | 'auto' | 'yolo' } = false) {
+  const unattended = typeof opts === 'boolean' ? opts : (opts.unattended ?? false);
+  const readOnly = typeof opts === 'boolean' ? false : (opts.readOnly ?? false);
+  const mode = typeof opts === 'boolean' ? 'default' : (opts.mode ?? 'default');
   const events: EngineEvent[] = [];
   const sent: OmpFrame[] = [];
+  const planDocs: Array<{ turnId: number; text: string }> = [];
+  let planExitSynced = 0;
   const requestMock = vi.fn().mockResolvedValue({ success: true });
   const pipeline = new EngineSessionPipeline({
     engine: 'omp',
@@ -26,14 +35,14 @@ function setup(unattended = false) {
   });
   const kernel = pipeline.turnKernel;
   const turnWatchdog = new TurnWatchdog(() => 5, () => {}, () => {});
-  const approvalMode = new OmpApprovalMode('default', {
+  const approvalMode = new OmpApprovalMode(mode, {
     hasActiveTurn: () => true,
     hasSession: () => true,
     isDisposed: () => false,
     emitModes: () => {},
     pendingApprovalIds: () => [],
     approve: () => {},
-    respawn: async () => 'default',
+    respawn: async () => mode,
     reportError: () => {},
     reportStatus: () => {},
     logError: () => {},
@@ -48,6 +57,7 @@ function setup(unattended = false) {
     approvalMode,
     getCwd: () => '/tmp/project',
     getUnattended: () => unattended,
+    getReadOnly: () => readOnly,
     getHostMcpServers: () => undefined,
     getTurnId: () => 1,
     hasActiveTurn: () => true,
@@ -61,9 +71,15 @@ function setup(unattended = false) {
     requireTransport: () => ({ request: requestMock }),
     emitError: (source, message, code) => events.push({ type: 'error', source, message, ...(code ? { code } : {}) }),
     emitQuestionRequest: (req) => events.push({ type: 'permission.request', ...req, isQuestion: true }),
+    emitPlanDocument: (turnId, text) => {
+      planDocs.push({ turnId, text });
+    },
+    onPlanApprovalSettled: () => {
+      planExitSynced += 1;
+    },
   });
 
-  return { cp, events, sent, requestMock, pipeline };
+  return { cp, events, sent, requestMock, pipeline, planDocs, getPlanExitSynced: () => planExitSynced };
 }
 
 const cards = (events: EngineEvent[]): PermissionRequest[] =>
@@ -342,5 +358,102 @@ describe('OmpControlPlane', () => {
       id: 'sel-app-2',
       value: 'Grant once',
     });
+  });
+
+  it('handles planFilePath plan approval: reads full plan file, keeps card in yolo mode, excludes from pendingApprovalIds, denies readOnly, and emits plan.document when unattended', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-plan-cp-'));
+    try {
+      const planFile = join(dir, 'PLAN.md');
+      const fullPlan = '# Full Plan\n\n' + Array.from({ length: 20 }, (_, i) => `- Step ${i + 1}`).join('\n');
+      writeFileSync(planFile, fullPlan, 'utf8');
+
+      // yolo 模式下仍必须出计划审批卡，且不被权限热切列表纳入。
+      const yolo = setup({ mode: 'yolo' });
+      yolo.cp.onExtensionUiRequest({
+        type: 'extension_ui_request',
+        id: 'plan-1',
+        method: 'select',
+        approval: true,
+        title: 'Approve plan "Full Plan" and start implementation?\n\n# Full Plan\n…',
+        options: ['Approve and execute', 'Refine plan'],
+        planFilePath: planFile,
+      });
+      expect(yolo.sent).toHaveLength(0);
+      expect(yolo.cp.pendingApprovalIds()).toEqual([]);
+      expect(cards(yolo.events)).toMatchObject([
+        {
+          requestId: 'plan-1',
+          isQuestion: false,
+          planReview: true,
+          body: fullPlan,
+          options: [
+            { optionId: 'Approve and execute', kind: 'allow_once' },
+            { optionId: 'Refine plan', kind: 'reject_once' },
+          ],
+        },
+      ]);
+      yolo.cp.answerPermission('plan-1', 'Approve and execute');
+      expect(yolo.sent).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'plan-1',
+        value: 'Approve and execute',
+      });
+      expect(yolo.getPlanExitSynced()).toBe(1);
+
+      // 文件缺失时回退到 title 预览正文（不丢卡）。
+      const fallback = setup();
+      fallback.cp.onExtensionUiRequest({
+        type: 'extension_ui_request',
+        id: 'plan-2',
+        method: 'select',
+        approval: true,
+        title: 'Approve plan "Missing" and start implementation?\n\nPreview line 1\nPreview line 2',
+        options: ['Approve and execute', 'Refine plan'],
+        planFilePath: join(dir, 'missing.md'),
+      });
+      expect(cards(fallback.events)[0]).toMatchObject({
+        planReview: true,
+        body: 'Preview line 1\nPreview line 2',
+      });
+
+      // 只读会话绝不批准计划执行。
+      const ro = setup({ readOnly: true });
+      ro.cp.onExtensionUiRequest({
+        type: 'extension_ui_request',
+        id: 'plan-3',
+        method: 'select',
+        approval: true,
+        title: 'Approve plan "RO" and start implementation?\n\n# RO',
+        options: ['Approve and execute', 'Refine plan'],
+        planFilePath: planFile,
+      });
+      expect(cards(ro.events)).toHaveLength(0);
+      expect(ro.sent).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'plan-3',
+        value: 'Refine plan',
+      });
+
+      // 无人值守：先发 plan.document，再自动批准并触发状态同步。
+      const auto = setup({ unattended: true });
+      auto.cp.onExtensionUiRequest({
+        type: 'extension_ui_request',
+        id: 'plan-4',
+        method: 'select',
+        approval: true,
+        title: 'Approve plan "Auto" and start implementation?\n\n# Auto',
+        options: ['Approve and execute', 'Refine plan'],
+        planFilePath: planFile,
+      });
+      expect(auto.planDocs).toEqual([{ turnId: 1, text: fullPlan }]);
+      expect(auto.sent).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'plan-4',
+        value: 'Approve and execute',
+      });
+      expect(auto.getPlanExitSynced()).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -7,6 +7,8 @@
  *  - `OmpHostToolsBridge` 建桥/注册/调用进度/帧预算收敛/cancel/URI 拒绝。
  */
 
+import { readFileSync, statSync } from 'node:fs';
+
 import { ASK_BACK_OPTION_ID, type PermissionOptionView } from '@shared/types';
 
 import { L } from '../../i18n';
@@ -66,16 +68,21 @@ import {
   type PendingApproval,
   type PendingHostCall,
   type PendingSingle,
+  RPC_PLAN_APPROVE_OPTION,
+  RPC_PLAN_REFINE_OPTION,
   approvalBody,
   approvalOptionViews,
   approvalTitle,
   autoResponseFor,
   defaultSingleTitle,
+  extractPlanApprovalHeader,
   frameBytes,
   singleValueResponse,
   str,
   unknownApproval,
 } from './ompWire';
+
+const MAX_PLAN_FILE_BYTES = 4 * 1024 * 1024;
 
 export interface OmpControlPlaneHost {
   readonly kernel: Pick<TurnLifecycleKernel, 'applyIntent' | 'setStatus'>;
@@ -117,6 +124,10 @@ export interface OmpControlPlaneHost {
     /** 显式「返回上一题」重开（普通 requested 省略该键，不写 false）。 */
     reopen?: boolean;
   }) => void;
+  /** 无人值守自动放行计划审批前投递完整计划文档。 */
+  emitPlanDocument?: (turnId: number, text: string) => void;
+  /** 计划审批应答后刷新引擎真实 `planModeEnabled`。 */
+  onPlanApprovalSettled?: () => void;
 }
 
 export class OmpControlPlane {
@@ -152,7 +163,9 @@ export class OmpControlPlane {
   }
 
   pendingApprovalIds(): string[] {
-    return [...this.pendingApprovals.keys()];
+    return [...this.pendingApprovals.entries()]
+      .filter(([, pending]) => !pending.planReview)
+      .map(([id]) => id);
   }
 
   clearPendingSelectOtherNote(): void {
@@ -200,6 +213,11 @@ export class OmpControlPlane {
         return;
       }
       if (frame.approval === true) {
+        const planFilePath = str(frame.planFilePath)?.trim();
+        if (planFilePath) {
+          this.onPlanApprovalRequest(id, options, planFilePath, frame);
+          return;
+        }
         this.onApprovalRequest(id, options, frame);
         return;
       }
@@ -537,6 +555,89 @@ export class OmpControlPlane {
     }
   }
 
+  private readPlanApprovalBody(planFilePath: string, preview: string | undefined): string | undefined {
+    try {
+      const stat = statSync(planFilePath);
+      if (!stat.isFile()) {
+        ompAudit('protocol-mismatch', 'plan-file-not-regular', { planFilePath });
+        return preview;
+      }
+      if (stat.size > MAX_PLAN_FILE_BYTES) {
+        ompAudit('protocol-mismatch', 'plan-file-too-large', { planFilePath, size: stat.size });
+        log.warn('engine.omp', 'plan file exceeded read cap — falling back to preview', {
+          size: stat.size,
+          limit: MAX_PLAN_FILE_BYTES,
+        });
+        const notice = L(
+          `（计划文件超过 ${MAX_PLAN_FILE_BYTES}B，仅展示预览）`,
+          `(Plan file exceeded ${MAX_PLAN_FILE_BYTES}B; showing preview only)`,
+        );
+        return preview ? `${preview}\n\n${notice}` : notice;
+      }
+      const content = readFileSync(planFilePath, 'utf8');
+      if (content.trim().length > 0) return content;
+      return preview;
+    } catch (err) {
+      ompAudit('protocol-mismatch', 'plan-file-read-failed', {
+        planFilePath,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      log.warn('engine.omp', 'failed to read plan file — falling back to preview', {
+        reason: err instanceof Error ? err.name : 'read-failed',
+      });
+      return preview;
+    }
+  }
+
+  private onPlanApprovalRequest(id: string, options: string[], planFilePath: string, frame: OmpFrame): void {
+    const rawTitle = str(frame.title);
+    const { planTitle, preview } = extractPlanApprovalHeader(rawTitle);
+    const body = this.readPlanApprovalBody(planFilePath, preview);
+    if (this.host.getReadOnly?.() === true) {
+      log.warn('session', 'read-only plan approval denied', {
+        sessionId: this.host.getSessionId?.() ?? 'omp',
+        engine: 'omp',
+        reason: 'plan-approval-deny',
+      });
+      const response = options.includes(RPC_PLAN_REFINE_OPTION)
+        ? { value: RPC_PLAN_REFINE_OPTION }
+        : { cancelled: true as const };
+      if (!this.respondUi(id, response)) {
+        this.host.onReadOnlySettlementFailed?.('deny-send-failed');
+      }
+      return;
+    }
+    const turnId = this.host.getTurnId();
+    if (this.host.getUnattended()) {
+      if (body) this.host.emitPlanDocument?.(turnId, body);
+      const approveValue = options.includes(RPC_PLAN_APPROVE_OPTION) ? RPC_PLAN_APPROVE_OPTION : options[0];
+      log.info('engine.omp', 'unattended: auto-approving plan approval', { requestId: id });
+      this.respondUi(id, approveValue ? { value: approveValue } : { cancelled: true });
+      this.host.onPlanApprovalSettled?.();
+      return;
+    }
+    const descriptor = { ...unknownApproval(body), toolName: 'propose' };
+    this.pendingApprovals.set(id, { kind: 'approval', options, descriptor, planReview: true });
+    this.host.turnWatchdog.pause();
+    const title = planTitle
+      ? L(
+          `批准计划「${planTitle}」并开始执行？`,
+          `Approve plan "${planTitle}" and start implementation?`,
+        )
+      : L('批准计划并开始执行？', 'Approve the plan and start executing?');
+    this.host.kernel.applyIntent({
+      kind: 'permission.request',
+      turnId,
+      requestId: id,
+      isQuestion: false,
+      title,
+      ...(body ? { body } : {}),
+      planReview: true,
+      options: approvalOptionViews(options, true),
+    });
+    this.host.kernel.setStatus('awaiting');
+  }
+
   private onApprovalRequest(id: string, options: string[], frame: OmpFrame): void {
     const rawTitle = str(frame.title);
     const descriptor = parseToolApprovalTitle(rawTitle) ?? unknownApproval(rawTitle);
@@ -617,6 +718,7 @@ export class OmpControlPlane {
       }
     }
     this.host.kernel.applyIntent({ kind: 'permission.resolved', requestId, optionId: selected, note });
+    if (pending.planReview) this.host.onPlanApprovalSettled?.();
     if (this.host.hasActiveTurn()) this.host.kernel.setStatus('running');
   }
 
