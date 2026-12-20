@@ -2,6 +2,19 @@ import { resolve } from 'node:path';
 
 import { configDefaults, defineConfig } from 'vitest/config';
 
+function resolveMaxWorkers(): number | string | undefined {
+  const raw = process.env.CS_VITEST_MAX_WORKERS?.trim();
+  if (!raw) return process.env.CI ? undefined : '40%';
+  if (/^\d+$/u.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n) && n >= 1) return n;
+  } else if (/^\d+%$/u.test(raw)) {
+    const pct = Number(raw.slice(0, -1));
+    if (Number.isSafeInteger(pct) && pct >= 1 && pct <= 100) return `${pct}%`;
+  }
+  throw new RangeError(`CS_VITEST_MAX_WORKERS 无效：${raw}（应为正整数或 1%–100% 百分比）`);
+}
+
 // 仅供 vitest 使用：service 级单测（BrowserService/ComputerService）运行时需要
 // 解析 '@shared' 别名（electron.vite.config.ts 的 alias 对 vitest 不生效）。
 // 既有 policy/snapshot 纯函数测试不依赖别名，行为不受影响。
@@ -36,8 +49,10 @@ export default defineConfig({
     // 1 worker 10.7s / 795MB，3 workers 5.2s / 1.1GB，7 workers 4.7s / 1.4GB ——
     // 3 是拐点；再往上只快约 10%，内存与 CPU 争用却继续涨。
     // CI 保持 vitest 默认（availableParallelism - 1），以最短时间跑完。
-    // 需要临时提速：`npx vitest run --maxWorkers=6`。
-    maxWorkers: process.env.CI ? undefined : '40%',
+    // 本地支持 CS_VITEST_MAX_WORKERS=1|2|50% 按需限流（低配多对话防 swap）；
+    // CI 行为 lane 分片只由 scripts/run-gates.mjs 仅对 GATES.test 以 CLI --shard 传入，
+    // 不在本配置全局读取 CS_VITEST_SHARD，杜绝串扰接缝包/定向门禁。
+    maxWorkers: resolveMaxWorkers(),
 
     // ---------------------------------------------------------------- coverage
     // 棘轮门的取数口：`npm run test:coverage` 产出 coverage/coverage-final.json，

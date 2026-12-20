@@ -468,6 +468,11 @@ const GATES = {
     cmd: process.execPath,
     args: ['scripts/airspace-guard.mjs', '--check-allowlist'],
   },
+  'popup-airspace:selftest': {
+    label: 'popup airspace 隔离静态守卫自检（P1–P4 正反例）',
+    cmd: process.execPath,
+    args: ['scripts/popup-airspace-guard.mjs', '--selftest'],
+  },
   'deps:selftest': {
     label: '依赖方向门禁自检（D1–D15 正反例 + 棘轮三态）',
     cmd: process.execPath,
@@ -694,6 +699,8 @@ const GATES = {
     label: '全量单测',
     cmd: 'npm',
     args: ['test'],
+    // 唯一消费 CS_VITEST_SHARD 的门禁：经 CLI `-- --shard=<index>/<count>` 仅作用于当次进程。
+    allowShard: true,
   },
   'test:coverage': {
     label: '全量单测（含覆盖率采集）',
@@ -824,6 +831,10 @@ const GATES = {
       'test/perf/perfArchitectureInvariants.test.ts',
       'test/perf/envelope.test.ts',
     ],
+    // 行为 lane 分片执行时只在主分片（1/N）跑一次，并在同批含 test 时排在 test 之后，
+    // 避免 4 分片重复跑 4 遍及与全核 Vitest 争抢 4 核 runner 内存/CPU。
+    shardOnlyIndex: 1,
+    runAfterIfPresent: ['test'],
   },
   'release-notes:check': {
     label: '双语 Release Notes 出版规范与双处接线守卫（契约 841）',
@@ -840,6 +851,7 @@ const GATES = {
 /** 命名聚合：本地与 CI 共用同一份声明。 */
 const AGGREGATES = {
   'ci-static': [
+    'gates:selftest',
     'typecheck',
     'typecheck:web',
     'typecheck:mobile',
@@ -895,6 +907,7 @@ const AGGREGATES = {
     'agents-md:selftest',
     'airspace:selftest',
     'airspace:allowlist',
+    'popup-airspace:selftest',
     'scope:selftest',
     'test-policy',
     'test-policy:selftest',
@@ -905,7 +918,6 @@ const AGGREGATES = {
     'stream-kernel:guard',
     'precommit:guard',
     'precommit:selftest',
-    'gates:selftest',
     'rpc-parity',
     'rpc-parity:selftest',
     'ipc-parity',
@@ -1058,20 +1070,117 @@ function topoLayers(names, gateTable = GATES) {
   return layers;
 }
 
+/**
+ * 纯函数：把在当前执行集合内的 `runAfterIfPresent` 合并进 `after`，供 runAggregates / cmdList / selftest 共享。
+ */
+function buildEffectiveOrderTable(names, gateTable = GATES) {
+  const activeSet = new Set(names);
+  const orderTable = { ...gateTable };
+  for (const g of names) {
+    const extraAfter = (gateTable[g]?.runAfterIfPresent ?? []).filter((d) => activeSet.has(d));
+    if (extraAfter.length) {
+      orderTable[g] = {
+        ...gateTable[g],
+        after: [...new Set([...(gateTable[g].after ?? []), ...extraAfter])],
+      };
+    }
+  }
+  return orderTable;
+}
+
 // ------------------------------------------------------------------ 执行
 
+/** 在环境变量对象中大小写不敏感地读取键值（优先精确匹配，忽略 undefined 值，兼容 Windows 混合大小写环境块）。 */
+function readEnvCaseInsensitive(env, name) {
+  if (!env) return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, name) && env[name] !== undefined) {
+    return env[name];
+  }
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && k.toLowerCase() === target) return v;
+  }
+  return undefined;
+}
+
+/** 大小写不敏感地删除环境变量键（防 Windows CreateProcess 同名异大小写双键冲突）。 */
+function deleteEnvCaseInsensitive(target, key) {
+  const lower = key.toLowerCase();
+  for (const existing of Object.keys(target)) {
+    if (existing.toLowerCase() === lower) delete target[existing];
+  }
+}
+
+/** 大小写不敏感地设置或删除环境变量（undefined/null 表示删除键而非留空串）。 */
+function setOrDeleteEnv(target, key, value) {
+  deleteEnvCaseInsensitive(target, key);
+  if (value !== undefined && value !== null) {
+    target[key] = String(value);
+  }
+}
+
+/**
+ * 解析并强校验 CS_VITEST_SHARD（`<index>/<count>`，1 <= index <= count 且为安全整数）。
+ * 空值返回 null；非法格式或越界立即抛 RangeError（fail-closed）。
+ */
+function parseVitestShard(raw) {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const match = /^(\d+)\/(\d+)$/u.exec(trimmed);
+  if (match) {
+    const index = Number(match[1]);
+    const count = Number(match[2]);
+    if (Number.isSafeInteger(index) && Number.isSafeInteger(count) && count >= 1 && index >= 1 && index <= count) {
+      return { index, count, spec: `${index}/${count}` };
+    }
+  }
+  throw new RangeError(`CS_VITEST_SHARD 无效：${trimmed}（应为 <index>/<count>，且 1 <= index <= count）`);
+}
+
+/**
+ * 解析单条门禁的执行环境变量：
+ *   - 支持 gate.env 大小写不敏感地覆盖或删除键（undefined/null 即删键）；
+ *   - 支持 engine 注入 CS_TARGET_ENGINE；
+ *   - 最终始终大小写不敏感地剥离 CS_VITEST_SHARD（分片只经 GATES.test CLI 参数传递，永不泄漏给子进程）。
+ */
+function resolveGateEnv(gate, { baseEnv = process.env, engine } = {}) {
+  const out = { ...baseEnv };
+  if (gate?.env) {
+    for (const [k, v] of Object.entries(gate.env)) {
+      setOrDeleteEnv(out, k, v);
+    }
+  }
+  if (engine) {
+    setOrDeleteEnv(out, 'CS_TARGET_ENGINE', engine);
+  }
+  deleteEnvCaseInsensitive(out, 'CS_VITEST_SHARD');
+  return out;
+}
+
+/** 解析单条门禁的实际启动参数（cmd / args / env）：仅 allowShard 门禁追加 --shard CLI 参数。 */
+function resolveGateInvocation(gate, { baseEnv = process.env, engine, shard = null } = {}) {
+  const env = resolveGateEnv(gate, { baseEnv, engine });
+  const args = [...(gate.args ?? [])];
+  if (shard && gate.allowShard) {
+    if (gate.cmd === 'npm') args.push('--', `--shard=${shard.spec}`);
+    else args.push(`--shard=${shard.spec}`);
+  }
+  return { cmd: gate.cmd, args, env };
+}
+
 /** 跑一条门禁；返回 {ok, code, ms}。 */
-function runGate(name, gate, { engine } = {}) {
+function runGate(name, gate, { engine, shard = null, baseEnv = process.env } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
-    const env = engine ? { ...process.env, CS_TARGET_ENGINE: engine } : process.env;
-    const child = spawn(gate.cmd, gate.args, {
+    const { cmd, args, env } = resolveGateInvocation(gate, { baseEnv, engine, shard });
+    const child = spawn(cmd, args, {
       cwd: ROOT,
       env,
       stdio: 'inherit',
       shell: false,
       // Windows 上 npm 是 .cmd，spawn 不带 shell 找不到 —— 显式走 npm.cmd。
-      ...(process.platform === 'win32' && gate.cmd === 'npm' ? { shell: true } : {}),
+      ...(process.platform === 'win32' && cmd === 'npm' ? { shell: true } : {}),
     });
     child.on('error', (err) => {
       console.error(`[gates] ${name} 无法启动：${err.message}`);
@@ -1089,6 +1198,7 @@ async function runAggregates(
     engine,
     changedFiles,
     tiers,
+    env = process.env,
     gateTable = GATES,
     aggregates = AGGREGATES,
     runner = runGate,
@@ -1138,8 +1248,23 @@ async function runAggregates(
       );
     }
   }
-  const names = planGates(aggregateNames, effectiveGateTable, effectiveAggregates);
-  const layers = topoLayers(names, effectiveGateTable);
+  const plannedNames = planGates(aggregateNames, effectiveGateTable, effectiveAggregates);
+  // 无论本次聚合是否含分片门禁，先强校验 CS_VITEST_SHARD（畸形值全局 fail-closed），
+  // 仅当集合包含 allowShard 门禁时才激活分片（单跑 perf:budget 等合法环境值自动忽略）。
+  const parsedShard = parseVitestShard(readEnvCaseInsensitive(env, 'CS_VITEST_SHARD'));
+  const hasShardableGate = plannedNames.some((g) => Boolean(effectiveGateTable[g]?.allowShard));
+  const activeShard = hasShardableGate ? parsedShard : null;
+  const names = [];
+  for (const g of plannedNames) {
+    const onlyIdx = effectiveGateTable[g]?.shardOnlyIndex;
+    if (activeShard && onlyIdx !== undefined && activeShard.index !== onlyIdx) {
+      log(`[gates] 非主分片 ${activeShard.spec} 略过 ${g}（仅在主分片 ${onlyIdx}/${activeShard.count} 执行）`);
+      continue;
+    }
+    names.push(g);
+  }
+  const orderTable = buildEffectiveOrderTable(names, effectiveGateTable);
+  const layers = topoLayers(names, orderTable);
   const limit = Math.max(1, concurrency ?? Math.min(4, os.cpus().length || 1));
   // ci-all 是本地「一次跑齐」聚合：关闭 failFast 以兑现 AGENTS.md 的一次跑齐
   // （HEAD 的 failFast=true 会在静态失败后跳过后续层；这是有意的行为变更）。
@@ -1147,7 +1272,7 @@ async function runAggregates(
   const effectiveFailFast = failFast && !aggregateNames.includes('ci-all');
 
   log(
-    `[gates] 聚合：${aggregateNames.join(', ')}${effectiveEngine ? `（目标引擎 ${effectiveEngine}）` : ''}（${names.length} 条门禁，${layers.length} 层，并发 ${limit}）`,
+    `[gates] 聚合：${aggregateNames.join(', ')}${effectiveEngine ? `（目标引擎 ${effectiveEngine}）` : ''}${activeShard ? `（分片 ${activeShard.spec}）` : ''}（${names.length} 条门禁，${layers.length} 层，并发 ${limit}）`,
   );
   for (const [i, layer] of layers.entries()) {
     log(`[gates] 第 ${i + 1} 层：${layer.join(', ')}`);
@@ -1187,8 +1312,10 @@ async function runAggregates(
       }
       const settled = await Promise.all(
         runnable.map(async (g) => {
-          log(`\n[gates] ▶ ${g} — ${effectiveGateTable[g].label}`);
-          const r = await runner(g, effectiveGateTable[g], { engine: effectiveEngine });
+          const gateDef = effectiveGateTable[g];
+          const shardForGate = activeShard && gateDef.allowShard ? activeShard : null;
+          log(`\n[gates] ▶ ${g}${shardForGate ? ` [shard ${shardForGate.spec}]` : ''} — ${gateDef.label}`);
+          const r = await runner(g, gateDef, { engine: effectiveEngine, shard: shardForGate, baseEnv: env });
           results.set(g, r);
           const soft = !r.ok && effectiveGateTable[g].allowFailure;
           log(
@@ -1249,13 +1376,20 @@ function cmdList() {
   for (const [name, gates] of Object.entries(AGGREGATES)) {
     console.log(`\n  ${name}（${gates.length}）`);
     for (const g of gates) {
-      const needs = GATES[g].needs ?? [];
-      console.log(`    ${g}${needs.length ? `  ← needs: ${needs.join(', ')}` : ''}`);
+      const gateDef = GATES[g];
+      const tags = [];
+      if (gateDef.needs?.length) tags.push(`needs: ${gateDef.needs.join(', ')}`);
+      if (gateDef.after?.length) tags.push(`after: ${gateDef.after.join(', ')}`);
+      if (gateDef.runAfterIfPresent?.length) tags.push(`afterIfPresent: ${gateDef.runAfterIfPresent.join(', ')}`);
+      if (gateDef.shardOnlyIndex !== undefined) tags.push(`shardOnly: ${gateDef.shardOnlyIndex}`);
+      if (gateDef.allowShard) tags.push('allowShard');
+      console.log(`    ${g}${tags.length ? `  ← ${tags.join(' | ')}` : ''}`);
     }
   }
   console.log('\n[gates] 门禁依赖图（拓扑分层）：');
   for (const name of Object.keys(AGGREGATES)) {
-    const layers = topoLayers(planGates([name]));
+    const planned = planGates([name]);
+    const layers = topoLayers(planned, buildEffectiveOrderTable(planned));
     console.log(`  ${name}: ${layers.map((l, i) => `L${i + 1}[${l.join(' ')}]`).join(' → ')}`);
   }
 }
@@ -1374,11 +1508,11 @@ async function cmdSelftest() {
     }
   }
 
-  // 4) 真实聚合必须能展开且依赖闭包完整（防止本仓声明写错）。
+  // 4) 真实聚合必须能展开且依赖闭包完整（含 runAfterIfPresent 合并后的有效分层，防止拼写/成环）。
   for (const name of Object.keys(AGGREGATES)) {
     try {
       const planned = planGates([name]);
-      topoLayers(planned);
+      topoLayers(planned, buildEffectiveOrderTable(planned));
       if (!planned.length) problems.push(`[selftest] 聚合 ${name} 展开为空`);
     } catch (err) {
       problems.push(`[selftest] 聚合 ${name} 无法展开：${err.message}`);
@@ -1422,10 +1556,37 @@ async function cmdSelftest() {
     }
   }
 
-  // 7) allowFailure 必须真的是布尔（写成字符串 'true' 会被当假值 → 灰度门禁静默变硬门禁）。
+  // 7) 声明字段类型与不变量守卫：allowFailure/allowShard 必须为布尔；shardOnlyIndex 必须为正安全整数；
+  //    runAfterIfPresent 必须全部指向 GATES 已定义门禁；任何门禁的 needs 不得指向带 shardOnlyIndex 的门禁
+  //    （次分片会略过 shardOnlyIndex 门禁，若存在下游 needs 会绕过硬依赖）。
   for (const [name, gate] of Object.entries(GATES)) {
     if (gate.allowFailure !== undefined && typeof gate.allowFailure !== 'boolean') {
       problems.push(`[selftest] 门禁 ${name} 的 allowFailure 不是布尔值`);
+    }
+    if (gate.allowShard !== undefined && typeof gate.allowShard !== 'boolean') {
+      problems.push(`[selftest] 门禁 ${name} 的 allowShard 不是布尔值`);
+    }
+    if (
+      gate.shardOnlyIndex !== undefined &&
+      (typeof gate.shardOnlyIndex !== 'number' || !Number.isSafeInteger(gate.shardOnlyIndex) || gate.shardOnlyIndex < 1)
+    ) {
+      problems.push(`[selftest] 门禁 ${name} 的 shardOnlyIndex 必须为正安全整数`);
+    }
+    if (gate.runAfterIfPresent !== undefined) {
+      if (!Array.isArray(gate.runAfterIfPresent)) {
+        problems.push(`[selftest] 门禁 ${name} 的 runAfterIfPresent 必须是数组`);
+      } else {
+        for (const dep of gate.runAfterIfPresent) {
+          if (typeof dep !== 'string' || !GATES[dep]) {
+            problems.push(`[selftest] 门禁 ${name} 的 runAfterIfPresent 引用了不存在的门禁：${String(dep)}`);
+          }
+        }
+      }
+    }
+    for (const dep of gate.needs ?? []) {
+      if (GATES[dep]?.shardOnlyIndex !== undefined) {
+        problems.push(`[selftest] 门禁 ${name} 的硬依赖 needs 指向了仅主分片门禁 ${dep}`);
+      }
     }
   }
 
@@ -1568,6 +1729,562 @@ async function cmdSelftest() {
     }
     if (singleMatrix.includes('macos-latest')) {
       problems.push(`[selftest] 矩阵判据读错了 job：取到 build 的 os 列表（${singleMatrix.join(', ')}）而不是 platform 块`);
+    }
+    // CI 的 test 分片矩阵必须完整连续（1/N..N/N，无漏片/重片），且 CS_VITEST_SHARD 精确绑定在
+    // job 级 env 或执行 check:ci:behavior 的步骤上 + fail-fast: false。
+    const extractStepBlocks = (block) => {
+      const lines = block.split('\n');
+      const stepsIdx = lines.findIndex((line) => /^    steps:\s*$/u.test(line));
+      if (stepsIdx < 0) return { jobHeader: block, steps: [] };
+      const jobHeader = lines.slice(0, stepsIdx).join('\n');
+      const steps = [];
+      let current = null;
+      for (let i = stepsIdx + 1; i < lines.length; i += 1) {
+        if (/^      -\s+/u.test(lines[i])) {
+          if (current) steps.push(current.join('\n'));
+          current = [lines[i]];
+        } else if (current) {
+          current.push(lines[i]);
+        }
+      }
+      if (current) steps.push(current.join('\n'));
+      return { jobHeader, steps };
+    };
+    // 按缩进精确提取某一步骤/头部中 `env:` 块内是否存在合法的 CS_VITEST_SHARD: ${{ matrix.shard }}。
+    // 严格校验缩进层级与行尾锚点，防止跨键吞入同级 `with:` 或放行尾随垃圾字符。
+    const hasShardEnv = (text) => {
+      const lines = text.split('\n');
+      const shardValRe =
+        /^\s+CS_VITEST_SHARD:\s*(?:'\$\{\{\s*matrix\.shard\s*\}\}'|"\$\{\{\s*matrix\.shard\s*\}\}"|\$\{\{\s*matrix\.shard\s*\}\})\s*$/u;
+      for (let i = 0; i < lines.length; i += 1) {
+        const m = /^(\s+)env:\s*$/u.exec(lines[i]);
+        if (!m) continue;
+        const envIndent = m[1].length;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (!line.trim()) continue;
+          const indent = line.length - line.trimStart().length;
+          if (indent <= envIndent) break;
+          if (shardValRe.test(stripYamlComment(line))) return true;
+        }
+      }
+      return false;
+    };
+    const validateTestShardJob = (block) => {
+      const errs = [];
+      if (!block) return ['CI 缺少 test job 块'];
+      const { jobHeader, steps } = extractStepBlocks(block);
+      const shardListRaw = /matrix:\s*[\s\S]*?shard:\s*\[([^\]]*)\]/u.exec(jobHeader)?.[1] ?? '';
+      const shards = shardListRaw
+        .split(',')
+        .map((s) => s.trim().replace(/^['"]|['"]$/gu, ''))
+        .filter(Boolean);
+      if (shards.length < 2) {
+        errs.push(`CI test 矩阵 shard 数量应 >= 2（实际：${shards.join(', ') || '未声明'}）`);
+      } else {
+        const seen = new Set();
+        for (const entry of shards) {
+          const m = /^(\d+)\/(\d+)$/u.exec(entry);
+          if (!m) {
+            errs.push(`CI test shard 格式非法：${entry}`);
+            continue;
+          }
+          const idx = Number(m[1]);
+          const total = Number(m[2]);
+          if (total !== shards.length || idx < 1 || idx > total) {
+            errs.push(`CI test shard 编号与总数不匹配：${entry}（共 ${shards.length} 项）`);
+          }
+          if (seen.has(idx)) errs.push(`CI test shard 编号重复：${entry}`);
+          seen.add(idx);
+        }
+        for (let i = 1; i <= shards.length; i += 1) {
+          if (!seen.has(i)) errs.push(`CI test 缺少分片 ${i}/${shards.length}`);
+        }
+      }
+      const behaviorSteps = steps.filter((step) => laneCallsOf(step).includes('ci-behavior'));
+      if (behaviorSteps.length === 0) {
+        errs.push('CI test job 未找到调用 ci-behavior 的步骤');
+      } else if (!hasShardEnv(jobHeader) && !behaviorSteps.every((step) => hasShardEnv(step))) {
+        errs.push('CI test job 未在 job 级 env 或 ci-behavior 执行步骤上绑定 CS_VITEST_SHARD: ${{ matrix.shard }}');
+      }
+      if (!/^\s+fail-fast:\s*false\s*$/mu.test(jobHeader)) {
+        errs.push('CI test 矩阵未在 strategy 中设置 fail-fast: false（单分片失败会取消兄弟分片信号）');
+      }
+      return errs;
+    };
+    for (const err of validateTestShardJob(jobBlockOf(ciYml, 'test'))) {
+      problems.push(`[selftest] ${err}`);
+    }
+    // 分片完整性反例自检（漏片 / 重片 / 缺 env / env 错挂步骤 / 跨键 with 注入 / 尾随垃圾 / 步骤名冒充 fail-fast / 单片 / 错总数）。
+    const shardNegFixtures = [
+      [
+        '缺失 4/4 分片',
+        [
+          'jobs:',
+          '  other:',
+          '    strategy:',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/4', '2/4', '3/4']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        '重复 2/4 分片',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/4', '2/4', '2/4', '4/4']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        '漏传 CS_VITEST_SHARD',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '    steps:',
+          '      - name: Run',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        'CS_VITEST_SHARD 错挂在无关步骤',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '    steps:',
+          '      - name: Checkout',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: echo ok',
+          '      - name: Run',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        'CS_VITEST_SHARD 误落在同级 with 键下',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          OTHER: 1',
+          '        with:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        'CS_VITEST_SHARD 带尾随垃圾字符',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}_GARBAGE',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        '缺少 fail-fast: false（步骤名冒充）',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      matrix:',
+          "        shard: ['1/2', '2/2']",
+          '    steps:',
+          '      - name: fail-fast: false',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        '单分片 1/1',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/1']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+      [
+        '分片总数不匹配 1/3,2/3',
+        [
+          'jobs:',
+          '  test:',
+          '    strategy:',
+          '      fail-fast: false',
+          '      matrix:',
+          "        shard: ['1/3', '2/3']",
+          '    steps:',
+          '      - name: Run',
+          '        env:',
+          '          CS_VITEST_SHARD: ${{ matrix.shard }}',
+          '        run: npm run check:ci:behavior',
+        ].join('\n'),
+      ],
+    ];
+    for (const [label, sample] of shardNegFixtures) {
+      if (validateTestShardJob(jobBlockOf(sample, 'test')).length === 0) {
+        problems.push(`[selftest] 反例未被检出：${label} 时 validateTestShardJob 仍放行`);
+      }
+    }
+
+    // all-checks-passed 聚合判定与 needs 同步守卫（契约 344：新增 lane 未写入 needs/失败 if 或漏 !cancelled() 必须红）。
+    const extractYamlFieldValue = (block, key) => {
+      const lines = block.split('\n');
+      const keyRe = new RegExp(`^(\\s*)(?:-\\s+)?${key}:\\s*(.*)$`, 'u');
+      for (let i = 0; i < lines.length; i += 1) {
+        const m = keyRe.exec(lines[i]);
+        if (!m) continue;
+        const baseIndent = m[1].length + (lines[i].trimStart().startsWith('- ') ? 2 : 0);
+        const inline = stripYamlComment(m[2]).trim();
+        if (inline && !/^[|>]/u.test(inline)) return inline;
+        const collected = [];
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (!line.trim()) continue;
+          const indent = line.length - line.trimStart().length;
+          if (indent <= baseIndent) break;
+          collected.push(stripYamlComment(line.trim()));
+        }
+        return collected.join('\n');
+      }
+      return '';
+    };
+    const extractNeedsList = (jobHeader) => {
+      const flow = /^\s+needs:\s*\[([^\]]*)\]/mu.exec(jobHeader);
+      if (flow) {
+        return flow[1]
+          .split(',')
+          .map((s) => s.trim().replace(/^['"]|['"]$/gu, ''))
+          .filter(Boolean);
+      }
+      const lines = jobHeader.split('\n');
+      const idx = lines.findIndex((l) => /^\s+needs:\s*$/u.test(l));
+      if (idx < 0) return [];
+      const baseIndent = lines[idx].length - lines[idx].trimStart().length;
+      const out = [];
+      for (let j = idx + 1; j < lines.length; j += 1) {
+        const line = lines[j];
+        if (!line.trim()) continue;
+        if (line.length - line.trimStart().length <= baseIndent) break;
+        const item = /^\s+-\s+([A-Za-z0-9_-]+)/u.exec(line);
+        if (item) out.push(item[1]);
+      }
+      return out;
+    };
+    const extractTopLevelJobs = (yml) => {
+      const lines = yml.split('\n');
+      const jobsStart = lines.findIndex((l) => /^jobs:\s*$/u.test(l));
+      if (jobsStart < 0) return [];
+      const out = [];
+      for (let i = jobsStart + 1; i < lines.length; i += 1) {
+        if (/^\S/u.test(lines[i])) break;
+        const m = /^  ([A-Za-z0-9_-]+):\s*$/u.exec(lines[i]);
+        if (m) out.push(m[1]);
+      }
+      return out;
+    };
+    const validateAllChecksPassed = (yml) => {
+      const errs = [];
+      const block = jobBlockOf(yml, 'all-checks-passed');
+      if (!block) return ['CI 缺少 all-checks-passed job 块'];
+      const { jobHeader, steps } = extractStepBlocks(block);
+      const jobIf = extractYamlFieldValue(jobHeader, 'if');
+      if (!/!cancelled\(\)|always\(\)/u.test(jobIf)) {
+        errs.push('CI all-checks-passed 缺少 job 级 if: ${{ !cancelled() }}（上游失败时会被跳过留下假绿）');
+      }
+      const neededJobs = extractNeedsList(jobHeader);
+      if (neededJobs.length === 0) {
+        errs.push('CI all-checks-passed 未声明 needs 列表');
+        return errs;
+      }
+      const upstreamJobs = extractTopLevelJobs(yml).filter((j) => j !== 'all-checks-passed');
+      for (const upstream of upstreamJobs) {
+        if (!neededJobs.includes(upstream)) {
+          errs.push(`CI 上游 job ${upstream} 未加入 all-checks-passed 的 needs 列表`);
+        }
+      }
+      const failStep = steps.find((step) => /(?:^|[;&|]\s*)exit\s+1(?:\s|$)/mu.test(extractRunBodies(step)));
+      if (!failStep) {
+        errs.push('CI all-checks-passed 缺少命令级 exit 1 失败判定步骤');
+        return errs;
+      }
+      const ifExpr = extractYamlFieldValue(failStep, 'if');
+      if (!ifExpr) {
+        errs.push('CI all-checks-passed 失败判定步骤缺少 if 条件');
+        return errs;
+      }
+      for (const job of neededJobs) {
+        if (job === 'coverage') {
+          if (
+            !/needs\.coverage\.result\s*==\s*'failure'/u.test(ifExpr) ||
+            !/needs\.coverage\.result\s*==\s*'cancelled'/u.test(ifExpr)
+          ) {
+            errs.push('CI all-checks-passed 未拦截 needs.coverage.result 的 failure/cancelled 状态');
+          }
+          if (
+            !/github\.event_name\s*==\s*'schedule'/u.test(ifExpr) ||
+            !/github\.event_name\s*==\s*'workflow_dispatch'/u.test(ifExpr) ||
+            !/needs\.coverage\.result\s*!=\s*'success'/u.test(ifExpr)
+          ) {
+            errs.push('CI all-checks-passed 未在 schedule/workflow_dispatch 下强制校验 needs.coverage.result == success');
+          }
+        } else if (!new RegExp(`\\bneeds\\.${job}\\.result\\s*!=\\s*'success'`, 'u').test(ifExpr)) {
+          errs.push(`CI all-checks-passed 的失败判定 if 未检查 needs.${job}.result != 'success'`);
+        }
+      }
+      return errs;
+    };
+    for (const err of validateAllChecksPassed(ciYml)) {
+      problems.push(`[selftest] ${err}`);
+    }
+    const acpNegFixtures = [
+      [
+        'needs 含 extra 但 if 未检查',
+        [
+          'jobs:',
+          '  static:',
+          '  test:',
+          '  coverage:',
+          '  platform:',
+          '  extra:',
+          '  all-checks-passed:',
+          '    needs: [static, test, coverage, platform, extra]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          '        if: >-',
+          "          needs.static.result != 'success' ||",
+          "          needs.test.result != 'success' ||",
+          "          needs.platform.result != 'success' ||",
+          "          needs.coverage.result == 'failure' ||",
+          "          needs.coverage.result == 'cancelled' ||",
+          "          ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && needs.coverage.result != 'success')",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+      [
+        '新增上游 job 未加入 needs',
+        [
+          'jobs:',
+          '  static:',
+          '  extra:',
+          '  all-checks-passed:',
+          '    needs: [static]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          "        if: needs.static.result != 'success'",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+      [
+        'if: false 但在 env 里伪造 needs 条件',
+        [
+          'jobs:',
+          '  static:',
+          '  all-checks-passed:',
+          '    needs: [static]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          '        if: false',
+          '        env:',
+          "          SPOOF: needs.static.result != 'success'",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+      [
+        '逻辑反向 needs.static.result == success',
+        [
+          'jobs:',
+          '  static:',
+          '  all-checks-passed:',
+          '    needs: [static]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          "        if: needs.static.result == 'success'",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+      [
+        '缺少 job 级 !cancelled()',
+        [
+          'jobs:',
+          '  static:',
+          '  all-checks-passed:',
+          '    needs: [static]',
+          '    steps:',
+          '      - name: Fail',
+          "        if: needs.static.result != 'success'",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+      [
+        'echo exit 1 假失败步骤',
+        [
+          'jobs:',
+          '  static:',
+          '  all-checks-passed:',
+          '    needs: [static]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          "        if: needs.static.result != 'success'",
+          '        run: echo "would exit 1"',
+        ].join('\n'),
+      ],
+      [
+        '漏查 schedule/workflow_dispatch 的 coverage',
+        [
+          'jobs:',
+          '  static:',
+          '  coverage:',
+          '  all-checks-passed:',
+          '    needs: [static, coverage]',
+          '    if: ${{ !cancelled() }}',
+          '    steps:',
+          '      - name: Fail',
+          '        if: >-',
+          "          needs.static.result != 'success' ||",
+          "          needs.coverage.result == 'failure' ||",
+          "          needs.coverage.result == 'cancelled'",
+          '        run: exit 1',
+        ].join('\n'),
+      ],
+    ];
+    for (const [label, sample] of acpNegFixtures) {
+      if (validateAllChecksPassed(sample).length === 0) {
+        problems.push(`[selftest] 反例未被检出：all-checks-passed ${label} 时仍放行`);
+      }
+    }
+
+    // 分片隔离与安全解析守卫：
+    //   1) vitest.config.ts 严禁全局读取 CS_VITEST_SHARD（防串扰接缝包/定向单测/dist 冒烟）；
+    //   2) parseVitestShard 对合法/越界/大整数溢出 fail-closed；
+    //   3) resolveGateEnv 在 Windows 混合大小写环境下彻底剥离 CS_VITEST_SHARD（即使 gate.env 试图注入）与重键；
+    //   4) 派生检查全部门禁（含 buildEngineUpgradeGates 动态门禁）：仅 GATES.test 允许 --shard。
+    const vitestCfgSrc = readFileSync(join(ROOT, 'vitest.config.ts'), 'utf8');
+    if (/\bprocess\.env\.CS_VITEST_SHARD\b/u.test(vitestCfgSrc)) {
+      problems.push('[selftest] vitest.config.ts 不得全局读取 process.env.CS_VITEST_SHARD（应仅由 run-gates.mjs 对 GATES.test 传 CLI --shard）');
+    }
+    if (parseVitestShard(' 01/04 ')?.spec !== '1/4' || parseVitestShard('') !== null) {
+      problems.push('[selftest] parseVitestShard 合法输入解析异常');
+    }
+    if (readEnvCaseInsensitive({ CS_VITEST_SHARD: '2/4', cs_vitest_shard: undefined }, 'CS_VITEST_SHARD') !== '2/4') {
+      problems.push('[selftest] readEnvCaseInsensitive 被后置 undefined 键覆盖');
+    }
+    for (const badShard of ['0/4', '5/4', '1/0', 'abc', '1/999999999999999999999999999999']) {
+      let rejected = false;
+      try {
+        parseVitestShard(badShard);
+      } catch (err) {
+        rejected = err instanceof RangeError;
+      }
+      if (!rejected) {
+        problems.push(`[selftest] parseVitestShard 未拒绝非法分片：${badShard}`);
+      }
+    }
+    const mixedCaseEnv = resolveGateEnv(
+      { env: { custom_drop: undefined, Custom_Keep: 'ok', cs_vitest_shard: '1/4' } },
+      {
+        baseEnv: {
+          cs_vitest_shard: '2/4',
+          CS_VITEST_SHARD: '2/4',
+          cs_target_engine: 'old',
+          CUSTOM_DROP: 'stale',
+          custom_keep: 'old',
+          PATH: 'C:\\Windows',
+        },
+        engine: 'codex',
+      },
+    );
+    const mixedKeysLower = Object.keys(mixedCaseEnv).map((k) => k.toLowerCase());
+    if (
+      mixedKeysLower.includes('cs_vitest_shard') ||
+      mixedKeysLower.includes('custom_drop') ||
+      mixedCaseEnv.CS_TARGET_ENGINE !== 'codex' ||
+      'cs_target_engine' in mixedCaseEnv ||
+      mixedCaseEnv.Custom_Keep !== 'ok' ||
+      'custom_keep' in mixedCaseEnv
+    ) {
+      problems.push(`[selftest] resolveGateEnv 大小写去重或删键异常：${JSON.stringify(mixedCaseEnv)}`);
+    }
+    const tiersForCheck = readEngineTiers(ROOT);
+    const firstEngine = [...tiersForCheck.keys()][0] ?? 'claude';
+    const dynamicGates = {
+      ...buildEngineUpgradeGates({
+        scope: { mode: 'single-engine', engines: [firstEngine], tier: tiersForCheck.get(firstEngine) ?? 1 },
+        tiers: tiersForCheck,
+      }).extraGates,
+      ...buildEngineUpgradeGates({
+        scope: { mode: 'shared-core', engines: [...tiersForCheck.keys()], tier: 1 },
+        tiers: tiersForCheck,
+      }).extraGates,
+    };
+    const allKnownGates = { ...GATES, ...dynamicGates };
+    const sampleShard = parseVitestShard('2/4');
+    const shardedBase = { CS_VITEST_SHARD: '2/4', cs_vitest_shard: '2/4' };
+    for (const [name, gateDef] of Object.entries(allKnownGates)) {
+      const inv = resolveGateInvocation(gateDef, { baseEnv: shardedBase, shard: sampleShard });
+      const leakedShardEnv = Object.keys(inv.env).some((k) => k.toLowerCase() === 'cs_vitest_shard');
+      if (leakedShardEnv) {
+        problems.push(`[selftest] 门禁 ${name} 的子进程环境仍残留 CS_VITEST_SHARD`);
+      }
+      const hasShardArg = inv.args.some((a) => String(a).startsWith('--shard='));
+      if (name === 'test') {
+        if (!hasShardArg || !inv.args.includes('--shard=2/4')) {
+          problems.push(`[selftest] GATES.test 未追加 CLI --shard=2/4（实际 args：${inv.args.join(' ')}）`);
+        }
+      } else if (gateDef.allowShard || hasShardArg) {
+        problems.push(`[selftest] 非 test 门禁 ${name} 不应允许分片（allowShard=${gateDef.allowShard}，args=${inv.args.join(' ')}）`);
+      }
     }
     // CI 各 lane 的并集必须覆盖 ci-all 的每一条门禁。
     const coverageGap = (laneAggregates, allGates) => {
@@ -1761,6 +2478,75 @@ async function cmdSelftest() {
       problems.push(`[selftest] ci-all 应一次跑齐（failFast 关闭）：期望执行 a,b，实际 ${ciAll.executed.join()}`);
     }
     if (ciAll.ok !== false) problems.push('[selftest] ci-all 有硬失败时必须返回 false');
+
+    // 分片调度运行时夹具：主分片 1/4 顺序跑 test(--shard=1/4) 后跑 perf:budget；次分片 2/4 略过 perf:budget；
+    // 单跑 perf:budget 无视环境中的 CS_VITEST_SHARD；非法分片立即抛 RangeError。
+    const runBehaviorShardFixture = async (aggName, envObj) => {
+      runtimeFixtures++;
+      const calls = [];
+      const ok = await runAggregates([aggName], {
+        env: envObj,
+        concurrency: 4,
+        gateTable: {
+          test: gate({ cmd: 'npm', args: ['test'], allowShard: true }),
+          'perf:budget': gate({ cmd: 'node', args: ['vitest.mjs', 'run', 'p.test.ts'], shardOnlyIndex: 1, runAfterIfPresent: ['test'] }),
+        },
+        aggregates: {
+          'ci-behavior': ['test', 'perf:budget'],
+          'perf:budget': ['perf:budget'],
+        },
+        runner: async (name, gateDef, opts) => {
+          const inv = resolveGateInvocation(gateDef, opts);
+          calls.push({ name, args: inv.args });
+          return { ok: true, code: 0, ms: 1 };
+        },
+        log: () => {},
+      });
+      return { ok, calls };
+    };
+    const shard1 = await runBehaviorShardFixture('ci-behavior', { CS_VITEST_SHARD: '1/4' });
+    if (
+      !shard1.ok ||
+      shard1.calls.map((c) => c.name).join() !== 'test,perf:budget' ||
+      !shard1.calls[0].args.includes('--shard=1/4') ||
+      shard1.calls[1].args.some((a) => String(a).startsWith('--shard='))
+    ) {
+      problems.push(`[selftest] ci-behavior 主分片 1/4 调度异常：${JSON.stringify(shard1)}`);
+    }
+    const shard2 = await runBehaviorShardFixture('ci-behavior', { CS_VITEST_SHARD: '2/4' });
+    if (
+      !shard2.ok ||
+      shard2.calls.map((c) => c.name).join() !== 'test' ||
+      !shard2.calls[0].args.includes('--shard=2/4')
+    ) {
+      problems.push(`[selftest] ci-behavior 次分片 2/4 应只跑 test 并略过 perf:budget：${JSON.stringify(shard2)}`);
+    }
+    const standalonePerf = await runBehaviorShardFixture('perf:budget', { CS_VITEST_SHARD: '2/4' });
+    if (
+      !standalonePerf.ok ||
+      standalonePerf.calls.map((c) => c.name).join() !== 'perf:budget' ||
+      standalonePerf.calls[0].args.some((a) => String(a).startsWith('--shard='))
+    ) {
+      problems.push(`[selftest] 单跑 perf:budget 不应受 CS_VITEST_SHARD 影响：${JSON.stringify(standalonePerf)}`);
+    }
+    let badShardRejected = false;
+    try {
+      await runBehaviorShardFixture('ci-behavior', { CS_VITEST_SHARD: '5/4' });
+    } catch (err) {
+      badShardRejected = err instanceof RangeError;
+    }
+    if (!badShardRejected) {
+      problems.push('[selftest] ci-behavior 遇到非法 CS_VITEST_SHARD=5/4 时未 fail-closed 报错');
+    }
+    let badShardOnPerfRejected = false;
+    try {
+      await runBehaviorShardFixture('perf:budget', { CS_VITEST_SHARD: 'bad' });
+    } catch (err) {
+      badShardOnPerfRejected = err instanceof RangeError;
+    }
+    if (!badShardOnPerfRejected) {
+      problems.push('[selftest] 非分片聚合遇到非法 CS_VITEST_SHARD=bad 时未全局 fail-closed 报错');
+    }
   }
 
   // 13) 引擎兼容性/录制器 selftest 必须接进 ci-static —— 它们不在 typecheck:web 链上，
@@ -2077,7 +2863,7 @@ async function cmdSelftest() {
     }
   }
 
-  if (runtimeFixtures !== 13) problems.push(`[selftest] 运行时夹具未执行（期望 13 组，实际 ${runtimeFixtures}）`);
+  if (runtimeFixtures !== 18) problems.push(`[selftest] 运行时夹具未执行（期望 18 组，实际 ${runtimeFixtures}）`);
   if (problems.length) {
     console.error('[gates] selftest 失败：');
     for (const p of problems) console.error('  ✗ ' + p);

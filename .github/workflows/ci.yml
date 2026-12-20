@@ -1,7 +1,7 @@
 # CyberSlots PR 门禁 —— 把「本地自觉」变成「远端强制」。
 #
-# 触发：pull_request（主路径）+ push main。发布走单独的 release.yml（打 tag 出制品），
-# 本工作流只回答一个问题：**这个改动能不能合**。
+# 触发：pull_request（主路径）+ push main + 每周定时 / 手动触发（含 coverage）。
+# 发布走单独的 release.yml（打 tag 出制品），本工作流只回答一个问题：**这个改动能不能合**。
 #
 # 为什么全量 lane（static / test / coverage）仍必须 windows-latest：
 #   · 依赖树里 @lydell/node-pty-win32-x64 / @nut-tree-fork/libnut-win32 是 Windows 专用
@@ -31,10 +31,19 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README*'
+      - 'assets/**'
+      - 'docs/images/**'
+  # 重型 coverage 仅在手动触发或每周定时跑；常规 push/PR 只跑 static + test + platform。
+  schedule:
+    - cron: '23 4 * * 1' # 每周一 04:23 UTC
+  workflow_dispatch:
 
-# 同一 PR 的新推送取消上一次运行，避免旧 run 占着 runner 排队。
+# 同一 PR/事件的新推送取消上一次运行，避免旧 run 占着 runner 排队；
+# 把 event_name 拼进 group，避免 main push 误取消每周 schedule 的全量（含 coverage）运行。
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -64,8 +73,11 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      # engine-fixture:guard 需要基线提交与 origin/main；浅克隆在 PR 检出上会直接 exit 2。
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -75,6 +87,19 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             mobile/package-lock.json
+
+      - name: Resolve Electron version
+        id: electron-ver
+        shell: bash
+        run: |
+          ver=$(node -e "const v = require('./package-lock.json').packages?.['node_modules/electron']?.version; if (typeof v !== 'string' || !/^\d+\.\d+\.\d+/.test(v.trim())) process.exit(1); process.stdout.write(v.trim());")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron binary
+        uses: actions/cache@v6
+        with:
+          path: ~\AppData\Local\electron\Cache
+          key: ${{ runner.os }}-electron-v${{ steps.electron-ver.outputs.version }}
 
       - name: Install deps
         run: npm ci ${{ env.NPM_CI_FLAGS }}
@@ -97,7 +122,7 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             # job 原始日志需登录才能读（Actions logs API 对匿名请求返回 403），
-            # 把失败门禁名与末 30 行上下文抬成一条注解，Annotations API 可匿名读取。
+            # 把失败门禁名与末 60 行上下文抬成一条注解，Annotations API 可匿名读取。
             # 工作流命令按单行解析：必须把 % / CR 转义并用 %0A 连接，否则只有第 1 行进注解。
             # 用 .NET String.Replace（不碰正则），转义在 join 之前 —— 否则 %0A 自身会被转义成 %250A。
             $tail = ((Get-Content $log -Tail 60) | ForEach-Object { $_.Replace('%', '%25').Replace("`r", '%0D') }) -join '%0A'
@@ -106,12 +131,16 @@ jobs:
           }
 
   # ---------------------------------------------------------------- Lane 2
-  # 行为面：全量单测。与其它 lane 相互独立（无 needs），并发跑，
-  # 总时长取决于较慢的一条而不是各 lane 之和。
+  # 行为面：全量单测按 4 分片并发执行，仍通过 run-gates 统一聚合 `ci-behavior` 调用，
+  # 由 run-gates.mjs 仅对 GATES.test 转为 CLI `--shard` 透传（perf:budget 仅在 1/4 顺序跑一次，零串扰）。
   test:
-    name: test (vitest)
+    name: test (vitest ${{ matrix.shard }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
 
     steps:
       - name: Checkout
@@ -126,6 +155,19 @@ jobs:
             package-lock.json
             mobile/package-lock.json
 
+      - name: Resolve Electron version
+        id: electron-ver
+        shell: bash
+        run: |
+          ver=$(node -e "const v = require('./package-lock.json').packages?.['node_modules/electron']?.version; if (typeof v !== 'string' || !/^\d+\.\d+\.\d+/.test(v.trim())) process.exit(1); process.stdout.write(v.trim());")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron binary
+        uses: actions/cache@v6
+        with:
+          path: ~\AppData\Local\electron\Cache
+          key: ${{ runner.os }}-electron-v${{ steps.electron-ver.outputs.version }}
+
       - name: Install deps
         run: npm ci ${{ env.NPM_CI_FLAGS }}
 
@@ -137,8 +179,10 @@ jobs:
         shell: bash
         run: node -e "require('electron')" || node node_modules/electron/install.js
 
-      - name: Behavior gates (ci-behavior)
+      - name: Behavior gates (ci-behavior · shard ${{ matrix.shard }})
         shell: pwsh
+        env:
+          CS_VITEST_SHARD: ${{ matrix.shard }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'ci-behavior.log'
           npm run check:ci:behavior 2>&1 | Tee-Object -FilePath $log
@@ -156,11 +200,12 @@ jobs:
   # ---------------------------------------------------------------- Lane 3
   # 覆盖率棘轮：与 Lane 2 分开跑而不是合并 —— v8 插桩会加重本仓那批
   # **负载敏感**用例（真 git 子进程 / 墙钟断言，见 vitest.config.ts 的注释），
-  # 合并后一旦假红就分不清「覆盖率退步」还是「机器忙」。分开则两条信号各自干净，
-  # 代价是多跑一次套件（换取的诊断确定性值得）。
+  # 合并后一旦假红就分不清「覆盖率退步」还是「机器忙」。常规 push/PR 不伴跑，
+  # 改为每周 schedule 与手动 workflow_dispatch 独立采集并守棘轮。
   coverage:
     name: coverage (ratchet)
     runs-on: windows-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     timeout-minutes: 60
 
     steps:
@@ -175,6 +220,19 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             mobile/package-lock.json
+
+      - name: Resolve Electron version
+        id: electron-ver
+        shell: bash
+        run: |
+          ver=$(node -e "const v = require('./package-lock.json').packages?.['node_modules/electron']?.version; if (typeof v !== 'string' || !/^\d+\.\d+\.\d+/.test(v.trim())) process.exit(1); process.stdout.write(v.trim());")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron binary
+        uses: actions/cache@v6
+        with:
+          path: ~\AppData\Local\electron\Cache
+          key: ${{ runner.os }}-electron-v${{ steps.electron-ver.outputs.version }}
 
       - name: Install deps
         run: npm ci ${{ env.NPM_CI_FLAGS }}
@@ -262,7 +320,9 @@ jobs:
   # 分支保护只挂这一个 required check：lane 增删时不用改保护规则，
   # 也不会因为漏勾某条 lane 而让红着的 PR 合进去。
   #
-  # 判定口径：任一 needed job 不是 success（failure / cancelled / skipped）即红。
+  # 判定口径：static / test / platform 任一非 success 即红；
+  # coverage 在 push/PR 上按设计跳过（仅 schedule / workflow_dispatch 必跑），
+  # 但只要跑过就不得 failure / cancelled，且在 schedule / workflow_dispatch 上不得 skipped。
   # `!cancelled()` 让它在别的 job 失败后仍然运行并给出结论，而不是留下一个「跳过的绿」。
   all-checks-passed:
     name: all checks passed
@@ -271,11 +331,20 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - name: Fail if any needed job did not succeed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        if: >-
+          needs.static.result != 'success' ||
+          needs.test.result != 'success' ||
+          needs.platform.result != 'success' ||
+          needs.coverage.result == 'failure' ||
+          needs.coverage.result == 'cancelled' ||
+          ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && needs.coverage.result != 'success')
         shell: pwsh
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          Write-Host "::error::Needed job results: ${{ join(needs.*.result, ', ') }}"
+          Write-Host "needs=$env:NEEDS_JSON"
+          Write-Host "::error::Needed job results: static=${{ needs.static.result }}, test=${{ needs.test.result }}, coverage=${{ needs.coverage.result }}, platform=${{ needs.platform.result }}"
           exit 1
       - name: All checks passed
         shell: pwsh
-        run: Write-Host "All needed jobs succeeded (${{ join(needs.*.result, ', ') }})"
+        run: Write-Host "All needed jobs succeeded (static=${{ needs.static.result }}, test=${{ needs.test.result }}, coverage=${{ needs.coverage.result }}, platform=${{ needs.platform.result }})"

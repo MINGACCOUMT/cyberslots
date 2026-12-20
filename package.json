@@ -33,6 +33,7 @@
     "typecheck:mobile": "tsc --noEmit -p mobile/tsconfig.json --incremental --tsBuildInfoFile node_modules/.tsout/tc-mobile.tsbuildinfo",
     "typecheck:tests": "tsc --noEmit -p test/tsconfig.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-tests.tsbuildinfo",
     "typecheck:desktop": "tsc --noEmit -p tsconfig.node.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-node.desktop.tsbuildinfo && tsc --noEmit -p tsconfig.web.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-web.desktop.tsbuildinfo",
+    "typecheck:quick": "tsc --noEmit -p tsconfig.node.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-node.tsbuildinfo && tsc --noEmit -p tsconfig.web.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-web.tsbuildinfo && tsc --noEmit -p mobile/tsconfig.json --incremental --tsBuildInfoFile node_modules/.tsout/tc-mobile.tsbuildinfo && tsc --noEmit -p test/tsconfig.json --composite false --incremental --tsBuildInfoFile node_modules/.tsout/tc-tests.tsbuildinfo",
     "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:mobile && npm run typecheck:tests",
     "test": "vitest run",
     "test:platform": "node scripts/test-platform.mjs",
