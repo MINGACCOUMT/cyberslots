@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionMeta } from '@shared/types';
@@ -273,6 +275,12 @@ describe('MissionControl 顶栏与全局条带布局', () => {
     const doneGrid = zones[1]!.querySelector('[data-mc-done-grid]');
     expect(doneGrid).not.toBeNull();
     expect(doneGrid?.className).toContain('mc-grid');
+
+    // 契约 562：.mc-grid 必须等高拉平同排卡片（align-items: stretch），禁止退回 start
+    const css = fs.readFileSync(path.resolve(__dirname, '../../styles/index.css'), 'utf8');
+    const mcGridBlock = css.match(/^\.mc-grid\s*\{([^}]*)\}/m)?.[1] ?? '';
+    expect(mcGridBlock).toMatch(/align-items\s*:\s*stretch\b/);
+    expect(mcGridBlock).not.toMatch(/align-items\s*:\s*(?:start|flex-start|end|flex-end|center)\b/);
 
     // 卡片渲染正确分布
     const activeCards = zones[0]!.querySelectorAll('[data-mc-card]');
