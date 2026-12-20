@@ -1,10 +1,10 @@
 <div align="center">
   <img src="resources/icon.png" alt="CyberSlots" width="80" height="80" />
-  <h1>CyberSlots · 赛博老虎机</h1>
-  <p><strong>把主流 AI 编程 Agent 装进同一个桌面与手机工作台——多模型赛马、跨引擎子代理、手机全功能远控，一屏掌控。</strong></p>
+  <h1>CyberSlots</h1>
+  <p><strong>One desktop &amp; mobile workbench for all your AI coding agents — race models, dispatch cross-engine subagents, and ship from anywhere.</strong></p>
 
   <p>
-    <a href="./README.en.md">English</a> · <strong>简体中文</strong>
+    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
   </p>
 
   <p>
@@ -16,209 +16,229 @@
   </p>
 
   </div>
-  <video src="https://github.com/user-attachments/assets/eebafcac-0c78-4a2d-a7d9-381419f0173b" controls></video>
+  <video src="https://github.com/user-attachments/assets/284051e9-80cd-47ea-81bb-8c53b9e28dea" controls></video>
   <div align="center">
-    <img src="docs/images/desktop-new-session.png" alt="CyberSlots 八引擎新建会话与 Worktree 隔离" width="100%" />
+    <img src="docs/images/desktop-en-new-session.png" alt="CyberSlots 8-engine launcher and worktree isolation" width="100%" />
 </div>
 
 ---
 
-## 核心亮点
+## Highlights
 
-- **8 大引擎直连本机 CLI** — 支持 **Claude Code、Codex、Kimi Code、opencode、Oh My Pi (omp)、Pi、DeepSeek Harness (DSH)、Antigravity (agy)**。零中转代理，直接复用本机配置与登录态；支持**对话中途无感换引擎**、统一 MCP / Skill 投射与 CLI 版本管理。
-- **跨引擎子代理（XAgent）与原生协作看板** — 通过内置 MCP 让任意引擎调度另一引擎充当子代理（实时任务卡、权限回传、Worktree 隔离、结果自动回灌）；深度适配 **Claude 动态 Workflow / Agent Teams**、**Kimi Tower + 收件箱**、**Antigravity Swarm 实时看板**与**多账号自动切号**。
-- **多模型「赛马」** — 2～3 位选手（支持跨引擎混搭）同台竞速：只读盲跑规划 → 交叉反驳 → 裁判带溯源融合 → 施工 → 独立审计与自动打回修复，并给出分阶段 Token 与费用拆解。
-- **手机全功能 PWA 远控** — 扫码即连（局域网直连 + 自托管轻量中继自动切换）：发起会话与赛马、**运行中实时插话纠偏**、带 AI 风险解读的权限审批、看 Diff / 改代码 / 合流 Worktree、远程监控电脑负载、Web Push 推送，以及**实时查看并远程操控电脑与浏览器**。
-- **研发内置浏览器 & 三端 Computer Use** — 面向前端研发的内置浏览器，支持操作录制回放、页面框选批注、Console/Network 抓包一键发给 Agent，以及全套 DevTools / Playwright MCP 工具（性能追踪、无障碍/SEO 审计、像素比对、接口 Mock）。**Windows / macOS / Linux** 桌面控制采用「控件树优先 + 像素变化自校验」，更快、更省 Token。
-- **影子 Git & Worktree 隔离** — 仓库外影子 Git 每轮无感快照，零污染 `.git`，支持**提问级一键回退**（代码、对话与草稿同步还原）；会话级 Git Worktree 隔离多任务并行改代码并安全合流。
-- **IDE 级工作区与效率工具** — 内置 CodeMirror 6 编辑器、三视图 Diff、HTML / 自动纠错 Mermaid 实时预览、**总控台（One-Man Army，支持中断任务一键继续）**、分支侧聊（Sidechat）、排队与中途纠偏（Steer）、可视化定时任务、**SlotBot** 桌面萌宠，以及含缓存命中与真实 `tok/s` 的精细用量费用统计（`¥` / `$`）。
+- **8 Engines, Direct Local CLI** — Supports **Claude Code, Codex, Kimi Code, opencode, Oh My Pi (omp), Pi, DeepSeek Harness (DSH), and Antigravity (agy)**. Zero proxies — reuses your local CLI configs and auth, switches engines mid-chat with automatic context handover, and unifies MCP / Skill projection and CLI updates.
+- **Cross-Engine Subagents (XAgent) & Native Orchestration** — Any engine can spawn any other engine as a subagent via built-in MCP (live task cards, permission forwarding, worktree isolation, auto-return). Deep native UI for **Claude Workflows & Agent Teams**, **Kimi Tower + Inbox**, and **Antigravity Swarm Live Board** & **multi-account auto-failover**.
+- **Multi-Model Race** — Pit 2–3 models (even across different engines) against each other: read-only blind planning → cross-rebuttal → judge synthesis with design traceability → build → independent audit with automatic fix loops and stage-by-stage cost breakdown.
+- **Full Mobile PWA Client** — Scan a QR code to run the entire desktop workbench from your phone (auto-switching LAN direct + self-hostable relay): launch sessions & Races, **live Steer mid-run**, approve tools with AI risk explanation, review diffs, edit code, merge worktrees, monitor PC load, and remotely view/control your desktop or browser.
+- **Dev Browser & Cross-Platform Computer Use** — Built-in frontend browser with action recording, inline region annotation, Console/Network capture straight to chat, and DevTools / Playwright MCP tools (CWV trace, WCAG/SEO audit, visual diff, route mocking). Computer Use on **Windows, macOS & Linux** uses accessibility-tree targeting + pixel-diff verification for faster, lower-token automation.
+- **Shadow Git & Worktree Isolation** — Out-of-repo Shadow Git snapshots every turn with zero `.git` pollution for one-click turn rollback (code, chat & prompt draft). Session-level Git Worktrees isolate parallel edits and merge cleanly back to your branch.
+- **IDE Workspace & Power Tools** — Built-in CodeMirror 6 editor, 3-mode Diff viewer, live HTML & auto-repaired Mermaid preview, **Mission Control** (with 1-click resume for interrupted tasks), Sidechat branching, queued prompts, visual Cron automations, **SlotBot** desktop companion, and exact token / cache / `tok/s` / cost analytics (`$` / `¥`).
 
-## 界面一览
+## Screenshots
 
-### 桌面端（浅色 &amp; 深色主题）
+### Desktop
 
 <p align="center">
-  <img src="docs/images/desktop-switch-engine.png" alt="对话中途随时切换引擎" width="720" /><br />
-  <sub><strong>多引擎中途互切</strong> — 对话里随时切往或分叉至 8 大本地引擎（含 DeepSeek Harness 四种模式），完整保留上下文</sub>
+  <img src="docs/images/desktop-switch-engine.png" alt="Switch Engines Mid-Chat" width="720" /><br />
+  <sub><strong>Mid-Chat Engine Switching</strong> — Switch or fork across all 8 engines (with DeepSeek Harness presets) while keeping full context</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-xagent.png" alt="XAgent 跨引擎互相调度" width="780" /><br />
-  <sub><strong>XAgent 跨引擎互相调度</strong> — 任意引擎通过内置 MCP 并行派发其他引擎子代理（如 Oh My Pi 同时调度 DSH 与 Antigravity）</sub>
+  <img src="docs/images/desktop-xagent.png" alt="Cross-Engine Subagents (XAgent)" width="780" /><br />
+  <sub><strong>Cross-Engine Subagents (XAgent)</strong> — Dispatch other engines in parallel via MCP (e.g. Oh My Pi running DSH &amp; Antigravity background XAgents)</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-race-plans.png" alt="深色主题多模型赛马" /><br />
-  <sub><strong>多模型赛马 — 盲审规划与交叉反驳</strong> — 三大引擎同台独立出方案并互读互挑刺</sub>
+  <img src="docs/images/desktop-en-race-plans.png" alt="Multi-Model Race Parallel Planning" /><br />
+  <sub><strong>Multi-Model Race — Parallel Planning</strong> — Antigravity, opencode &amp; DeepSeek Harness architect plans independently before cross-rebuttal</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-race-audit.png" alt="深色赛马审计通过与统计" /><br />
-  <sub><strong>多模型赛马 — 独立审计与费用拆解</strong> — 独立审计通过交付 &amp; 分阶段 Token / 缓存 / 费用统计</sub>
+  <img src="docs/images/desktop-en-race-complete.png" alt="Race Independent Audit and Cost Stats" /><br />
+  <sub><strong>Multi-Model Race — Audit &amp; Cost Breakdown</strong> — Independent verification, delivered build &amp; per-stage token ledger</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-browser-annotate.png" alt="内置浏览器网页批注与抓包" /><br />
-  <sub><strong>研发内置浏览器数据直通 Agent</strong> — 页面框选批注 &amp; Network 抓包一键直达左侧对话</sub>
+  <img src="docs/images/desktop-browser-annotate.png" alt="Dev Browser and Inline Annotation" /><br />
+  <sub><strong>Dev Browser — Direct to Agent</strong> — Region page annotation &amp; Network request capture piped straight into chat</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-en-changes.png" alt="影子 Git 变更与 Diff 对照" /><br />
-  <sub><strong>影子 Git 与多会话 Diff 对比</strong> — 三栏差异视图、多会话外部变更归属识别与一键回退</sub>
+  <img src="docs/images/desktop-en-changes.png" alt="Shadow Git and Diff Viewer" /><br />
+  <sub><strong>Shadow Git &amp; Diff Viewer</strong> — Side-by-side diff, multi-session change attribution &amp; one-click revert</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-en-editor.png" alt="内置代码编辑器" /><br />
-  <sub><strong>内置代码编辑器</strong> — 品牌图标文件树 + CodeMirror 6（Git Gutter 变更标记）</sub>
+  <img src="docs/images/desktop-en-editor.png" alt="Built-in Code Editor" /><br />
+  <sub><strong>Built-in Code Editor</strong> — Brand-icon file tree &amp; CodeMirror 6 with Git gutter</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop-mission-control.png" alt="总控台" /><br />
-  <sub><strong>总控台（One-Man Army）</strong> — 跨引擎并行任务一屏统管</sub>
+  <img src="docs/images/desktop-en-sidechat.png" alt="Workspace and Sidechat" /><br />
+  <sub><strong>Workspace &amp; Sidechat</strong> — Main session with isolated branch chat</sub>
 </p>
 
-<p align="center">
-  <img src="docs/images/desktop-workspace.png" alt="主对话与分支侧聊" /><br />
-  <sub><strong>工作区 &amp; Sidechat</strong> — 实时过程流、模型提问与分支侧聊</sub>
-</p>
-
-### 手机端 PWA
+### Mobile PWA
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-home.png" alt="移动端首页" width="360" /><br />
-      <sub><strong>多引擎实时会话</strong></sub>
+      <img src="docs/images/mobile-en-chat.png" alt="Mobile Live Session" width="360" /><br />
+      <sub><strong>Live Session</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-xagent.png" alt="跨引擎子代理" width="360" /><br />
-      <sub><strong>跨引擎子代理（XAgent）</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/mobile-xagent-picker.png" alt="手机端跨引擎子代理选择器" width="360" /><br />
-      <sub><strong>XAgent 引擎与思考深度选择</strong></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/mobile-race-launch.png" alt="手机发起多模型赛马" width="360" /><br />
-      <sub><strong>发起多模型赛马</strong></sub>
+      <img src="docs/images/mobile-xagent.png" alt="Cross-Engine Subagents (XAgent)" width="360" /><br />
+      <sub><strong>Cross-Engine Subagents (XAgent)</strong></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-race-rebuttal.png" alt="手机端赛马交叉反驳" width="360" /><br />
-      <sub><strong>赛马实时交叉反驳</strong></sub>
+      <img src="docs/images/mobile-xagent-picker.png" alt="Cross-Engine Subagent Picker" width="360" /><br />
+      <sub><strong>XAgent Engine &amp; Model Picker</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-live-steer.png" alt="运行中实时插话纠偏" width="360" /><br />
-      <sub><strong>运行中实时插话</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/mobile-diff.png" alt="手机端 Diff 对比" width="360" /><br />
-      <sub><strong>手机端 Diff 对比</strong></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/mobile-worktree.png" alt="Worktree 隔离区合流" width="360" /><br />
-      <sub><strong>Worktree 隔离区合流</strong></sub>
+      <img src="docs/images/mobile-en-new-chat.png" alt="8-Engine and Worktree Launcher" width="360" /><br />
+      <sub><strong>8-Engine &amp; Worktree Launcher</strong></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-pc-monitor.png" alt="手机监控电脑性能" width="360" /><br />
-      <sub><strong>远程电脑负载监控</strong></sub>
+      <img src="docs/images/mobile-en-race-launch.png" alt="Launch Multi-Model Race on Mobile" width="360" /><br />
+      <sub><strong>Launch Race</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/mobile-usage.png" alt="用量与费用统计" width="360" /><br />
-      <sub><strong>用量与费用统计</strong></sub>
+      <img src="docs/images/mobile-en-race-rebuttal.png" alt="Race Cross-Rebuttal on Mobile" width="360" /><br />
+      <sub><strong>Race Cross-Rebuttal</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/mobile-en-race-complete.png" alt="Race Audit Passed on Mobile" width="360" /><br />
+      <sub><strong>Audit &amp; Artifacts</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/mobile-en-worktree.png" alt="Worktree Merge on Mobile" width="360" /><br />
+      <sub><strong>Worktree Merge</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/mobile-en-pc-monitor.png" alt="Remote PC Load Monitor" width="360" /><br />
+      <sub><strong>PC Load Monitor</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/mobile-en-usage.png" alt="Usage and Cost on Mobile" width="360" /><br />
+      <sub><strong>Usage &amp; Cost</strong></sub>
     </td>
   </tr>
 </table>
 
 <details>
-  <summary><strong>展开更多截图</strong>（手机中途切引擎、浏览器操作录制与 Network 详情、中断一键继续、自动任务、SlotBot、Swarm 与手机端编辑器）</summary>
+  <summary><strong>More screenshots</strong> (Cross-Rebuttal, Browser Network &amp; Recording, Engine Manager, Subagent Routing, SlotBot, Automations &amp; Mobile)</summary>
   <br />
   <p align="center">
-    <img src="docs/images/mobile-switch-engine.png" alt="手机端中途切换引擎（将 fork 新会话）" width="480" /><br />
-    <sub><strong>手机端中途切换引擎</strong> — 完整保留上下文 fork 至 8 大任意引擎</sub>
+    <img src="docs/images/desktop-en-race-rebuttal.png" alt="Multi-Model Race Cross-Rebuttal" /><br />
+    <sub><strong>Multi-Model Race — Cross-Rebuttal</strong> — Racers critique and adopt peers' strongest ideas</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-browser-recording.png" alt="内置浏览器操作录制" /><br />
-    <sub><strong>浏览器操作录制回放</strong> — 多步骤带图自动打包发给 Agent</sub>
+    <img src="docs/images/desktop-en-browser-network.png" alt="Browser Network Request Inspector" width="720" /><br />
+    <sub><strong>Browser Network Capture</strong> — Inspect headers/payloads and send selected requests straight to the agent</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-en-browser-network.png" alt="内置浏览器 Network 请求详情直发" width="720" /><br />
-    <sub><strong>Network 请求详情直发</strong> — 勾选请求头/Payload 一键发给 Agent 排障</sub>
+    <img src="docs/images/desktop-browser-recording.png" alt="Browser Action Recording" /><br />
+    <sub><strong>Browser Action Recording</strong> — Multi-step capture with screenshots sent to agent</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-dark-resume.png" alt="深色总控台中断任务一键继续" /><br />
-    <sub><strong>中断任务一键恢复（深色）</strong> — 一键续跑未完成的赛马与任务</sub>
+    <img src="docs/images/desktop-en-engines.png" alt="Engine Manager and Compatibility Diagnostics" /><br />
+    <sub><strong>Engine Manager</strong> — Version updates, ordering &amp; protocol compatibility diagnostics</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-automations.png" alt="可视化自动任务" /><br />
-    <sub><strong>可视化自动任务</strong> — 绑定多会话、切引擎与定时/手动触发</sub>
+    <img src="docs/images/desktop-en-subagent-models.png" alt="Per-Role Subagent Model Configuration" width="780" /><br />
+    <sub><strong>Subagent Model Routing</strong> — Configure default models &amp; effort per subagent role</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-slotbot.png" alt="SlotBot 桌面萌宠与任务完成提示" width="420" /><br />
-    <sub><strong>SlotBot 桌面萌宠</strong> — 主窗最小化时悬浮桌面并推送任务完成提醒</sub>
+    <img src="docs/images/desktop-en-automations.png" alt="Visual Automations" /><br />
+    <sub><strong>Visual Automations</strong> — Multi-chat scheduled &amp; manual workflows</sub>
   </p>
   <p align="center">
-    <img src="docs/images/desktop-changes.png" alt="浅色主题影子 Git 变更清单" /><br />
-    <sub><strong>浅色主题变更清单</strong> — 未提交 / 已提交分流与多会话归属标注</sub>
+    <img src="docs/images/desktop-slotbot.png" alt="SlotBot Desktop Companion" width="420" /><br />
+    <sub><strong>SlotBot Companion</strong> — Floating pet &amp; task-done notifications</sub>
+  </p>
+  <p align="center">
+    <img src="docs/images/mobile-switch-engine.png" alt="Switch Engine Sheet on Mobile" width="480" /><br />
+    <sub><strong>Mobile Engine Fork Sheet</strong> — Switch across 8 engines mid-chat without losing context</sub>
   </p>
   <table>
     <tr>
       <td align="center" width="50%">
-        <img src="docs/images/mobile-swarm.png" alt="Swarm 实时看板" width="360" /><br />
-        <sub><strong>Swarm 实时看板</strong></sub>
+        <img src="docs/images/mobile-en-race-stats.png" alt="Post-Race Stats on Mobile" width="360" /><br />
+        <sub><strong>Mobile Race Breakdown</strong></sub>
       </td>
       <td align="center" width="50%">
-        <img src="docs/images/mobile-race-audit.png" alt="手机端赛马审计交付" width="360" /><br />
-        <sub><strong>赛马审计交付与产物</strong></sub>
-      </td>
-    </tr>
-    <tr>
-      <td align="center" width="50%">
-        <img src="docs/images/mobile-race-roles.png" alt="中途调整赛马角色" width="360" /><br />
-        <sub><strong>中途热切换赛马角色</strong></sub>
-      </td>
-      <td align="center" width="50%">
-        <img src="docs/images/mobile-thinking.png" alt="模型与思考深度" width="360" /><br />
-        <sub><strong>模型与思考深度滑杆</strong></sub>
+        <img src="docs/images/mobile-en-settings.png" alt="Engine and Subagent Settings" width="360" /><br />
+        <sub><strong>Engine &amp; Subagent Config</strong></sub>
       </td>
     </tr>
     <tr>
       <td align="center" width="50%">
-        <img src="docs/images/mobile-editor.png" alt="手机端代码编辑器" width="360" /><br />
-        <sub><strong>手机端代码编辑器</strong></sub>
+        <img src="docs/images/mobile-en-automations.png" alt="Mobile Automations" width="360" /><br />
+        <sub><strong>Mobile Automations</strong></sub>
       </td>
       <td align="center" width="50%">
-        <img src="docs/images/mobile-changes.png" alt="手机端会话变更" width="360" /><br />
-        <sub><strong>会话变更清单</strong></sub>
+        <img src="docs/images/mobile-diff.png" alt="Mobile File Diff" width="360" /><br />
+        <sub><strong>Mobile File Diff</strong></sub>
       </td>
     </tr>
   </table>
 </details>
 
-## 快速开始
+## Quick Start
 
-**环境要求**：Node.js `>= 22.19`（或 `>= 24`），并至少安装一款支持的本机 CLI（`claude` / `codex` / `kimi` / `opencode` / `omp` / `pi` / `dsh` / `agy`，首次启动自动检测）。
+**Prerequisites**: Node.js `>= 22.19` (or `>= 24`) and at least one supported CLI installed locally (`claude` / `codex` / `kimi` / `opencode` / `omp` / `pi` / `dsh` / `agy`, auto-detected on launch).
 
 ```bash
-# 安装依赖并启动开发模式
+# Install dependencies and start in dev mode
 npm install
 npm run dev
 
-# 打包分发安装包
-npm run dist                    # Windows（NSIS 安装包 + 绿色便携版）
-npm run dist:mac                # macOS（dmg + zip，arm64 & x64）
-node scripts/dist.mjs --linux   # Linux（AppImage + deb + tar.gz）
+# Build distributable packages
+npm run dist                    # Windows (NSIS installer + Portable zip)
+npm run dist:mac                # macOS (dmg + zip, arm64 & x64)
+node scripts/dist.mjs --linux   # Linux (AppImage + deb + tar.gz)
 ```
 
-> **手机远控**：桌面端打开「设置 → 远程连接」开启开关，手机浏览器扫码即连（同局域网自动直连；跨网访问可按 [`resources/relay-server/`](resources/relay-server/) 自托管轻量中继）。
+> **Mobile Remote**: Open **Settings → Remote** on desktop and scan the QR code from your phone. Connects directly over LAN; for cross-network access, self-host the lightweight relay in [`resources/relay-server/`](resources/relay-server/).
 
-## 开源协议
+## Development Docs
+
+```bash
+npm run build               # Build (runs typecheck first)
+npm run typecheck           # Full typecheck
+npx vitest run <file...>    # Targeted unit tests
+npm run scope:check         # Change-scope boundary check
+```
+
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Architecture & modules: [docs/agents/architecture.md](docs/agents/architecture.md)
+- Logging spec: [docs/logging.md](docs/logging.md)
+- Repo conventions: [AGENTS.md](AGENTS.md)
+
+## Project Structure
+
+- `src/main/` — Electron main process: sessions and messages, engine adapters, remote relay, browser and computer control, storage
+- `src/preload/` — Preload scripts and IPC bridge
+- `src/renderer/src/` — Desktop UI (React + Tailwind CSS + zustand)
+- `src/shared/` — Types and pure logic shared by desktop and mobile
+- `mobile/` — Mobile PWA client
+- `resources/` — App icons, desktop sidecars, and self-hosted relay server
+- `scripts/` — Development, build, packaging, and quality-gate scripts
+- `test/` — Automated tests
+- `docs/` — Architecture, conventions, and feature documentation
+
+## Configuration
+
+Runtime configuration is managed in the in-app **Settings** and persisted to Electron `userData/settings.json`; logs are written to `userData/logs/`. CyberSlots reuses each local engine CLI's configuration and authentication and does not store secrets in the repository.
+
+## License
 
 [MIT](LICENSE)
