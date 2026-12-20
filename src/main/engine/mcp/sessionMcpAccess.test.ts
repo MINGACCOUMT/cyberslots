@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import type { AppSettings, McpServerEntry, SessionMeta } from '@shared/types';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { McpServerEntry, SessionMeta } from '@shared/types';
+import { SettingsStore } from '../../config/settings';
 import type { BuiltinMcpProvider } from '../builtinMcp';
 import { resolveSessionMcpAccess } from './sessionMcpAccess';
 
@@ -55,10 +59,15 @@ describe('resolveSessionMcpAccess', () => {
     transport: { type: 'stdio', command: 'cx', args: [], env: {} },
     engines: { codex: true },
   };
+  const settingsDir = mkdtempSync(join(tmpdir(), 'cs-session-mcp-access-'));
+  afterAll(() => {
+    rmSync(settingsDir, { recursive: true, force: true });
+  });
   const settings = {
+    ...new SettingsStore(settingsDir).get(),
     mcpManager: true,
     mcpServers: [extOc, extCodexOnly],
-  } as unknown as AppSettings;
+  };
 
   const providers: BuiltinMcpProvider[] = [
     makeProvider('browser', 'cyberslots-browser', () => true),

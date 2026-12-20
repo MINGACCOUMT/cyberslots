@@ -1059,12 +1059,10 @@ describe('DshAdapter 共享 MCP 生命周期（conflict 清理、热同步、can
         return ok(req, { sessionId: request.sessionId, agentPreset: 'standard' });
       }
       if (req.method === 'csMcp/syncSession') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ type: 'server-response', rpcId: req.rpcId, result: { ok: false, error: { code: 'internal', message: 'bridge down' } } }),
-          text: async () => JSON.stringify({ type: 'server-response', rpcId: req.rpcId, result: { ok: false, error: { code: 'internal', message: 'bridge down' } } }),
-        } as unknown as Response;
+        return new Response(
+          JSON.stringify({ type: 'server-response', rpcId: req.rpcId, result: { ok: false, error: { code: 'internal', message: 'bridge down' } } }),
+          { status: 200 },
+        );
       }
       if (req.method === 'session/prompt') {
         extPrompts += 1;

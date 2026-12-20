@@ -60,6 +60,7 @@ vi.mock('../../platform/linuxChildIsolation', () => ({
 import { MemoryChildProcess } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
 import { EngineStartError, attributeStartupError } from '../engineError';
 import { DshCatalogService } from './DshCatalog';
+import { DshHostRegistry } from './dshHostRegistry';
 import { DshServerHost, formatDshStderrTail, type DshServerInfo } from './DshServerHost';
 import { dshResolveInput } from './resolveDsh';
 
@@ -686,19 +687,25 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
       const port = portIdx >= 0 ? argList[portIdx + 1] : '3080';
       return makeLiveChild((c) => c.stdout.write(`dsh web: http://127.0.0.1:${port}/?token=ok\n`));
     };
+    class StubHostRegistry extends DshHostRegistry {
+      constructor() {
+        super(dir);
+      }
+      override async sweep() {
+        sweepCalls += 1;
+        if (sweepCalls === 1) {
+          sweepStarted();
+          await sweepGate;
+        }
+        return { reclaimed: 0, failed: 0, blocked: 0 };
+      }
+      override async register(): Promise<() => void> {
+        return () => undefined;
+      }
+    }
     const host4 = new DshServerHost(
       { cliPath: '/a/dsh' },
-      {
-        sweep: async () => {
-          sweepCalls += 1;
-          if (sweepCalls === 1) {
-            sweepStarted();
-            await sweepGate;
-          }
-          return { reclaimed: 0, failed: 0, blocked: 0 };
-        },
-        register: async () => () => undefined,
-      } as unknown as ConstructorParameters<typeof DshServerHost>[1],
+      new StubHostRegistry(),
       { warmProbe: false },
     );
     const p4A = host4.ensure({ cliPath: '/a/dsh' });
@@ -733,12 +740,16 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
     const host = new DshServerHost({ presetPatchDir: dir }, undefined, { warmProbe: false });
     await host.ensure();
     const unsub = host.onCatalogSignal(() => undefined);
-    const anyHost = host as unknown as { ws?: EventEmitter; closeWs: () => void };
+    const readWs = (): EventEmitter | undefined => Reflect.get(host, 'ws') as EventEmitter | undefined;
+    const callCloseWs = (): void => {
+      const fn = Reflect.get(host, 'closeWs') as () => void;
+      Reflect.apply(fn, host, []);
+    };
     try {
       // 等真实 openWs() 连上 wss，再通过真实 WS close 监听器触发带凭据/控制符/超长 reason 的断线
-      await vi.waitFor(() => expect(anyHost.ws).toBeDefined());
+      await vi.waitFor(() => expect(readWs()).toBeDefined());
       const dirty = `Authorization: Bearer supersecret99\r\nhttps://h.example/a?token=tok999\x1b[31m\u009b31m\u009d0;evil\x07 ${'Z'.repeat(260)}`;
-      anyHost.ws!.emit('close', 1008, Buffer.from(dirty));
+      readWs()!.emit('close', 1008, Buffer.from(dirty));
       const call = warnSpy.mock.calls.find((c) => c[0] === 'dsh.host' && c[1] === 'remote mux closed; reconnecting');
       expect(call).toBeDefined();
       const data = call![2] as { code?: number; reason?: string };
@@ -751,8 +762,8 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
 
       // 主动 closeWs() 不应记 reconnect 警告
       warnSpy.mockClear();
-      const activeWs = anyHost.ws;
-      anyHost.closeWs();
+      const activeWs = readWs();
+      callCloseWs();
       activeWs?.emit('close', 1000, Buffer.from('bye'));
       expect(warnSpy.mock.calls.some((c) => c[1] === 'remote mux closed; reconnecting')).toBe(false);
     } finally {

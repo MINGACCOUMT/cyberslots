@@ -76,7 +76,7 @@ async function bootBridgeHarness(opts?: {
       servers: unknown[],
     ) => Promise<unknown>;
   }
-  let registeredService: CsMcpServiceHandle | undefined;
+  let registeredService: object | undefined;
 
   class MockTypertRemoteService {
     readonly ctx: unknown;
@@ -84,7 +84,7 @@ async function bootBridgeHarness(opts?: {
     constructor(c: unknown, serviceKey: string) {
       this.ctx = c;
       this.name = serviceKey;
-      registeredService = this as unknown as CsMcpServiceHandle;
+      registeredService = this;
     }
   }
 
@@ -248,11 +248,23 @@ async function bootBridgeHarness(opts?: {
     return result;
   }
 
+  const serviceHandle: CsMcpServiceHandle = {
+    health: (hostGen) => {
+      const fn = Reflect.get(registeredService!, 'health') as CsMcpServiceHandle['health'];
+      return Reflect.apply(fn, registeredService, [hostGen]);
+    },
+    syncSession: (hostGen, adapterEpoch, revision, sessionId, servers) => {
+      const fn = Reflect.get(registeredService!, 'syncSession') as CsMcpServiceHandle['syncSession'];
+      return Reflect.apply(fn, registeredService, [hostGen, adapterEpoch, revision, sessionId, servers]);
+    },
+  };
+
   return {
     mod,
     scriptPath,
     patchPath,
-    service: registeredService!,
+    service: serviceHandle,
+    rawService: registeredService!,
     remoteMarkers,
     createAgent,
     removeAgentWithoutEvent: (id: string) => {
@@ -317,14 +329,14 @@ describe('dshMcpBridgeScript（Cordis 桥接插件端到端单测）', () => {
     expect(h.mod.inject).toEqual(['agents', 'tools', 'loader']);
 
     // 校验 dsh-api-gateway 的 srcDescriptor 参数名提取要求（纯标识符，无解构/默认值）
-    const healthSrc = Function.prototype.toString.call(h.service.health);
-    const syncSrc = Function.prototype.toString.call(h.service.syncSession);
+    const healthSrc = Function.prototype.toString.call(Reflect.get(h.rawService, 'health'));
+    const syncSrc = Function.prototype.toString.call(Reflect.get(h.rawService, 'syncSession'));
     expect(healthSrc).toMatch(/health\s*\(\s*hostGen\s*\)/);
     expect(syncSrc).toMatch(
       /syncSession\s*\(\s*hostGen\s*,\s*adapterEpoch\s*,\s*revision\s*,\s*sessionId\s*,\s*servers\s*\)/,
     );
 
-    const proto = Object.getPrototypeOf(h.service) as object;
+    const proto = Object.getPrototypeOf(h.rawService) as object;
     expect(h.remoteMarkers.get(proto)).toEqual(['health', 'syncSession']);
 
     await expect(h.service.health(7)).resolves.toEqual({
@@ -824,10 +836,10 @@ describe('dshMcpBridgeScript（Cordis 桥接插件端到端单测）', () => {
     const { scriptPath } = await writeDshMcpBridgeFiles(dir);
     delete process.env.CS_DSH_MCP_HOST_GEN;
     const mod = (await import(`${pathToFileURL(scriptPath).href}?noenv=${Date.now()}`)) as { apply: (c: unknown) => Promise<void> };
-    let noEnvSvc: { health: (g: number) => Promise<unknown>; syncSession: (...a: unknown[]) => Promise<unknown> } | undefined;
+    let noEnvSvc: object | undefined;
     class StubSvc {
       constructor() {
-        noEnvSvc = this as unknown as typeof noEnvSvc;
+        noEnvSvc = this;
       }
     }
     await mod.apply({
@@ -841,7 +853,11 @@ describe('dshMcpBridgeScript（Cordis 桥接插件端到端单测）', () => {
       tools: { getAll: () => [] },
       on: () => () => undefined,
     });
-    await expect(noEnvSvc!.health(-1)).resolves.toMatchObject({ ok: false, matched: false });
-    await expect(noEnvSvc!.syncSession(-1, 0, 'r', 's', [])).resolves.toMatchObject({ ok: false, error: 'host-gen-mismatch' });
+    const callNoEnv = (method: 'health' | 'syncSession', ...args: unknown[]): Promise<unknown> => {
+      const fn = Reflect.get(noEnvSvc!, method) as (...a: unknown[]) => Promise<unknown>;
+      return Reflect.apply(fn, noEnvSvc, args);
+    };
+    await expect(callNoEnv('health', -1)).resolves.toMatchObject({ ok: false, matched: false });
+    await expect(callNoEnv('syncSession', -1, 0, 'r', 's', [])).resolves.toMatchObject({ ok: false, error: 'host-gen-mismatch' });
   });
 });

@@ -69,7 +69,7 @@ describe('OpencodeMcpSessionController', () => {
         readOnly: false,
         baseRules: [],
         isDisposed: () => false,
-        readSessionPermissions: async () => ('<html></html>' as unknown as OpencodePermissionRule[]),
+        readSessionPermissions: async () => JSON.parse(JSON.stringify('<html></html>')),
         patchSessionPermissions: patch,
       }),
     ).rejects.toThrow(/valid permissions array/i);
