@@ -25,6 +25,7 @@ import { applySubmittedDraftClearToComposer, registerActiveComposerReconcile } f
 export interface UseComposerMediaAndDraftsInput {
   sessionId: string;
   archived: boolean;
+  hostRaceLocked?: boolean;
   goalCapable: boolean;
   text: string;
   attachments: Attachment[];
@@ -45,6 +46,7 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
   const {
     sessionId,
     archived,
+    hostRaceLocked = false,
     goalCapable,
     text,
     attachments,
@@ -64,6 +66,8 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
   const restoringDraft = useRef(false);
   const knownSelIds = useRef<Set<string>>(new Set());
   const selSessionRef = useRef(sessionId);
+  const draftSessionRef = useRef(sessionId);
+  const prevLockedRef = useRef(hostRaceLocked);
   const skipSelInsert = useRef(false);
 
   const removeSelection = useChatStore((s) => s.removeSelection);
@@ -178,8 +182,22 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
   }, [undoDraft, sessionId, archived, goalCapable, onXAgentSpecChange]);
 
   // 普通草稿恢复：有序快照优先，旧附件清单仅作兼容。
+  // 无 key 复用实例切会话时重置恢复标记与胶囊缓存，防止旧会话 DOM 胶囊串进新会话。
   useEffect(() => {
-    if (restoredDraft.current || archived) return;
+    const isSessionSwitch = draftSessionRef.current !== sessionId;
+    const isUnlock = prevLockedRef.current && !hostRaceLocked;
+    prevLockedRef.current = hostRaceLocked;
+    if (isSessionSwitch) {
+      draftSessionRef.current = sessionId;
+      restoredDraft.current = false;
+      knownSelIds.current = new Set();
+      draftSnapshotRef.current = null;
+    }
+    if (archived || hostRaceLocked) {
+      if (isSessionSwitch) chipRef.current?.clearForSessionSwitch?.();
+      return;
+    }
+    if (restoredDraft.current) return;
     restoredDraft.current = true;
     const state = useChatStore.getState();
     const snapshot = state.draftSegments[sessionId];
@@ -193,19 +211,26 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
       );
       knownSelIds.current = new Set(parts.flatMap((s) => (s.type === 'sel' || s.type === 'ann' ? [s.id] : [])));
       restoringDraft.current = true;
+      let applied = true;
       try {
-        chipRef.current?.setSegments(parts, true);
+        applied = chipRef.current?.setSegments(parts, true) ?? true;
       } finally {
         restoringDraft.current = false;
+      }
+      if (!applied) {
+        restoredDraft.current = false;
+        if (isSessionSwitch) chipRef.current?.clearForSessionSwitch?.();
+        return;
       }
     } else {
       const storedText = state.drafts[sessionId] ?? '';
       // 同拍跨区重挂（running → done）时，新实例 useState 会先于旧实例 passive cleanup 读到旧值；
       // 若 draftSegments 缺失或文本失配，仍须按最新 store drafts 回填。
       const staleFreshMount = storedText !== text;
-      if (staleFreshMount) {
+      if (isSessionSwitch || isUnlock || staleFreshMount) {
+        const nextText = storedText;
         const initSegments: ChipSegment[] = [];
-        if (storedText) initSegments.push({ type: 'text', text: storedText });
+        if (nextText) initSegments.push({ type: 'text', text: nextText });
         for (const f of state.draftAttachments[sessionId] ?? []) {
           if (!f.isImage) initSegments.push({ type: 'file', name: f.name, path: f.path, dir: Boolean(f.dir) });
         }
@@ -218,6 +243,7 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
         }
         if (!applied) {
           restoredDraft.current = false;
+          if (isSessionSwitch) chipRef.current?.clearForSessionSwitch?.();
           return;
         }
       } else {
@@ -244,7 +270,7 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
         restoringDraft.current = false;
       }
     }
-  }, [sessionId, archived]);
+  }, [sessionId, archived, hostRaceLocked]);
 
   // 新选区到达 → 行内胶囊插到输入框光标处。
   useEffect(() => {

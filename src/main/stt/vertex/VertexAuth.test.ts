@@ -219,6 +219,37 @@ describe('getVertexAccessToken', () => {
 
     await expect(getVertexAccessToken(creds)).rejects.toThrow('缺少 access_token');
   });
+
+  it('同 projectId + clientEmail 轮换私钥后不得复用旧私钥缓存 token', async () => {
+    const secondKey = makeTestPrivateKey();
+    let seq = 0;
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: `ya29.tok-${++seq}`, expires_in: 3599 }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await getVertexAccessToken(creds)).toBe('ya29.tok-1');
+    expect(await getVertexAccessToken({ ...creds, privateKey: secondKey })).toBe('ya29.tok-2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('OAuth2 错误正文超长时应截断到 512 字符以内', async () => {
+    const longErr = 'X'.repeat(1200);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 500, text: async () => longErr })),
+    );
+    let caught = '';
+    try {
+      await getVertexAccessToken(creds);
+    } catch (err) {
+      caught = (err as Error).message;
+    }
+    expect(caught).toContain('500');
+    expect(caught).toContain('…');
+    expect(caught.length).toBeLessThan(600);
+  });
 });
 
 

@@ -25,7 +25,9 @@ export interface VertexCredentials {
   projectId: string;
   location: string; // 默认 'global'（该模型仅 global 可用）
   clientEmail: string;
-  privateKey: string; // PEM RSA 私钥，绝不下发
+  privateKey: string; // PEM RSA 私钥，绝不下发（桌面 IPC 脱敏为空串）
+  /** 仅桌面 IPC 脱敏投影下发，持久化时剥离。 */
+  hasPrivateKey?: boolean;
 }
 
 /** Vertex 脱敏公开凭据（供前端/手机端查看配置状态）。 */
@@ -39,7 +41,9 @@ export interface PublicVertexCredentials {
 /** 腾讯云 ASR（实时语音识别）配置。 */
 export interface TencentASRCredentials {
   secretId: string;
-  secretKey: string;
+  secretKey: string; // 绝不下发（桌面 IPC 脱敏为空串）
+  /** 仅桌面 IPC 脱敏投影下发，持久化时剥离。 */
+  hasSecretKey?: boolean;
   appId?: string;
   engineModelType?: string; // 默认 '16k_zh'，可选 '16k_en', '16k_zh_large' 等
   voiceFormat?: number; // 默认 1 (16k PCM)
@@ -63,6 +67,8 @@ export interface PublicTencentASRCredentials {
 /** STT 完整持久化配置。 */
 export interface STTSettings {
   enabled: boolean;
+  /** 桌面端语音输入开关（缺省 false）：需同时开启 enabled 才在桌面输入框生效。 */
+  desktopEnabled?: boolean;
   provider: STTProviderType;
   /** Vertex provider 专用：识别语言偏置（BCP-47，空数组 = 自动检测并允许代码混合）。 */
   languageCodes: string[];
@@ -272,8 +278,63 @@ export function resolveVertexCredentialsPatch(
 export function defaultSTTSettings(): STTSettings {
   return {
     enabled: false,
+    desktopEnabled: false,
     provider: DEFAULT_STT_PROVIDER,
     languageCodes: [],
     customVocabulary: [],
   };
+}
+
+/** 桌面端语音输入是否已启用（须同时打开总开关与桌面开关）。 */
+export function isDesktopVoiceEnabled(
+  stt: Pick<STTSettings, 'enabled' | 'desktopEnabled'> | undefined,
+): boolean {
+  return Boolean(stt?.enabled && stt?.desktopEnabled);
+}
+
+/**
+ * 脱敏桌面 IPC 下发的 STT 设置：长期私钥（Vertex privateKey）与密钥（Tencent secretKey）
+ * 恒留主进程，渲染层只接收空串占位与 hasPrivateKey / hasSecretKey 布尔状态。
+ */
+export function redactSttSettings(stt: STTSettings | undefined): STTSettings | undefined {
+  if (!stt) return undefined;
+  return {
+    ...stt,
+    ...(stt.vertex
+      ? {
+          vertex: {
+            projectId: stt.vertex.projectId,
+            location: stt.vertex.location || 'global',
+            clientEmail: stt.vertex.clientEmail,
+            privateKey: '',
+            hasPrivateKey: typeof stt.vertex.privateKey === 'string' && Boolean(stt.vertex.privateKey.trim()),
+          },
+        }
+      : {}),
+    ...(stt.tencentAsr
+      ? {
+          tencentAsr: {
+            secretId: stt.tencentAsr.secretId,
+            secretKey: '',
+            hasSecretKey: typeof stt.tencentAsr.secretKey === 'string' && Boolean(stt.tencentAsr.secretKey.trim()),
+            ...(stt.tencentAsr.appId !== undefined ? { appId: stt.tencentAsr.appId } : {}),
+            ...(stt.tencentAsr.engineModelType !== undefined ? { engineModelType: stt.tencentAsr.engineModelType } : {}),
+            ...(stt.tencentAsr.voiceFormat !== undefined ? { voiceFormat: stt.tencentAsr.voiceFormat } : {}),
+            ...(stt.tencentAsr.filterDirty !== undefined ? { filterDirty: stt.tencentAsr.filterDirty } : {}),
+            ...(stt.tencentAsr.filterModal !== undefined ? { filterModal: stt.tencentAsr.filterModal } : {}),
+            ...(stt.tencentAsr.filterPunc !== undefined ? { filterPunc: stt.tencentAsr.filterPunc } : {}),
+            ...(stt.tencentAsr.convertNumMode !== undefined ? { convertNumMode: stt.tencentAsr.convertNumMode } : {}),
+            ...(stt.tencentAsr.hotwordId !== undefined ? { hotwordId: stt.tencentAsr.hotwordId } : {}),
+            ...(stt.tencentAsr.customizationId !== undefined ? { customizationId: stt.tencentAsr.customizationId } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * 桌面 IPC 出口统一脱敏：任何向渲染进程返回或推送完整 AppSettings 的路径都应经过此处。
+ */
+export function redactAppSettingsForRenderer<T extends { stt?: STTSettings }>(settings: T): T {
+  return settings.stt ? { ...settings, stt: redactSttSettings(settings.stt) } : settings;
 }

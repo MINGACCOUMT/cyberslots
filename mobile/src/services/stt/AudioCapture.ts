@@ -5,52 +5,12 @@
  * 实时计算音量振幅（RMS）驱动波形，并按 ~100ms 分块输出 16kHz 16-bit PCM (base64)。
  */
 
+import { arrayBufferToBase64, downsampleTo16k } from '@shared/sttProtocol';
+
 export interface AudioCaptureCallbacks {
   onChunk: (base64Pcm: string) => void;
   onVolume?: (level: number) => void; // 0.0 ~ 1.0
   onError?: (err: Error) => void;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-/** 简单的线性插值重采样 (Input Rate -> 16000Hz)。 */
-function downsampleTo16k(
-  input: Float32Array,
-  sourceSampleRate: number,
-): Int16Array {
-  if (sourceSampleRate === 16000) {
-    const result = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      result[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return result;
-  }
-
-  const ratio = sourceSampleRate / 16000;
-  const newLength = Math.round(input.length / ratio);
-  const result = new Int16Array(newLength);
-
-  for (let i = 0; i < newLength; i++) {
-    const origIndex = i * ratio;
-    const indexLow = Math.floor(origIndex);
-    const indexHigh = Math.min(indexLow + 1, input.length - 1);
-    const weight = origIndex - indexLow;
-
-    const val = input[indexLow] * (1 - weight) + input[indexHigh] * weight;
-    const s = Math.max(-1, Math.min(1, val));
-    result[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-
-  return result;
 }
 
 export class AudioCapture {
@@ -62,11 +22,35 @@ export class AudioCapture {
   private silentGain: GainNode | null = null;
   private callbacks: AudioCaptureCallbacks | null = null;
   private isRecording = false;
+  private generation = 0;
+  private stoppedStreams = new WeakSet<MediaStream>();
+  private closedCtxs = new WeakSet<AudioContext>();
 
   private pendingSamples: number[] = [];
   private readonly TARGET_CHUNK_SAMPLES = 1600; // 16kHz 下 100ms = 1600 采样点
+
+  private stopStreamOnce(stream: MediaStream): void {
+    if (this.stoppedStreams.has(stream)) return;
+    this.stoppedStreams.add(stream);
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {}
+    }
+  }
+
+  private closeCtxOnce(audioCtx: AudioContext): void {
+    if (this.closedCtxs.has(audioCtx)) return;
+    this.closedCtxs.add(audioCtx);
+    try {
+      void Promise.resolve(audioCtx.close()).catch(() => {});
+    } catch {}
+  }
   async start(callbacks: AudioCaptureCallbacks): Promise<void> {
-    if (this.isRecording) this.stop();
+    if (this.isRecording || this.stream || this.audioCtx || this.callbacks) {
+      this.stop();
+    }
+    const gen = ++this.generation;
     this.callbacks = callbacks;
 
     try {
@@ -80,6 +64,10 @@ export class AudioCapture {
           autoGainControl: true,
         },
       });
+      if (gen !== this.generation) {
+        this.stopStreamOnce(stream);
+        return;
+      }
       this.stream = stream;
 
       const AudioCtxClass =
@@ -98,6 +86,13 @@ export class AudioCapture {
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
       }
+      if (gen !== this.generation) {
+        if (this.audioCtx === audioCtx) this.audioCtx = null;
+        this.closeCtxOnce(audioCtx);
+        if (this.stream === stream) this.stream = null;
+        this.stopStreamOnce(stream);
+        return;
+      }
 
       const source = audioCtx.createMediaStreamSource(stream);
       this.source = source;
@@ -107,7 +102,7 @@ export class AudioCapture {
       this.processor = processor;
 
       processor.onaudioprocess = (e) => {
-        if (!this.isRecording) return;
+        if (!this.isRecording || gen !== this.generation) return;
         const inputData = e.inputBuffer.getChannelData(0);
 
         // 1. 计算音量电平 (RMS)
@@ -115,11 +110,12 @@ export class AudioCapture {
         for (let i = 0; i < inputData.length; i++) {
           sum += inputData[i] * inputData[i];
         }
-        const rms = Math.sqrt(sum / inputData.length);
+        const rms = Math.sqrt(sum / Math.max(1, inputData.length));
         const volumeLevel = Math.min(1, rms * 4.5);
         if (callbacks.onVolume) {
           callbacks.onVolume(volumeLevel);
         }
+        if (!this.isRecording || gen !== this.generation) return;
 
         // 2. 降采样并转成 16-bit PCM
         const pcm16 = downsampleTo16k(inputData, audioCtx.sampleRate);
@@ -129,6 +125,7 @@ export class AudioCapture {
 
         // 3. 按照 ~100ms (1600 samples = 3200 bytes) 吐出分片
         while (this.pendingSamples.length >= this.TARGET_CHUNK_SAMPLES) {
+          if (!this.isRecording || gen !== this.generation) return;
           const chunkSamples = this.pendingSamples.splice(0, this.TARGET_CHUNK_SAMPLES);
           const int16Array = new Int16Array(chunkSamples);
           const base64 = arrayBufferToBase64(int16Array.buffer);
@@ -159,8 +156,10 @@ export class AudioCapture {
       lastNode.connect(processor);
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
+      if (gen !== this.generation) return;
       this.isRecording = true;
     } catch (err) {
+      if (gen !== this.generation) return;
       this.stop();
       if (callbacks.onError) {
         callbacks.onError(err as Error);
@@ -171,22 +170,26 @@ export class AudioCapture {
   }
 
   stop(): void {
+    this.generation += 1;
     this.isRecording = false;
 
-    // 冲刷末尾残余样本（避免丢失句尾字词）
-    if (this.pendingSamples.length > 0 && this.callbacks?.onChunk) {
+    // 先快照并清空状态再冲刷末尾残余样本，防止 onChunk 内重入 stop() 双发或栈溢出。
+    const pending = this.pendingSamples;
+    const cbs = this.callbacks;
+    this.pendingSamples = [];
+    this.callbacks = null;
+    if (pending.length > 0 && cbs?.onChunk) {
       try {
-        const int16Array = new Int16Array(this.pendingSamples);
+        const int16Array = new Int16Array(pending);
         const base64 = arrayBufferToBase64(int16Array.buffer);
-        this.callbacks.onChunk(base64);
+        cbs.onChunk(base64);
       } catch (err) {
         console.warn('[stt] 冲刷尾部音频分片失败', err);
       }
-      this.pendingSamples = [];
     }
-    this.callbacks = null;
 
     if (this.processor) {
+      this.processor.onaudioprocess = null;
       try {
         this.processor.disconnect();
       } catch {}
@@ -215,18 +218,12 @@ export class AudioCapture {
     }
 
     if (this.stream) {
-      for (const track of this.stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {}
-      }
+      this.stopStreamOnce(this.stream);
       this.stream = null;
     }
 
     if (this.audioCtx) {
-      try {
-        void this.audioCtx.close();
-      } catch {}
+      this.closeCtxOnce(this.audioCtx);
       this.audioCtx = null;
     }
   }

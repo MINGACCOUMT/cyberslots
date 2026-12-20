@@ -50,8 +50,10 @@ export interface ChipInputHandle {
   insertFileChip(name: string, path: string, dir?: boolean, silent?: boolean): void;
   /** 按「魔法贴标记切分」结果整体还原输入框内容（回退/队列编辑回填用）：
    *  文本与胶囊按 segment 顺序重建，文件/选区胶囊位置与发送前一致；
-   *  完成后 emit 一次，父组件的 value / attachments / selections 同步为还原态。 */
-  setSegments(segments: ChipSegment[], preserveWhitespace?: boolean): void;
+   *  返回 false 表示宿主禁用或未挂载、未能应用。 */
+  setSegments(segments: ChipSegment[], preserveWhitespace?: boolean, skipFocus?: boolean): boolean;
+  /** 无 key 复用实例切会话时的只读 DOM 清空（即使 disabled/archived 也会丢弃旧会话胶囊，不触发 emit）。 */
+  clearForSessionSwitch?(): void;
   getDraftSnapshot(): ChipDraftSnapshot;
   /** 整体替换为纯文本并把光标移到末尾（斜线命令菜单插入触发词）。 */
   setPlainText(v: string): void;
@@ -68,12 +70,16 @@ export interface ChipInputHandle {
   ): boolean;
   /** 在当前光标或记忆落点（无落点则在文末）插入文本，供 shortcuts 打字即聚焦使用。 */
   insertTextAtCaret(s: string): void;
-  /** 将光标恢复到「排除胶囊文本」坐标系下的指定文本偏移并聚焦（跨宿主交接用）。 */
-  restoreCaretAtOffset(offset: number): void;
+  /** 将光标恢复到「排除胶囊文本」坐标系下的指定文本偏移并聚焦（跨宿主交接用；chipsBefore 区分胶囊两侧）。 */
+  restoreCaretAtOffset(offset: number, chipsBefore?: number): void;
   /** 光标（实时选区，退化到记忆的最后落点）在「排除胶囊文本」的纯文本坐标系
    *  中的偏移 —— 与父组件 value / getSerializedText 同一坐标系，供「放大输入框」
    *  把落点带过去；框内既无实时选区又无记忆落点 → null。纯读取，不动用户选区。 */
   caretTextOffset(): number | null;
+  /** 读取当前选区在「排除胶囊文本」纯文本坐标系下的起止偏移（供语音输入原位替换选区）。 */
+  selectionTextRange(): { start: number; end: number } | null;
+  /** 读取含胶囊边侧计数（startChips/endChips）的选区锚点，消除胶囊前后同偏移歧义。 */
+  selectionTextAnchor?: () => { start: number; end: number; startChips: number; endChips: number } | null;
   /** @ 补全上下文：当前光标所在文本节点里，距光标最近的未闭合 @query；
    *  query 不含 @（可为空串）。无选区/无文本节点/光标前无 @ 返回 null。 */
   atMentionQuery(): { query: string } | null;
@@ -98,6 +104,8 @@ export interface ChipInputHandle {
 
 interface Props {
   value: string;
+  /** 会话标识变化键：无 key 复用实例切会话时，禁止外部 valueEffect 继承旧会话 DOM 胶囊。 */
+  resetKey?: string;
   onChange: (v: string) => void;
   /** 同步缓存有序草稿；仅写父组件 ref，不触发受控 value 回写。 */
   onDraftSnapshot?: (snapshot: ChipDraftSnapshot) => void;
@@ -451,7 +459,7 @@ export function insertPlainText(text: string): void {
 }
 
 const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
-  { value, onChange, onDraftSnapshot, onKeyDown, onImagePaste, onSelChipsChange, onFileChipsChange, onSelectionsPaste, onFullCopyCut, onSelectionClick, onFileClick, onSessionLinksChange, onSessionLinkClick, onSessionLinkPaste, placeholder, className, disabled, onSelectionChange },
+  { value, resetKey, onChange, onDraftSnapshot, onKeyDown, onImagePaste, onSelChipsChange, onFileChipsChange, onSelectionsPaste, onFullCopyCut, onSelectionClick, onFileClick, onSessionLinksChange, onSessionLinkClick, onSessionLinkPaste, placeholder, className, disabled, onSelectionChange },
   ref,
 ) {
   const elRef = useRef<HTMLDivElement>(null);
@@ -566,10 +574,28 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
   // 序列化一致则不动，避免打字/插 chip 过程中被回写清掉光标。
   // 比较口径用 includeChipText=false——emit 不含胶囊文本，value 也不含，
   // 二者同口径比较才不会误触发重写。
+  const prevResetKeyRef = useRef(resetKey);
   useEffect(() => {
     const el = elRef.current;
     if (!el || composingRef.current) return;
+    const isResetSwitch = resetKey !== undefined && prevResetKeyRef.current !== resetKey;
+    prevResetKeyRef.current = resetKey;
+    if (isResetSwitch) {
+      el.textContent = value;
+      lastRange.current = null;
+      syncEmpty();
+      captureDraft();
+      return;
+    }
     if (serialize(el, false) !== value) {
+      // 禁用态下不得展平或丢弃 sel/ann/file/sessionLink 胶囊，也不得覆盖权威草稿快照。
+      if (disabled) {
+        if (!el.querySelector('[data-chip]')) {
+          el.textContent = value;
+          syncEmpty();
+        }
+        return;
+      }
       // 文件胶囊是独立数据通道：先把存活清单暂存，回填正文后再插回末尾，
       // 避免回退/队列回填/切会话时把行内文件引用清掉。
       const chips = Array.from(el.querySelectorAll<HTMLElement>('[data-filepath]')).map((n) => ({
@@ -607,6 +633,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
         active !== el &&
         (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
       if (otherEditableFocused) {
+        lastRange.current = null;
         if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) sel.removeAllRanges();
       } else {
         const range = document.createRange();
@@ -614,9 +641,10 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
         range.collapse(false);
         sel?.removeAllRanges();
         sel?.addRange(range);
+        lastRange.current = range.cloneRange();
       }
     }
-  }, [value]);
+  }, [value, resetKey]);
 
   const pruneDomChipNodes = (nodes: HTMLElement[], silent?: boolean): boolean => {
     if (!nodes.length) return false;
@@ -673,9 +701,23 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
      *  也让 `serialize(el, true)` 与回填文本逐字节一致（末尾 trim 除外的
      *  场景）。末尾胶囊补一个 nbsp，与手动插入后的待输入状态一致。 */
     getDraftSnapshot: readDraftSnapshot,
-    setSegments: (segments, preserveWhitespace = false) => {
+    clearForSessionSwitch: () => {
       const el = elRef.current;
-      if (!el || disabled) return;
+      if (!el) return;
+      el.textContent = '';
+      lastRange.current = null;
+      syncEmpty();
+      captureDraft();
+    },
+    setSegments: (segments, preserveWhitespace = false, skipFocus = false) => {
+      const el = elRef.current;
+      if (!el || disabled) return false;
+      // 保留同 id 既有对话胶囊的 scopeTag 徽标（segment 序列化不含该展示元数据）。
+      const prevScopeTags = new Map<string, string>();
+      for (const n of Array.from(el.querySelectorAll<HTMLElement>('[data-slid]'))) {
+        const slid = n.dataset.slid;
+        if (slid && n.dataset.slscope) prevScopeTags.set(slid, n.dataset.slscope);
+      }
       const parts = segments.map((seg) => (seg.type === 'text' ? { ...seg } : seg));
       el.textContent = '';
       for (let i = 0; i < parts.length; i += 1) {
@@ -695,6 +737,7 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
                     targetSessionId: seg.targetSessionId,
                     targetTitle: seg.title,
                     mode: seg.mode,
+                    ...(prevScopeTags.get(seg.id) ? { scopeTag: prevScopeTags.get(seg.id) } : {}),
                   })
                 : createSelectionChipElement(seg.id, seg.name, seg.rangeLabel, seg.path);
         el.appendChild(chip);
@@ -707,15 +750,18 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
           el.appendChild(document.createTextNode('\u00A0'));
         }
       }
-      el.focus();
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      range.collapse(false);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-      lastRange.current = range.cloneRange();
+      if (!skipFocus) {
+        el.focus();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        lastRange.current = range.cloneRange();
+      }
       emit();
+      return true;
     },
     setPlainText: (v) => {
       const el = elRef.current;
@@ -898,35 +944,54 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       document.execCommand('insertText', false, s);
       emit();
     },
-    restoreCaretAtOffset: (targetOffset) => {
+    restoreCaretAtOffset: (targetOffset, chipsBefore) => {
       const el = elRef.current;
       if (!el || disabled) return;
       let remaining = Math.max(0, targetOffset);
+      let chipsSeen = 0;
       let fallback: { node: Node; offset: number } = { node: el, offset: 0 };
       let hadOutput = false;
+      let lastWasNewline = false;
 
       const walk = (parent: Node): { node: Node; offset: number } | null => {
         const children = Array.from(parent.childNodes);
         for (let i = 0; i < children.length; i++) {
           const child = children[i]!;
           if (child.nodeType === Node.TEXT_NODE) {
-            const len = child.textContent?.length ?? 0;
-            if (remaining <= len) return { node: child, offset: remaining };
+            const textVal = child.textContent ?? '';
+            const len = textVal.length;
+            if (remaining < len || (remaining === len && (chipsBefore === undefined || chipsSeen >= chipsBefore))) {
+              return { node: child, offset: remaining };
+            }
             remaining -= len;
-            if (len > 0) hadOutput = true;
+            if (len > 0) {
+              hadOutput = true;
+              lastWasNewline = textVal.endsWith('\n');
+            }
             fallback = { node: child, offset: len };
           } else if (child instanceof HTMLElement) {
             if (child.dataset.chip) {
+              if (remaining === 0 && chipsBefore !== undefined && chipsSeen >= chipsBefore) {
+                return { node: parent, offset: i };
+              }
+              chipsSeen += 1;
               fallback = { node: parent, offset: i + 1 };
             } else if (child.tagName === 'BR') {
-              if (remaining === 0) return { node: parent, offset: i };
+              if (remaining === 0 && (chipsBefore === undefined || chipsSeen >= chipsBefore)) {
+                return { node: parent, offset: i };
+              }
               remaining = Math.max(0, remaining - 1);
               hadOutput = true;
+              lastWasNewline = true;
               fallback = { node: parent, offset: i + 1 };
             } else {
-              if (child.tagName === 'DIV' && hadOutput) {
-                if (remaining === 0) return { node: parent, offset: i };
+              // 与 serialize 口径一致：仅当前面已有输出且未以换行结尾时，新 <div> 才消耗 1 个换行符。
+              if (child.tagName === 'DIV' && hadOutput && !lastWasNewline) {
+                if (remaining === 0 && (chipsBefore === undefined || chipsSeen >= chipsBefore)) {
+                  return { node: parent, offset: i };
+                }
                 remaining = Math.max(0, remaining - 1);
+                lastWasNewline = true;
               }
               const hit = walk(child);
               if (hit) return hit;
@@ -951,18 +1016,63 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       sel?.addRange(range);
       lastRange.current = range.cloneRange();
     },
+    selectionTextAnchor: () => {
+      const el = elRef.current;
+      if (!el) return null;
+      const sel = window.getSelection();
+      const rawLive = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const live = rawLive && el.contains(rawLive.startContainer) && el.contains(rawLive.endContainer) ? rawLive : null;
+      const saved = lastRange.current;
+      const at = live ?? (saved && el.contains(saved.startContainer) && el.contains(saved.endContainer) ? saved : null);
+      if (!at) return null;
+      const measure = (container: Node, offset: number): { offset: number; chips: number } => {
+        const probe = document.createRange();
+        probe.selectNodeContents(el);
+        probe.setEnd(container, offset);
+        const holder = document.createElement('div');
+        holder.appendChild(probe.cloneContents());
+        return {
+          offset: serialize(holder, false).length,
+          chips: holder.querySelectorAll('[data-chip]').length,
+        };
+      };
+      const a = measure(at.startContainer, at.startOffset);
+      const b = at.collapsed ? a : measure(at.endContainer, at.endOffset);
+      if (a.offset < b.offset || (a.offset === b.offset && a.chips <= b.chips)) {
+        return { start: a.offset, end: b.offset, startChips: a.chips, endChips: b.chips };
+      }
+      return { start: b.offset, end: a.offset, startChips: b.chips, endChips: a.chips };
+    },
+    selectionTextRange: () => {
+      const el = elRef.current;
+      if (!el) return null;
+      const sel = window.getSelection();
+      const rawLive = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const live = rawLive && el.contains(rawLive.startContainer) && el.contains(rawLive.endContainer) ? rawLive : null;
+      const saved = lastRange.current;
+      const at = live ?? (saved && el.contains(saved.startContainer) && el.contains(saved.endContainer) ? saved : null);
+      if (!at) return null;
+      const offsetOf = (container: Node, offset: number): number => {
+        const probe = document.createRange();
+        probe.selectNodeContents(el);
+        probe.setEnd(container, offset);
+        const holder = document.createElement('div');
+        holder.appendChild(probe.cloneContents());
+        return serialize(holder, false).length;
+      };
+      const start = offsetOf(at.startContainer, at.startOffset);
+      const end = at.collapsed ? start : offsetOf(at.endContainer, at.endOffset);
+      return start <= end ? { start, end } : { start: end, end: start };
+    },
     caretTextOffset: () => {
       const el = elRef.current;
       if (!el) return null;
-      // 优先级：实时选区落在框内 → 用它；否则用记忆的最后落点（焦点移去
-      // 外部区域后仍能取到）；两者都没有 = 无可用光标。
       const sel = window.getSelection();
-      const live = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+      const rawLive = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const live = rawLive && el.contains(rawLive.startContainer) && el.contains(rawLive.endContainer) ? rawLive : null;
       const saved = lastRange.current;
-      const at = live ?? (saved && el.contains(saved.startContainer) ? saved : null);
+      const at = live ?? (saved && el.contains(saved.startContainer) && el.contains(saved.endContainer) ? saved : null);
       if (!at) return null;
-      // 纯读取：把「el 起点 → 光标点」克隆进临时 div 再复用 serialize 口径
-      // （逐字符自己累加会把 <br>/<div> 换行与胶囊文本算错）。
       const probe = document.createRange();
       probe.selectNodeContents(el);
       probe.setEnd(at.startContainer, at.startOffset);

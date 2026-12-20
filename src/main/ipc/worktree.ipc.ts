@@ -19,6 +19,7 @@ import type {
   WorkspaceCreateRequest,
 } from '@shared/ipc';
 import { IPC } from '@shared/ipc';
+import { redactAppSettingsForRenderer } from '@shared/stt';
 import { DialogDirKey, rememberDirFrom, withRememberedDir } from '../dialogDir';
 import { inlineImageDataUrl } from '../engine/attachments';
 import { clearWatcher, initFileWatcher, setWatchedFiles } from '../fs/fileWatcher';
@@ -55,12 +56,22 @@ export function registerWorktreeIpc({ sessions, settings, apps }: IpcRegisterCon
   );
 
   // 工作区实体的增删改经 WorkspaceCatalogAppService 写盘并派发 settings.changed。
-  handle(IPC.workspaceCreate, (_e, req: WorkspaceCreateRequest) => apps.workspaceCatalog.workspaceCreate(req));
-  handle(IPC.workspaceRename, (_e, id: string, name: string) => apps.workspaceCatalog.workspaceRename(id, name));
-  handle(IPC.workspaceRemove, (_e, id: string) => apps.workspaceCatalog.workspaceRemove(id));
-  handle(IPC.sessionWorkspaceUpdate, (_e, req: SessionWorkspaceUpdateRequest) =>
-    apps.workspaceCatalog.sessionWorkspaceUpdate(req),
+  // IPC 出口统一脱敏，防止长期 STT 私钥/密钥经返回值回写渲染层 store。
+  handle(IPC.workspaceCreate, async (_e, req: WorkspaceCreateRequest) => {
+    const res = await apps.workspaceCatalog.workspaceCreate(req);
+    return { ...res, settings: redactAppSettingsForRenderer(res.settings) };
+  });
+  handle(IPC.workspaceRename, async (_e, id: string, name: string) => {
+    const res = await apps.workspaceCatalog.workspaceRename(id, name);
+    return { ...res, settings: redactAppSettingsForRenderer(res.settings) };
+  });
+  handle(IPC.workspaceRemove, (_e, id: string) =>
+    redactAppSettingsForRenderer(apps.workspaceCatalog.workspaceRemove(id)),
   );
+  handle(IPC.sessionWorkspaceUpdate, async (_e, req: SessionWorkspaceUpdateRequest) => {
+    const res = await apps.workspaceCatalog.sessionWorkspaceUpdate(req);
+    return { ...res, settings: redactAppSettingsForRenderer(res.settings) };
+  });
 
   handle(IPC.dialogPickFolder, async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);

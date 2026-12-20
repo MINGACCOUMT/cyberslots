@@ -22,6 +22,18 @@ export interface UseComposerDraftOptions {
    */
   getDraftSegments?: () => DraftSegments | undefined;
   /**
+   * 卸载/切会话写回前同步合并瞬态草稿（如桌面语音输入在途识别文本）。
+   * 返回 { text, segments } 时将与附件原子写回归属会话，防止后续覆盖丢字或打乱胶囊位置。
+   */
+  beforeDraftFlushRef?: MutableRefObject<
+    | ((
+        ownerSessionId: string,
+        plain: string,
+        snapshot: DraftSegments | undefined,
+      ) => { text: string; segments?: DraftSegments } | null)
+    | null
+  >;
+  /**
    * 挂载时对缺预览的初始附件读盘回填（SideChatPanel 既有行为）。
    * 缺省 false：Composer 原本不在挂载时读盘，保持行为不变。
    */
@@ -66,6 +78,8 @@ export function useComposerDraft(
   optionsRef.current = options;
   /** 同一实例被复用到另一个会话时用于「先存旧会话、再载新会话」。 */
   const prevSessionRef = useRef(sessionId);
+  /** 标记 cleanup 已对某会话执行过原子写回，避免无 key 切换 effect 重复覆盖。 */
+  const cleanupFlushedSessionRef = useRef<string | null>(null);
 
   /** 图片路径读盘回填预览：读盘失败登记 previewFailed（缩略图显「不可用」而非永久占位）。 */
   const loadImagePreview = (path: string): void => {
@@ -106,42 +120,54 @@ export function useComposerDraft(
     }
   };
 
-  /** 把未发送内容存为会话草稿（纯内存，重启不保留）：卸载清理与切引擎前共用。
+  /** 把未发送内容存为会话草稿（纯内存，重启不保留）：卸载清理、无 key 切会话与切引擎前共用。
    *  DOM 已在卸载 layout 阶段 detach，只能使用输入期间同步缓存的快照。 */
-  const flushDraft = (): void => {
-    // 会话已删除时不再回写，避免卸载清理把刚清掉的草稿/附件复活（同原实现）。
-    if (!useChatStore.getState().sessions.some((m) => m.id === sessionId)) return;
-    const snapshot = optionsRef.current?.getDraftSegments?.();
-    const plain = snapshot?.text ?? textRef.current;
-    const files = snapshot?.segments.flatMap((s) => s.type === 'file'
-      ? [{ name: s.name, path: s.path, dir: s.dir, isImage: false }] : []);
+  const flushDraftFor = (targetSessionId: string, fromCleanup = false): void => {
+    if (!useChatStore.getState().sessions.some((m) => m.id === targetSessionId)) return;
+    const baseSnapshot = optionsRef.current?.getDraftSegments?.();
+    const basePlain = baseSnapshot?.text ?? textRef.current;
+    const override = optionsRef.current?.beforeDraftFlushRef?.current?.(
+      targetSessionId,
+      basePlain,
+      baseSnapshot,
+    );
+    const plain = override?.text ?? basePlain;
+    const snapshot = override ? override.segments : baseSnapshot;
+    const files = snapshot?.segments.flatMap((s) =>
+      s.type === 'file' ? [{ name: s.name, path: s.path, dir: s.dir, isImage: false }] : [],
+    );
     useChatStore.setState((s) => ({
-      drafts: { ...s.drafts, [sessionId]: plain },
-      draftAttachments: { ...s.draftAttachments, [sessionId]: files
-        ? [...attachmentsRef.current.filter((a) => a.isImage), ...files] : attachmentsRef.current },
+      drafts: { ...s.drafts, [targetSessionId]: plain },
+      draftAttachments: {
+        ...s.draftAttachments,
+        [targetSessionId]: files
+          ? [...attachmentsRef.current.filter((a) => a.isImage), ...files]
+          : attachmentsRef.current,
+      },
       draftSegments: snapshot
-        ? { ...s.draftSegments, [sessionId]: snapshot.segments.length ? snapshot : undefined }
-        : s.draftSegments,
+        ? { ...s.draftSegments, [targetSessionId]: snapshot.segments.length ? snapshot : undefined }
+        : override
+          ? { ...s.draftSegments, [targetSessionId]: undefined }
+          : s.draftSegments,
     }));
+    if (fromCleanup) cleanupFlushedSessionRef.current = targetSessionId;
   };
-  useEffect(() => () => flushDraft(), [sessionId]);
+  const flushDraft = (): void => flushDraftFor(sessionId, false);
+  useEffect(() => () => flushDraftFor(sessionId, true), [sessionId]);
 
   // SideChatPanel 既有行为：恢复的图片草稿缺预览时（object URL 已失效）读盘转
   // data URL 回填，否则 ImageThumb 退化为空白图标占位。Composer 原本不做，故按需开启。
   const restoredPreviews = useRef(false);
-  // 同一实例被复用到另一个会话（SideChat 多分支 Tab 直接切换时 RightDock 复用组件）：
-  // 必须先把旧会话草稿按旧 id 写回 store，再加载新会话草稿并重置预览回填门闩；
-  // 否则 A 分支的未发送文字/图片会留在 B 分支输入框，离开 B 时还会覆盖 drafts[B]。
+  // 同一实例被复用到另一个会话（SideChat 多分支 / Quick Zoom 切换时复用组件）：
+  // 先由上方 cleanup 原子写回旧会话（含语音结算与 segments），再载入新会话草稿。
   useEffect(() => {
     const prev = prevSessionRef.current;
     if (prev === sessionId) return;
     prevSessionRef.current = sessionId;
-    const state = useChatStore.getState();
-    if (state.sessions.some((m) => m.id === prev)) {
-      useChatStore.setState((s) => ({
-        drafts: { ...s.drafts, [prev]: textRef.current },
-        draftAttachments: { ...s.draftAttachments, [prev]: attachmentsRef.current },
-      }));
+    if (cleanupFlushedSessionRef.current === prev) {
+      cleanupFlushedSessionRef.current = null;
+    } else {
+      flushDraftFor(prev, false);
     }
     const stored = useChatStore.getState().draftAttachments?.[sessionId] ?? [];
     const nextAttachments = imagesOnly ? stored.filter((a) => a.isImage) : stored;

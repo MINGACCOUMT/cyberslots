@@ -12,7 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -250,5 +250,93 @@ describe('桌面写入路径必须保留原有 Vertex 凭据', () => {
       stt: { enabled: true, provider: 'gemini-vertex', vertex: { projectId: 'only-project' } },
     } as never);
     expect(store.get().stt?.vertex).toBeUndefined();
+  });
+
+  it('desktopEnabled 布尔值可落盘，且后续不含该键的 stt 更新会保留原值', () => {
+    const store = newStore();
+    store.set({
+      stt: { enabled: true, desktopEnabled: true, provider: 'tencent-asr' },
+    } as never);
+    expect(store.get().stt?.desktopEnabled).toBe(true);
+
+    // 模拟手机端更新 provider（不携带 desktopEnabled 键）
+    store.set({
+      stt: { enabled: true, provider: 'gemini-vertex' },
+    } as never);
+    expect(store.get().stt?.desktopEnabled).toBe(true);
+    expect(store.get().stt?.provider).toBe('gemini-vertex');
+  });
+
+  it('redactSttSettings 剥离私钥与 SecretKey，且传空 secretKey 更新时保留原有密钥', async () => {
+    const { redactSttSettings } = await import('@shared/stt');
+    const store = newStore();
+    store.set({
+      stt: {
+        enabled: true,
+        desktopEnabled: true,
+        provider: 'tencent-asr',
+        tencentAsr: { secretId: 'AKID-1', secretKey: 'SUPER-SECRET-KEY', appId: '1250000000' },
+        vertex: {
+          projectId: 'proj-1',
+          location: 'global',
+          clientEmail: 'svc@proj-1.iam.gserviceaccount.com',
+          privateKey: '-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n',
+        },
+      },
+    } as never);
+
+    const redacted = redactSttSettings(store.get().stt);
+    expect(redacted?.tencentAsr?.secretKey).toBe('');
+    expect(redacted?.tencentAsr?.hasSecretKey).toBe(true);
+    expect(redacted?.vertex?.privateKey).toBe('');
+    expect(redacted?.vertex?.hasPrivateKey).toBe(true);
+    expect(JSON.stringify(redacted)).not.toContain('SUPER-SECRET-KEY');
+    expect(JSON.stringify(redacted)).not.toContain('MIIfake');
+
+    // 渲染层回传空 secretKey（改 secretId）不得抹掉主进程原密钥
+    store.set({
+      stt: {
+        enabled: true,
+        desktopEnabled: true,
+        provider: 'tencent-asr',
+        tencentAsr: { secretId: 'AKID-2', secretKey: '', appId: '1250000000' },
+      },
+    } as never);
+    expect(store.get().stt?.tencentAsr?.secretId).toBe('AKID-2');
+    expect(store.get().stt?.tencentAsr?.secretKey).toBe('SUPER-SECRET-KEY');
+
+    // 落盘 settings.json 不得包含派生标志 hasSecretKey / hasPrivateKey
+    const disk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as Record<string, unknown>;
+    const rawDisk = JSON.stringify(disk);
+    expect(rawDisk).not.toContain('hasSecretKey');
+    expect(rawDisk).not.toContain('hasPrivateKey');
+  });
+
+  it('redactAppSettingsForRenderer 脱敏 AppSettings 副本但不改变原对象', async () => {
+    const { redactAppSettingsForRenderer } = await import('@shared/stt');
+    const full: { language: string; stt: import('@shared/stt').STTSettings } = {
+      language: 'zh',
+      stt: {
+        enabled: true,
+        desktopEnabled: true,
+        provider: 'tencent-asr',
+        languageCodes: [],
+        customVocabulary: [],
+        tencentAsr: { secretId: 'AKID-9', secretKey: 'RAW-KEY' },
+        vertex: {
+          projectId: 'p',
+          location: 'global',
+          clientEmail: 'svc@p.iam.gserviceaccount.com',
+          privateKey: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
+        },
+      },
+    };
+    const safe = redactAppSettingsForRenderer(full);
+    expect(safe.stt.tencentAsr?.secretKey).toBe('');
+    expect(safe.stt.tencentAsr?.hasSecretKey).toBe(true);
+    expect(safe.stt.vertex?.privateKey).toBe('');
+    expect(safe.stt.vertex?.hasPrivateKey).toBe(true);
+    expect(full.stt.tencentAsr?.secretKey).toBe('RAW-KEY');
+    expect(full.stt.vertex?.privateKey).toContain('PRIVATE KEY');
   });
 });

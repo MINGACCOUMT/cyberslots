@@ -7,9 +7,7 @@ import type { RemoteTerminalOpenResult, RemoteTerminalEntry, RemoteTurnUsageCost
 import { log, writeMobileLogs, type LogData, type RendererLogEntry } from '../log/logger';
 import { L } from '../i18n';
 import { RemoteError } from './deviceRegistry';
-import { buildTencentAsrWsUrl, generateTencentVoiceId } from '../stt/tencent/TencentAsrAuth';
-import { issueVertexClientToken } from '../stt/vertex/VertexAuth';
-import { GEMINI_TRANSCRIBE_LIVE_MODEL } from '@shared/stt';
+import { issueTencentAsrSignedUrl, issueVertexLiveToken } from '../stt/credentials';
 import type { TerminalService } from '../terminal/TerminalService';
 import { SCREENCAST_ERR } from './inputUnlock';
 import type { ScreencastHub } from './screencastHub';
@@ -123,6 +121,18 @@ export function sessionTurnUsageCosts(host: RpcDeviceHost, params: Record<string
  *
  * 安全：只回 token 与 project/location，**永不回私钥**；token 不落盘、不复用过期值。
  */
+function requireRemoteSttEnabled(host: RpcDeviceHost): void {
+  if (!host.deps.settings.get().stt?.enabled) {
+    throw new RemoteError(
+      -32603,
+      L(
+        '语音输入总开关已关闭，请在桌面端设置 → 工具 → 语音输入中启用',
+        'Voice input is disabled; enable it on the desktop under Settings -> Tools -> Voice Input',
+      ),
+    );
+  }
+}
+
 export async function sttGetVertexToken(host: RpcDeviceHost): Promise<{
   accessToken: string;
   expiresInSec: number;
@@ -130,33 +140,14 @@ export async function sttGetVertexToken(host: RpcDeviceHost): Promise<{
   location: string;
   model: string;
 }> {
-  const creds = host.deps.settings.get().stt?.vertex;
-  if (!creds?.projectId || !creds?.clientEmail || !creds?.privateKey) {
-    log.warn(SCOPE, 'STT Vertex token 被拒：配置不完整', {
-      hasProjectId: !!creds?.projectId,
-      hasClientEmail: !!creds?.clientEmail,
-      hasPrivateKey: !!creds?.privateKey,
-    });
-    throw new RemoteError(
-      -32603,
-      L(
-        'stt_vertex_token_failed: 未完整配置 Vertex AI 服务账号（需 projectId / clientEmail / privateKey，可从 GCP 控制台导出的 Service Account JSON 导入）',
-        'stt_vertex_token_failed: Vertex AI service account is not fully configured (requires projectId, clientEmail, and privateKey from a GCP Service Account JSON)',
-      ),
-    );
-  }
+  requireRemoteSttEnabled(host);
   try {
-    const issued = await issueVertexClientToken(creds);
-    log.info(SCOPE, 'STT Vertex access_token 已签发', {
-      projectId: issued.projectId,
-      location: issued.location,
-      clientEmail: creds.clientEmail,
-      tokenLength: issued.accessToken.length,
-    });
-    return { ...issued, model: GEMINI_TRANSCRIBE_LIVE_MODEL };
+    const token = await issueVertexLiveToken(host.deps.settings.get().stt?.vertex, SCOPE);
+    requireRemoteSttEnabled(host);
+    return token;
   } catch (err) {
-    log.error(SCOPE, 'STT getVertexToken failed', {}, err);
-    throw new RemoteError(-32603, `stt_vertex_token_failed: ${(err as Error).message}`);
+    if (err instanceof RemoteError) throw err;
+    throw new RemoteError(-32603, (err as Error).message);
   }
 }
 
@@ -382,34 +373,11 @@ export function deviceLogs(host: RpcDeviceHost, params: Record<string, unknown>,
 /** stt.getTencentSignedUrl — 桌面只签名（HMAC-SHA1 纯计算，不访问网络）；
  *  手机拿到预签名 URL 后直连腾讯云 ASR WebSocket，音频不经过桌面中转。 */
 export function sttGetTencentSignedUrl(host: RpcDeviceHost): unknown {
-  const creds = host.deps.settings.get().stt?.tencentAsr;
-  if (!creds?.secretId || !creds?.secretKey || !creds.appId?.trim()) {
-    log.warn(SCOPE, 'STT 签名被拒：腾讯云配置不完整', {
-      hasSecretId: !!creds?.secretId,
-      hasSecretKey: !!creds?.secretKey,
-      hasAppId: !!creds?.appId?.trim(),
-    });
-    throw new RemoteError(
-      -32603,
-      L(
-        'stt_tencent_url_failed: 未完整配置腾讯云 ASR SecretId / SecretKey / APPID（均为必填，APPID 在腾讯云控制台「账号信息」页获取）',
-        'stt_tencent_url_failed: Tencent Cloud ASR SecretId, SecretKey, and APPID are all required (find APPID under Account Info in the Tencent Cloud Console)',
-      ),
-    );
-  }
+  requireRemoteSttEnabled(host);
   try {
-    const voiceId = generateTencentVoiceId();
-    const wsUrl = buildTencentAsrWsUrl(creds, voiceId);
-    log.info(SCOPE, 'STT 腾讯云预签名 URL 已签发', {
-      voiceId,
-      secretIdPrefix: creds.secretId.slice(0, 8),
-      appId: creds.appId.trim(),
-      engineModelType: creds.engineModelType ?? '16k_zh',
-    });
-    return { wsUrl, voiceId };
+    return issueTencentAsrSignedUrl(host.deps.settings.get().stt?.tencentAsr, SCOPE);
   } catch (err) {
-    log.error(SCOPE, 'STT getTencentSignedUrl failed', {}, err);
-    throw new RemoteError(-32603, `stt_tencent_url_failed: ${(err as Error).message}`);
+    throw new RemoteError(-32603, (err as Error).message);
   }
 }
 

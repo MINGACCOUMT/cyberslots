@@ -492,4 +492,51 @@ describe('domainEventBus', () => {
       { method: 'session.invalidate', params: { sessionId: 's-side', reason: 'plan-implemented' } },
     ]);
   });
+
+  it('DesktopShellSubscriber 在 settings.changed 下发渲染层前脱敏 STT 私钥与 SecretKey', () => {
+    const bus = createDomainEventBus();
+    const sent: Array<{ ch: string; payload: unknown }> = [];
+    attachDesktopShellSubscriber(bus, {
+      send: (ch, payload) => sent.push({ ch, payload }),
+      listMetasForBroadcast: () => [],
+      listOpenInteractions: () => [],
+      listQuestionNotificationRequestIds: () => [],
+      listCronTasks: () => [],
+      listCronRuns: () => [],
+      refreshTrayMenu: () => {},
+      syncPetStatus: () => {},
+      markNotificationReadForRequest: () => {},
+      markNotificationReadForKind: () => {},
+      markNotificationReadForSession: () => {},
+    });
+
+    bus.emit({
+      type: 'settings.changed',
+      next: {
+        language: 'zh',
+        stt: {
+          enabled: true,
+          desktopEnabled: true,
+          provider: 'tencent-asr',
+          languageCodes: [],
+          customVocabulary: [],
+          tencentAsr: { secretId: 'AKID-1', secretKey: 'RAW-TENCENT-SECRET' },
+          vertex: {
+            projectId: 'p1',
+            location: 'global',
+            clientEmail: 'svc@p1.iam.gserviceaccount.com',
+            privateKey: '-----BEGIN PRIVATE KEY-----\nRAW-PEM\n-----END PRIVATE KEY-----\n',
+          },
+        },
+      } as never,
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.ch).toBe(IPC.settingsChanged);
+    const json = JSON.stringify(sent[0]?.payload);
+    expect(json).not.toContain('RAW-TENCENT-SECRET');
+    expect(json).not.toContain('RAW-PEM');
+    expect((sent[0]?.payload as { stt?: { tencentAsr?: { hasSecretKey?: boolean }; vertex?: { hasPrivateKey?: boolean } } }).stt?.tencentAsr?.hasSecretKey).toBe(true);
+    expect((sent[0]?.payload as { stt?: { tencentAsr?: { hasSecretKey?: boolean }; vertex?: { hasPrivateKey?: boolean } } }).stt?.vertex?.hasPrivateKey).toBe(true);
+  });
 });

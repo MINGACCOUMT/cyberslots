@@ -171,13 +171,22 @@ export interface ComposerSendContext {
   t: (key: MsgKey) => string;
   force?: boolean;
   effort?: string;
+  /** 发送瞬间由语音收尾冲刷同步产出的最终纯文本，优先于闭包中尚未提交的 text state。 */
+  overrideText?: string;
+  /** 仍在途的语音识别预览文本；仅用于守卫预检（避免在空输入/锁定/冲突拦截前提前停录）。 */
+  pendingVoiceText?: string;
+  /** 守卫通过后再同步结算并停止录音，返回合并后的完整文本。 */
+  flushVoice?: () => string | undefined;
 }
 
 export function executeComposerSend(ctx: ComposerSendContext): void {
   if (ctx.archived || ctx.hostLocked) return;
   // text state 不含胶囊文本（chip 走 attachments 独立通道）；发送时取
   // DOM 的完整序列化（含 `name(path)` / `⟦SL:id⟧`），并剪除无 store 背书的孤立标记防泄漏进引擎/气泡。
-  const rawSerializedText = ctx.chipRef.current?.getSerializedText()?.trim() ?? ctx.text.trim();
+  let rawSerializedText =
+    ctx.overrideText !== undefined
+      ? ctx.overrideText.trim()
+      : (ctx.chipRef.current?.getSerializedText()?.trim() ?? ctx.text.trim());
   const storeLinks = useSessionLinkStore.getState().getDraftLinks(ctx.sessionId);
   const rawSessionLinks = ctx.sessionLinks?.length ? ctx.sessionLinks : storeLinks.length ? storeLinks : undefined;
   const sessionLinks = rawSessionLinks
@@ -186,16 +195,59 @@ export function executeComposerSend(ctx: ComposerSendContext): void {
         return meta ? Boolean(meta.archived) : undefined;
       })
     : undefined;
-  const rawText = pruneOrphanSessionLinkMarkers(rawSerializedText, sessionLinks).trim();
+  let rawText = pruneOrphanSessionLinkMarkers(rawSerializedText, sessionLinks).trim();
   const hasLinks = (sessionLinks?.length ?? 0) > 0;
+  const pendingVoice = ctx.pendingVoiceText?.trim() ?? '';
+  if (!rawText && !pendingVoice && ctx.attachments.length === 0 && ctx.selections.length === 0 && !hasLinks) return;
+
+  // Goal 模式与派发前置拦截必须在结算停录前完成，防止受阻回车中断当前录音。
+  if (ctx.goalMode && hasLinks) {
+    showToast({ message: ctx.t('sessionLinkGoalConflictToast'), kind: 'warn' });
+    return;
+  }
+  const preLinkPlan = deriveSessionLinkExecutionPlan(sessionLinks);
+  if (!ctx.goalMode && preLinkPlan.hasDispatch) {
+    if (preLinkPlan.rejectedDispatch || !preLinkPlan.dispatchTarget || !sessionLinks?.length) {
+      showToast({
+        message: ctx.t('sessionLinkDispatchFailedToast').replace('{reason}', ctx.t('failed')),
+        kind: 'warn',
+      });
+      ctx.onSent?.('blocked');
+      return;
+    }
+    if (ctx.xagentDispatch?.targets?.length) {
+      showToast({ message: ctx.t('sessionLinkXAgentConflictToast'), kind: 'warn' });
+      return;
+    }
+    if (inFlightLinkDispatches.has(ctx.sessionId)) return;
+    const preDispatchValidation = validateSessionLinkDispatchInput({
+      text: pendingVoice ? `${rawText} ${pendingVoice}`.trim() : rawText,
+      links: sessionLinks,
+      hasAttachments: ctx.attachments.length > 0,
+      hasSelections: ctx.selections.length > 0,
+    });
+    if (!preDispatchValidation.ok) {
+      showToast({ message: ctx.t('sessionLinkEmptyDispatchToast'), kind: 'warn' });
+      ctx.onSent?.('blocked');
+      return;
+    }
+  }
+  if (!ctx.goalMode && !preLinkPlan.hasDispatch && ctx.ctxFull && !ctx.force) {
+    ctx.setCtxFullOpen(true);
+    return;
+  }
+
+  if (ctx.flushVoice) {
+    const flushed = ctx.flushVoice();
+    if (flushed !== undefined) {
+      rawSerializedText = flushed.trim();
+      rawText = pruneOrphanSessionLinkMarkers(rawSerializedText, sessionLinks).trim();
+    }
+  }
   if (!rawText && ctx.attachments.length === 0 && ctx.selections.length === 0 && !hasLinks) return;
 
   // Goal 模式：发送 = 把输入作为 objective 提交，不产出普通对话回合；存在跨对话胶囊时显式阻止并保留草稿。
   if (ctx.goalMode) {
-    if (hasLinks) {
-      showToast({ message: ctx.t('sessionLinkGoalConflictToast'), kind: 'warn' });
-      return;
-    }
     const goalText = stripSessionLinkMarkers(rawText).trim();
     if (!goalText) return;
     const annPaths = annotationAttachmentPaths(ctx.selections);

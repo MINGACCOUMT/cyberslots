@@ -9,7 +9,7 @@
  * 音频不过桌面（见 mobile/src/services/stt/VertexLiveClient.ts）。
  */
 
-import { createSign } from 'node:crypto';
+import { createHash, createSign } from 'node:crypto';
 import type { VertexCredentials } from '@shared/stt';
 import { normalizePrivateKeyPem } from '@shared/stt';
 import { net } from 'electron';
@@ -91,11 +91,16 @@ export function createVertexJwtAssertion(
 }
 
 /** 生成 RS256 签名的 JWT Assertion 并向 Google OAuth2 交换 access_token。 */
+const MAX_OAUTH_ERR_LEN = 512;
+
 export async function getVertexAccessToken(
   creds: VertexCredentials,
   scope = VERTEX_CLOUD_PLATFORM_SCOPE,
 ): Promise<string> {
-  const cacheKey = `${creds.projectId}:${creds.clientEmail}:${scope}`;
+  // 将私钥不可逆摘要纳入缓存键：同 projectId+clientEmail 轮换私钥后立即失效旧 token。
+  const rawPrivateKey = typeof creds.privateKey === 'string' ? creds.privateKey : '';
+  const keyDigest = createHash('sha256').update(normalizePrivateKeyPem(rawPrivateKey)).digest('hex').slice(0, 16);
+  const cacheKey = `${creds.projectId}:${creds.clientEmail}:${scope}:${keyDigest}`;
   const now = Date.now();
   const cached = tokenCache.get(cacheKey);
 
@@ -147,7 +152,11 @@ export async function getVertexAccessToken(
   clearTimeout(timeout);
 
   if (!res.ok) {
-    const errText = await res.text();
+    const rawErrText = await res.text();
+    const errText =
+      rawErrText.length > MAX_OAUTH_ERR_LEN
+        ? `${rawErrText.slice(0, MAX_OAUTH_ERR_LEN)}…`
+        : rawErrText;
     log.error(SCOPE, 'Google OAuth2 Token 交换失败', { status: res.status, errText });
     throw new Error(
       L(

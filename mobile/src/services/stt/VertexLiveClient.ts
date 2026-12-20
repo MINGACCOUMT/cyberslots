@@ -26,6 +26,22 @@ import {
   GEMINI_TRANSCRIBE_LIVE_MODEL,
   type STTLiveSessionOptions,
 } from '@shared/stt';
+import { isSameFrameInterimRedundant } from '@shared/sttInsert';
+import {
+  buildVertexAudioMessage,
+  buildVertexAudioStreamEndMessage,
+  buildVertexSetupMessage,
+  extractTranscript,
+  extractVertexServerError,
+  isVertexSetupComplete,
+} from '@shared/sttProtocol';
+
+export {
+  buildVertexAudioMessage,
+  buildVertexAudioStreamEndMessage,
+  buildVertexSetupMessage,
+  extractTranscript,
+};
 
 export interface VertexLiveCallbacks {
   onReady?: () => void;
@@ -56,70 +72,6 @@ interface VertexTokenResult {
 
 const safeDispatch = (fn: (() => void) | undefined): void => safeSttDispatch('stt-vertex', fn);
 
-/** 组装 BidiGenerateContent setup 报文（字段为 snake_case，与 Vertex 原生协议一致）。 */
-export function buildVertexSetupMessage(
-  projectId: string,
-  location: string,
-  options?: STTLiveSessionOptions,
-): Record<string, unknown> {
-  const inputAudioTranscription: Record<string, unknown> = {};
-  const languageCodes = options?.languageCodes?.filter((c) => typeof c === 'string' && c.trim().length > 0);
-  const customVocabulary = options?.customVocabulary?.filter((c) => typeof c === 'string' && c.trim().length > 0);
-  if (languageCodes && languageCodes.length > 0) inputAudioTranscription.language_codes = languageCodes;
-  if (customVocabulary && customVocabulary.length > 0) inputAudioTranscription.custom_vocabulary = customVocabulary;
-
-  const setup: Record<string, unknown> = {
-    model: buildVertexModelPath(projectId, location, GEMINI_TRANSCRIBE_LIVE_MODEL),
-    generationConfig: { responseModalities: ['TEXT'] },
-  };
-  // 转写模式：空配置即开启输入转写；带语言/词汇时附上偏置
-  setup.inputAudioTranscription = inputAudioTranscription;
-  return { setup };
-}
-
-/** 组装音频分片报文（realtime_input 顶层 + audio.mime_type，均为 snake_case）。 */
-export function buildVertexAudioMessage(base64Pcm: string): Record<string, unknown> {
-  return {
-    realtime_input: {
-      audio: {
-        mime_type: 'audio/pcm;rate=16000',
-        data: base64Pcm,
-      },
-    },
-  };
-}
-
-/** 音频流结束报文（flush 缓存音频并触发定稿）。 */
-export function buildVertexAudioStreamEndMessage(): Record<string, unknown> {
-  return { realtime_input: { audioStreamEnd: true } };
-}
-
-/**
- * 从服务端帧中提取转写文本。
- *
- * Vertex 的字段命名在不同版本间存在 camelCase / snake_case 混用（历史代码实测如此），
- * 故两种都认；interim 优先于 final（同一帧不会同时给两者，但防御性排序）。
- */
-export function extractTranscript(msg: unknown): {
-  interim?: string;
-  final?: string;
-} {
-  if (!msg || typeof msg !== 'object') return {};
-  const m = msg as Record<string, unknown>;
-  const sc = (m.serverContent ?? m.server_content) as Record<string, unknown> | undefined;
-  if (!sc) return {};
-
-  const interimRaw = (sc.interimInputTranscription ?? sc.interim_input_transcription) as
-    | Record<string, unknown>
-    | undefined;
-  const finalRaw = (sc.inputTranscription ?? sc.input_transcription) as Record<string, unknown> | undefined;
-
-  const out: { interim?: string; final?: string } = {};
-  if (interimRaw && typeof interimRaw.text === 'string') out.interim = interimRaw.text;
-  if (finalRaw && typeof finalRaw.text === 'string') out.final = finalRaw.text;
-  return out;
-}
-
 export class VertexLiveClient {
   private capture: AudioCapture = new AudioCapture();
   private ws: WebSocket | null = null;
@@ -134,6 +86,7 @@ export class VertexLiveClient {
   private stopTimer: number | null = null;
   private stopFlushPending = false;
   private callbacks: VertexLiveCallbacks | null = null;
+  private settleCanceledStart: (() => void) | null = null;
   private sessionId = '';
   private modelPath = '';
   private location = 'global';
@@ -155,7 +108,9 @@ export class VertexLiveClient {
     try {
       await waitRpcReady();
     } catch (err) {
-      if (gen === this.generation) this.isRunning = false;
+      if (gen !== this.generation) return;
+      this.isRunning = false;
+      this.callbacks = null;
       throw err;
     }
     if (gen !== this.generation) return;
@@ -164,44 +119,53 @@ export class VertexLiveClient {
     console.info('[stt-vertex] 正在向桌面申请 Vertex access_token...', { sessionId });
     const tokenStart = Date.now();
     let tokenRes: VertexTokenResult;
+    let url = '';
+    let setupMsg: Record<string, unknown>;
     try {
       tokenRes = (await client.call('stt.getVertexToken', {}, TOKEN_RPC_TIMEOUT_MS)) as VertexTokenResult;
+      if (gen !== this.generation) return;
+      if (
+        typeof tokenRes?.accessToken !== 'string' ||
+        !tokenRes.accessToken.trim() ||
+        typeof tokenRes.projectId !== 'string' ||
+        !tokenRes.projectId.trim()
+      ) {
+        throw new Error(
+          sttL(
+            '桌面返回的 Vertex 令牌为空，请检查服务账号配置',
+            'Desktop returned an empty Vertex token; please check your service account configuration',
+          ),
+        );
+      }
+      this.location =
+        typeof tokenRes.location === 'string' && tokenRes.location.trim()
+          ? tokenRes.location.trim()
+          : 'global';
+      this.modelPath = buildVertexModelPath(tokenRes.projectId, this.location, GEMINI_TRANSCRIBE_LIVE_MODEL);
+      url = buildVertexLiveUrl(this.location, tokenRes.accessToken.trim());
+      setupMsg = buildVertexSetupMessage(tokenRes.projectId, this.location, options);
     } catch (err) {
+      if (gen !== this.generation) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
       console.warn('[stt-vertex] 申请 Vertex token 失败', {
         elapsedMs: Date.now() - tokenStart,
-        error: (err as Error).message,
+        error: errMsg,
       });
-      if (gen === this.generation) this.isRunning = false;
+      this.isRunning = false;
+      this.callbacks = null;
       throw new Error(
         sttL(
-          `无法获取 Vertex 访问令牌: ${(err as Error).message}`,
-          `Failed to get Vertex access token: ${(err as Error).message}`,
+          `无法获取 Vertex 访问令牌: ${errMsg}`,
+          `Failed to get Vertex access token: ${errMsg}`,
         ),
       );
     }
-    if (!tokenRes?.accessToken) {
-      if (gen === this.generation) this.isRunning = false;
-      throw new Error(
-        sttL(
-          '桌面返回的 Vertex 令牌为空，请检查服务账号配置',
-          'Desktop returned an empty Vertex token; please check your service account configuration',
-        ),
-      );
-    }
-    this.location = tokenRes.location || 'global';
-    this.modelPath = buildVertexModelPath(tokenRes.projectId, this.location, tokenRes.model);
     console.info('[stt-vertex] ✓ token 获取成功', {
       projectId: tokenRes.projectId,
       location: this.location,
       tokenElapsedMs: Date.now() - tokenStart,
-      tokenLength: tokenRes.accessToken.length,
+      tokenLength: tokenRes.accessToken.trim().length,
     });
-
-    if (gen !== this.generation) return;
-
-    // 3. 手机直连 Vertex Live（凭据走查询参数）
-    const url = buildVertexLiveUrl(this.location, tokenRes.accessToken);
-    const setupMsg = buildVertexSetupMessage(tokenRes.projectId, this.location, options);
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -216,7 +180,7 @@ export class VertexLiveClient {
       };
 
       const beginCapture = (ws: WebSocket): void => {
-        if (gen !== this.generation) return;
+        if (this.stopFlushPending || !this.isRunning || gen !== this.generation || this.ws !== ws) return;
         void this.capture
           .start({
             onChunk: (base64Pcm) => {
@@ -233,24 +197,27 @@ export class VertexLiveClient {
               if (gen === this.generation && this.isRunning) safeDispatch(() => callbacks.onVolume?.(vol));
             },
             onError: (err) => {
-              safeDispatch(() => callbacks.onError?.(err));
+              if (gen !== this.generation || !this.isRunning || this.ws !== ws) return;
               this.abort();
+              safeDispatch(() => callbacks.onError?.(err));
             },
           })
           .catch((err) => {
-            safeDispatch(() => callbacks.onError?.(err as Error));
+            if (gen !== this.generation || !this.isRunning || this.ws !== ws) return;
             this.abort();
+            safeDispatch(() => callbacks.onError?.(err instanceof Error ? err : new Error(String(err))));
           });
       };
 
       const finish = (ws: WebSocket): void => {
         if (settled) return;
-        settled = true;
-        clearSetupTimer();
-        if (gen !== this.generation || this.ws !== ws) {
-          console.info('[stt-vertex] setup 确认晚于中止，已丢弃该轮连接');
+        if (this.stopFlushPending || !this.isRunning || gen !== this.generation || this.ws !== ws) {
+          console.info('[stt-vertex] setup 确认晚于中止/停止，已丢弃该轮连接');
           return;
         }
+        settled = true;
+        this.settleCanceledStart = null;
+        clearSetupTimer();
         this.isSetupComplete = true;
         console.info('[stt-vertex] ✓ setupComplete，启动麦克风直推', {
           elapsedMs: Date.now() - setupStart,
@@ -263,15 +230,28 @@ export class VertexLiveClient {
       const fail = (err: Error): void => {
         if (!settled) {
           settled = true;
+          this.settleCanceledStart = null;
           clearSetupTimer();
           console.warn('[stt-vertex] Vertex 直连失败', {
             elapsedMs: Date.now() - setupStart,
             error: err.message,
           });
+          this.stopFlushPending = false;
+          this.cleanup();
           reject(err);
         } else {
-          safeDispatch(() => callbacks.onError?.(err));
+          const cbs = this.callbacks;
+          this.stopFlushPending = false;
+          this.cleanup();
+          safeDispatch(() => cbs?.onError?.(err));
         }
+      };
+
+      this.settleCanceledStart = () => {
+        if (settled) return;
+        settled = true;
+        clearSetupTimer();
+        resolve();
       };
 
       this.setupTimer = window.setTimeout(() => {
@@ -291,6 +271,7 @@ export class VertexLiveClient {
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
+          if (this.ws !== ws || gen !== this.generation || !this.isRunning || this.stopFlushPending) return;
           console.info('[stt-vertex] WebSocket 已连接，发送 setup 报文', {
             handshakeElapsedMs: Date.now() - setupStart,
             model: this.modelPath,
@@ -306,39 +287,45 @@ export class VertexLiveClient {
           try {
             if (this.ws !== ws) return;
             const rawText = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
+            const parsed: unknown = JSON.parse(rawText);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+            const payload = parsed as Record<string, unknown>;
 
             // setupComplete 是握手完成信号（先于任何转写内容）
             if (!settled) {
-              if (rawText.includes('setupComplete') || rawText.includes('setup_complete')) {
-                finish(ws);
-                return;
-              }
               // setup 阶段的服务端错误（鉴权失败/模型不可用/参数非法）
-              const errMsg = this.extractServerError(rawText);
+              const errMsg = extractVertexServerError(payload);
               if (errMsg) {
                 lastServerError = errMsg;
                 fail(new Error(errMsg));
+                return;
+              }
+              if (isVertexSetupComplete(payload)) {
+                finish(ws);
               }
               return;
             }
 
-            const payload = JSON.parse(rawText) as Record<string, unknown>;
-
             // 服务端错误帧
-            const errMsg = this.extractServerError(rawText);
+            const errMsg = extractVertexServerError(payload);
             if (errMsg) {
               lastServerError = errMsg;
-              safeDispatch(() => callbacks.onError?.(new Error(errMsg)));
+              const cbs = this.callbacks;
+              this.stopFlushPending = false;
+              this.cleanup();
+              safeDispatch(() => cbs?.onError?.(new Error(errMsg)));
               return;
             }
 
             const { interim, final } = extractTranscript(payload);
-            if (typeof final === 'string' && final.length > 0) {
+            const hasFinal = typeof final === 'string' && final.length > 0;
+            if (hasFinal) {
               safeDispatch(() => callbacks.onFinal?.(final));
+              if (this.ws !== ws) return;
             }
-            if (typeof interim === 'string') {
-              // 空 interim 不擦除已识别文本（与腾讯云同口径）
-              if (interim.length > 0 || !final) {
+            if (typeof interim === 'string' && (interim.trim().length > 0 || !hasFinal)) {
+              const isDupOfFinal = hasFinal && isSameFrameInterimRedundant(final, interim);
+              if (!isDupOfFinal) {
                 safeDispatch(() => callbacks.onInterim?.(interim));
               }
             }
@@ -348,6 +335,7 @@ export class VertexLiveClient {
         };
 
         ws.onerror = () => {
+          if (this.ws !== ws) return;
           console.warn('[stt-vertex] WebSocket onerror', {
             readyState: ws.readyState,
             settled,
@@ -363,8 +351,11 @@ export class VertexLiveClient {
                   ),
               ),
             );
-          } else if (this.ws === ws && this.isSetupComplete) {
-            safeDispatch(() => callbacks.onError?.(new Error(lastServerError ?? sttL('Vertex 语音识别连接发生异常', 'Vertex speech recognition connection error'))));
+          } else if (this.isSetupComplete) {
+            const cbs = this.callbacks;
+            this.stopFlushPending = false;
+            this.cleanup();
+            safeDispatch(() => cbs?.onError?.(new Error(lastServerError ?? sttL('Vertex 语音识别连接发生异常', 'Vertex speech recognition connection error'))));
           }
         };
 
@@ -375,6 +366,7 @@ export class VertexLiveClient {
             wasClean: event.wasClean,
             settled,
           });
+          if (this.ws !== ws) return;
           if (!settled) {
             fail(
               new Error(
@@ -387,11 +379,14 @@ export class VertexLiveClient {
             );
             return;
           }
-          if (this.ws !== ws) return;
           // 正常关闭（1000/1005）不报错；异常关闭才提示
-          if (this.isRunning && event.code !== 1000 && event.code !== 1005) {
+          const cbs = this.callbacks;
+          const isAbnormal = this.isRunning && event.code !== 1000 && event.code !== 1005;
+          if (isAbnormal) this.stopFlushPending = false;
+          this.cleanup();
+          if (isAbnormal) {
             safeDispatch(() =>
-              callbacks.onError?.(
+              cbs?.onError?.(
                 new Error(
                   lastServerError
                     ? sttL(`${lastServerError}（连接已关闭 code=${event.code}）`, `${lastServerError} (connection closed, code=${event.code})`)
@@ -403,7 +398,6 @@ export class VertexLiveClient {
               ),
             );
           }
-          this.cleanup();
         };
       } catch (err) {
         fail(err as Error);
@@ -411,29 +405,8 @@ export class VertexLiveClient {
     });
   }
 
-  /** 从服务端帧提取可读错误信息（Vertex 用 error / error_msg / errorMessage 三种形态）。 */
-  private extractServerError(rawText: string): string | null {
-    if (!rawText.includes('error')) return null;
-    try {
-      const m = JSON.parse(rawText) as Record<string, unknown>;
-      const err = m.error ?? m.error_msg ?? m.errorMessage;
-      if (typeof err === 'string') return err;
-      if (err && typeof err === 'object') {
-        const e = err as Record<string, unknown>;
-        const parts: string[] = [];
-        if (typeof e.message === 'string') parts.push(e.message);
-        if (typeof e.status === 'string') parts.push(`status=${e.status}`);
-        if (typeof e.code === 'number' || typeof e.code === 'string') parts.push(`code=${e.code}`);
-        return parts.length > 0 ? parts.join('; ') : null;
-      }
-    } catch {
-      // 非 JSON，忽略
-    }
-    return null;
-  }
-
   stop(): void {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.stopFlushPending) return;
     console.info('[stt-vertex] 正在结束语音识别（发送 audioStreamEnd）...');
 
     // 先停采集把末尾残余样本推出去，再发结束帧（顺序反了尾包会落在 end 之后被丢弃）
@@ -444,7 +417,12 @@ export class VertexLiveClient {
       console.warn('[stt-vertex] 停止采集失败（继续走收尾流程）', err);
     }
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isSetupComplete) {
+    if (!this.isSetupComplete) {
+      this.cleanup();
+      return;
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify(buildVertexAudioStreamEndMessage()));
       } catch (err) {
@@ -479,23 +457,29 @@ export class VertexLiveClient {
       clearTimeout(this.setupTimer);
       this.setupTimer = null;
     }
+    const settleCanceled = this.settleCanceledStart;
+    this.settleCanceledStart = null;
+    const cbs = this.callbacks;
+    this.callbacks = null;
     this.capture.stop();
-    if (this.ws) {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
-        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000, 'client cleanup');
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(1000, 'client cleanup');
         }
       } catch {
         // 忽略
       }
-      this.ws = null;
     }
+    settleCanceled?.();
     if (flushCompleted) {
-      try {
-        this.callbacks?.onStopped?.();
-      } catch {
-        // 组件结算异常不影响连接清理
-      }
+      safeDispatch(() => cbs?.onStopped?.());
     }
   }
 }

@@ -22,6 +22,7 @@ import { registerExtensionIpc } from './ipc/extension.ipc';
 import { registerRaceIpc } from './ipc/race.ipc';
 import { registerSessionIpc } from './ipc/session.ipc';
 import { registerSessionLinkIpc } from './ipc/sessionLink.ipc';
+import { registerSttIpc } from './ipc/stt.ipc';
 import { registerSystemIpc } from './ipc/system.ipc';
 import type { IpcRegisterContext, IpcRegistrar } from './ipc/types';
 import { registerWorktreeIpc } from './ipc/worktree.ipc';
@@ -47,6 +48,7 @@ const DOMAIN_IPC_REGISTRARS: readonly IpcRegistrar[] = [
   registerCronIpc,
   registerWorktreeIpc,
   registerExtensionIpc,
+  registerSttIpc,
   registerSystemIpc,
 ];
 

@@ -778,10 +778,11 @@ export class SettingsStore {
       clean.deviceMonitor = sanitizeDeviceThresholds({ ...cur, ...patch.deviceMonitor }, cur);
     }
     // 写入路径必须传 current：用户清空某字段（如全选删除 projectId 准备重输）时
-    // patch 带空字段，无兜底会把整套 Vertex 凭据连同私钥静默删掉。
+    // patch 带空字段，无兜底会把整套 Vertex 凭据连同私钥/腾讯云 SecretKey 静默删掉。
     if (patch.stt !== undefined) clean.stt = sanitizeSTTSettings(
       { ...(this.get().stt ?? defaultSTTSettings()), ...patch.stt },
       this.get().stt?.vertex,
+      this.get().stt?.tencentAsr,
     );
     // 详细过程（CLI 风格）：IPC/RPC 载荷同是信任边界，与 migrate 共用同一份消毒。
     // 全部非法时**删键**（不写空对象）：空表会让「全部引擎显式关」与「未配置」不可分辨。

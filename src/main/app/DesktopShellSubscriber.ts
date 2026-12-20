@@ -9,6 +9,7 @@
  */
 import { IPC } from '@shared/ipc';
 import { survivesTurnEnd, type OpenInteraction } from '@shared/interactionPolicy';
+import { redactAppSettingsForRenderer } from '@shared/stt';
 import type { AppSettings, CronRun, CronTask, SessionMeta } from '@shared/types';
 import type { DomainEventBus } from './domainEventBus';
 import { log } from '../log/logger';
@@ -130,14 +131,15 @@ export function attachDesktopShellSubscriber(
       port.send(IPC.antigravityWarmupUpdated, status);
     }),
     bus.on('settings.changed', ({ next, before }) => {
+      const safeNext = redactAppSettingsForRenderer(next);
       if (!before) {
-        port.send(IPC.settingsChanged, next);
+        port.send(IPC.settingsChanged, safeNext);
         port.applyDeviceThresholds?.(next);
         port.onAntigravityWarmupSettingsUpdated?.();
         return;
       }
       if (desktopRelevantSettingsJson(before) === desktopRelevantSettingsJson(next)) return;
-      port.send(IPC.settingsChanged, next);
+      port.send(IPC.settingsChanged, safeNext);
       if (JSON.stringify(before.deviceMonitor) !== JSON.stringify(next.deviceMonitor)) {
         port.applyDeviceThresholds?.(next);
       }

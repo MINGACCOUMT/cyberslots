@@ -1,10 +1,11 @@
 /**
  * SettingsVoice.tsx — 设置页「工具」分类下的语音输入（STT / Voice Input）配置模块。
  *
- * 仅支持腾讯云 ASR 实时语音识别；手机端直连腾讯云，桌面只签发预签名 URL，不做音频中转。
+ * 支持腾讯云 ASR 与 Vertex AI Gemini Live 双 provider，供桌面端与手机端共用；
+ * 长期私钥/SecretKey 恒留主进程，渲染层仅提交空串占位或一次性覆盖值，不做音频中转。
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Mic, ShieldCheck } from 'lucide-react';
 import type { AppSettings } from '@shared/types';
 import type { STTSettings } from '@shared/stt';
@@ -24,15 +25,51 @@ const MONO_INPUT_CLS =
   'w-full rounded-lg border border-line bg-bg-input px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none placeholder:text-ink-faint';
 const SELECT_CLS = 'w-full rounded-lg border border-line bg-bg-input px-2 py-1.5 text-ui outline-none';
 
+function stripTransientSecrets(stt: STTSettings): STTSettings {
+  return {
+    ...stt,
+    ...(stt.tencentAsr
+      ? {
+          tencentAsr: {
+            ...stt.tencentAsr,
+            secretKey: '',
+          },
+        }
+      : {}),
+    ...(stt.vertex
+      ? {
+          vertex: {
+            projectId: stt.vertex.projectId,
+            location: stt.vertex.location,
+            clientEmail: stt.vertex.clientEmail,
+            privateKey: '',
+            ...(stt.vertex.hasPrivateKey !== undefined ? { hasPrivateKey: stt.vertex.hasPrivateKey } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Element {
   const t = useT();
   const lang = useLang();
   const stt = settings.stt ?? defaultSTTSettings();
+  // 本地同步最新非凭据 STT 快照：连续快速编辑不互相覆盖，且绝不留存或重发 secretKey/privateKey/serviceAccountJson。
+  const latestSttRef = useRef<STTSettings>(stripTransientSecrets(stt));
+  const prevPropSttRef = useRef(settings.stt);
+  if (prevPropSttRef.current !== settings.stt) {
+    prevPropSttRef.current = settings.stt;
+    latestSttRef.current = stripTransientSecrets(stt);
+  }
   const patchStt = (patch: Partial<STTSettings>): void => {
-    commit({ stt: { ...stt, ...patch } });
+    const base = stripTransientSecrets(latestSttRef.current);
+    const nextPayload: STTSettings = { ...base, ...patch };
+    latestSttRef.current = stripTransientSecrets(nextPayload);
+    commit({ stt: nextPayload });
   };
 
   const [showTencentKey, setShowTencentKey] = useState(false);
+  const [tencentKeyDraft, setTencentKeyDraft] = useState('');
   const [saJsonError, setSaJsonError] = useState('');
   const tencent = stt.tencentAsr ?? {
     secretId: '',
@@ -44,6 +81,26 @@ export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Eleme
     filterPunc: 0,
     convertNumMode: 1,
   };
+  const hasTencentKey = Boolean(stt.tencentAsr?.hasSecretKey || stt.tencentAsr?.secretKey);
+  const prevHasTencentKeyRef = useRef(hasTencentKey);
+
+  // 关闭总开关、切换引擎或外部清空密钥时丢弃内存草稿与旧校验错误。
+  useEffect(() => {
+    if (!stt.enabled || stt.provider !== 'tencent-asr') {
+      setTencentKeyDraft('');
+      setShowTencentKey(false);
+    }
+    if (!stt.enabled || stt.provider !== 'gemini-vertex') {
+      setSaJsonError('');
+    }
+  }, [stt.enabled, stt.provider]);
+  useEffect(() => {
+    if (prevHasTencentKeyRef.current && !hasTencentKey) {
+      setTencentKeyDraft('');
+      setShowTencentKey(false);
+    }
+    prevHasTencentKeyRef.current = hasTencentKey;
+  }, [hasTencentKey]);
 
   const vertex = stt.vertex ?? {
     projectId: '',
@@ -51,13 +108,19 @@ export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Eleme
     clientEmail: '',
     privateKey: '',
   };
-  const hasVertexKey = !!stt.vertex?.privateKey;
+  const hasVertexKey = Boolean(stt.vertex?.hasPrivateKey || stt.vertex?.privateKey);
 
   const patchTencent = (patch: Partial<NonNullable<STTSettings['tencentAsr']>>): void => {
+    const curTencent = stripTransientSecrets(latestSttRef.current).tencentAsr ?? { ...tencent, secretKey: '' };
     patchStt({
       tencentAsr: {
-        ...tencent,
+        ...curTencent,
         ...patch,
+        // 渲染层不持有长期密钥：空串视为「保留原有」，非空才覆盖主进程凭据。
+        secretKey:
+          patch.secretKey !== undefined && patch.secretKey.length > 0
+            ? patch.secretKey
+            : '',
       },
     });
   };
@@ -72,16 +135,17 @@ export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Eleme
   const patchVertex = (
     patch: Partial<NonNullable<STTSettings['vertex']>> & { serviceAccountJson?: string },
   ): void => {
+    const curVertex = stripTransientSecrets(latestSttRef.current).vertex ?? { ...vertex, privateKey: '' };
     const next = {
-      ...vertex,
+      ...curVertex,
       ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
       ...(patch.location !== undefined ? { location: patch.location } : {}),
       ...(patch.clientEmail !== undefined ? { clientEmail: patch.clientEmail } : {}),
-      // 私钥只在用户实际输入非空内容时才覆盖
+      // 私钥只在用户实际输入非空内容时才覆盖，且不写入 latestSttRef
       ...(patch.privateKey !== undefined && patch.privateKey.length > 0
         ? { privateKey: patch.privateKey }
-        : {}),
-      // 整段导入通道透传给主进程拆解
+        : { privateKey: '' }),
+      // 整段导入通道仅透传当次 commit，不写入 latestSttRef
       ...(patch.serviceAccountJson ? { serviceAccountJson: patch.serviceAccountJson } : {}),
     };
     patchStt({ vertex: next as NonNullable<STTSettings['vertex']> });
@@ -94,6 +158,15 @@ export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Eleme
           <SettingRow label={t('sttEnableLabel')} hint={t('sttEnableHint')}>
             <Toggle checked={stt.enabled} onChange={(v) => patchStt({ enabled: v })} />
           </SettingRow>
+          {stt.enabled && (
+            <SettingRow label={t('sttDesktopEnableLabel')} hint={t('sttDesktopEnableHint')}>
+              <Toggle
+                checked={!!stt.desktopEnabled}
+                onChange={(v) => patchStt({ desktopEnabled: v })}
+                ariaLabel={t('sttDesktopEnableLabel')}
+              />
+            </SettingRow>
+          )}
           {stt.enabled && (
             <SettingRow label={t('sttProviderLabel')} hint={t('sttProviderHint')}>
               <Select
@@ -240,9 +313,13 @@ export function VoiceSection({ settings, commit }: VoiceSectionProps): JSX.Eleme
                   <input
                     type={showTencentKey ? 'text' : 'password'}
                     className={`${MONO_INPUT_CLS} pr-8`}
-                    placeholder={t('sttTencentSecretKeyPlaceholder')}
-                    value={tencent.secretKey}
-                    onChange={(e) => patchTencent({ secretKey: e.target.value.trim() })}
+                    placeholder={hasTencentKey ? t('sttTencentSecretKeyConfigured') : t('sttTencentSecretKeyPlaceholder')}
+                    value={tencentKeyDraft}
+                    onChange={(e) => {
+                      const nextKey = e.target.value.trim();
+                      setTencentKeyDraft(nextKey);
+                      if (nextKey.length > 0) patchTencent({ secretKey: nextKey });
+                    }}
                   />
                   <button
                     type="button"

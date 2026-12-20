@@ -5,6 +5,7 @@
  * RPC 就绪等待与回调异常隔离逻辑（契约 202）。
  */
 
+import { safeSttDispatch } from '@shared/sttProtocol';
 import { useI18nStore } from '../../i18n';
 import { client } from '../../store/remoteStore';
 
@@ -39,11 +40,9 @@ export async function waitRpcReady(timeoutMs = 8_000): Promise<void> {
   });
 }
 
-/** 安全派发组件回调：上层（触觉/UI/React）异常绝不能破坏协议推进与收尾结算。 */
+/** 安全派发组件回调：委托 `@shared/sttProtocol` 单一真源实现。 */
 export function safeDispatch(scope: string, fn: (() => void) | undefined): void {
-  try {
-    fn?.();
-  } catch (err) {
+  safeSttDispatch(fn, (err) => {
     console.warn(`[${scope}] 组件回调异常（已忽略，协议流程继续）`, err);
-  }
+  });
 }

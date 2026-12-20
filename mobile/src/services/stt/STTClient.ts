@@ -12,6 +12,7 @@
  * 关闭码/服务端错误码），用于手机端远程调试排查；签名与音频内容绝不打印。
  */
 
+import { base64ToBytes, summarizeAsrWsUrl } from '@shared/sttProtocol';
 import { translate } from '../../i18n';
 import { client } from '../../store/remoteStore';
 import { AudioCapture } from './AudioCapture';
@@ -32,20 +33,6 @@ export interface STTClientCallbacks {
 const SIGN_RPC_TIMEOUT_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 
-/** 把预签名 URL 脱敏为可打印摘要：保留 host/path 与非敏感参数，signature 只留长度。 */
-function summarizeWsUrl(wsUrl: string): Record<string, unknown> {
-  try {
-    const u = new URL(wsUrl);
-    const summary: Record<string, unknown> = { host: u.host, path: u.pathname };
-    u.searchParams.forEach((value, key) => {
-      summary[key] = key === 'signature' ? `<len=${value.length}>` : value;
-    });
-    return summary;
-  } catch {
-    return { parseError: true };
-  }
-}
-
 const safeDispatch = (fn: (() => void) | undefined): void => safeSttDispatch('stt', fn);
 
 export class STTClient {
@@ -63,6 +50,7 @@ export class STTClient {
   /** stop() 收尾冲刷在途标记：cleanup() 据此向组件派发 onStopped 结算信号。 */
   private stopFlushPending = false;
   private callbacks: STTClientCallbacks | null = null;
+  private settleCanceledStart: (() => void) | null = null;
   private sessionId = '';
   private voiceId = '';
 
@@ -81,7 +69,9 @@ export class STTClient {
     try {
       await waitRpcReady();
     } catch (err) {
-      if (gen === this.generation) this.isRunning = false;
+      if (gen !== this.generation) return;
+      this.isRunning = false;
+      this.callbacks = null;
       throw err;
     }
     if (gen !== this.generation) return; // 等待期间用户中止/已被取代
@@ -95,16 +85,28 @@ export class STTClient {
         wsUrl: string;
         voiceId: string;
       };
+      if (gen !== this.generation) return;
+      if (!signRes?.wsUrl) {
+        throw new Error(
+          sttL(
+            '桌面返回的腾讯云签名 URL 为空，请检查配置',
+            'Desktop returned an empty Tencent Cloud ASR signed URL; please check your configuration',
+          ),
+        );
+      }
     } catch (err) {
+      if (gen !== this.generation) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
       console.warn('[stt] 申请腾讯云 ASR 签名失败', {
         elapsedMs: Date.now() - signStart,
-        error: (err as Error).message,
+        error: errMsg,
       });
-      if (gen === this.generation) this.isRunning = false;
+      this.isRunning = false;
+      this.callbacks = null;
       throw new Error(
         sttL(
-          `无法获取腾讯云语音识别签名: ${(err as Error).message}`,
-          `Failed to get Tencent Cloud ASR signature: ${(err as Error).message}`,
+          `无法获取腾讯云语音识别签名: ${errMsg}`,
+          `Failed to get Tencent Cloud ASR signature: ${errMsg}`,
         ),
       );
     }
@@ -112,10 +114,8 @@ export class STTClient {
     console.info('[stt] ✓ 签名获取成功', {
       voiceId: signRes.voiceId,
       signElapsedMs: Date.now() - signStart,
-      url: summarizeWsUrl(signRes.wsUrl),
+      url: summarizeAsrWsUrl(signRes.wsUrl),
     });
-
-    if (gen !== this.generation) return;
 
     // 3. 手机直连腾讯云 WebSocket
     return new Promise<void>((resolve, reject) => {
@@ -133,20 +133,13 @@ export class STTClient {
       };
 
       const beginCapture = (ws: WebSocket): void => {
-        if (gen !== this.generation) return; // 已被中止/取代：绝不重开麦克风
+        if (this.stopFlushPending || !this.isRunning || gen !== this.generation || this.ws !== ws) return;
         // 服务端确认后才开始麦克风直推（二进制 PCM 分片，约 100ms 一帧）
         void this.capture.start({
           onChunk: (base64Pcm) => {
             if (gen !== this.generation || !this.isRunning || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
             try {
-              // base64 → 二进制 ArrayBuffer 直发
-              const binaryStr = atob(base64Pcm);
-              const len = binaryStr.length;
-              const bytes = new Uint8Array(len);
-              for (let i = 0; i < len; i++) {
-                bytes[i] = binaryStr.charCodeAt(i);
-              }
-              ws.send(bytes.buffer);
+              ws.send(base64ToBytes(base64Pcm).buffer);
             } catch (err) {
               console.warn('[stt] 直推音频分片失败', err);
             }
@@ -155,24 +148,27 @@ export class STTClient {
             if (gen === this.generation && this.isRunning) safeDispatch(() => callbacks.onVolume?.(vol));
           },
           onError: (err) => {
-            safeDispatch(() => callbacks.onError?.(err));
+            if (gen !== this.generation || !this.isRunning || this.ws !== ws) return;
             this.abort();
+            safeDispatch(() => callbacks.onError?.(err));
           },
         }).catch((err) => {
-          safeDispatch(() => callbacks.onError?.(err as Error));
+          if (gen !== this.generation || !this.isRunning || this.ws !== ws) return;
           this.abort();
+          safeDispatch(() => callbacks.onError?.(err instanceof Error ? err : new Error(String(err))));
         });
       };
 
       const finish = (ws: WebSocket): void => {
         if (settled) return;
-        settled = true;
-        clearTimer();
-        // 迟到建连（期间已被中止/取代）：丢弃，不得复活会话或重开麦克风
-        if (gen !== this.generation || this.ws !== ws) {
-          console.info('[stt] 连接确认晚于中止，已丢弃该轮连接', { voiceId: this.voiceId });
+        // 迟到建连（期间已被中止/停止/取代）：丢弃，不得复活会话或重开麦克风
+        if (this.stopFlushPending || !this.isRunning || gen !== this.generation || this.ws !== ws) {
+          console.info('[stt] 连接确认晚于中止/停止，已丢弃该轮连接', { voiceId: this.voiceId });
           return;
         }
+        settled = true;
+        this.settleCanceledStart = null;
+        clearTimer();
         this.isConnected = true;
         console.info('[stt] ✓ 腾讯云 ASR 服务端确认（code=0），启动麦克风直推', {
           voiceId: this.voiceId,
@@ -187,16 +183,29 @@ export class STTClient {
       const fail = (err: Error): void => {
         if (!settled) {
           settled = true;
+          this.settleCanceledStart = null;
           clearTimer();
           console.warn('[stt] 腾讯云直连失败', {
             voiceId: this.voiceId,
             elapsedMs: Date.now() - connectStart,
             error: err.message,
           });
+          this.stopFlushPending = false;
+          this.cleanup();
           reject(err);
         } else {
-          safeDispatch(() => callbacks.onError?.(err));
+          const cbs = this.callbacks;
+          this.stopFlushPending = false;
+          this.cleanup();
+          safeDispatch(() => cbs?.onError?.(err));
         }
+      };
+
+      this.settleCanceledStart = () => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        resolve();
       };
 
       this.connectTimer = window.setTimeout(() => {
@@ -229,7 +238,9 @@ export class STTClient {
             // 已被 cleanup/新会话取代的旧连接：帧一律丢弃（防旧会话结果串场或复活）
             if (this.ws !== ws) return;
             const rawText = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
-            const payload = JSON.parse(rawText) as {
+            const parsed: unknown = JSON.parse(rawText);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+            const payload = parsed as {
               code?: number;
               message?: string;
               message_id?: string;
@@ -260,12 +271,16 @@ export class STTClient {
 
             // 首帧 code=0 = 服务端确认识别开始（对齐官方 SDK OnRecognitionStart 时序）
             if (!settled) {
-              console.info('[stt] 收到服务端首帧确认', {
-                voiceId: this.voiceId,
-                serverVoiceId: payload.voice_id,
-                message: payload.message,
-              });
-              finish(ws);
+              if (payload.code === 0) {
+                console.info('[stt] 收到服务端首帧确认', {
+                  voiceId: this.voiceId,
+                  serverVoiceId: payload.voice_id,
+                  message: payload.message,
+                });
+                finish(ws);
+              } else {
+                console.warn('[stt] 忽略非确认首帧（缺少 code=0）', { voiceId: this.voiceId });
+              }
               return;
             }
 
@@ -283,7 +298,7 @@ export class STTClient {
               }
             }
 
-            if (payload.final === 1) {
+            if (payload.final === 1 && this.ws === ws) {
               console.info('[stt] 收到 final=1 会话结束标志', { voiceId: this.voiceId });
               this.cleanup();
             }
@@ -293,6 +308,7 @@ export class STTClient {
         };
 
         ws.onerror = (event: Event) => {
+          if (this.ws !== ws) return;
           // 浏览器 WS onerror 不带细节，真实原因看随后的 onclose code
           console.warn('[stt] 腾讯云 ASR WebSocket onerror', {
             voiceId: this.voiceId,
@@ -311,9 +327,14 @@ export class STTClient {
                   ),
               ),
             );
-          } else if (this.ws === ws && this.isConnected) {
-            callbacks.onError?.(
-              new Error(lastServerError ?? sttL('腾讯云语音识别连接发生异常', 'Tencent Cloud ASR connection error')),
+          } else if (this.isConnected) {
+            const cbs = this.callbacks;
+            this.stopFlushPending = false;
+            this.cleanup();
+            safeDispatch(() =>
+              cbs?.onError?.(
+                new Error(lastServerError ?? sttL('腾讯云语音识别连接发生异常', 'Tencent Cloud ASR connection error')),
+              ),
             );
           }
         };
@@ -327,6 +348,7 @@ export class STTClient {
             settled,
             lastServerError,
           });
+          if (this.ws !== ws) return;
           if (!settled) {
             fail(
               new Error(
@@ -339,20 +361,24 @@ export class STTClient {
             );
             return;
           }
-          if (this.ws !== ws) return;
-          if (this.isRunning && event.code !== 1000) {
-            callbacks.onError?.(
-              new Error(
-                lastServerError
-                  ? sttL(`${lastServerError}（连接已关闭 code=${event.code}）`, `${lastServerError} (connection closed, code=${event.code})`)
-                  : sttL(
-                      `腾讯云连接意外断开 (code=${event.code})——若反复出现请检查手机网络是否拦截长连接（云加速/代理/锁屏断网）`,
-                      `Tencent Cloud connection dropped unexpectedly (code=${event.code}) — if this persists, check whether your mobile network/proxy/screen-lock is interrupting long-lived connections`,
-                    ),
+          const cbs = this.callbacks;
+          const isAbnormal = this.isRunning && event.code !== 1000;
+          if (isAbnormal) this.stopFlushPending = false;
+          this.cleanup();
+          if (isAbnormal) {
+            safeDispatch(() =>
+              cbs?.onError?.(
+                new Error(
+                  lastServerError
+                    ? sttL(`${lastServerError}（连接已关闭 code=${event.code}）`, `${lastServerError} (connection closed, code=${event.code})`)
+                    : sttL(
+                        `腾讯云连接意外断开 (code=${event.code})——若反复出现请检查手机网络是否拦截长连接（云加速/代理/锁屏断网）`,
+                        `Tencent Cloud connection dropped unexpectedly (code=${event.code}) — if this persists, check whether your mobile network/proxy/screen-lock is interrupting long-lived connections`,
+                      ),
+                ),
               ),
             );
           }
-          this.cleanup();
         };
       } catch (err) {
         fail(err as Error);
@@ -361,7 +387,7 @@ export class STTClient {
   }
 
   stop(): void {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.stopFlushPending) return;
 
     console.info('[stt] 正在结束语音识别（发送 end 帧）...', { voiceId: this.voiceId });
 
@@ -374,8 +400,13 @@ export class STTClient {
       console.warn('[stt] 停止采集失败（继续走收尾结束流程）', err);
     }
 
+    if (!this.isConnected) {
+      this.cleanup();
+      return;
+    }
+
     // 腾讯云 ASR 规范：发送文本帧 {"type": "end"} 标识音频流结束
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isConnected) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ type: 'end' }));
       } catch (err) {
@@ -413,23 +444,29 @@ export class STTClient {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
     }
+    const settleCanceled = this.settleCanceledStart;
+    this.settleCanceledStart = null;
+    const cbs = this.callbacks;
+    this.callbacks = null;
     this.capture.stop();
-    if (this.ws) {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
-        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000, 'client cleanup');
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(1000, 'client cleanup');
         }
       } catch {
         // 忽略
       }
-      this.ws = null;
     }
+    settleCanceled?.();
     if (flushCompleted) {
-      try {
-        this.callbacks?.onStopped?.();
-      } catch {
-        // 组件结算异常不影响连接清理
-      }
+      safeDispatch(() => cbs?.onStopped?.());
     }
   }
 }

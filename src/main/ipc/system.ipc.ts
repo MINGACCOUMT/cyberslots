@@ -6,6 +6,7 @@ import { app, BrowserWindow, ipcMain, nativeImage, shell } from 'electron';
 import { IPC } from '@shared/ipc';
 import { isRaceActive } from '@shared/race';
 import type { SettingsWritePatch } from '@shared/remote';
+import { redactAppSettingsForRenderer } from '@shared/stt';
 import type { WindowAppearance } from '@shared/types';
 import { getDataDirStatus, inspectDataDir, migrateDataDir, scheduleOldDataDirRemoval, setDataDir } from '../config/dataDir';
 import { L } from '../i18n';
@@ -41,7 +42,7 @@ export function registerSystemIpc({
     if (err) log.warn('log', 'open log dir failed', { err });
   });
 
-  handle(IPC.settingsGet, () => settings.get());
+  handle(IPC.settingsGet, () => redactAppSettingsForRenderer(settings.get()));
   // 用户费率覆盖/排除注入费率模块（启动初始 + 每次变更）— 估算与设置页表同步生效。
   setUserPricing(settings.get().userPricing);
   setPricingExcluded(settings.get().pricingExcluded);
@@ -64,8 +65,9 @@ export function registerSystemIpc({
     // 两条写入路径共用同一 settings.json 真源，只写不推会让手机端持旧快照渲染与回写。
     // `before` 一并带上：模型展示黑名单的副作用判定要 before/after 对比
     //（不是「键存在」判定），少它就会出现「桌面改了黑名单、手机端选择器不更新」。
+    // 注意：broadcastSettings 为主进程内部回调（非直接 IPC 出口）；若未来直接向渲染层推送必须先经 redactAppSettingsForRenderer。
     broadcastSettings?.(next, before);
-    return next;
+    return redactAppSettingsForRenderer(next);
   });
   // 数据目录：get 返回本次启动生效目录；status 返回含默认/指针/重启态的完整状态；set 写指针文件（'' = 恢复默认），
   // 目录不存在由主进程在下次启动时自动创建。

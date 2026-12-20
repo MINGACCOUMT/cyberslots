@@ -105,11 +105,12 @@ describe('sanitizeRemotePublicPatch — STT 补丁消毒', () => {
     expect(patch?.stt?.languageCodes).toEqual(['zh-Hans']);
   });
 
-  it('补丁中不得出现私钥以外的新增泄漏字段（spot check：只含白名单键）', () => {
+  it('补丁中不得出现私钥以外的新增泄漏字段（spot check：只含白名单键，显式注入 desktopEnabled 被丢弃）', () => {
     const patch = sanitizeRemotePublicPatch(
-      { stt: { provider: 'gemini-vertex', vertex: { privateKey: '' }, evil: 'x' } },
+      { stt: { provider: 'gemini-vertex', desktopEnabled: true, vertex: { privateKey: '' }, evil: 'x' } },
       baseSettings(),
     );
+    expect('desktopEnabled' in (patch?.stt ?? {})).toBe(false);
     expect(Object.keys(patch?.stt ?? {}).sort()).toEqual(
       ['customVocabulary', 'enabled', 'languageCodes', 'provider', 'tencentAsr', 'vertex'].filter(
         (k) => k in (patch?.stt ?? {}),
@@ -230,5 +231,24 @@ describe('整段 Service Account JSON 便捷导入（手机端主路径）', () 
     const key = patch?.stt?.vertex?.privateKey ?? '';
     expect(key).toContain('\n');
     expect(key).not.toContain(BS + 'n');
+  });
+
+  it('远端 STT 凭证签发在总开关 stt.enabled=false 时应拒绝', async () => {
+    const { sttGetTencentSignedUrl, sttGetVertexToken } = await import('./rpcDeviceHandlers');
+    const host = {
+      deps: {
+        settings: {
+          get: () => ({
+            ...baseSettings(),
+            stt: {
+              ...baseSettings().stt,
+              enabled: false,
+            },
+          }),
+        },
+      },
+    } as never;
+    expect(() => sttGetTencentSignedUrl(host)).toThrow(/语音输入总开关已关闭|Voice input is disabled/);
+    await expect(sttGetVertexToken(host)).rejects.toThrow(/语音输入总开关已关闭|Voice input is disabled/);
   });
 });

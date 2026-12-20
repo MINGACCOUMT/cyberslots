@@ -16,41 +16,17 @@
  *  - `onStopped()`：两者都在收尾冲刷窗口结束时触发一次，上层据此结算落框。
  */
 
-import type { PublicSTTSettings, STTProviderType, STTLiveSessionOptions } from '@shared/stt';
+import type { STTProviderType, STTLiveSessionOptions } from '@shared/stt';
+import {
+  resolveLiveOptions,
+  VoiceClientHolder as SharedVoiceClientHolder,
+  type VoiceClient,
+  type VoiceClientCallbacks,
+} from '@shared/sttProtocol';
 import { STTClient, type STTClientCallbacks } from './STTClient';
 import { VertexLiveClient, type VertexLiveCallbacks } from './VertexLiveClient';
 
-/** provider 中立的语音客户端回调契约（四个 composer 共用）。 */
-export interface VoiceClientCallbacks {
-  onReady?: () => void;
-  /** interim 跳字；sliceType 见文件头归一化说明（Vertex 恒为 1）。 */
-  onInterim?: (text: string, sliceType?: number) => void;
-  onFinal?: (text: string) => void;
-  onError?: (err: Error) => void;
-  onVolume?: (level: number) => void;
-  /** 收尾冲刷窗口结束（收到结束标志 / 连接关闭 / 兜底超时）。 */
-  onStopped?: () => void;
-}
-
-/** provider 中立的语音客户端接口。 */
-export interface VoiceClient {
-  start(sessionId: string, callbacks: VoiceClientCallbacks, options?: STTLiveSessionOptions): Promise<void>;
-  stop(): void;
-  abort(): void;
-}
-
-/**
- * 从 STT 设置解析出本次识别要用的通用选项（仅 Vertex 消费）。
- *
- * 手机端拿到的是脱敏投影 `PublicSTTSettings`（私钥/密钥永不下发），
- * 但语言码与自定义词汇本就是公开字段，故可直接消费。
- */
-export function resolveLiveOptions(stt: PublicSTTSettings | undefined): STTLiveSessionOptions {
-  return {
-    languageCodes: stt?.languageCodes ?? [],
-    customVocabulary: stt?.customVocabulary ?? [],
-  };
-}
+export { resolveLiveOptions, type VoiceClient, type VoiceClientCallbacks };
 
 /** 把 Vertex 回调适配为中立回调（补 sliceType=1，见文件头说明）。 */
 function adaptVertexCallbacks(cb: VoiceClientCallbacks): VertexLiveCallbacks {
@@ -129,45 +105,8 @@ export function createVoiceClient(provider: STTProviderType | undefined): VoiceC
  * 常驻挂载的 composer（CronSheet / RaceFireSheet 只靠 open 属性控显隐、组件不卸载）
  * 没有重挂载自愈的机会，故必须显式按 provider 作废重建。
  */
-export class VoiceClientHolder {
-  private client: VoiceClient | null = null;
-  private provider: STTProviderType | undefined = undefined;
-
-  /** 取得当前 provider 对应的客户端；provider 变化时作废旧实例并重建。 */
-  acquire(provider: STTProviderType | undefined): VoiceClient {
-    const normalized = provider === 'gemini-vertex' ? 'gemini-vertex' : 'tencent-asr';
-    if (this.client && this.provider === normalized) return this.client;
-    if (this.client) {
-      // 旧实例可能正在录音：先中止（释放麦克风与连接）再丢弃
-      try {
-        this.client.abort();
-      } catch {
-        // 中止失败不影响替换
-      }
-    }
-    this.client = createVoiceClient(normalized);
-    this.provider = normalized;
-    return this.client;
-  }
-
-  /** 供卸载/切会话清理使用。 */
-  current(): VoiceClient | null {
-    return this.client;
-  }
-
-  /** 停止当前会话（收尾冲刷）。无实例时为空操作。 */
-  stop(): void {
-    this.client?.stop();
-  }
-
-  /** 中止当前会话（立即释放麦克风与连接）。无实例时为空操作。 */
-  abort(): void {
-    this.client?.abort();
-  }
-
-  /** 作废当前实例（下次 acquire 必重建）。 */
-  release(): void {
-    this.client = null;
-    this.provider = undefined;
+export class VoiceClientHolder extends SharedVoiceClientHolder {
+  constructor() {
+    super(createVoiceClient);
   }
 }

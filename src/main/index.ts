@@ -56,6 +56,7 @@ import {
   stopDarwinRegistryWatchdogAsync,
 } from './platform/processOwnership';
 import { setPersistErrorNotifier } from './util/atomicFile';
+import { clearVertexTokenCache } from './stt/vertex/VertexAuth';
 import { attachRemoteProjectionSubscriber, initRemoteSafely, registerRemoteIpc, seedRemoteInitialQueues } from './remote';
 import { createApplicationServices } from './composition/application';
 import { bridgeSessionDomainPort, createDomainEventBus } from './app/domainEventBus';
@@ -1685,6 +1686,9 @@ function startApp(): void {
       sessions,
     });
     settings.onChanged((next, before) => {
+      if (JSON.stringify(before.stt?.vertex) !== JSON.stringify(next.stt?.vertex)) {
+        clearVertexTokenCache();
+      }
       if (next.language !== before.language) {
         setMainLang(next.language);
         if (quitCopy) Object.assign(quitCopy, buildQuitDialogCopy());

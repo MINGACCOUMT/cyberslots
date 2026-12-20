@@ -244,6 +244,7 @@ export function sanitizeBrowserUseSettings(
 export function sanitizeSTTSettings(
   raw: unknown,
   currentVertex?: STTSettings['vertex'],
+  currentTencent?: STTSettings['tencentAsr'],
 ): STTSettings {
   const d = defaultSTTSettings();
   if (!raw || typeof raw !== 'object') return d;
@@ -271,9 +272,11 @@ export function sanitizeSTTSettings(
   let tencentAsr: STTSettings['tencentAsr'] = undefined;
   if (s.tencentAsr && typeof s.tencentAsr === 'object') {
     const t = s.tencentAsr as Record<string, unknown>;
+    const rawSecretKey = typeof t.secretKey === 'string' ? t.secretKey.trim() : '';
     tencentAsr = {
       secretId: typeof t.secretId === 'string' ? t.secretId.trim() : '',
-      secretKey: typeof t.secretKey === 'string' ? t.secretKey.trim() : '',
+      // 渲染层不再回显长期密钥：传空串/省略时保留已有 secretKey，仅非空输入才覆盖。
+      secretKey: rawSecretKey || (currentTencent?.secretKey ?? ''),
       ...(typeof t.appId === 'string' && t.appId.trim() ? { appId: t.appId.trim() } : {}),
       engineModelType: typeof t.engineModelType === 'string' && t.engineModelType.trim() ? t.engineModelType.trim() : '16k_zh',
       voiceFormat: typeof t.voiceFormat === 'number' ? t.voiceFormat : 1,
@@ -288,6 +291,7 @@ export function sanitizeSTTSettings(
 
   return {
     enabled: typeof s.enabled === 'boolean' ? s.enabled : d.enabled,
+    ...(typeof s.desktopEnabled === 'boolean' ? { desktopEnabled: s.desktopEnabled } : {}),
     provider,
     languageCodes,
     customVocabulary,
