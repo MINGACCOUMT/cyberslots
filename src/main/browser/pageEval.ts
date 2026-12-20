@@ -17,7 +17,7 @@
 import type { Frame, Page } from "playwright-core";
 
 import { L } from "../i18n";
-import { withTimeout } from "../util/async";
+import { sleep, withDeadline, withTimeout } from "../util/async";
 import { maskSensitiveInlineText, redactTextUrls, redactUrlForTool } from "../util/urlRedact";
 
 export interface UnserializableEvalSentinel {
@@ -47,16 +47,88 @@ export function invokePageFn<T = unknown>(
   return target.evaluate<T>(`(${fnSource}\n)(${serialized})`);
 }
 
-/** 将内部布尔谓词函数源码编译为布尔自调用 IIFE（兼容同步与 async 谓词），并调用 `page.waitForFunction` 等待。 */
-export function waitForPagePredicate(
-  page: Pick<Page, "waitForFunction">,
+const WAIT_POLL_FAST_MS = 50;
+const WAIT_POLL_SLOW_MS = 100;
+const WAIT_POLL_FAST_WINDOW_MS = 500;
+const TRANSIENT_WAIT_ERR_RE =
+  /execution context was destroyed|cannot find context with specified id|frame was detached|most likely because of a navigation/i;
+
+class PredicateWaitTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PredicateWaitTimeoutError";
+  }
+}
+
+/**
+ * 将内部布尔谓词函数源码编译为布尔自调用 IIFE（兼容同步与 async 谓词），
+ * 通过 CDP `evaluate` 轮询等待。
+ *
+ * 刻意不调用 Playwright `page.waitForFunction`：Playwright 在主世界注入脚本里仍会对
+ * 字符串或序列化函数执行 `globalThis.eval(...)`，在禁止 `'unsafe-eval'` 的严格 CSP 站点
+ * （如 Bing）会直接触发 `EvalError`。走 `page.evaluate` 直接经 CDP `Runtime.evaluate` 执行，
+ * 不受页面 CSP `'unsafe-eval'` 限制，且超时后不残留页面内轮询定时器。
+ *
+ * 超时语义与 Playwright 一致：`timeout === 0` 表示不限时（仍受 `isClosed`/`isDetached` 约束）；
+ * `undefined`、负数或非有限数值默认回落 30_000ms。
+ */
+export async function waitForPagePredicate(
+  page: Pick<Page, "evaluate"> & { isClosed?: () => boolean; isDetached?: () => boolean },
   fnSource: string,
   args: readonly unknown[],
   opts?: { timeout?: number },
-): Promise<unknown> {
+): Promise<boolean> {
   const serialized = serializePageFnArgs(args);
   const expr = `(() => { const __r = (${fnSource}\n)(${serialized}); return __r && typeof __r.then === "function" ? __r.then(Boolean) : Boolean(__r); })()`;
-  return page.waitForFunction(expr, undefined, opts);
+  const noTimeout = opts?.timeout === 0;
+  const timeoutMs = noTimeout
+    ? 0
+    : typeof opts?.timeout === "number" && Number.isFinite(opts.timeout) && opts.timeout > 0
+      ? opts.timeout
+      : 30_000;
+  const startedAt = Date.now();
+  const deadline = noTimeout ? Infinity : startedAt + timeoutMs;
+  let lastTransientErr: unknown;
+  const timeoutError = (): Error => {
+    const suffix = lastTransientErr
+      ? ` (last error: ${String(lastTransientErr instanceof Error ? lastTransientErr.message : lastTransientErr)})`
+      : "";
+    return new Error(`Timeout ${timeoutMs}ms exceeded waiting for condition${suffix}`);
+  };
+  while (true) {
+    if (page.isClosed?.() || page.isDetached?.()) {
+      throw new Error("Target page or frame was closed while waiting for condition");
+    }
+    const remaining = noTimeout ? Infinity : deadline - Date.now();
+    if (!noTimeout && remaining <= 0) {
+      throw timeoutError();
+    }
+    try {
+      const ok = noTimeout
+        ? await page.evaluate<boolean>(expr)
+        : await withDeadline(
+            page.evaluate<boolean>(expr),
+            remaining,
+            () => new PredicateWaitTimeoutError(timeoutError().message),
+          );
+      if (ok) return true;
+    } catch (err) {
+      if (err instanceof PredicateWaitTimeoutError) throw err;
+      if (page.isClosed?.() || page.isDetached?.()) throw err;
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (TRANSIENT_WAIT_ERR_RE.test(msg)) {
+        lastTransientErr = err;
+      } else {
+        throw err;
+      }
+    }
+    const leftAfterPoll = noTimeout ? WAIT_POLL_SLOW_MS : deadline - Date.now();
+    if (!noTimeout && leftAfterPoll <= 0) {
+      throw timeoutError();
+    }
+    const pollMs = Date.now() - startedAt < WAIT_POLL_FAST_WINDOW_MS ? WAIT_POLL_FAST_MS : WAIT_POLL_SLOW_MS;
+    await sleep(noTimeout ? pollMs : Math.min(pollMs, leftAfterPoll));
+  }
 }
 
 /** 跳过从 `idx` 开始的空白与注释（含单行 `//` 与块注释 `/*...*\/`）。 */

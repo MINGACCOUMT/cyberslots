@@ -1159,8 +1159,20 @@ export async function fillBrowserUid(
           if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {
             return { ok: false, reason: 'disabled' };
           }
+          const ceAttr = el.getAttribute ? el.getAttribute('contenteditable') : null;
+          const isEditableCombo =
+            tag === 'input'
+            || tag === 'textarea'
+            || Boolean(el.isContentEditable)
+            || ceAttr === 'true'
+            || ceAttr === '';
+          const isComboReadOnly = Boolean(
+            el.readOnly
+            || (el.hasAttribute && el.hasAttribute('readonly'))
+            || (el.getAttribute && el.getAttribute('aria-readonly') === 'true'),
+          );
           const customTrigger = (el.closest && el.closest('.el-select, .el-cascader, .ant-select'))
-            || (role === 'combobox' && (tag !== 'input' || el.readOnly || (el.hasAttribute && el.hasAttribute('readonly'))) ? el : null);
+            || (role === 'combobox' && (!isEditableCombo || isComboReadOnly) ? el : null);
           if (customTrigger && tag !== 'select') {
             const tr = customTrigger.getBoundingClientRect ? customTrigger.getBoundingClientRect() : null;
             if (!tr || tr.width <= 0 || tr.height <= 0) return { ok: false, reason: 'custom-select-no-rect' };
@@ -1355,9 +1367,21 @@ export async function fillBrowserSelector(
           }
           return { ox, oy };
         };
+        const ceAttr = el.getAttribute?.("contenteditable");
+        const isEditableCombo =
+          tag === "input"
+          || tag === "textarea"
+          || Boolean(el.isContentEditable)
+          || ceAttr === "true"
+          || ceAttr === "";
+        const isComboReadOnly = Boolean(
+          el.readOnly
+          || el.hasAttribute?.("readonly")
+          || el.getAttribute?.("aria-readonly") === "true",
+        );
         const customTrigger =
           el.closest?.(".el-select, .el-cascader, .ant-select") ??
-          (role === "combobox" && (tag !== "input" || el.readOnly || el.hasAttribute?.("readonly"))
+          (role === "combobox" && (!isEditableCombo || isComboReadOnly)
             ? el
             : null);
         if (customTrigger && tag !== "select") {

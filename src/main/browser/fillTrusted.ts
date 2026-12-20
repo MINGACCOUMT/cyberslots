@@ -343,8 +343,11 @@ export async function trySelectCustomDropdown(
   }
   await page.mouse.click(triggerPoint.x, triggerPoint.y);
 
-  const waitTarget = evalTarget as unknown as Pick<Page, "waitForFunction">;
-  if (typeof waitTarget.waitForFunction === "function") {
+  const waitTarget = evalTarget as unknown as Pick<Page, "evaluate"> & {
+    isClosed?: () => boolean;
+    isDetached?: () => boolean;
+  };
+  if (typeof waitTarget.evaluate === "function") {
     await waitForPagePredicate(
       waitTarget,
       PREDICATE_OPTION_READY,

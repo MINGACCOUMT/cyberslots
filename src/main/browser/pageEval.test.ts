@@ -6,7 +6,7 @@ import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { FakePage } from "./__fixtures__/fakePage";
-import { resolveSelectorPoint } from "./browserDomTools";
+import { fillBrowserSelector, fillBrowserUid, resolveSelectorPoint } from "./browserDomTools";
 import { probePageEnvironment } from "./pageEnvironment";
 import {
   buildEvalTimeoutResult,
@@ -200,11 +200,10 @@ describe("pageEval — Playwright 字符串函数陷阱防护与静态 AST 守�
     }
   });
 
-  it("invokePageFn 与 waitForPagePredicate 将函数源码与参数编译为单参 IIFE 执行", async () => {
+  it("invokePageFn 与 waitForPagePredicate 将函数源码与参数编译为单参 IIFE 执行（且不走 waitForFunction 避免 CSP eval）", async () => {
     const evalSpy = vi.fn(async (expr: string) => (0, eval)(expr));
-    const waitSpy = vi.fn(async (expr: string, arg: unknown) => {
-      expect(arg).toBeUndefined();
-      return (0, eval)(expr);
+    const waitSpy = vi.fn(async () => {
+      throw new Error("EvalError: unsafe-eval blocked");
     });
     const fakePage = { evaluate: evalSpy, waitForFunction: waitSpy } as unknown as Page;
 
@@ -215,7 +214,288 @@ describe("pageEval — Playwright 字符串函数陷阱防护与静态 AST 守�
 
     const ready = await waitForPagePredicate(fakePage, "(x, y) => x === y", ["ok", "ok"], { timeout: 500 });
     expect(ready).toBe(true);
-    expect(waitSpy).toHaveBeenCalledTimes(1);
+    expect(evalSpy).toHaveBeenCalledTimes(2);
+    expect(waitSpy).not.toHaveBeenCalled();
+
+    // 轮询 + 导航上下文瞬断重试直至条件满足
+    let attempt = 0;
+    const pollingPage = {
+      isClosed: () => false,
+      evaluate: vi.fn(async () => {
+        attempt++;
+        if (attempt === 1) return false;
+        if (attempt === 2) throw new Error("Execution context was destroyed, most likely because of a navigation");
+        return true;
+      }),
+    } as unknown as Page;
+    expect(await waitForPagePredicate(pollingPage, "() => true", [], { timeout: 1_000 })).toBe(true);
+    expect(attempt).toBe(3);
+
+    // 超时与非瞬断错误、页面关闭/帧分离均及时拒绝；timeout: 0 表示不限时（仍受 isClosed 约束）
+    const alwaysFalse = { isClosed: () => false, evaluate: vi.fn(async () => false) } as unknown as Page;
+    await expect(waitForPagePredicate(alwaysFalse, "() => false", [], { timeout: 80 })).rejects.toThrow(/Timeout 80ms/);
+    const closedPage = { isClosed: () => true, evaluate: vi.fn(async () => false) } as unknown as Page;
+    await expect(waitForPagePredicate(closedPage, "() => false", [], { timeout: 1_000 })).rejects.toThrow(/closed/i);
+    const detachedFrame = { isDetached: () => true, evaluate: vi.fn(async () => false) } as unknown as Page;
+    await expect(waitForPagePredicate(detachedFrame, "() => false", [], { timeout: 1_000 })).rejects.toThrow(/closed/i);
+    const fatalPage = { isClosed: () => false, evaluate: vi.fn(async () => { throw new Error("boom"); }) } as unknown as Page;
+    await expect(waitForPagePredicate(fatalPage, "() => true", [], { timeout: 1_000 })).rejects.toThrow("boom");
+
+    // P2-5：timeout === 0 保留 Playwright 不限时语义（可控时钟推进超过 30s 仍保持 pending，释放后返回 true）
+    vi.useFakeTimers();
+    try {
+      let releaseZero!: (v: boolean) => void;
+      const zeroPage = {
+        isClosed: () => false,
+        evaluate: vi.fn(
+          () =>
+            new Promise<boolean>((resolve) => {
+              releaseZero = resolve;
+            }),
+        ),
+      } as unknown as Page;
+      let zeroSettled = false;
+      const zeroPromise = waitForPagePredicate(zeroPage, "() => true", [], { timeout: 0 }).then((v) => {
+        zeroSettled = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(zeroSettled).toBe(false);
+      releaseZero(true);
+      expect(await zeroPromise).toBe(true);
+
+      // 负数与 NaN 默认回落 30_000ms
+      for (const badTimeout of [-5, Number.NaN]) {
+        const defaultPage = { isClosed: () => false, evaluate: vi.fn(async () => false) } as unknown as Page;
+        const p = waitForPagePredicate(defaultPage, "() => false", [], { timeout: badTimeout });
+        const assertion = expect(p).rejects.toThrow(/Timeout 30000ms/);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await assertion;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // P2-6 & Round 2 P2-3：先发生导航瞬断、随后 evaluate 永久挂起 → 透出 lastTransientErr 且不嵌套重复
+    let hangCall = 0;
+    const hangAfterTransient = {
+      isClosed: () => false,
+      evaluate: vi.fn(async () => {
+        hangCall++;
+        if (hangCall === 1) throw new Error("Execution context was destroyed, most likely because of a navigation");
+        return new Promise<boolean>(() => undefined);
+      }),
+    } as unknown as Page;
+    let hangMsg = "";
+    try {
+      await waitForPagePredicate(hangAfterTransient, "() => true", [], { timeout: 120 });
+    } catch (err) {
+      hangMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(hangMsg).toMatch(/Timeout 120ms.*last error: Execution context was destroyed/);
+    expect(hangMsg.match(/Timeout 120ms/g)).toHaveLength(1);
+    expect(hangMsg.match(/last error:/g)).toHaveLength(1);
+
+    // async predicate 布尔化验证
+    expect(await waitForPagePredicate(fakePage, "async (v) => v", ["truthy"], { timeout: 200 })).toBe(true);
+  });
+
+  it("回归：wait_for({ text }) 绕开严格 CSP unsafe-eval；fill 正确区分可编辑 textarea/contenteditable combobox 与 readonly/div 下拉框", async () => {
+    // 1) wait_for({ text }) 真实执行编译后的 IIFE（覆盖 false → true、文本缺失超时、且零 waitForFunction 调用）
+    const waitFnSpy = vi.fn(async () => {
+      throw new Error("EvalError: Evaluating a string as JavaScript violates Content Security Policy 'unsafe-eval'");
+    });
+    const fakeDoc = { body: { innerText: "加载中" } };
+    let evalCount = 0;
+    const evalReal = async (expr: unknown) => {
+      evalCount++;
+      if (evalCount === 2) fakeDoc.body.innerText = "百度一下，你就知道";
+      const fn = new Function("document", `return (${String(expr)});`);
+      return fn(fakeDoc);
+    };
+    const cspPage = new FakePage("csp-wait", {
+      url: "https://www.bing.com/",
+      evaluate: evalReal,
+    });
+    vi.spyOn(cspPage, "waitForFunction").mockImplementation(waitFnSpy);
+    const cspRef = { page: cspPage, builtinPageMeta: new Map() };
+    const cspHost = {
+      host: { mode: "managed" },
+      pages: new Map([["s1", cspRef]]),
+      screencasts: new Map(),
+      ledger: { idOf: () => "p-csp" },
+      sessionGate: { epochOf: () => 1, assertWriteAllowed: () => undefined },
+      pageGuard: () => ({ stale: () => false }),
+      refFor: () => cspRef,
+      sessionPage: async () => cspPage,
+      applyBuiltinBackgroundViewport: () => undefined,
+    } as unknown as BrowserToolRunHost;
+    const waitRes = await runBrowserToolBody(
+      cspHost,
+      "s1",
+      toolDef("wait_for")!,
+      { text: "百度", state: "visible", timeoutMs: 1_000 },
+      undefined,
+      false,
+      1,
+      undefined,
+      { write: false },
+      cspPage as unknown as Page,
+    );
+    expect(waitRes.isError).toBeFalsy();
+    expect(evalCount).toBe(2);
+    expect(waitFnSpy).not.toHaveBeenCalled();
+
+    // 文本缺失时必须真实超时失败（不假成功）
+    fakeDoc.body.innerText = "其他页面内容";
+    const missPage = new FakePage("csp-miss", {
+      url: "https://www.bing.com/",
+      evaluate: async (expr: unknown) => new Function("document", `return (${String(expr)});`)(fakeDoc),
+    });
+    await expect(
+      waitForPagePredicate(
+        missPage as unknown as Page,
+        "(t) => Boolean(document.body && document.body.innerText.includes(t))",
+        ["不存在文本"],
+        { timeout: 100 },
+      ),
+    ).rejects.toThrow(/Timeout 100ms/);
+
+    // 2) fillBrowserSelector 与 fillBrowserUid 全矩阵：可编辑 input/textarea/contenteditable combobox 走文本填值；
+    //    readonly / aria-readonly / div / .el-select/.ant-select/.el-cascader 嵌套仍走 custom-select
+    const makeMockEl = (
+      tag: string,
+      opts?: { role?: string; readOnly?: boolean; ariaReadOnly?: string; contentEditable?: string; isContentEditable?: boolean; closestSelect?: string },
+    ) => {
+      const dispatched: string[] = [];
+      return {
+        tagName: tag.toUpperCase(),
+        isConnected: true,
+        disabled: false,
+        readOnly: Boolean(opts?.readOnly),
+        isContentEditable: Boolean(opts?.isContentEditable),
+        value: "",
+        textContent: "",
+        dispatched,
+        focus: vi.fn(),
+        closest: (sel: string) =>
+          opts?.closestSelect && sel.includes(opts.closestSelect)
+            ? { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }) }
+            : null,
+        getAttribute: (name: string) => {
+          if (name === "role") return opts?.role ?? null;
+          if (name === "aria-readonly") return opts?.ariaReadOnly ?? null;
+          if (name === "contenteditable") return opts?.contentEditable ?? null;
+          return null;
+        },
+        hasAttribute: (name: string) => name === "readonly" && Boolean(opts?.readOnly),
+        getBoundingClientRect: () => ({ left: 10, top: 10, width: 200, height: 40 }),
+        dispatchEvent: (ev: Event) => {
+          dispatched.push(ev.type);
+          return true;
+        },
+        ownerDocument: { defaultView: { parent: null, frameElement: null } },
+      };
+    };
+
+    const runSelectorFill = (el: ReturnType<typeof makeMockEl>, value: string) => {
+      const fakeTarget = {
+        $eval: async (_sel: string, fn: (raw: unknown, arg: unknown) => unknown, arg: unknown) => fn(el, arg),
+        mouse: { move: vi.fn(), click: vi.fn() },
+        evaluate: async () => null,
+      } as unknown as Page;
+      return fillBrowserSelector(fakeTarget, "#sb_form_q", value);
+    };
+
+    // 正例：可编辑 textarea / input / contenteditable="true" / contenteditable="" 的 combobox 均直接填值成功
+    const bingTa = makeMockEl("textarea", { role: "combobox" });
+    expect(await runSelectorFill(bingTa, "百度")).toBeUndefined();
+    expect(bingTa.value).toBe("百度");
+    expect(bingTa.dispatched).toEqual(["input", "change"]);
+
+    const inputCombo = makeMockEl("input", { role: "combobox" });
+    expect(await runSelectorFill(inputCombo, "百度")).toBeUndefined();
+    expect(inputCombo.value).toBe("百度");
+
+    const ceCombo = makeMockEl("div", { role: "combobox", contentEditable: "true", isContentEditable: true });
+    expect(await runSelectorFill(ceCombo, "百度")).toBeUndefined();
+    expect(ceCombo.textContent).toBe("百度");
+
+    const ceEmptyCombo = makeMockEl("div", { role: "combobox", contentEditable: "", isContentEditable: true });
+    expect(await runSelectorFill(ceEmptyCombo, "百度")).toBeUndefined();
+    expect(ceEmptyCombo.textContent).toBe("百度");
+
+    // 反例：readonly / aria-readonly / div / contenteditable="false" / .el-select/.ant-select/.el-cascader 仍走 custom-select
+    for (const bad of [
+      makeMockEl("input", { role: "combobox", readOnly: true }),
+      makeMockEl("textarea", { role: "combobox", readOnly: true }),
+      makeMockEl("textarea", { role: "combobox", ariaReadOnly: "true" }),
+      makeMockEl("div", { role: "combobox" }),
+      makeMockEl("div", { role: "combobox", contentEditable: "false" }),
+      makeMockEl("textarea", { role: "combobox", closestSelect: ".el-select" }),
+      makeMockEl("input", { role: "combobox", closestSelect: ".ant-select" }),
+      makeMockEl("input", { role: "combobox", closestSelect: ".el-cascader" }),
+    ]) {
+      expect(await runSelectorFill(bad, "百度")).toMatch(/下拉|Dropdown/);
+    }
+
+    // fillBrowserUid 路径同步验证（经 CDP Runtime.callFunctionOn 执行）
+    const makeUidDomHost = (el: ReturnType<typeof makeMockEl>) => {
+      const cdp = {
+        send: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "Page.getFrameTree") {
+            return { frameTree: { frame: { id: "f1", loaderId: "loader-1" } } };
+          }
+          if (method === "DOM.resolveNode") return { object: { objectId: "obj-1" } };
+          if (method === "DOM.describeNode") {
+            return { node: { nodeName: el.tagName, attributes: [] } };
+          }
+          if (method === "Runtime.releaseObject") return {};
+          if (method === "Runtime.callFunctionOn") {
+            const decl = String(params?.functionDeclaration ?? "");
+            const args = (params?.arguments as Array<{ value?: unknown }> | undefined)?.map((a) => a.value) ?? [];
+            const fn = new Function(
+              "HTMLTextAreaElement",
+              "HTMLInputElement",
+              `return (${decl});`,
+            )({ prototype: {} }, { prototype: {} }) as (...a: unknown[]) => unknown;
+            return { result: { value: fn.apply(el, args) } };
+          }
+          return {};
+        }),
+      };
+      const uidRef = {
+        uidRegistry: {
+          resolve: (uid: number) => (uid === 33 ? "f1@loader-1_101" : undefined),
+          fingerprintOf: () => undefined,
+        },
+      } as unknown as Parameters<typeof fillBrowserUid>[1];
+      const fakePage = {
+        mouse: { move: vi.fn(), click: vi.fn() },
+        evaluate: async () => null,
+      } as unknown as Page;
+      return { domHost: { getPageCdp: async () => cdp as never }, uidRef, fakePage };
+    };
+
+    const bingUidTa = makeMockEl("textarea", { role: "combobox" });
+    const h1 = makeUidDomHost(bingUidTa);
+    expect(await fillBrowserUid(h1.domHost, h1.uidRef, h1.fakePage, 33, "百度")).toBeUndefined();
+    expect(bingUidTa.value).toBe("百度");
+    expect(bingUidTa.dispatched).toEqual(["input", "change"]);
+
+    const ceUidCombo = makeMockEl("div", { role: "combobox", contentEditable: "true", isContentEditable: true });
+    const hCe = makeUidDomHost(ceUidCombo);
+    expect(await fillBrowserUid(hCe.domHost, hCe.uidRef, hCe.fakePage, 33, "百度")).toBeUndefined();
+    expect(ceUidCombo.textContent).toBe("百度");
+
+    for (const bad of [
+      makeMockEl("textarea", { role: "combobox", readOnly: true }),
+      makeMockEl("textarea", { role: "combobox", ariaReadOnly: "true" }),
+      makeMockEl("textarea", { role: "combobox", closestSelect: ".el-select" }),
+    ]) {
+      const hBad = makeUidDomHost(bad);
+      expect(await fillBrowserUid(hBad.domHost, hBad.uidRef, hBad.fakePage, 33, "百度")).toMatch(/下拉|Dropdown/);
+    }
   });
 
   it("classifyStructuredEvalError、unwrapUnserializableEvalResult 与 buildEvalTimeoutResult 输出可执行结构化诊断", async () => {
