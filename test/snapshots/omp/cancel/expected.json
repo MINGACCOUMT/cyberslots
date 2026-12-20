@@ -6,7 +6,7 @@
       "permission.request": 0,
       "permission.resolved": 0,
       "text.delta": 0,
-      "thinking.delta": 3,
+      "thinking.delta": 1,
       "tool.upsert": 0,
       "turn.ended": 1,
       "turn.started": 1
@@ -19,7 +19,7 @@
           "apiCalls": 1,
           "cachedInputTokens": 0,
           "contextMax": 1000000,
-          "contextUsed": 15610,
+          "contextUsed": 17250,
           "inputTokens": 0,
           "outputTokens": 0,
           "totalTokens": 0
@@ -33,11 +33,9 @@
       "streaming": false,
       "text": {
         "lengths": [
-          3,
-          14,
-          13
+          3
         ],
-        "placeholders": 3,
+        "placeholders": 1,
         "residualChars": 0
       },
       "turnId": 1
@@ -51,7 +49,7 @@
         "apiCalls": 1,
         "cachedInputTokens": 0,
         "contextMax": 1000000,
-        "contextUsed": 15610,
+        "contextUsed": 17250,
         "inputTokens": 0,
         "outputTokens": 0,
         "totalTokens": 0
@@ -64,11 +62,9 @@
       "streaming": false,
       "text": {
         "lengths": [
-          3,
-          14,
-          13
+          3
         ],
-        "placeholders": 3,
+        "placeholders": 1,
         "residualChars": 0
       },
       "turnId": 1

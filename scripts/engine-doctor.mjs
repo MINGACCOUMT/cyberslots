@@ -103,7 +103,7 @@ export const DOCTOR_SCENARIOS = Object.freeze([
 /**
  * 按引擎追加的必需场景（`scripts/engine-scenario-extras.json`，与矩阵共用同一份）。
  *
- * 为什么不在 DOCTOR_SCENARIOS 里直接加 `plan`：那会对 omp（无 plan 轴）与 dsh（上游受限）
+ * 为什么不在 DOCTOR_SCENARIOS 里直接加 `plan`：pi 等引擎机制不支持 plan 模式，
  * 强行要求一个录不出来的场景 —— 结果只能是写假豁免或把基线改小。extras 把「哪些引擎
  * 需要这条场景」写清楚，两边（矩阵 / doctor）读同一份清单，口径不可能分叉。
  */

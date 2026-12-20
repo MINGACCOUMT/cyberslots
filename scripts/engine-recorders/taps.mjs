@@ -90,10 +90,19 @@ export function installWsTap(WebSocketCtor, recorder) {
  *  否则回放拿到的全是 `<text:length=N>`，审批卡会被误判成提问卡。
  *  **判据只认帧类型/方法/选项枚举，不看 title 文案**（BP-ENG-013：按内容嗅探决定
  *  脱敏会把审批录成提问；title 里的命令仍按正文占位）。 */
+function isOmpPlanApprovalSelectFrame(frame) {
+  if (frame.approval !== true) return false;
+  if (typeof frame.planFilePath !== 'string' || frame.planFilePath.trim().length === 0) return false;
+  if (!Array.isArray(frame.options) || frame.options.length !== 2) return false;
+  const set = new Set(frame.options);
+  return set.size === 2 && set.has('Approve and execute') && set.has('Refine plan');
+}
+
 function isOmpApprovalSelectFrame(frame) {
   if (typeof frame !== 'object' || frame === null) return false;
   if (frame.type !== 'extension_ui_request' || frame.method !== 'select') return false;
   if (!Array.isArray(frame.options)) return false;
+  if (isOmpPlanApprovalSelectFrame(frame)) return true;
   let hasApprove = false;
   let hasDeny = false;
   for (const option of frame.options) {

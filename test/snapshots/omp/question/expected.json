@@ -6,7 +6,7 @@
       "permission.request": 1,
       "permission.resolved": 1,
       "text.delta": 5,
-      "thinking.delta": 62,
+      "thinking.delta": 22,
       "tool.upsert": 2,
       "turn.ended": 1,
       "turn.started": 1
@@ -17,92 +17,19 @@
         "turnId": 1,
         "usage": {
           "apiCalls": 2,
-          "cachedInputTokens": 16512,
+          "cachedInputTokens": 36992,
           "contextMax": 1000000,
-          "contextUsed": 16580,
-          "inputTokens": 33339,
-          "outputTokens": 162,
-          "totalTokens": 33501
+          "contextUsed": 18653,
+          "inputTokens": 37414,
+          "outputTokens": 138,
+          "totalTokens": 37552
         }
       }
     ]
   },
   "messages": [
     {
-      "kind": "thinking",
-      "streaming": false,
-      "text": {
-        "lengths": [
-          3,
-          5,
-          5,
-          3,
-          3,
-          4,
-          4,
-          4,
-          5,
-          5,
-          8,
-          4,
-          9,
-          7,
-          9,
-          5,
-          3,
-          6,
-          4,
-          8,
-          1,
-          5,
-          4,
-          7,
-          1,
-          5,
-          6,
-          2,
-          1,
-          3,
-          1,
-          8,
-          3,
-          1,
-          4,
-          7,
-          1,
-          3,
-          4,
-          4,
-          4,
-          6,
-          6,
-          3,
-          3,
-          3,
-          10,
-          3,
-          4,
-          5,
-          5,
-          4,
-          9,
-          1,
-          3,
-          6,
-          4,
-          8,
-          1,
-          6,
-          6,
-          1
-        ],
-        "placeholders": 62,
-        "residualChars": 0
-      },
-      "turnId": 1
-    },
-    {
-      "answeredOptionId": "alpha",
+      "answeredOptionId": "option_a",
       "answeredOptionIds": null,
       "isQuestion": true,
       "kind": "ask_user",
@@ -121,20 +48,53 @@
       "status": "completed",
       "text": {
         "lengths": [
-          37
+          40
         ],
         "placeholders": 1,
         "residualChars": 0
       },
       "title": {
         "lengths": [
-          37
+          40
         ],
         "placeholders": 1,
         "residualChars": 0
       },
       "toolKind": "other",
       "toolName": "ask",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          9,
+          2,
+          6,
+          2,
+          2,
+          4,
+          6,
+          5,
+          2,
+          3,
+          1,
+          8,
+          3,
+          4,
+          7,
+          1,
+          3,
+          6,
+          6,
+          1
+        ],
+        "placeholders": 22,
+        "residualChars": 0
+      },
       "turnId": 1
     },
     {
@@ -160,89 +120,16 @@
       "turnId": 1,
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 16512,
+        "cachedInputTokens": 36992,
         "contextMax": 1000000,
-        "contextUsed": 16580,
-        "inputTokens": 33339,
-        "outputTokens": 162,
-        "totalTokens": 33501
+        "contextUsed": 18653,
+        "inputTokens": 37414,
+        "outputTokens": 138,
+        "totalTokens": 37552
       }
     }
   ],
   "remote": [
-    {
-      "kind": "thinking",
-      "streaming": false,
-      "text": {
-        "lengths": [
-          3,
-          5,
-          5,
-          3,
-          3,
-          4,
-          4,
-          4,
-          5,
-          5,
-          8,
-          4,
-          9,
-          7,
-          9,
-          5,
-          3,
-          6,
-          4,
-          8,
-          1,
-          5,
-          4,
-          7,
-          1,
-          5,
-          6,
-          2,
-          1,
-          3,
-          1,
-          8,
-          3,
-          1,
-          4,
-          7,
-          1,
-          3,
-          4,
-          4,
-          4,
-          6,
-          6,
-          3,
-          3,
-          3,
-          10,
-          3,
-          4,
-          5,
-          5,
-          4,
-          9,
-          1,
-          3,
-          6,
-          4,
-          8,
-          1,
-          6,
-          6,
-          1
-        ],
-        "placeholders": 62,
-        "residualChars": 0
-      },
-      "turnId": 1
-    },
     {
       "kind": "ask_user",
       "turnId": 1
@@ -250,7 +137,7 @@
     {
       "detail": {
         "lengths": [
-          37
+          40
         ],
         "placeholders": 1,
         "residualChars": 0
@@ -260,13 +147,46 @@
       "status": "completed",
       "title": {
         "lengths": [
-          37
+          40
         ],
         "placeholders": 1,
         "residualChars": 0
       },
       "toolKind": "other",
       "toolName": "ask",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          9,
+          2,
+          6,
+          2,
+          2,
+          4,
+          6,
+          5,
+          2,
+          3,
+          1,
+          8,
+          3,
+          4,
+          7,
+          1,
+          3,
+          6,
+          6,
+          1
+        ],
+        "placeholders": 22,
+        "residualChars": 0
+      },
       "turnId": 1
     },
     {

@@ -308,7 +308,7 @@ export const SCENARIO_DEFINITIONS = Object.freeze({
       '(one in_progress item and one pending item), then reply with exactly WIRE_TODO_OK and finish. ' +
       'Do not use any other tools.',
     promptByEngine: Object.freeze({
-      // omp 的计划流走 `todo` 工具的 plan.update（没有 plan 模式轴），点名工具避免模型跳过。
+      // omp 仍保留 `todo` 工具的 plan.update 轴（与 19.8.3+ 原生 /plan 模式并存），点名工具避免模型跳过。
       omp:
         'Call your native `todo` tool right now with exactly two entries: ' +
         'first { content: "WIRE todo one", status: "in_progress" }, ' +

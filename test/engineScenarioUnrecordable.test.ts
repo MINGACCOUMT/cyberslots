@@ -1,9 +1,8 @@
 /**
  * 「录不了」的格子必须被**机器登记**，而不是只在汇报里口头说。
  *
- * 背景：`omp/plan`（引擎无 plan 轴）、`omp/compact`（历史不足即 noop）、
- * `antigravity/compact`（适配器无通道）、`antigravity/background`（无后台事件）
- * 这几格永远不该有夹具。以前它们只是 prose 结论，覆盖表里表现为「压根不出现」，
+ * 背景：部分引擎/场景因机制或通道缺失永远不该有夹具（如 `pi/plan`、`antigravity/compact`；
+ * `omp/plan` 在 19.8.3+ 接入原生 Plan 模式后已转出 n/a），以前它们只是 prose 结论，覆盖表里表现为「压根不出现」，
  * 与「还没录」混在一起。现在 `scripts/engine-scenario-gaps.json` 的 `unrecordable`
  * 显式登记，覆盖表把它们标成 `n/a`。
  *

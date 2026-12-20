@@ -352,8 +352,25 @@ function buildReplayPlan(ref: ScenarioRef, env: ReplayEnv): ReplayPlanInfo {
       responses.set(payload.id, materializeFrame(payload, env));
     }
   }
-  const promptIndex = envelopes.findIndex(
+  const firstPromptIndex = envelopes.findIndex(
     (item) => item.direction === 'out' && item.payload.type === 'prompt',
+  );
+  // plan 场景在真实用户 prompt 之前会先发 `/plan on`（回执 agentInvoked:false）；
+  // 回合边界与 prompt_result 必须锚定真实用户回合，startupEvents 截到首个控制 prompt 之前。
+  const isLocalControlPromptId = (id: unknown): boolean => {
+    if (typeof id !== 'string') return false;
+    const response = responses.get(id);
+    return (
+      response !== undefined &&
+      isRecord(response.data) &&
+      response.data.agentInvoked === false
+    );
+  };
+  const promptIndex = envelopes.findIndex(
+    (item) =>
+      item.direction === 'out' &&
+      item.payload.type === 'prompt' &&
+      !isLocalControlPromptId(item.payload.id),
   );
   expect(promptIndex, '录制里缺少 prompt 出站帧').toBeGreaterThan(-1);
   const promptFrame = envelopes[promptIndex]!.payload;
@@ -384,7 +401,7 @@ function buildReplayPlan(ref: ScenarioRef, env: ReplayEnv): ReplayPlanInfo {
   }
 
   const firstGateIndex = interactionIndices[0] ?? abortIndex;
-  const startupEvents = eventsBetween(0, promptIndex);
+  const startupEvents = eventsBetween(0, firstPromptIndex >= 0 ? firstPromptIndex : promptIndex);
   // compact：两段式录制（turn 段 + 压缩段）；压缩事件必须在 `compact` 回执之后回放，
   // 否则压缩卡会抢在第一段回合里到达、被 turn.ended 按终态误结。
   const isCompact = ref.scenario === 'compact';
@@ -547,7 +564,14 @@ function assertPromptCorrespondence(
   plan: ReplayPlanInfo,
 ): void {
   const fake = harness.fake;
-  const promptRequest = fake.requests.find((request) => request.type === 'prompt');
+  const promptRequest = fake.requests.find(
+    (request) =>
+      request.type === 'prompt' &&
+      !(
+        typeof request.message === 'string' &&
+        /^\/plan\s+(on|off)$/.test(request.message.trim())
+      ),
+  );
   expect(`${String(promptRequest?.id)}:${String(promptRequest?.type)}`).toBe(
     `${plan.recordedPromptId}:prompt`,
   );
@@ -656,6 +680,7 @@ const STEER_REF: ScenarioRef = { engine: 'omp', scenario: 'steer' };
 const RESUME_REF: ScenarioRef = { engine: 'omp', scenario: 'resume' };
 const BACKGROUND_REF: ScenarioRef = { engine: 'omp', scenario: 'background' };
 const COMPACT_REF: ScenarioRef = { engine: 'omp', scenario: 'compact' };
+const PLAN_REF: ScenarioRef = { engine: 'omp', scenario: 'plan' };
 const QUESTION_CHOICE_FREE_TEXT_REF: ScenarioRef = {
   engine: 'omp',
   scenario: 'question-choice-free-text',
@@ -1582,6 +1607,72 @@ describe('omp 真实录制回放', () => {
     const actual = stableStringify(await buildRichSummary(harness, env));
     if (mode === 'refresh') writeExpected(CANCEL_REF, actual);
     else if (mode !== 'eval') expect(actual, 'cancel 回放摘要与 expected.json 不一致').toBe(stableStringify(readExpected(CANCEL_REF)));
+  });
+
+  it('plan：setPlanMode(true) 下发 /plan on + get_state 核验，回放计划审批卡并完成回合', async () => {
+    const mode = snapshotMode();
+    assertRecordAllowed(mode);
+    const meta = readMeta(PLAN_REF);
+    expect(meta.source).toBe('recorded');
+    expect(meta.protocolGen).toBe('omp.rpc.v2');
+    expect(meta.normalizer).toBe('omp.rpc.frame');
+
+    const env = makeEnv();
+    const plan = buildReplayPlan(PLAN_REF, env);
+    const harness = makeHarness(env, plan);
+    await harness.start();
+    const fake = harness.fake;
+
+    await harness.driver.setPlanMode(true);
+    const planToggle = fake.requests.find(
+      (request) => request.type === 'prompt' && request.message === '/plan on',
+    );
+    expect(planToggle, 'plan 场景必须下发 /plan on 控制命令').toBeTruthy();
+    expect(
+      eventsOf(harness.driver.events, 'modes.update').some((event) => event.planMode === true),
+      'plan 场景必须收到 modes.update{planMode:true}',
+    ).toBe(true);
+
+    const promptPromise = harness.driver.prompt('replay plan prompt');
+    void promptPromise.catch(() => undefined);
+    const expectedApprovals = plan.interactions?.length ?? 0;
+    expect(expectedApprovals, 'plan 场景应至少包含计划审批交互').toBeGreaterThan(0);
+
+    let sawPlanReview = false;
+    for (let index = 0; index < expectedApprovals; index += 1) {
+      const approval = await waitForPermissionAt(harness, index);
+      expect(approval.isQuestion).toBe(false);
+      if (approval.planReview === true) {
+        sawPlanReview = true;
+        expect(approval.options.map((option) => option.optionId)).toEqual([
+          'Approve and execute',
+          'Refine plan',
+        ]);
+        expect(approval.options.map((option) => option.kind)).toEqual([
+          'allow_once',
+          'reject_once',
+        ]);
+        harness.driver.answerPermission(approval.requestId, 'Approve and execute');
+      } else {
+        harness.driver.answerPermission(approval.requestId, approval.options[0]!.optionId);
+      }
+    }
+    await promptPromise;
+
+    expect(sawPlanReview, 'plan 场景必须还原 planReview:true 计划审批卡').toBe(true);
+    assertPromptCorrespondence(harness, plan);
+
+    await settleAndDispose(harness);
+    const ends = eventsOf(harness.driver.events, 'turn.ended');
+    expect(ends).toHaveLength(1);
+    expect(ends[0]!.stopReason).toBe('end_turn');
+    expect(eventsOf(harness.driver.events, 'error')).toHaveLength(0);
+    expect(harness.driver.finalize().openTurns).toEqual([]);
+    expect(harness.driver.finalize().violations).toEqual([]);
+
+    const actual = stableStringify(await buildRichSummary(harness, env));
+    if (mode === 'refresh') writeExpected(PLAN_REF, actual);
+    else if (mode !== 'eval') expect(actual, 'plan 回放摘要与 expected.json 不一致').toBe(stableStringify(readExpected(PLAN_REF)));
   });
 });
 

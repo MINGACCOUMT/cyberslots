@@ -31,7 +31,7 @@
   - 直连适配器录制看不到宿主合成的 `background.tasks`，断言认 `background.status` / `background.task.upsert|settled`（`status: 'lost'` 不计入有效后台完成终态）。
   - Prompt 必须点名真实工具：`claude` / `dsh` 用 Bash `run_in_background: true`；`kimi` 须点名 `task` + `run_in_background: true`；`opencode` 用 `task` + `background: true`。
 - **`plan` 场景**：
-  - 须在 `prompt` 前调用 `adapter.setPlanMode(true)`，并断言协议确认与计划产出（`omp` 无 plan 轴；`dsh` / `pi` 机制不支持）。
+  - 须在 `prompt` 前调用 `adapter.setPlanMode(true)`，并断言协议确认与计划产出（`omp` 19.8.3+ 已接原生 `/plan` 与 `planFilePath` 计划审批；`dsh` 已接入并录制；`pi` 机制不支持）。
 - **`steer` 场景与拓扑差异（K8 `SteerKernelProfile` + `@shared/steerPolicy`）**：
   - `steer` 已退出共享基础矩阵并由 `engine-scenario-extras.json` 按支持引擎要求（`antigravity` 为 `unsupported`）；各引擎画像为：`confirmable` + `in-turn`（`codex`/`dsh`）、`confirmable` + `turn-splitting`（`opencode`）、`confirmable` + `hybrid`（`claude`/`kimi`）、`boundary-emulated` + `in-turn`（`omp`/`pi`，严禁伪造 `steer.confirmed`，回合末无新输出落 `turn_end` 后）。
   - 录制器额外提供双轨探针 `steer-during-tool`（要求前台工具在跑证据）与 `steer-with-background`（要求后台任务在跑证据），登记在 `engine-scenario-extras.json#probes`。
@@ -46,7 +46,7 @@
 
 - **`kimi`**：`detectKap()` + `KapServerHost({ adoptExternal: false })` 确保录制不接管用户正在运行的外部实例；协议以 `kimi-code >= 2.5.0` 为最低基准（契约 505/525），2.5 任务态只走顶层 `task` / `task.list` 扁平帧并以 `detached` 判后台（不得以 `kind === 'subagent'` 替代）；原生 `steerAck` 走主 agent transcript `item.ended(user_message)` 的 `prompt_ids` + `placement`（`hybrid` 拓扑：`steer` 同回合 / `opener` 切回合）；后台提问（`background: true`）跨 `turn.ended` 存活；版本区间差异走 `<id>.plugin.ts` 的 `protocolProfile.versionOverrides`。
 - **`opencode`**：本机配置通常在 provider 下（未传可用 `--model-id <provider>/<model>` 时默认档可能 401）；`approval` 场景须用 `--config-profile permission-ask` 在隔离环境注入 agent 级权限询问；结束/超时须通过 `killPortListeners`（限定 `lsof -ti tcp:<port> -sTCP:LISTEN`）清理 double-fork 守护进程；`idle-timeout` 看门狗对持续发 SSE 心跳的挂起无效。
-- **`omp`**：异步后台子代理呈两回合自发续跑（`spontaneous-two-turn`），录制须等到 Turn 2 续跑收口；`compact` 阈值依赖多轮累计上下文，单轮短文本返回 noop。
+- **`omp`**：异步后台子代理呈两回合自发续跑（`spontaneous-two-turn`），录制须等到 Turn 2 续跑收口；`compact` 阈值依赖多轮累计上下文，单轮短文本返回 noop。`19.8.3+` 已支持原生 RPC plan 模式：`/plan on|off`（回执 `agentInvoked:false`）+ `get_state.planModeEnabled` 核验，`propose` 计划审批为 `extension_ui_request(select, approval:true, planFilePath, options:['Approve and execute','Refine plan'])`（双枚举经 `taps.mjs` 保真，`title` 与 `planFilePath` 保持脱敏）。
 - **`pi`**：要求高版本 Node，可用 `PI_NODE` 指向当前兼容运行时；`input`/`editor` 类 `extension_ui_request` 不可合成提交按钮；无 `plan`/`subagent` 通道；升级对齐须同步覆盖 `pi.manifest.ts` 与扩展录制场景。
 - **`claude` / `codex`**：
   - `claude` 的 `steer` 属 `confirmable` + `hybrid`（常规注入会另起一回合 `waitForEndTurns(2)`，回合间连续多条按 `user_message_uuids` 集合精确扣减），`result.modelUsage` 为会话累计，多回合/压缩场景按差分核算。

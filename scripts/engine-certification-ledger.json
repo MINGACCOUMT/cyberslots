@@ -2757,7 +2757,7 @@
       },
       "rollbackCompatible": false,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -3125,7 +3125,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -3366,62 +3366,6 @@
       }
     },
     {
-      "engine": "dsh",
-      "version": "0.3.0-rc.4",
-      "scenarios": [
-        "approval",
-        "assistant-stream-text",
-        "background",
-        "basic-turn",
-        "cancel",
-        "compact",
-        "edit",
-        "plan",
-        "question",
-        "question-multi",
-        "resume",
-        "shell",
-        "shell-error",
-        "snapshot-projections",
-        "steer",
-        "subagent",
-        "tool-result-v4"
-      ],
-      "evidenceSha256": "8bf94fef5813f7b2c2277d2120f58567d715ceecb71be7df118b25f7da8f5af6",
-      "recordedAt": "2026-12-20T06:11:50.447Z",
-      "engineVersionSource": "probe",
-      "sanitizerPolicy": "wire-sanitize-v2",
-      "anomalies": [
-        "accepted-structural-change: 逐条审阅 dsh 0.3.0-rc.2→0.3.0-rc.4 的 17 个台账正式场景 wire（basic-turn、edit、question、question-multi、cancel、approval、shell、shell-error、subagent、plan、resume、compact、background、steer、assistant-stream-text、snapshot-projections、tool-result-v4）。共同差异是 request/header.header.adapterDefaults.reasoningEffort 消失；subagent/resume/background 的 modelSelection.next/lastUsed.reasoningEffort 与 subagent 的 records[].model/selection.reasoningEffort 新增。上游 core/agent/model-selection.ts 与 core/session-store/request-header.ts 在两个 tag 间未变，这是本机连接默认档由 adapter-default 改为显式值；本端现已从 request/header、model/selection 与 follow 投影读取并归一为 thinking.update。basic-turn 的 usage.cacheReadTokens 消失是本次无缓存命中；basic-turn/cancel/compact 的 stream[].dt[] 是紧凑流纯加性时间数组。approval 的 tool/result.meta.offset/lines/totalLines 消失是模型本轮未走带行号读取工具，packages/fs 两 tag 零改动。resume 的 command/run.commandId/name/args 与 command/done.kind/text 属已登记 ignored 的命令生命周期帧；snapshot-projections 的 session/title.source.provider/model 缺席同属 ignored 标题生成遥测，适配器不消费。background 及三个辅助场景两次重录方差均为 0，其余场景方差均小于基线差异；18/18 drive=ok、unclassifiedFrames=0，无适配器依赖字段被删除或发生类型变化。 (basic-turn:4, edit:1, question:1, question-multi:1, cancel:2, approval:7, shell:1, shell-error:1, subagent:5, plan:1, resume:9, compact:2, background:3, steer:1, assistant-stream-text:1, snapshot-projections:5, tool-result-v4:1)",
-        "accepted-new-baseline: 已人工核验首次收录的 dsh capability-probe 真机 wire、snapshot.json 与 staging expected.json：controlPlane 的 thinking/goal/contextWindow/slashCommand/forked/inFlightUsage 均为 true 且 errors=[]；prompt 下发 high 后真实产出 thinking.update（current=high、available 为目录 efforts、model 为所选路由），goal.update、commands.update、usage.update 与 fork 新会话 id 证据完整，回合以 end_turn 正常收尾。该场景只作 extra 辅助能力证据，不进 17 个正式认证场景、不参与正式 evidenceSha256。 (capability-probe)",
-        "accepted-review: 逐场景核对 dsh rc.4 staging expected.json 与真实回放（18/18 drive=ok、runtimeInvariantViolations=0）：原 17 个台账场景新增的 thinking.update 均为本次已审阅的能力接线，current 来自 request/header、model/selection 或 follow modelSelection，available/model 来自 models/catalog；无空 current，models.update/modes.update/commands.update 的下标顺延是新增事件所致。approval 的 permission.request/resolved 完整；background 的 background.task.upsert/settled 与 alive 起收完整；basic-turn、cancel、compact 的 turn.started/ended 与 usage.update 完整，正文 thinking.delta/text.delta 分片变化不丢内容；edit 的文件编辑卡、plan 的 plan/mode 与 plan.update、question/question-multi 的提问卡及答案结构、resume 的续接会话 id 与两阶段流程、shell/shell-error 的终端卡终态、steer 的 steer.confirmed 与 prompt_ids 关联、subagent 的任务书/过程/结果/stats 均保持；assistant-stream-text 的实时正文、snapshot-projections 的快照投影、tool-result-v4 的工具终态与内容映射同样完整。其余差异为本轮模型正文、token 用量、缓存命中、事件分片和非不变量时序波动；无 IR 映射退化或用户可见回归。capability-probe 的首份 expected 另经新基线签字核验。"
-      ],
-      "revision": {
-        "gitHead": "ff35865701dc37821b7cebde5ec6a262110c9b15",
-        "dirty": true,
-        "filesSha256": "bfaef9991d62aa5cd1e8e1e5ee49591c24bcd5c25b9336a60c43aea05759fb6f"
-      },
-      "rollbackCompatible": true,
-      "wireCompatible": false,
-      "evidenceStatus": "live",
-      "certificationState": "certified",
-      "capabilityAudit": {
-        "auditedAt": "2026-12-20T06:21:25.417Z",
-        "reason": "S1b-Delta 已逐项核查上游 dsh-v0.3.0-rc.2..rc.4：user-questions 新增 timeout:{id} 与 watchTimeout/holdTimeout；本端已在交互出卡时调用 userQuestions/holdTimeout(agent,id)，无人值守仍整批取消，watchTimeout 倒计时未接是因为本端出卡即 hold、不展示倒计时。thinkingTier 已解锁并转 engine-onboard 接线：request/header、model/selection、follow modelSelection 的 reasoningEffort 加 models/catalog reasoning.efforts 归一为 thinking.update；basic-turn 已实证该链并登记 dsh 专属 scenario override，capability-probe 另作 extra 交叉证据。CUA 默认可提供内置 computer-use skill，故 nativeSkillPrompt 仍 unsupported 但理由已更正为「有技能注册表和 skill 工具、无 promptSkill 输入通道」。settings/document-updated 早在 DSH_EMIT_CATALOG.handled 与目录失效信号中接线，只触发模型目录重拉。goalLiveEdit、swarm、tower、subagentRoles、builtinAgentSwitches、builtinAgentTakeovers、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、contextLostSignal 均无新增协议面，维持 unsupported；subagent.agentType 仍全链无类别概念，相关 parity waived 不变。S1b-Reality 复核 engine-capability-evidence：totalTokens/totalToolUseCount 仍 unproven、totalDurationMs 仍 deferred(client-not-connected)，contradiction=0、sourceDropped=0、sideChannelErrors=0，未更新能力证据基线。",
-        "triggerLevel": "required",
-        "counts": {
-          "unsupportedFaces": 13,
-          "emulatedFaces": 0,
-          "unsupportedSubagentFields": 1,
-          "unsupportedSubagentStats": 1,
-          "deferredSubagentStats": 1,
-          "waivedParityFaces": 9,
-          "unrecordableScenarios": 0,
-          "total": 24
-        }
-      }
-    },
-    {
       "engine": "opencode",
       "version": "2.6.5",
       "scenarios": [
@@ -3502,6 +3446,219 @@
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified"
+    },
+    {
+      "engine": "dsh",
+      "version": "0.3.0-rc.4",
+      "scenarios": [
+        "approval",
+        "assistant-stream-text",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "snapshot-projections",
+        "steer",
+        "subagent",
+        "tool-result-v4"
+      ],
+      "evidenceSha256": "8bf94fef5813f7b2c2277d2120f58567d715ceecb71be7df118b25f7da8f5af6",
+      "recordedAt": "2026-12-20T06:11:50.447Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 逐条审阅 dsh 0.3.0-rc.2→0.3.0-rc.4 的 17 个台账正式场景 wire（basic-turn、edit、question、question-multi、cancel、approval、shell、shell-error、subagent、plan、resume、compact、background、steer、assistant-stream-text、snapshot-projections、tool-result-v4）。共同差异是 request/header.header.adapterDefaults.reasoningEffort 消失；subagent/resume/background 的 modelSelection.next/lastUsed.reasoningEffort 与 subagent 的 records[].model/selection.reasoningEffort 新增。上游 core/agent/model-selection.ts 与 core/session-store/request-header.ts 在两个 tag 间未变，这是本机连接默认档由 adapter-default 改为显式值；本端现已从 request/header、model/selection 与 follow 投影读取并归一为 thinking.update。basic-turn 的 usage.cacheReadTokens 消失是本次无缓存命中；basic-turn/cancel/compact 的 stream[].dt[] 是紧凑流纯加性时间数组。approval 的 tool/result.meta.offset/lines/totalLines 消失是模型本轮未走带行号读取工具，packages/fs 两 tag 零改动。resume 的 command/run.commandId/name/args 与 command/done.kind/text 属已登记 ignored 的命令生命周期帧；snapshot-projections 的 session/title.source.provider/model 缺席同属 ignored 标题生成遥测，适配器不消费。background 及三个辅助场景两次重录方差均为 0，其余场景方差均小于基线差异；18/18 drive=ok、unclassifiedFrames=0，无适配器依赖字段被删除或发生类型变化。 (basic-turn:4, edit:1, question:1, question-multi:1, cancel:2, approval:7, shell:1, shell-error:1, subagent:5, plan:1, resume:9, compact:2, background:3, steer:1, assistant-stream-text:1, snapshot-projections:5, tool-result-v4:1)",
+        "accepted-new-baseline: 已人工核验首次收录的 dsh capability-probe 真机 wire、snapshot.json 与 staging expected.json：controlPlane 的 thinking/goal/contextWindow/slashCommand/forked/inFlightUsage 均为 true 且 errors=[]；prompt 下发 high 后真实产出 thinking.update（current=high、available 为目录 efforts、model 为所选路由），goal.update、commands.update、usage.update 与 fork 新会话 id 证据完整，回合以 end_turn 正常收尾。该场景只作 extra 辅助能力证据，不进 17 个正式认证场景、不参与正式 evidenceSha256。 (capability-probe)",
+        "accepted-review: 逐场景核对 dsh rc.4 staging expected.json 与真实回放（18/18 drive=ok、runtimeInvariantViolations=0）：原 17 个台账场景新增的 thinking.update 均为本次已审阅的能力接线，current 来自 request/header、model/selection 或 follow modelSelection，available/model 来自 models/catalog；无空 current，models.update/modes.update/commands.update 的下标顺延是新增事件所致。approval 的 permission.request/resolved 完整；background 的 background.task.upsert/settled 与 alive 起收完整；basic-turn、cancel、compact 的 turn.started/ended 与 usage.update 完整，正文 thinking.delta/text.delta 分片变化不丢内容；edit 的文件编辑卡、plan 的 plan/mode 与 plan.update、question/question-multi 的提问卡及答案结构、resume 的续接会话 id 与两阶段流程、shell/shell-error 的终端卡终态、steer 的 steer.confirmed 与 prompt_ids 关联、subagent 的任务书/过程/结果/stats 均保持；assistant-stream-text 的实时正文、snapshot-projections 的快照投影、tool-result-v4 的工具终态与内容映射同样完整。其余差异为本轮模型正文、token 用量、缓存命中、事件分片和非不变量时序波动；无 IR 映射退化或用户可见回归。capability-probe 的首份 expected 另经新基线签字核验。"
+      ],
+      "revision": {
+        "gitHead": "ff35865701dc37821b7cebde5ec6a262110c9b15",
+        "dirty": true,
+        "filesSha256": "bfaef9991d62aa5cd1e8e1e5ee49591c24bcd5c25b9336a60c43aea05759fb6f"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T06:21:25.417Z",
+        "reason": "S1b-Delta 已逐项核查上游 dsh-v0.3.0-rc.2..rc.4：user-questions 新增 timeout:{id} 与 watchTimeout/holdTimeout；本端已在交互出卡时调用 userQuestions/holdTimeout(agent,id)，无人值守仍整批取消，watchTimeout 倒计时未接是因为本端出卡即 hold、不展示倒计时。thinkingTier 已解锁并转 engine-onboard 接线：request/header、model/selection、follow modelSelection 的 reasoningEffort 加 models/catalog reasoning.efforts 归一为 thinking.update；basic-turn 已实证该链并登记 dsh 专属 scenario override，capability-probe 另作 extra 交叉证据。CUA 默认可提供内置 computer-use skill，故 nativeSkillPrompt 仍 unsupported 但理由已更正为「有技能注册表和 skill 工具、无 promptSkill 输入通道」。settings/document-updated 早在 DSH_EMIT_CATALOG.handled 与目录失效信号中接线，只触发模型目录重拉。goalLiveEdit、swarm、tower、subagentRoles、builtinAgentSwitches、builtinAgentTakeovers、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、contextLostSignal 均无新增协议面，维持 unsupported；subagent.agentType 仍全链无类别概念，相关 parity waived 不变。S1b-Reality 复核 engine-capability-evidence：totalTokens/totalToolUseCount 仍 unproven、totalDurationMs 仍 deferred(client-not-connected)，contradiction=0、sourceDropped=0、sideChannelErrors=0，未更新能力证据基线。",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 13,
+          "emulatedFaces": 0,
+          "unsupportedSubagentFields": 1,
+          "unsupportedSubagentStats": 1,
+          "deferredSubagentStats": 1,
+          "waivedParityFaces": 9,
+          "unrecordableScenarios": 0,
+          "total": 24
+        }
+      }
+    },
+    {
+      "engine": "omp",
+      "version": "19.8.6",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "327743bec23da8aadf4420ee985ace45bd8b70999bbbf0bb99e7f8e057131974",
+      "recordedAt": "2026-12-20T06:29:27.609Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 已逐条审阅 omp 19.8.6 全 14 场景 wire 结构差异：① get_state 新增 planModeEnabled / fastModeSupported / extendedContextEnabled / computerActive / dictationAvailable / advisorEnabled / advisors（上游 19.8.3 起 RPC get_state 扩展，本端只消费 sessionFile/todoPhases/dumpTools/contextUsage，未消费新字段）；② dumpTools 的 task 工具新增 wake 参数（tasks.items 与顶层，上游 bounded idle hold）；③ ModelInfo 新增 compat.encryptedReasoningTrace / compat.disabledThinking / multimodalFunctionResponse / requiresSkipThoughtSignature / streamFunctionCallArguments / supportsFunctionPartId / imageModel / cost.timeBased.effectiveRates / thinking.effortMap 等纯加性字段；④ SelectUiRequest 新增 toolCallId / parentToolCallId（approval、edit、shell、shell-error、subagent、background 的审批 select）；⑤ subagent_progress / tool_execution_update 新增 progress.modelRole 与 resolvedModelIsFallback，subagent_event 的 configured/resolved/thinkingLevel 与 args.timeout 缺失为模型本次未下发；⑥ 探针模型由 wb/deepseek-flash 换为 wb/g:deepseek-flash（本机账号池仅剩 global 域，裸名 deepseek-flash 解析 CN 域返回 503 no_healthy_account；同一上游模型 deepseek-v4.1-flash），导致 model/models 的 cost.timeBased、compat.extraBody、streamFirstEventTimeoutMs、stripDeepseekSpecialTokens、thinking.effortMap、dialectUnverified 等元数据差异与 question-choice-free-text 基线模型 deepseek/deepseek-flash 的 modelMismatch；全部 14 场景 replay drive=ok、unclassifiedFrames=0，无适配器失明 (approval:69, background:90, basic-turn:68, cancel:68, compact:68, edit:69, question:68, question-choice-free-text:134, question-multi:68, resume:68, shell:69, shell-error:69, steer:68, subagent:85) (basic-turn:68, edit:69, question:68, question-multi:68, cancel:68, approval:69, shell:69, shell-error:69, subagent:85, background:90, compact:68, question-choice-free-text:134, resume:68, steer:68)",
+        "accepted-review: 已逐场景审阅 omp 19.8.6 staging expected.json 差异（14 场景全量 drive=ok、runtimeInvariantViolations=0）：basic-turn、question、question-multi、cancel、approval、shell、resume、steer、background、question-choice-free-text 仅 VALUE_ONLY —— usage 的 inputTokens/outputTokens/cachedInputTokens/contextUsed 上移与 text.delta/thinking.delta 分片长度、placeholders 变化，属探针模型由 wb/deepseek-flash 换为 wb/g:deepseek-flash 后的分片与用量差异；compact 仅 messages[3].title.residualChars 48→51（压缩卡标题长度波动，压缩卡边界与终态不变）；edit 仅 messages[1].diff.path 由 <path:length=13> 变为 <cwd>/WIRE_EDIT.txt（模型本次写出绝对路径，工具卡与审批回传不变）；shell-error 仅 messages 长度 6→5 与 thinking→text/turn_end 条序变化（模型本次未产出 thinking 块，失败命令终态与错误分支断言仍成立）；subagent 仅 events.counts.tool.upsert 27→25、agentType task→sonic、model wb/deepseek-flash:low→wb/g:deepseek-flash:high、stats.totalTokens/totalDurationMs 与 transcript 分片长度变化（模型工具调用与子代理角色选择差异，子代理卡、过程流、终态与用量入账结构不变）。无 kind/stopReason/终态翻转，无卡片、提问、审批、子代理外观回归。"
+      ],
+      "revision": {
+        "gitHead": "ff35865701dc37821b7cebde5ec6a262110c9b15",
+        "dirty": true,
+        "filesSha256": "400d7236e006b959d225d3d9a4a4b589a5f4bb53fbe306fde6257d514011960e"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T06:40:08.474Z",
+        "reason": "S1b-Delta（oh-my-pi v19.6.1..v19.8.6 源码 diff 与 engine:protocol:diff）+ S1b-Reality（engine-capability-evidence --check 与 doctor --capability-audit）全 24 项核查：上游 19.8.3 起 RPC 新增 plan 模式（/plan on|off|<task>、get_state.planModeEnabled、计划审批 select 带 planFilePath 与 Approve and execute/Refine plan 选项），属本端 planStream/plan 能力面新解锁；本端适配器 setPlanMode 仍为 no-op、planModeSupport=false、未接计划审批卡与 planFilePath 消费，故本轮暂缓接入并已把 engine-scenario-gaps.json 的 omp/plan unrecordable 理由与 engineCapabilities.ts 的 omp.planStream 说明更新为「上游已支持、本端暂缓（移交 engine-onboard）」；其余 unsupported 14 项（goalLiveEdit、steerCancel、swarm、tower、builtinAgentSwitches、builtinAgentTakeovers、nativeSlashCommand、nativeSkillPrompt、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、contextLostSignal）与 emulated 3 项（fork、subagentRoles、steerAck）维持原判；subagent.stats proven=3、contradiction=0、regressions=0、sideChannelErrors=0。",
+        "triggerLevel": "recommended",
+        "counts": {
+          "unsupportedFaces": 14,
+          "emulatedFaces": 3,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 4,
+          "unrecordableScenarios": 1,
+          "total": 24
+        }
+      }
+    },
+    {
+      "engine": "omp",
+      "version": "19.8.6",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "d9b6d02769323c47194b01f8693252c041dea8966f24e5602908b2eaa0437d8b",
+      "recordedAt": "2026-12-20T12:16:18.185Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 已逐条审阅 omp 19.8.6 以 deepseek/deepseek-flash 重录全 14 场景相对 wb/g:deepseek-flash 基线的 wire 结构差异：① 探针模型由 wb/g:deepseek-flash 切回 deepseek/deepseek-flash，导致 response 的 data.model / data.models 下cost.timeBased、thinking.effortMap、dialectUnverified、compat、compatConfig、identity.revision、imageModel 等模型元数据增删（modelMismatch）；② approval/shell/shell-error/edit/background/subagent 的 toolCall.arguments（agent_end/message_end/message_update）新增timeout/pty/notify/name/ready 可选或 null 参数；全部 14 场景 replay drive=ok、unclassifiedFrames=0，无适配器失明 (approval:126, background:131, basic-turn:104, cancel:104, compact:109, edit:169, question:109, question-choice-free-text:104, question-multi:104, resume:104, shell:128, shell-error:128, steer:104, subagent:120) (basic-turn:104, edit:169, question:109, question-multi:104, cancel:104, approval:126, shell:128, shell-error:128, subagent:120, background:131, compact:109, question-choice-free-text:104, resume:104, steer:104)",
+        "accepted-review: 已逐场景审阅 omp 19.8.6 deepseek/deepseek-flash 重录的 staging expected.json 差异（14 场景 drive=ok、runtimeInvariantViolations=0）：approval、basic-turn、cancel、question-choice-free-text、question-multi、shell、shell-error、steer 仅 VALUE_ONLY；background 仅 events.counts.background.task.upsert 9->8；compact 仅 messages[3].title.residualChars 与 remote[3].title.residualChars 51->52；edit 仅 events.counts.tool.upsert 3->5 与 messages 长度 5->7（模型多输出 thinking/工具步）；question 仅 messages[0] 省略前导 text、直接出现 answeredOptionId/answeredOptionIds/isQuestion/multiSelect 提问卡字段；resume 仅 events.counts.thinking.delta 75->0 与 messages 长度 3->2（模型本次未产出 thinking 块）；subagent 仅 events.counts.tool.upsert 25->24、messages 长度 8->7、agentType sonic->task、model wb/g:deepseek-flash:high->deepseek/deepseek-flash:low、stats.totalDurationMs 1359->648、stats.totalTokens 10523->10850；无终态/卡片/审批/提问/子代理外观回归，确认转正。"
+      ],
+      "revision": {
+        "gitHead": "a9ed4305f12cbeff5f758a5e47ad27dd9d7763f4",
+        "dirty": true,
+        "filesSha256": "0067ed0cf5ea41795957d4f2973eaa117f8c3b1486cea46edd5773ff7a27f80a"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T12:28:50.134Z",
+        "reason": "S1b-Delta（oh-my-pi v19.6.1..v19.8.6 源码 diff 与 engine:protocol:diff）+ S1b-Reality（engine-capability-evidence --check 与 doctor --capability-audit）全 24 项核查：上游 19.8.3 起 RPC 新增 plan 模式（/plan on|off|<task>、get_state.planModeEnabled、计划审批 select 带 planFilePath 与 Approve and execute/Refine plan 选项），属本端 planStream/plan 能力面新解锁；本端适配器 setPlanMode 仍为 no-op、planModeSupport=false、未接计划审批卡与 planFilePath 消费，故本轮暂缓接入并已把 engine-scenario-gaps.json 的 omp/plan unrecordable 理由与 engineCapabilities.ts 的 omp.planStream 说明更新为「上游已支持、本端暂缓（移交 engine-onboard）」；其余 unsupported 14 项（goalLiveEdit、steerCancel、swarm、tower、builtinAgentSwitches、builtinAgentTakeovers、nativeSlashCommand、nativeSkillPrompt、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、contextLostSignal）与 emulated 3 项（fork、subagentRoles、steerAck）维持原判；subagent.stats proven=3、contradiction=0、regressions=0、sideChannelErrors=0。 本次 deepseek/deepseek-flash 重录新增触发信号 notice（属引擎通知帧，已在 replay 正常消费且 unclassifiedFrames=0，不构成新的未支持能力解锁）。",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 14,
+          "emulatedFaces": 3,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 4,
+          "unrecordableScenarios": 1,
+          "total": 24
+        }
+      }
+    },
+    {
+      "engine": "omp",
+      "version": "19.8.6",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "a38af969b898a90b3bead4a48a07033e765fb3e0950cec19577800845195a24a",
+      "recordedAt": "2026-12-20T12:27:51.420Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-new-baseline: 已人工核验新增无基线场景 plan（omp 19.8.6，deepseek/deepseek-flash，probe 证据）：12409 帧真实 wire 完整覆盖 /plan on（agentInvoked:false）、get_state.planModeEnabled:true、modes.update{planMode:true}、extension_ui_request(select, approval:true, planFilePath, options:['Approve and execute','Refine plan'])（双枚举保真、title 与 planFilePath 已脱敏）、Approve and execute 应答、后续工具审批执行与 end_turn 收尾；omp.replay.test.ts plan 用例回放 1/1 通过，无隐私泄漏。 (plan)",
+        "accepted-review: 已逐场景审阅 omp 19.8.6 全 15 场景 candidate-eval 结果：既有 14 场景（approval, background, basic-turn, cancel, compact, edit, question, question-choice-free-text, question-multi, resume, shell, shell-error, steer, subagent）与当前 live 基线完全同源（deepseek/deepseek-flash，0 结构差异，drive=ok，runtimeInvariantViolations=0）；新增 plan 场景因首次建基线判 REVIEW（drive=ok，1/1 通过，无隐私泄漏），经核验完整还原 planReview 审批卡与双枚举选项 ['Approve and execute','Refine plan'] 并正常 end_turn 收尾，无终态/卡片/审批/提问/子代理外观回归。"
+      ],
+      "revision": {
+        "gitHead": "a9ed4305f12cbeff5f758a5e47ad27dd9d7763f4",
+        "dirty": true,
+        "filesSha256": "a5fe1bdcb12b2fc032c4d68571fb391bd3bb6ab5cbc8019156e2ed43b5f81610"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T12:53:31.630Z",
+        "reason": "S1b-Delta（oh-my-pi v19.6.1..v19.8.6 源码 diff 与 engine:protocol:diff）+ S1b-Reality（engine-capability-evidence --check 与 doctor --capability-audit）全 24 项核查：上游 19.8.3+ RPC 新增的原生 Plan 模式（/plan on|off|<task>、get_state.planModeEnabled、planFilePath 计划审批卡）本端已通过 engine-onboard 完成接入（planModeSupport=true），并已用 deepseek/deepseek-flash 补录 plan 正式场景且在 taps.mjs 保真计划审批双枚举 ['Approve and execute','Refine plan']；本次 plan 录制新增触发信号 command_output（由 ompRuntimeSync.onCommandOutput 消费，用于同步 /plan on|off 状态并在成功切换时静默）与 tool_stream_update（工具流式输出增量帧，已在 dialect 登记 safe-ignore，unclassifiedFrames=0，不构成未支持能力解锁）；其余 unsupported 14 项（goalLiveEdit、steerCancel、swarm、tower、builtinAgentSwitches、builtinAgentTakeovers、nativeSlashCommand、nativeSkillPrompt、nativeInject、nativeDocumentAttach、modelDocDetection、swarmState、towerState、contextLostSignal）与 emulated 3 项（fork、subagentRoles、steerAck）维持原判；subagent.stats proven=3、contradiction=0、regressions=0、sideChannelErrors=0。",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 14,
+          "emulatedFaces": 3,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 4,
+          "unrecordableScenarios": 1,
+          "total": 24
+        }
+      }
     }
   ]
 }

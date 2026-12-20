@@ -1,10 +1,10 @@
 {
   "description": "omp background: 公开适配器直连录制（configProfile=probe-default，非 SessionManager 生产装配；脱敏，source=recorded）",
-  "engineVersion": "19.6.1",
+  "engineVersion": "19.8.6",
   "protocolGen": "omp.rpc.v2",
   "source": "recorded",
   "engineVersionSource": "probe",
-  "recordedAt": "2026-12-15T11:23:20.562Z",
+  "recordedAt": "2026-12-20T12:12:07.786Z",
   "sanitizerPolicy": "wire-sanitize-v2",
   "normalizer": "omp.rpc.frame",
   "driverType": "adapter",
@@ -14,5 +14,6 @@
   "isolation": {
     "home": "real",
     "cwd": "temp"
-  }
+  },
+  "modelId": "deepseek/deepseek-flash"
 }

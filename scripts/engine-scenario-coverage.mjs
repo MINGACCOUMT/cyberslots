@@ -355,13 +355,13 @@ export const CAPABILITY_FACE_SCENARIO_MAP = Object.freeze({
 
 /**
  * 引擎级覆盖：同一能力面在不同引擎上由不同场景证明（例如 codex 的后台账本
- * 来自 spawn_agent 广播，证据落在 subagent；omp 的计划流走 todo 的 plan.update，
- * 证据落在 todowrite）。未列出的组合仍按上面的全局映射。
+ * 来自 spawn_agent 广播，证据落在 subagent）。omp 19.8.3+ 已补录原生 plan 场景，
+ * planStream 回归默认 `plan`（todo 轴仍保留 `todowrite` 作额外证据）。未列出的组合仍按上面的全局映射。
  */
 export const CAPABILITY_FACE_SCENARIO_OVERRIDES = Object.freeze({
   codex: Object.freeze({ backgroundLedger: 'subagent' }),
   kimi: Object.freeze({ steerAck: 'steer' }),
-  omp: Object.freeze({ planStream: 'todowrite', askUserFreeText: 'question-choice-free-text' }),
+  omp: Object.freeze({ askUserFreeText: 'question-choice-free-text' }),
   // dsh 的当前档由每回合 request/header 直接回推，basic-turn 已覆盖完整
   // 「目录值域 + 请求头当前档 → thinking.update」链路，无需另起专用探针场景。
   dsh: Object.freeze({ thinkingTier: 'basic-turn' }),

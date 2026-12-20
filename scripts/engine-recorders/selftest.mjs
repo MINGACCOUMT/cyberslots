@@ -631,7 +631,35 @@ export async function runSelftest(options = {}) {
         title: 'Allow tool: bash\nCommand: SECRET path',
         options: ['Approve', 'Approve /home/user/.ssh/id_rsa', 'Deny'],
       });
-      const [approval, question, mixed, pathVariant] = recorder.lines.map((line) => line.payload);
+      // OMP 19.8.3+ 原生计划审批：必须同时带 approval:true、planFilePath 与精确双枚举。
+      transport.opts.onFrame({
+        type: 'extension_ui_request',
+        id: 'ui-plan-approval',
+        method: 'select',
+        approval: true,
+        planFilePath: '/home/user/.omp/plans/secret-plan.md',
+        title: 'Approve plan "SECRET PLAN" and start implementation?\n\nSECRET body',
+        options: ['Approve and execute', 'Refine plan'],
+      });
+      transport.opts.onFrame({
+        type: 'extension_ui_request',
+        id: 'ui-plan-missing-flag',
+        method: 'select',
+        planFilePath: '/home/user/.omp/plans/secret-plan.md',
+        title: 'Pick option',
+        options: ['Approve and execute', 'Refine plan'],
+      });
+      transport.opts.onFrame({
+        type: 'extension_ui_request',
+        id: 'ui-plan-extra-option',
+        method: 'select',
+        approval: true,
+        planFilePath: '/home/user/.omp/plans/secret-plan.md',
+        title: 'Approve plan',
+        options: ['Approve and execute', 'Refine plan', 'SECRET extra'],
+      });
+      const [approval, question, mixed, pathVariant, planApproval, planMissingFlag, planExtraOption] =
+        recorder.lines.map((line) => line.payload);
       assert(
         JSON.stringify(approval.options) === JSON.stringify(options),
         '审批选项族必须原样入 wire（否则回放认不出审批）',
@@ -648,6 +676,23 @@ export async function runSelftest(options = {}) {
       assert(
         pathVariant.options.every((option) => option.startsWith('<text:length=')),
         '含路径的异常变体不得借脱敏例外落原文',
+      );
+      assert(
+        JSON.stringify(planApproval.options) === JSON.stringify(['Approve and execute', 'Refine plan']),
+        'OMP 原生计划审批（approval:true + planFilePath + 精确双枚举）必须原样保留选项',
+      );
+      assert(planApproval.title.startsWith('<text:length='), '计划审批标题与预览正文必须占位');
+      assert(
+        typeof planApproval.planFilePath === 'string' && !planApproval.planFilePath.includes('/home/user'),
+        '计划审批 planFilePath 必须脱敏',
+      );
+      assert(
+        planMissingFlag.options.every((option) => option.startsWith('<text:length=')),
+        '缺失 approval:true 的计划选项帧必须 fail-closed 占位',
+      );
+      assert(
+        planExtraOption.options.every((option) => option.startsWith('<text:length=')),
+        '混入额外选项的计划审批帧必须 fail-closed 占位',
       );
       mustNotContain(JSON.stringify(recorder.lines), 'SECRET', 'approval wire');
       mustNotContain(JSON.stringify(recorder.lines), '/home/user', 'approval wire');

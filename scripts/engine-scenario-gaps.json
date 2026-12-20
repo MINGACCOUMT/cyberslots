@@ -4,20 +4,22 @@
     {
       "scenario": "plan",
       "kind": "deferred-baseline",
-      "reason": "plan 已五家录制并各有场景级断言（claude set_permission_mode／codex thread/settings/update／kimi profile{plan_mode}／agy set_config_option／dsh plan/mode{active:true}），omp 无 plan 轴（setPlanMode 是 no-op）所以不要求。dsh 之前被上游 RATE_LIMIT/SERVER 挡住，本轮恢复后已补齐。",
+      "reason": "plan 已六家 T1 引擎全部录制并各有场景级断言（claude set_permission_mode／codex thread/settings/update／kimi profile{plan_mode}／agy set_config_option／dsh plan/mode{active:true}／omp 19.8.3+ /plan on + get_state.planModeEnabled + planFilePath 计划审批）。",
       "evidence": [
         "test/snapshot/antigravity.replay.test.ts",
         "test/snapshot/claude.replay.test.ts",
         "test/snapshot/codex.appServer.replay.test.ts",
         "test/snapshot/dsh.replay.test.ts",
-        "test/snapshot/kimi.replay.test.ts"
+        "test/snapshot/kimi.replay.test.ts",
+        "test/snapshot/omp.replay.test.ts"
       ],
       "requiredBy": [
         "antigravity",
         "claude",
         "codex",
         "dsh",
-        "kimi"
+        "kimi",
+        "omp"
       ]
     },
     {
@@ -186,11 +188,6 @@
   ],
   "planned": [],
   "unrecordable": [
-    {
-      "engine": "omp",
-      "scenario": "plan",
-      "reason": "omp 没有 plan 轴：适配器的 setPlanMode 是 no-op，引擎协议面不存在「计划模式」状态，录不出 plan 语义。"
-    },
     {
       "engine": "antigravity",
       "scenario": "compact",

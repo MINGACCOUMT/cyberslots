@@ -51,8 +51,8 @@ const WAIVERS: Record<string, Record<string, ScenarioWaiver>> = {};
 
 /**
  * 按引擎追加的必需场景（`scripts/engine-scenario-extras.json`，与 doctor 共用同一份）。
- * 基础 10 场景对所有 T1 一视同仁；`plan` 只在 4 个引擎上有意义（omp 无轴、dsh 上游受限），
- * 所以用 extras 要求而不是给那两家写假豁免。
+ * 基础 10 场景对所有 T1 一视同仁；`plan` 按支持引擎走 extras 要求（如 pi 机制不支持），
+ * 避免给不支持的引擎写假豁免。
  */
 function scenarioExtras(): Record<string, string[]> {
   const raw = JSON.parse(readFileSync(EXTRA_SCENARIOS_FILE, 'utf8')) as { extras?: unknown };
