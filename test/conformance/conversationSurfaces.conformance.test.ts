@@ -904,8 +904,8 @@ describe('桌面对话流宿主 ARCHITECTURE CONFORMANCE', () => {
       'data-mc-card',
     );
     expect(cardCls).not.toBeNull();
-    expect(cardCls!.split(/\s+/)).toContain('rounded-xl');
-    expect(parseBoxTokens(['rounded-xl']).radius).toBe(SURFACE_PROFILES['mission-card'].concentricGeometry.hostRadiusPx);
+    expect(cardCls!.split(/\s+/)).toContain('rounded-card');
+    expect(parseBoxTokens(['rounded-card']).radius).toBe(SURFACE_PROFILES['mission-card'].concentricGeometry.hostRadiusPx);
 
     // 交叉校验 ComposerEmbeddedShell 消费 resolveChatColumnLayout，不再手写分化 px-*/rounded-*
     const embeddedShell = readRel('src/renderer/src/components/composer/ComposerEmbeddedShell.tsx');

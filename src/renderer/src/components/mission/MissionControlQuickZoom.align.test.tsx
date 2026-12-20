@@ -208,9 +208,10 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     };
     expect(innerStraight.left - outerStraight.left).toBe(1);
 
-    // ② TopRails 外框左右边界 === outerStraight
+    // ② TopRails 外框左右边界 === outerStraight，顶圆角联动收至 rounded-t-lg(8px)
     const topRails = composerCard.previousElementSibling as HTMLElement;
     expect(topRails).not.toBeNull();
+    expect(topRails.className.split(/\s+/)).toContain('rounded-t-lg');
     const railsGeom = resolveElementBoxes(dialog, topRails, colWidth, hasOverflow, scroller);
     expect(railsGeom.borderBox).toEqual(outerStraight);
 
@@ -235,6 +236,11 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     expect(engineIcon.getAttribute('width')).toBe('14');
     const engineIconLeft = barGeom.contentBox.left + (28 - 14) / 2;
     expect(engineIconLeft).toBe(innerStraight.left);
+    expect(bottomBar.className.split(/\s+/)).toEqual(expect.arrayContaining(['pr-1.5', 'pb-1.5']));
+    const actionBtns = bottomBar.querySelectorAll<HTMLButtonElement>('button');
+    expect(actionBtns[actionBtns.length - 1]!.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['h-7', 'w-7']),
+    );
 
     // ⑥ 吸顶提问胶囊（QuestionPin）右边界 === 对话正文区右边界 === TopRails 右边界
     const pinBtn = scrollWrap.querySelector<HTMLButtonElement>('button[title="回到这条提问"]')!;

@@ -11,6 +11,7 @@ import {
   Clock,
   CornerDownRight,
   Link2,
+  Mic,
   Monitor,
   Paperclip,
   Square,
@@ -53,6 +54,8 @@ export function AnimatedBarItem({
   return (
     <div
       data-composer-bar-item={visible ? 'visible' : 'hidden'}
+      aria-hidden={!visible || undefined}
+      {...(!visible ? ({ inert: '' } as React.HTMLAttributes<HTMLDivElement>) : {})}
       className={`flex shrink-0 items-center overflow-hidden transition-all duration-200 ease-out ${
         visible
           ? 'max-w-[120px] opacity-100 scale-100'
@@ -435,6 +438,7 @@ export function ComposerSendButton({
   archived,
   raceLocked = false,
   goalMode,
+  compact = false,
   emptyInput,
   onSend,
   onCancel,
@@ -452,6 +456,7 @@ export function ComposerSendButton({
   archived: boolean;
   raceLocked?: boolean;
   goalMode: boolean;
+  compact?: boolean;
   emptyInput: boolean;
   onSend: () => void;
   onCancel: () => void;
@@ -459,6 +464,12 @@ export function ComposerSendButton({
   setFlipBack: (v: boolean) => void;
 }): JSX.Element {
   const t = useT();
+  // 普通对话 24px 大圆角配 h-8 w-8（16+8=24 同心）；内嵌宿主（12px/10px）配 h-7 w-7 与底栏左侧图标同高更轻盈。
+  const sizeClass = compact ? 'h-7 w-7' : 'h-8 w-8';
+  const arrowSize = compact ? 14 : 15;
+  const targetSize = compact ? 13 : 14;
+  const squareSize = compact ? 11 : 13;
+  const spinnerSize = compact ? 13 : 14;
   if (!inFlight) {
     return (
       <Tip content={goalMode ? t('goalSet') : undefined} disabled={!goalMode}>
@@ -466,9 +477,9 @@ export function ComposerSendButton({
           onClick={onSend}
           disabled={archived || raceLocked || emptyInput}
           aria-label={goalMode ? t('goalSet') : t('send')}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90 disabled:opacity-30"
+          className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90 disabled:opacity-30`}
         >
-          {goalMode ? <Target size={14} /> : <ArrowUp size={15} />}
+          {goalMode ? <Target size={targetSize} /> : <ArrowUp size={arrowSize} />}
         </button>
       </Tip>
     );
@@ -493,9 +504,9 @@ export function ComposerSendButton({
               setStopFlip(false);
               setFlipBack(true);
             }}
-            className="composer-flip-in flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80"
+            className={`composer-flip-in flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80`}
           >
-            {cancelling ? <BrandSpinner size={14} color="var(--bg)" /> : <Square size={13} fill="currentColor" />}
+            {cancelling ? <BrandSpinner size={spinnerSize} color="var(--bg)" /> : <Square size={squareSize} fill="currentColor" />}
           </button>
         </Tip>
       );
@@ -513,9 +524,9 @@ export function ComposerSendButton({
           }}
           onAnimationEnd={() => setFlipBack(false)}
           aria-label={injectable ? t('injectIntoRun') : t('enqueue')}
-          className={`${flipBack ? 'composer-flip-back' : ''} flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90`}
+          className={`${flipBack ? 'composer-flip-back' : ''} flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:opacity-90`}
         >
-          {injectable ? <CornerDownRight size={15} /> : <Clock size={15} />}
+          {injectable ? <CornerDownRight size={arrowSize} /> : <Clock size={arrowSize} />}
         </button>
       </Tip>
     );
@@ -527,9 +538,9 @@ export function ComposerSendButton({
           onClick={onCancel}
           disabled={cancelling}
           aria-label={cancelling ? t('stopping') : t('stop')}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80 disabled:opacity-80"
+          className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-ink text-bg transition hover:opacity-80 disabled:opacity-80`}
         >
-          {cancelling ? <BrandSpinner size={14} color="var(--bg)" /> : <Square size={13} fill="currentColor" />}
+          {cancelling ? <BrandSpinner size={spinnerSize} color="var(--bg)" /> : <Square size={squareSize} fill="currentColor" />}
         </button>
       </Tip>
     );
@@ -538,9 +549,9 @@ export function ComposerSendButton({
     <Tip content={t('working')}>
       <button
         disabled
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white"
+        className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-accent text-white`}
       >
-        <BrandSpinner size={14} color="#fff" />
+        <BrandSpinner size={spinnerSize} color="#fff" />
       </button>
     </Tip>
   );
@@ -712,6 +723,8 @@ export function AddMenuItems({
   xagentSummary,
   sessionLinkOn = false,
   sessionLinkCount = 0,
+  voiceActive = false,
+  voiceDisabled = false,
   antigravitySwitch,
   towerItem,
   onClose,
@@ -724,6 +737,7 @@ export function AddMenuItems({
   onToggleGoal,
   onOpenXAgent,
   onOpenSessionLink,
+  onToggleVoice,
 }: {
   expanded: boolean;
   blockedHint: string | undefined;
@@ -744,6 +758,8 @@ export function AddMenuItems({
   xagentSummary?: string;
   sessionLinkOn?: boolean;
   sessionLinkCount?: number;
+  voiceActive?: boolean;
+  voiceDisabled?: boolean;
   antigravitySwitch?: React.ReactNode;
   /** Tower 菜单承接：复用 TowerToggle 的菜单变体，不复制开塔逻辑。 */
   towerItem?: React.ReactNode;
@@ -757,6 +773,7 @@ export function AddMenuItems({
   onToggleGoal?: () => void;
   onOpenXAgent?: () => void;
   onOpenSessionLink?: () => void;
+  onToggleVoice?: () => void;
 }): JSX.Element {
   const t = useT();
   const item = ADD_MENU_ITEM_CLASS;
@@ -934,11 +951,41 @@ export function AddMenuItems({
     ) : null,
   };
   const hasAnyMenuItem =
-    collapsed.filesMenuVisible || collapsed.expandMenuVisible || collapsed.hasAnyCollapsed;
+    collapsed.filesMenuVisible ||
+    collapsed.expandMenuVisible ||
+    collapsed.voiceMenuVisible ||
+    collapsed.hasAnyCollapsed;
 
   return (
     <>
       {orderSource.map((id) => itemNodes[id] ?? null)}
+      {collapsed.voiceMenuVisible && onToggleVoice && (
+        <button
+          type="button"
+          data-testid="add-menu-voice"
+          disabled={voiceDisabled}
+          onClick={() => {
+            if (voiceDisabled) return;
+            onClose();
+            onToggleVoice();
+          }}
+          className={`${item} justify-between disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent`}
+        >
+          <span className="flex items-center gap-2">
+            {voiceActive ? (
+              <Square size={12} fill="currentColor" className="shrink-0 text-err" />
+            ) : (
+              <Mic size={13} className="shrink-0 text-ink-faint" />
+            )}
+            <span>{t(voiceActive ? 'voiceTapToStop' : 'sttTitle')}</span>
+          </span>
+          {voiceActive && (
+            <span className="shrink-0 rounded bg-err/15 px-1.5 py-0.5 text-[10px] font-medium text-err">
+              {t('voiceRecordingBadge')}
+            </span>
+          )}
+        </button>
+      )}
       {hasAnyMenuItem && <div className="my-1 border-t border-line" />}
       <AddMenuControlRows
         itemClass={item}

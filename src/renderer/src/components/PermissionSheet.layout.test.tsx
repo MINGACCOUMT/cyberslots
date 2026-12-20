@@ -120,7 +120,7 @@ describe('PermissionSheet 容器 736px 同宽同轴对齐契约（对齐契约 8
     host.remove();
   });
 
-  it('mission-card 宿主模式走紧凑同心圆角（px-1.5 + pb-1.5 + rounded-md + bg-bg-input + max-h-[256px]），展开与收起态均不套 736px 大列壳', async () => {
+  it('mission-card 宿主模式走紧凑同心圆角（px-1.5 + pb-1.5 + rounded-[10px] + bg-bg-input + max-h-[256px]），展开与收起态均不套 736px 大列壳', async () => {
     const sessionId = 'test-session-permission-sheet-mission-card';
     const askMsg: UnifiedMessage = {
       id: 'ask-mc-1',
@@ -176,7 +176,7 @@ describe('PermissionSheet 容器 736px 同宽同轴对齐契约（对齐契约 8
     expect(host.querySelector('.max-w-3xl')).toBeNull();
     const cardBox = sheet.querySelector<HTMLElement>('.sheet-in')!;
     expect(cardBox).not.toBeNull();
-    expect(cardBox.className).toContain('rounded-md');
+    expect(cardBox.className).toContain('rounded-[10px]');
     expect(cardBox.className).toContain('bg-bg-input');
 
     // 收起为待批复条时同样保持 mission-card 同心几何
@@ -188,7 +188,7 @@ describe('PermissionSheet 容器 736px 同宽同轴对齐契约（对齐契约 8
     const snoozedSheet = host.querySelector<HTMLElement>('[data-permission-sheet="mission-card"]')!;
     expect(snoozedSheet).not.toBeNull();
     expect(host.querySelector('.max-w-3xl')).toBeNull();
-    expect(snoozedSheet.querySelector('.rounded-md.bg-bg-input')).not.toBeNull();
+    expect(snoozedSheet.querySelector('.rounded-\\[10px\\].bg-bg-input')).not.toBeNull();
 
     await act(async () => root.unmount());
     host.remove();

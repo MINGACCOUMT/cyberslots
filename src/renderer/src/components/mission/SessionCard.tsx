@@ -307,7 +307,7 @@ function SessionCard({
         cs.selectSession(meta.id);
         cs.requestSidebarReveal(meta.id);
       }}
-      className={`group relative flex min-w-0 cursor-pointer flex-col rounded-xl border bg-bg-panel p-3 transition-all duration-200 hover:bg-bg-hover hover:shadow-md ${
+      className={`group relative flex min-w-0 cursor-pointer flex-col rounded-card border bg-bg-panel p-3 transition-all duration-200 hover:bg-bg-hover hover:shadow-md ${
         selected ? 'border-accent shadow-md ring-1 ring-accent/40' : 'border-line'
       }${slDragOver ? ' ring-1 ring-info/60' : ''}${arrivingClass ? ` ${arrivingClass}` : ''}`}
     >

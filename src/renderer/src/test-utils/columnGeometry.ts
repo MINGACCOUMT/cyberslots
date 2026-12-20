@@ -40,7 +40,10 @@ const RADIUS_TOKEN_PX: Record<string, number> = {
   md: 6,
   lg: 8,
   xl: 12,
+  item: 12,
   '2xl': 16,
+  card: 16,
+  sheet: 20,
   modal: 24,
   full: 9999,
 };

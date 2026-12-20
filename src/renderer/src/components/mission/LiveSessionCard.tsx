@@ -259,7 +259,7 @@ function LiveSessionCardInner({
       onMouseLeave={leaseHandlers.onMouseLeave}
       onFocusCapture={leaseHandlers.onFocusCapture}
       onBlurCapture={leaseHandlers.onBlurCapture}
-      className={`group relative flex h-[400px] min-w-0 flex-col overflow-hidden rounded-xl border bg-bg-panel transition-[border-color,box-shadow] duration-200 ${
+      className={`group relative flex h-[400px] min-w-0 flex-col overflow-hidden rounded-card border bg-bg-panel transition-[border-color,box-shadow] duration-200 ${
         selected
           ? 'border-accent shadow-md ring-1 ring-accent/40'
           : model.unreadVisible

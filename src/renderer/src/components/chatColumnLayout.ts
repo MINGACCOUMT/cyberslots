@@ -4,7 +4,9 @@
  * 唯一横向基准线 = 输入框外框上部水平直线的左右视觉切点 `[cardLeft + 16, cardRight - 16]`。
  * （`chat` 宿主外框为 24px `rounded-modal`，在 x=16px 处圆弧距顶边平直落差仅 1.3px，视觉上已落平；
  *  `mission-zoom` 宿主外框在 `rounded-modal` 弹窗内留 12px 对称外距配 12px `rounded-xl`，
- *  与 `TopRails` `mx-4` / `ChipInput` `px-4` / 底栏首图标统一在 16px 处收束对齐）。
+ *  与 `TopRails` `mx-4` / `ChipInput` `px-4` / 底栏首图标统一在 16px 处收束对齐；
+ *  `mission-card` 宿主外框为 16px `rounded-card`，留 6px 对称外距配 10px `rounded-[10px]`，
+ *  消息流 `px-[18px]`、TopRails `mx-3`（6+12=18px）、`ChipInput` `px-[11px]`（6+1+11=18px）与底栏首图标 `pl-1`（6+1+4+7=18px）共线）。
  * 主对话内容、吸顶提问胶囊、审批提问浮层、输入框文本与 TopRails 完全同轴对齐，
  * 严禁 TopRails 单独额外内收（如 18px）导致正文边缘、工具卡与横向分隔线向外悬空突出 1~2px。
  *
@@ -31,6 +33,12 @@ export interface ChatColumnLayoutTokens {
   readonly cardFrame: string;
   readonly contentColumn: string;
   readonly cardRadiusClass: string;
+  readonly topRailsRadiusClass: string;
+  readonly topRailsMx: string;
+  readonly composerInputPx: string;
+  readonly composerBarPl: string;
+  readonly composerBarEdge: string;
+  readonly compactSendButton: boolean;
 }
 
 export const COMPOSER_VISUAL_TANGENT_PX = 16;
@@ -55,11 +63,11 @@ export const MISSION_ZOOM_SCROLL_OVERLAY_GUTTER = 'pl-3 pr-2';
 export const MISSION_ZOOM_CARD_FRAME = 'mx-auto w-full';
 export const MISSION_ZOOM_CONTENT_COLUMN = 'mx-auto w-full px-4';
 
-export const MISSION_CARD_HOST_RADIUS_PX = 12;
+export const MISSION_CARD_HOST_RADIUS_PX = 16;
 export const MISSION_CARD_OUTER_GUTTER_PX = 6;
-export const MISSION_CARD_CARD_RADIUS_PX = 6;
+export const MISSION_CARD_CARD_RADIUS_PX = 10;
 export const MISSION_CARD_OUTER_GUTTER = 'px-1.5';
-export const MISSION_CARD_SCROLLER_GUTTER = 'px-3.5 py-2.5';
+export const MISSION_CARD_SCROLLER_GUTTER = 'px-[18px] py-2.5';
 export const MISSION_CARD_SCROLL_OVERLAY_GUTTER = 'px-1.5';
 export const MISSION_CARD_CARD_FRAME = 'mx-auto w-full';
 export const MISSION_CARD_CONTENT_COLUMN = 'w-full';
@@ -76,6 +84,12 @@ const COLUMN_LAYOUTS: Record<ChatColumnMode, ChatColumnLayoutTokens> = {
     cardFrame: CHAT_CARD_FRAME,
     contentColumn: CHAT_CONTENT_COLUMN,
     cardRadiusClass: 'rounded-modal',
+    topRailsRadiusClass: 'rounded-t-xl',
+    topRailsMx: COMPOSER_TOP_RAILS_MX,
+    composerInputPx: COMPOSER_INPUT_PX,
+    composerBarPl: COMPOSER_BAR_PL,
+    composerBarEdge: 'pr-2 pb-2',
+    compactSendButton: false,
   },
   'mission-zoom': {
     outerGutter: MISSION_ZOOM_OUTER_GUTTER,
@@ -84,6 +98,12 @@ const COLUMN_LAYOUTS: Record<ChatColumnMode, ChatColumnLayoutTokens> = {
     cardFrame: MISSION_ZOOM_CARD_FRAME,
     contentColumn: MISSION_ZOOM_CONTENT_COLUMN,
     cardRadiusClass: 'rounded-xl',
+    topRailsRadiusClass: 'rounded-t-lg',
+    topRailsMx: COMPOSER_TOP_RAILS_MX,
+    composerInputPx: COMPOSER_INPUT_PX,
+    composerBarPl: COMPOSER_BAR_PL,
+    composerBarEdge: 'pr-1.5 pb-1.5',
+    compactSendButton: true,
   },
   'mission-card': {
     outerGutter: MISSION_CARD_OUTER_GUTTER,
@@ -91,7 +111,13 @@ const COLUMN_LAYOUTS: Record<ChatColumnMode, ChatColumnLayoutTokens> = {
     scrollOverlayGutter: MISSION_CARD_SCROLL_OVERLAY_GUTTER,
     cardFrame: MISSION_CARD_CARD_FRAME,
     contentColumn: MISSION_CARD_CONTENT_COLUMN,
-    cardRadiusClass: 'rounded-md',
+    cardRadiusClass: 'rounded-[10px]',
+    topRailsRadiusClass: 'rounded-t-md',
+    topRailsMx: 'mx-3',
+    composerInputPx: 'px-[11px]',
+    composerBarPl: 'pl-1',
+    composerBarEdge: 'pr-1.5 pb-1.5',
+    compactSendButton: true,
   },
 };
 

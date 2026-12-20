@@ -66,7 +66,7 @@ export function ComposerEmbeddedShell({
           }`}
         >
           {isCard && onCollapse && (
-            <div className="absolute right-2 top-1.5 z-10">
+            <div className="absolute right-1.5 top-1.5 z-10">
               <Tip content={t('mcCollapseComposer')}>
                 <button
                   type="button"

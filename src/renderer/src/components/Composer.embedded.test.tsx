@@ -445,15 +445,27 @@ describe('Composer 嵌入式宿主策略、无活跃会话隔离、window scope 
     const cardShell = cardContainer.querySelector<HTMLElement>('[data-composer-embedded="mission-card"]')!;
     expect(cardShell).not.toBeNull();
     expect(cardShell.className).not.toContain('border-t');
-    // 外框 LiveSessionCard 为 rounded-xl(12px)，内嵌壳留 6px 对称左右/底距配 rounded-md(6px) 严格同心
+    // 外框 LiveSessionCard 为 rounded-card(16px)，内嵌壳留 6px 对称左右/底距配 rounded-[10px](10px) 严格同心，
+    // 且 TopRails 顶圆角联动 rounded-t-md(6px)、与消息流 px-[18px] / ChipInput px-[11px] / 底栏 pl-1 严守 18px 纵轴共线
     expect(cardShell.className).toContain('px-1.5');
     expect(cardShell.className).toContain('pb-1.5');
     expect(cardShell.className).toContain('min-h-0');
     expect(cardShell.className).toContain('shrink');
     expect(cardContainer.querySelector<HTMLElement>('[data-composer-frame]')!.className).toContain('min-h-0');
     expect(cardContainer.querySelector<HTMLElement>('[data-composer-frame]')!.className).toContain('flex-1');
-    expect(cardContainer.querySelector<HTMLElement>('[data-composer-card]')!.className).toContain('shrink-0');
-    expect(cardContainer.querySelector<HTMLElement>('[data-composer-card]')!.className).toContain('rounded-md');
+    const cardComposer = cardContainer.querySelector<HTMLElement>('[data-composer-card]')!;
+    expect(cardComposer.className).toContain('shrink-0');
+    expect(cardComposer.className).toContain('rounded-[10px]');
+    const cardRails = cardComposer.previousElementSibling as HTMLElement;
+    expect(cardRails.className).toContain('rounded-t-md');
+    expect(cardRails.className).toContain('mx-3');
+    expect(cardContainer.querySelector<HTMLElement>('[data-composer-input]')!.className).toContain('px-[11px]');
+    const cardBar = cardComposer.lastElementChild as HTMLElement;
+    expect(cardBar.className).toContain('pl-1');
+    expect(cardBar.className).toContain('pr-1.5');
+    expect(cardBar.className).toContain('pb-1.5');
+    const cardBarBtns = cardBar.querySelectorAll<HTMLButtonElement>('button');
+    expect(cardBarBtns[cardBarBtns.length - 1]!.className.split(/\s+/)).toEqual(expect.arrayContaining(['h-7', 'w-7']));
     expect(cardContainer.querySelector('[data-testid="composer-onboarding-tip"]')).toBeNull();
     expect(cardContainer.textContent).toContain('保持目标');
     expect(cardContainer.textContent).toContain('排队消息');
@@ -490,10 +502,19 @@ describe('Composer 嵌入式宿主策略、无活跃会话隔离、window scope 
     const zoomShell = zoomContainer.querySelector<HTMLElement>('[data-composer-embedded="mission-zoom"]')!;
     expect(zoomShell).not.toBeNull();
     expect(zoomShell.className).not.toContain('border-t');
-    // 外框 MissionControlQuickZoom 为 rounded-modal(24px)，内嵌壳留 12px 对称左右/底距配 rounded-xl(12px) 严格同心
+    // 外框 MissionControlQuickZoom 为 rounded-modal(24px)，内嵌壳留 12px 对称左右/底距配 rounded-xl(12px) 严格同心，
+    // TopRails 顶圆角联动 rounded-t-lg(8px)，右下角圆钮收至 h-7 w-7 配 pr-1.5 pb-1.5
     expect(zoomShell.className).toContain('px-3');
     expect(zoomShell.className).toContain('pb-3');
-    expect(zoomContainer.querySelector<HTMLElement>('[data-composer-card]')!.className).toContain('rounded-xl');
+    const zoomComposer = zoomContainer.querySelector<HTMLElement>('[data-composer-card]')!;
+    expect(zoomComposer.className).toContain('rounded-xl');
+    const zoomRails = zoomComposer.previousElementSibling as HTMLElement;
+    expect(zoomRails.className).toContain('rounded-t-lg');
+    const zoomBar = zoomComposer.lastElementChild as HTMLElement;
+    expect(zoomBar.className).toContain('pr-1.5');
+    expect(zoomBar.className).toContain('pb-1.5');
+    const zoomBarBtns = zoomBar.querySelectorAll<HTMLButtonElement>('button');
+    expect(zoomBarBtns[zoomBarBtns.length - 1]!.className.split(/\s+/)).toEqual(expect.arrayContaining(['h-7', 'w-7']));
     expect(zoomContainer.querySelector('[data-testid="composer-onboarding-tip"]')).toBeNull();
     expect(zoomContainer.querySelector('button[aria-label="收起输入框"]')).toBeNull();
     expect(zoomContainer.querySelector('button[aria-label="放大输入框"]')).toBeNull();

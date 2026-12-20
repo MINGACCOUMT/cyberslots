@@ -101,12 +101,15 @@ export function resolveDesktopComposerClasses(opts: {
   showCornerToggle: boolean;
   archived: boolean;
   hasImages: boolean;
+  inputPx?: string;
 }): { imagesRowClass: string; inputClass: string } {
   const imagesRowClass = 'flex flex-wrap gap-2 pb-1 pl-3 pt-3 pr-3';
-  // 左右内边距走共享列几何单一真源（`COMPOSER_INPUT_PX` = 16px 视觉切点，契约 111）；
+  // 左右内边距默认走共享列几何单一真源（`COMPOSER_INPUT_PX` = 16px 视觉切点，契约 111）；
+  // 总控台紧凑实况卡经 `resolveChatColumnLayout('mission-card').composerInputPx` 显式传入以对齐卡内消息流与 TopRails。
   // 彻底废除破坏排版的全局 pr-11 让位，收放按钮统一收敛至底栏工具区，正文右边缘全程垂直齐平。
   const inputHeight = opts.expanded ? 'min-h-0 flex-1' : 'max-h-32';
-  const inputClass = `no-scrollbar min-h-[3.25rem] overflow-y-auto pb-1 ${opts.hasImages ? 'pt-1.5' : 'pt-3'} text-body ${COMPOSER_INPUT_PX} ${inputHeight}`;
+  const inputPx = opts.inputPx ?? COMPOSER_INPUT_PX;
+  const inputClass = `no-scrollbar min-h-[3.25rem] overflow-y-auto pb-1 ${opts.hasImages ? 'pt-1.5' : 'pt-3'} text-body ${inputPx} ${inputHeight}`;
   return { imagesRowClass, inputClass };
 }
 

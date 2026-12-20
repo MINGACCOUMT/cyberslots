@@ -227,7 +227,7 @@ function PermissionSheet({
       <div
         className={`flex items-center border ${
           isCard
-            ? 'gap-2 rounded-md border-line/80 bg-bg-input px-2.5 py-1.5 shadow-sm'
+            ? 'gap-2 rounded-[10px] border-line/80 bg-bg-input px-2.5 py-1.5 shadow-sm'
             : 'gap-2.5 rounded-xl border-line bg-bg-panel px-3.5 py-2 shadow-lg'
         }`}
       >
@@ -303,7 +303,7 @@ function PermissionSheet({
       className={hidden ? `${outerShellClass} hidden` : outerShellClass}
     >
       {/* 契约 80 / 契约 111 同构：chat 模式复用单一真源列壳收敛至输入框上部直线端点；
-          mission-card 模式走与 ComposerEmbeddedShell 同源的 px-1.5 + rounded-md 紧凑同心几何 */}
+          mission-card 模式走与 ComposerEmbeddedShell 同源的 px-1.5 + rounded-[10px] 紧凑同心几何 */}
       <div className={innerColumnClass}>
         {pendingBar}
         {current &&
@@ -547,7 +547,7 @@ function QuestionCard({
       <div
         className={`sheet-in border ${
           compact
-            ? 'rounded-md border-line/80 bg-bg-input shadow-sm'
+            ? 'rounded-[10px] border-line/80 bg-bg-input shadow-sm'
             : 'rounded-2xl border-line bg-bg-panel shadow-lg'
         }`}
       >
@@ -946,7 +946,7 @@ function ApprovalCard({
     <div
       className={`sheet-in border ${
         compact
-          ? 'rounded-md border-line/80 bg-bg-input shadow-sm'
+          ? 'rounded-[10px] border-line/80 bg-bg-input shadow-sm'
           : 'rounded-2xl border-line bg-bg-input shadow-lg'
       }`}
     >
