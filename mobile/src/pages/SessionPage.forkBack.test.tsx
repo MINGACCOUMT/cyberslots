@@ -368,7 +368,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
 
   /** 决策框（role=dialog）内按文案找按钮 —— 避免误命中页面内同文案的其它按钮。 */
   function dialogButton(host: HTMLElement, label: string): HTMLButtonElement | undefined {
-    const dlg = host.querySelector('[role="dialog"]');
+    const dlg = document.body.querySelector('[role="dialog"]');
     if (!dlg) return undefined;
     return Array.from(dlg.querySelectorAll('button')).find((b) =>
       b.textContent?.includes(label),
@@ -389,7 +389,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
 
     // 核心断言：over 档绝不静默 fork（主进程会把历史压成有损种子）
     expect(callMock.mock.calls.some((c) => c[0] === 'session.forkToEngine')).toBe(false);
-    const dlg = host.querySelector('[role="dialog"]');
+    const dlg = document.body.querySelector('[role="dialog"]');
     expect(dlg).not.toBeNull();
     expect(dlg!.textContent).toContain('无法整体交接历史');
     expect(dlg!.textContent).toContain('900,000');
@@ -419,7 +419,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     const fork = callMock.mock.calls.find((c) => c[0] === 'session.forkToEngine');
     expect(fork).toBeDefined();
     expect(fork![1]).toMatchObject({ handover: { mode: 'full' } });
@@ -448,7 +448,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     expect(callMock.mock.calls.some((c) => c[0] === 'session.forkToEngine')).toBe(false);
 
     await act(async () => {
@@ -469,7 +469,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     expect(callMock.mock.calls.some((c) => c[0] === 'session.forkToEngine')).toBe(false);
 
     await act(async () => {
@@ -489,7 +489,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(callMock.mock.calls.some((c) => c[0] === 'session.forkToEngine')).toBe(false);
     expect(useRemoteStore.getState().toast?.message).toContain('不在目标引擎的模型目录里');
 
@@ -513,7 +513,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    const dlg = host.querySelector('[role="dialog"]');
+    const dlg = document.body.querySelector('[role="dialog"]');
     expect(dlg).not.toBeNull();
     expect(dialogButton(host, '正文全留')).toBeUndefined();
     expect(dialogButton(host, '仅带最近')).toBeUndefined();
@@ -551,11 +551,11 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     expect(replaceStateSpy).not.toHaveBeenCalledWith(null, '', '#session/engine-sess-888');
     // 离场动画结束后应真正卸载（轮询而非钉死时长：act 内计时器落点随环境浮动）
     await act(async () => {
-      for (let i = 0; i < 40 && host.querySelector('[role="dialog"]'); i++) {
+      for (let i = 0; i < 40 && document.body.querySelector('[role="dialog"]'); i++) {
         await new Promise((r) => setTimeout(r, 25));
       }
     });
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
     await act(async () => {
       root.unmount();
@@ -581,7 +581,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
       120_000,
     );
     // 失败降级不弹决策框（预检没结论，主进程闸门兜底）
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     // 说明文案必须真的可见：toast 是单槽，若另起一次 showToast 会被「正在分叉到…」
     // 顶掉看不见 —— 故这里断言当前槽位就是降级说明，而不是进度文案。
     expect(useRemoteStore.getState().toast?.message).toBe('预检失败，按全量交接继续');
@@ -676,7 +676,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
       await Promise.resolve();
     });
     await pickEngine(host, 'Kimi');
-    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
 
     const cancelBtn = dialogButton(host, '取消');
     expect(cancelBtn).toBeDefined();
@@ -685,7 +685,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
       await new Promise((r) => setTimeout(r, 20));
     });
     await act(async () => {
-      for (let i = 0; i < 40 && host.querySelector('[role="dialog"]'); i++) {
+      for (let i = 0; i < 40 && document.body.querySelector('[role="dialog"]'); i++) {
         await new Promise((r) => setTimeout(r, 25));
       }
     });
@@ -753,7 +753,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    const dlg = host.querySelector('[role="dialog"]');
+    const dlg = document.body.querySelector('[role="dialog"]');
     expect(dlg).not.toBeNull();
     const text = dlg!.textContent ?? '';
     // 该档按钮带真实条数；说明里摆出留几条、丢几条、子代理全留、本档实际 tokens。
@@ -802,7 +802,7 @@ describe('SessionPage fork 与切换引擎返回键历史栈覆盖测试', () =>
     });
     await pickEngine(host, 'Kimi');
 
-    const dlg = host.querySelector('[role="dialog"]');
+    const dlg = document.body.querySelector('[role="dialog"]');
     expect(dlg).not.toBeNull();
     expect(dlg!.textContent ?? '').not.toContain('正文全留');
     expect(dialogButton(host, '正文全留')).toBeUndefined();

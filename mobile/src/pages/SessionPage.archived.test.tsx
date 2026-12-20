@@ -143,7 +143,8 @@ describe('SessionPage archived view', () => {
       delButtons[delButtons.length - 1]!.click();
     });
 
-    const warn = container.querySelector('.text-warn');
+    // 删除确认框经 createPortal 挂到 document.body（portal 默认 true）。
+    const warn = document.body.querySelector('.text-warn');
     expect(warn?.textContent).toContain('该对话有 1 场未交付待处理赛马，删除将一并移除');
 
     await act(async () => {

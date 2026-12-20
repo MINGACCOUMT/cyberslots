@@ -166,12 +166,13 @@ describe('HomePage 隔离 worktree 常驻开关与一步直达', () => {
     await click(projectButton());
 
     // 弹出确认弹层
-    expect(host.textContent).toContain('未检测到 Git 仓库');
-    expect(host.textContent).toContain('以普通模式创建');
+    // ConfirmDialog 默认 portal 到 document.body（契约 55 防浮层被父级裁剪）。
+    expect(document.body.textContent).toContain('未检测到 Git 仓库');
+    expect(document.body.textContent).toContain('以普通模式创建');
 
     // 点击以普通模式创建
     createError = null;
-    const confirmBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('以普通模式创建')) ?? null;
+    const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('以普通模式创建')) ?? null;
     expect(confirmBtn).not.toBeNull();
     await click(confirmBtn);
 
@@ -185,7 +186,7 @@ describe('HomePage 隔离 worktree 常驻开关与一步直达', () => {
     createError = new RpcError(-32602, 'WORKTREE_NOT_GIT: D:\\repo\\alpha');
     const root = await openCreateSheet();
     await click(projectButton());
-    const dialog = host.querySelector('[role="dialog"]');
+    const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
 
     createParams = null;

@@ -189,7 +189,7 @@ describe('设置页短标注派生（基于共享能力矩阵）', () => {
       'Pi 不支持',
     );
     expect(formatComposerActionEngineNote(resolveComposerActionEngineSupport('plan'), labels)).toBe(
-      'Oh My Pi / Pi 不支持 · DSH 随会话模式',
+      'Pi 不支持 · DSH 随会话模式',
     );
     expect(formatComposerActionEngineNote(resolveComposerActionEngineSupport('goal'), labels)).toBe(
       'opencode / Antigravity / Pi 不支持',

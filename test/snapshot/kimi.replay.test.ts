@@ -730,6 +730,24 @@ function loadScenario(scenario: ScenarioName, cwd: string): ScenarioData {
       );
     });
     if (splitIndex < 0) throw new Error('cancel: 找不到 :abort 出站请求');
+  } else if (scenario === 'compact') {
+    // compact：压缩由 runScenario 在 prompt 回合收口后显式调 driver.compact() 触发，
+    // 这里切在 :compact 出站请求处，把压缩回合的 WS 帧留到真正发出请求后再放；
+    // 否则同步爆发的压缩回合 turn.started 会抢在上一回合 prompt finally 补发 idle 之前
+    // 把它折叠成 running→running，空闲状态计数随调度在 2/3 间抖动。
+    splitIndex = frames.findIndex((raw) => {
+      const envelope = asRecord(raw);
+      const payload = asRecord(envelope?.payload);
+      const url = asString(payload?.url);
+      return (
+        envelope?.channel === 'http' &&
+        envelope.direction === 'out' &&
+        payload?.method === 'POST' &&
+        url !== undefined &&
+        url.endsWith(':compact')
+      );
+    });
+    if (splitIndex < 0) throw new Error('compact: 找不到 :compact 出站请求');
   } else if (
     scenario === 'subagent' &&
     httpResponses.some(
@@ -1293,8 +1311,18 @@ async function runScenario(
   }
 
   await withDeadline(promptPromise, `${scenario} replayed prompt`);
-  // compact：第一段普通回合跑完后，调公开 compact()（KAP 的压缩接口）。
-  if (scenario === 'compact') await withDeadline(rig.driver.compact(), 'compact');
+  // compact：第一段普通回合跑完后，调公开 compact()（KAP 的压缩接口），再放压缩回合的 WS 帧。
+  if (scenario === 'compact') {
+    await waitUntil(
+      () =>
+        rig.driver.events.filter(
+          (event) => event.type === 'session.status' && event.status === 'idle',
+        ).length >= 2,
+      'compact pre-turn idle settle',
+    );
+    await withDeadline(rig.driver.compact(), 'compact');
+    await sendFrames(server, data.afterFrames);
+  }
   await rig.driver.settleChanges();
   await waitForSecondStatus(server, data.sessionId, data.httpResponses);
   await rig.driver.dispose();
