@@ -901,11 +901,8 @@ describe('conformance · 提问表单（ask 的多形态归一）', () => {
 
 /**
  * fixture 出处：omp → `omp/OmpAdapter.test.ts`（thinking_level_changed → thinking.update）；
+ * dsh → modelSelection/model/selection 的 reasoningEffort + models/catalog efforts；
  * pi/antigravity → 各自的 `configOptions` / 档位事件族（见下）。
- * native = omp / pi / antigravity；其余五家的档位只走 spawn flag / 请求体
- * （claude `--effort`、codex `collaborationMode.reasoning_effort`、opencode `body.variant`、
- * kimi `agent_config.thinking`、dsh `selectModel.reasoningEffort`），无回推事件 ——
- * 这是「接口存在性回答不了对不对」的实例（它们都有 setModel，但没有档位事件面）。
  */
 describe('conformance · 思考档（档位值域与下发）', () => {
   it('omp：thinking_level_changed → thinking.update（带档位值域，事件即生效实证）', async () => {
@@ -937,6 +934,38 @@ describe('conformance · 思考档（档位值域与下发）', () => {
     await p.dispose();
   });
 
+  it('dsh：model/selection 的 reasoningEffort + 目录 efforts → thinking.update', async () => {
+    const available = ['low', 'high', 'max'];
+    const session = createFakeDshSession({
+      onRpc: (endpoint) => endpoint === 'models/catalog'
+        ? {
+            ok: true,
+            value: {
+              default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+              groups: [{ id: 'deepseek-official', models: [{
+                id: 'deepseek-flash',
+                reasoning: { efforts: available.map((id) => ({ id })) },
+              }] }],
+            },
+          }
+        : undefined,
+    });
+    await session.start();
+    // 只有目录值域、尚无引擎当前档时不发空 current。
+    expect(of(session.events, 'thinking.update')).toHaveLength(0);
+    session.pushFollowWire({
+      type: 'event',
+      event: {
+        type: 'request/header', seq: 1, time: 1,
+        data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' } } },
+      },
+    });
+    expect(of(session.events, 'thinking.update').at(-1)).toMatchObject({
+      current: 'max', available, model: 'deepseek-official/deepseek-flash',
+    });
+    await session.dispose();
+  });
+
 
 
   it('antigravity：configOptions.thought_level → thinking.update（含 model 归属）', async () => {
@@ -963,23 +992,18 @@ describe('conformance · 思考档（档位值域与下发）', () => {
   });
 
   it('★ 声明 native 的引擎必须都在本面覆盖', () => {
-    // 只列 native：本面 native 恒为 omp / pi / antigravity（其余五家档位走
-    // spawn flag / 请求体，无 thinking.update 回推）。旧清单混入 claude/codex/dsh/opencode，
-    // 被 ② 号断言抓出（2026-11-09 门禁硬化）。
-    const covered: EngineId[] = ['omp', 'pi', 'antigravity'];
+    const covered: EngineId[] = ['omp', 'dsh', 'pi', 'antigravity'];
     assertFaceCoverage('thinkingTier', covered);
   });
 
   it('★ 声明 unsupported 的引擎必须过负锚点（无档位值域事件）', () => {
-    // 经源码核实：只有 omp / pi / antigravity 把档位值域作为一等事件
-    // （thinking.update）发射；其余五家的档位走 spawn flag / 请求体（effort /
-    // reasoning_effort / variant / thinking），无回推事件 → 该事件族 unsupported。
+    // dsh 由 modelSelection/model/selection 的 reasoningEffort 与目录 efforts
+    // 合成一等事件；其余四家的档位走 spawn flag / 请求体，无回推事件。
     // 这正是「接口存在性回答不了对不对」的实例：它们都有 setModel/prompt 通道，
     // 但没有档位事件面。
     const unsupported = ENGINES.filter((e) => ENGINE_CAPABILITIES[e].thinkingTier.state === 'unsupported');
-    expect(unsupported.sort()).toEqual(['claude', 'codex', 'dsh', 'kimi', 'opencode']);
-    // pi / omp / antigravity 都把档位值域作为一等事件（thinking.update）发射。
-    expect(ENGINES.filter((e) => ENGINE_CAPABILITIES[e].thinkingTier.state === 'native')).toEqual(['omp', 'pi', 'antigravity']);
+    expect(unsupported.sort()).toEqual(['claude', 'codex', 'kimi', 'opencode']);
+    expect(ENGINES.filter((e) => ENGINE_CAPABILITIES[e].thinkingTier.state === 'native')).toEqual(['omp', 'dsh', 'pi', 'antigravity']);
   });
 
 });

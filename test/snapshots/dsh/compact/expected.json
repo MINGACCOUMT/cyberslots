@@ -4,10 +4,12 @@
     "session.meta",
     "background.status",
     "models.update",
+    "thinking.update",
     "modes.update",
     "commands.update",
     "turn.started",
     "goal.update",
+    "thinking.delta",
     "text.delta",
     "usage.update",
     "turn.ended",
@@ -44,6 +46,17 @@
       ],
       "current": "",
       "type": "models.update"
+    },
+    {
+      "available": [
+        "off",
+        "low",
+        "high",
+        "max"
+      ],
+      "current": "<text:length=3>",
+      "model": "deepseek-official/wb/g:deepseek-flash",
+      "type": "thinking.update"
     },
     {
       "available": [
@@ -101,14 +114,124 @@
       "type": "commands.update"
     },
     {
-      "text": "<text:length=14>",
+      "available": [
+        "deepseek-official/deepseek-flash",
+        "deepseek-official/deepseek-v4-pro",
+        "deepseek-official/wb/g:deepseek-flash",
+        "deepseek-official/wb/deepseek-flash",
+        "trae/deepseek-v4.1-flash",
+        "trae/glm-5.4",
+        "trae/minimax-m4",
+        "trae/kimi-k3.1-pro",
+        "minimax/MiniMax-M4"
+      ],
+      "current": "deepseek-official/wb/g:deepseek-flash",
+      "type": "models.update"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=8>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=2>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=4>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=6>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=1>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=5>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=3>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=2>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15765
+      "used": 17200
     },
     {
       "backgroundPending": false,
@@ -117,13 +240,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 1,
-        "cachedInputTokens": 9216,
+        "cachedInputTokens": 9088,
         "contextMax": 1000000,
-        "contextUsed": 15765,
-        "inputTokens": 15758,
-        "outputTokens": 7,
-        "totalTokens": 15765,
-        "untimedOutputTokens": 7
+        "contextUsed": 17200,
+        "inputTokens": 17179,
+        "outputTokens": 21,
+        "totalTokens": 17200,
+        "untimedOutputTokens": 21
       }
     },
     {
@@ -140,11 +263,11 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 12310
+      "used": 13082
     },
     {
       "status": "completed",
-      "title": "已压缩上下文：15.8k (1.6%) → 12.3k (1.2%) · 释放 3.5k (0.3%)",
+      "title": "已压缩上下文：17.2k (1.7%) → 13.1k (1.3%) · 释放 4.1k (0.4%)",
       "toolKind": "compact",
       "turnId": 1,
       "type": "tool.upsert"
@@ -164,9 +287,15 @@
   ],
   "messages": [
     {
+      "kind": "thinking",
+      "streaming": false,
+      "text": "<text:length=3><text:length=5><text:length=6><text:length=8><text:length=2><text:length=1><text:length=3><text:length=5><text:length=3><text:length=2><text:length=1><text:length=4><text:length=3><text:length=6><text:length=1>",
+      "turnId": 1
+    },
+    {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=14>",
+      "text": "<text:length=1><text:length=3><text:length=5><text:length=3><text:length=2>",
       "turnId": 1
     },
     {
@@ -256,7 +385,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxon2hg3",
+            "sessionId": "wire-mxvczu8d",
             "updatedAt": "<ts>"
           }
         ],
@@ -326,7 +455,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxon2hg3",
+            "sessionId": "wire-mxvczu8d",
             "updatedAt": "<ts>"
           }
         ],
@@ -425,7 +554,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797335370436
+          1797741712047
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -448,7 +577,7 @@
       "seq": 11,
       "sessionId": "<sessionId>",
       "sourceKind": "agent-instructions",
-      "text": "<text:length=8585>",
+      "text": "<text:length=10272>",
       "time": "<ts>"
     },
     {
@@ -466,7 +595,7 @@
       "seq": 13,
       "sessionId": "<sessionId>",
       "sourceKind": "skill-catalog",
-      "text": "<text:length=5277>",
+      "text": "<text:length=6129>",
       "time": "<ts>"
     },
     {
@@ -479,6 +608,18 @@
       "time": "<ts>"
     },
     {
+      "kind": "modelSelection",
+      "selection": {
+        "model": "wb/g:deepseek-flash",
+        "provider": "deepseek-official",
+        "reasoningEffort": "<text:length=3>"
+      },
+      "seq": 15,
+      "sessionId": "<sessionId>",
+      "time": "<ts>",
+      "wireType": "request/header"
+    },
+    {
       "contextWindow": 1000000,
       "kind": "requestContext",
       "model": "wb/g:deepseek-flash",
@@ -488,36 +629,150 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxon2hg3:1",
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=8>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=4>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=6>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "thinkingDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=14>"
+      "text": "<text:length=1>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=5>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=3>"
+    },
+    {
+      "attemptId": "wire-mxvczu8d:1",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=2>"
     },
     {
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 9216,
+        "cacheRead": 9088,
         "cacheWrite": 0,
-        "input": 6542,
-        "output": 7,
+        "input": 8091,
+        "output": 21,
         "reasoning": 0
       }
     },
     {
       "kind": "assistantSettled",
-      "seq": 19,
+      "seq": 20,
       "sessionId": "<sessionId>",
       "step": 1,
       "text": "<text:length=14>",
-      "thinking": "",
+      "thinking": "<text:length=53>",
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 9216,
+        "cacheRead": 9088,
         "cacheWrite": 0,
-        "input": 6542,
-        "output": 7,
+        "input": 8091,
+        "output": 21,
         "reasoning": 0
       }
     },
@@ -537,7 +792,7 @@
     {
       "kind": "turnEnd",
       "reason": "completed",
-      "seq": 21,
+      "seq": 22,
       "sessionId": "<sessionId>",
       "time": "<ts>",
       "turn": 1
@@ -556,7 +811,7 @@
       "seq": 26,
       "sessionId": "<sessionId>",
       "sourceKind": "compact-checkpoint",
-      "text": "<text:length=321>\n<text:length=1177>\n<text:length=20>",
+      "text": "<text:length=321>\n<text:length=1048>\n<text:length=20>",
       "time": "<ts>"
     },
     {
@@ -570,9 +825,15 @@
   ],
   "remoteMessages": [
     {
+      "kind": "thinking",
+      "streaming": false,
+      "text": "<text:length=3><text:length=5><text:length=6><text:length=8><text:length=2><text:length=1><text:length=3><text:length=5><text:length=3><text:length=2><text:length=1><text:length=4><text:length=3><text:length=6><text:length=1>",
+      "turnId": 1
+    },
+    {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=14>",
+      "text": "<text:length=1><text:length=3><text:length=5><text:length=3><text:length=2>",
       "turnId": 1
     },
     {

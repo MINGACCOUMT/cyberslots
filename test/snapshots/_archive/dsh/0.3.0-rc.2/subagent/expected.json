@@ -551,6 +551,27 @@
       "cursor": 4,
       "events": [
         {
+          "kind": "permissionPreset",
+          "preset": "<text:length=15>",
+          "seq": 0,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 1,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=3>",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
           "kind": "assistantBaseline",
           "sessionId": "<sessionId>",
           "text": "",
@@ -990,6 +1011,20 @@
       "contextPressure": null,
       "cursor": 6,
       "events": [
+        {
+          "kind": "sandboxMode",
+          "mode": "workspace-write",
+          "seq": 2,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
+        {
+          "kind": "approvalPolicy",
+          "policy": "<text:length=5>",
+          "seq": 3,
+          "sessionId": "<sessionId>",
+          "time": "<ts>"
+        },
         {
           "inserted": [
             {

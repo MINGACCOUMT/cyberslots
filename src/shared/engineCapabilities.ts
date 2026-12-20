@@ -989,7 +989,7 @@ export const ENGINE_CAPABILITIES = {
     planStream: N(
       'test/conformance/capability.anchors.test.ts',
       'omp.planStream：todo_reminder 归一为 plan.update（计划轴走 todo）',
-      'RPC **完全不可达 plan**（负验证三连：47 命令无 plan/goal、25 键无 plan 字段、`/plan` 落回普通 prompt，raw/26/todo-plan.jsonl）→ 计划轴由 **todo 轴**承载：`todo_reminder{todos[]}`（raw/26）+ `get_state.todoPhases` 恢复快照 → plan.update。引擎**无 plan 模式**（PLAN_MODE_SUPPORT=false）；观感与待办行条同构，机制不同。',
+      '19.6.1 及之前 RPC 不可达 plan（负验证三连：47 命令无 plan/goal、25 键无 plan 字段、`/plan` 落回普通 prompt，raw/26/todo-plan.jsonl）；19.8.3 起已接入原生 RPC plan 模式（`/plan on|off|<task>`、`get_state.planModeEnabled`、计划审批 `select` 带 `approval:true` 与 `planFilePath` 读取完整方案并投 `planReview:true` / 无人值守投 `plan.document`），同时保留 **todo 轴**（`todo_reminder{todos[]}` + `get_state.todoPhases` 恢复快照 → `plan.update`）。注：计划审批无 feedback/note 入参，`planReviewCarriesNote` 仍为 false；赛马只读角色仍保持 `planMode:false`（无人可点退出审批）。',
     ),
     backgroundLedger: N(
       'test/conformance/capability.anchors.test.ts',
@@ -1176,7 +1176,7 @@ export const ENGINE_CAPABILITIES = {
       '探针原始帧（U1 已接线）：会话就绪 / commands/change / eventsReset / 首订快照四处触发 `refreshCommands()` → Typert `commands/list(agentId)`；失败保留旧目录、畸形载荷不推空、epoch 作废迟到帧（场景回归见 `src/main/engine/dsh/DshAdapter.command.test.ts`）。',
     ),
     nativeSkillPrompt: U(
-      'dsh 无 skill 输入项（协议无技能概念），无 promptSkill 通道',
+      'dsh 有技能注册表与 skill 工具（0.3.0-rc.3 起 CUA 还可提供内置 computer-use skill），但会话输入协议没有 skill 输入项或 promptSkill 通道',
       '技能路由退回文本展开路径',
     ),
     nativeInject: U(
@@ -1221,11 +1221,10 @@ export const ENGINE_CAPABILITIES = {
     // 子会话**补三项（过程 / 用量 / 模型，见 `SUBAGENT_CARD_FIELDS.dsh` 的逐格理由）。
     // 余下 `agentType` 如实 unsupported —— 不是「父流没有」而是**全链无此概念**。
     subagentCardFields: N('test/conformance/capability.subagentCard.test.ts', 'dsh.subagentCardFields：卡字段映射逐格钉死（父流四项 + 子会话补明细）'),
-    // 经源码核实：dsh 无 `thinking.update` 发射点（只有内容 `thinking.delta`）；
-    // 档位经 selectModel 的 reasoningEffort 下发。故本面 = unsupported。
-    thinkingTier: U(
-      'dsh 无档位值域事件（thinking.update）：档位经 selectModel 的 reasoningEffort 下发，无回推事件',
-      '档位选择器用静态/快照值域，不等待事件回声',
+    thinkingTier: N(
+      'test/conformance/capability.anchors.test.ts',
+      'dsh.thinkingTier：modelSelection/model/selection + 目录值域归一为 thinking.update',
+      '当前档来自 follow 快照 modelSelection 与实时 model/selection 的 reasoningEffort；值域来自 models/catalog 的 reasoning.efforts，二者在适配器归一为 thinking.update（不是把 thinking.delta 误当档位事件）',
     ),
     steerAck: N('test/conformance/capability.anchors.test.ts', 'dsh.steerAck：user/message 的 rpcId 回显发 steer.confirmed'),
     contextLostSignal: U(

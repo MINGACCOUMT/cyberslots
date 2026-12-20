@@ -362,6 +362,9 @@ export const CAPABILITY_FACE_SCENARIO_OVERRIDES = Object.freeze({
   codex: Object.freeze({ backgroundLedger: 'subagent' }),
   kimi: Object.freeze({ steerAck: 'steer' }),
   omp: Object.freeze({ planStream: 'todowrite', askUserFreeText: 'question-choice-free-text' }),
+  // dsh 的当前档由每回合 request/header 直接回推，basic-turn 已覆盖完整
+  // 「目录值域 + 请求头当前档 → thinking.update」链路，无需另起专用探针场景。
+  dsh: Object.freeze({ thinkingTier: 'basic-turn' }),
 });
 
 /**

@@ -43,9 +43,12 @@ describe('dshNormalize', () => {
         event: 'user-questions/request',
         eventId: 'ev-2',
         agentId: 'sess-1',
-        request: { questions: [{ id: 'q1', question: 'Confirm?', options: [{ label: 'Yes' }] }] },
+        request: {
+          timeout: { id: 'qt-1' },
+          questions: [{ id: 'q1', question: 'Confirm?', options: [{ label: 'Yes' }] }],
+        },
       }),
-    ).toMatchObject({ kind: 'questionRequested', sessionId: 'sess-1', eventId: 'ev-2' });
+    ).toMatchObject({ kind: 'questionRequested', sessionId: 'sess-1', eventId: 'ev-2', timeoutId: 'qt-1' });
   });
 
   it('normalizeFollowItem 处理 assistant-stream 去重键、goal 投影与 toolResult 图片校验', () => {

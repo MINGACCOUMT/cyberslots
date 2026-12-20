@@ -195,7 +195,10 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
   if (host.isDisposed()) return;
   host.feedWatchdog();
   if (evt.kind !== 'unknown') {
-    host.dialectCensus.record(DSH_WIRE_TYPE_BY_KIND[evt.kind] ?? evt.kind, 'handled', evt);
+    const wireType = evt.kind === 'modelSelection'
+      ? (evt.wireType ?? 'model/selection')
+      : (DSH_WIRE_TYPE_BY_KIND[evt.kind] ?? evt.kind);
+    host.dialectCensus.record(wireType, 'handled', evt);
   }
   const seq = 'seq' in evt ? evt.seq : undefined;
   if (seq !== undefined) {
@@ -457,6 +460,10 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
       host.setRouted(evt.provider, evt.model);
       if (evt.contextWindow) host.setContextMax(evt.contextWindow);
       return;
+    case 'modelSelection':
+      host.adoptSelection(evt.selection);
+      host.emitModels();
+      return;
     case 'approvalRequested':
       surfaceDshApproval(host.questionHost, evt);
       return;
@@ -510,7 +517,7 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
       cancelDshWaterfall(host.questionHost, evt.eventId);
       return;
     case 'questionRequested':
-      surfaceDshQuestionFlow(host.questionHost, evt.eventId, evt.questions);
+          surfaceDshQuestionFlow(host.questionHost, evt.eventId, evt.questions, evt.sessionId, evt.timeoutId);
       return;
     case 'eventsReset':
       resetDshPendingWaterfall(host.questionHost);

@@ -48,6 +48,7 @@ import { randomUUID } from 'node:crypto';
 
 import { optStr as strOf } from '@shared/jsonNarrow';
 import type {
+  DshCatalog,
   ErrorRetryRateLimitPolicy,
   GoalControlAction,
   GoalInfo,
@@ -122,6 +123,7 @@ import {
   decodeDshStreamDeltaFrame,
   decodeDshSubagentHydrateFrame,
   decodeDshSubagentOpenFrame,
+  decodeDshThinkingFrame,
   decodeDshToolCardFrame,
   decodeDshUsageFrame,
 } from './dshWireDecoder';
@@ -158,6 +160,7 @@ export type DshServerHostLike = Pick<
 import {
   COMMANDS_EXECUTE_ENDPOINT,
   SESSION_PROJECTIONS_ENDPOINT,
+  USER_QUESTIONS_HOLD_TIMEOUT_ENDPOINT,
   commandsExecuteArgs,
   dshRpc,
   dshRpcFailureDetail,
@@ -172,6 +175,7 @@ import {
   sessionProjectionsArgs,
   sessionPromptArgs,
   sessionSelectModelArgs,
+  userQuestionHoldTimeoutArgs,
   sessionUpdateQueueArgs,
   type DshDroppedImage,
   type DshImageAttachmentRef,
@@ -390,6 +394,8 @@ export class DshAdapter
   private readonly commandsPlugins: DshCommandsPlugins;
   private readonly catalog: DshCatalogService;
   private catalogModels: string[] = [];
+  private catalogEfforts = new Map<string, { efforts?: string[]; defaultEffort?: string }>();
+  private lastThinkingSignature = '';
 
   /** 兼容测试探针只读访问 workflow 成员 childId 集合（收口在 `DshWorkflowCoordinator`）。 */
   private get workflowChildIds(): Set<string> {
@@ -575,15 +581,11 @@ export class DshAdapter
 
     // 模型目录 best effort（只服务选择器列表，不阻断启动）。就绪即拉可能是
     // provider 未落位的残版 —— 订阅目录失效重拉广播，落位后自动补全。
-    this.catalog.get().then((c) => {
-      this.catalogModels = c.models.map((m) => m.slug);
-      this.emitModels();
-    }).catch(() => undefined);
+    this.catalog.get().then((c) => this.acceptCatalog(c)).catch(() => undefined);
     this.catalogUnsub?.();
     this.catalogUnsub = this.catalog.onUpdated((c) => {
       if (this.disposed) return;
-      this.catalogModels = c.models.map((m) => m.slug);
-      this.emitModels();
+      this.acceptCatalog(c);
     });
 
     // 恢复与会话创建是两条**不同**的 DSH 路径：
@@ -989,6 +991,7 @@ export class DshAdapter
     this.modelId = modelId;
     this.explicitModel = modelId.includes('/');
     this.emitModels();
+    this.emitThinking();
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
@@ -1138,6 +1141,20 @@ export class DshAdapter
       getSessionId: () => this.sessionID || 'dsh',
       onReadOnlySettlementFailed: () => this.failReadOnlyInteractionSettlement(),
       respondEvent: (eventId, payload) => this.host.respondEvent(eventId, payload),
+      holdQuestionTimeout: async (sessionId, timeoutId) => {
+        const conn = this.host.conn();
+        if (!conn) return { ok: false, reason: 'dsh server not ready' };
+        const res = await dshRpc(
+          conn,
+          USER_QUESTIONS_HOLD_TIMEOUT_ENDPOINT,
+          userQuestionHoldTimeoutArgs(sessionId, timeoutId),
+          DSH_CONTROL_TIMEOUT_MS,
+        );
+        if (!res.ok) return { ok: false, reason: dshRpcFailureDetail(res) };
+        return res.value === true
+          ? { ok: true }
+          : { ok: false, reason: 'question timeout is no longer active' };
+      },
       applyIntent: (frame) => this.kernel.applyIntent(frame),
       pauseWatchdog: () => this.turnWatchdog.pause(),
       resumeWatchdog: () => this.turnWatchdog.resume(),
@@ -2247,6 +2264,7 @@ export class DshAdapter
     }
     this.routed = { provider, model };
     this.effort = effort;
+    this.emitThinking(slug);
   }
 
   /** effort 轴热切换：沿当前路由重发 selectModel（只换 reasoningEffort）。 */
@@ -2269,6 +2287,7 @@ export class DshAdapter
     this.routed = { provider: sel.provider, model: sel.model };
     this.modelId = `${sel.provider}/${sel.model}`;
     this.effort = sel.reasoningEffort ?? this.effort;
+    this.emitThinking();
   }
 
   /** 附件装配：图片转 base64 image part（白名单与 DSH 四种 mediaType 一致），
@@ -2292,6 +2311,32 @@ export class DshAdapter
 
   private emitModels(): void {
     this.kernel.applyIntent(decodeDshModelsFrame(this.modelId, this.catalogModels));
+  }
+
+  private acceptCatalog(catalog: DshCatalog): void {
+    this.catalogModels = catalog.models.map((m) => m.slug);
+    this.catalogEfforts = new Map(catalog.models.map((m) => [m.slug, { efforts: m.efforts, defaultEffort: m.defaultEffort }]));
+    this.emitModels();
+    this.emitThinking();
+  }
+
+  /** 引擎权威当前档（modelSelection/model/selection）+ 目录实报值域 → 双端统一思考档事件。 */
+  private emitThinking(modelSlug?: string): void {
+    const slug = modelSlug ?? (this.modelId.includes('/')
+      ? this.modelId
+      : this.routed
+        ? `${this.routed.provider}/${this.routed.model}`
+        : '');
+    const entry = slug ? this.catalogEfforts.get(slug) : undefined;
+    const available = entry?.efforts ?? [];
+    const current = this.effort ?? entry?.defaultEffort ?? '';
+    // 目录只有值域、引擎尚未回推当前档时不发空 current；等 model/selection 或
+    // follow 投影给出真值再发，避免选择器把「未知」显示成一个真实档位。
+    if (!slug || available.length === 0 || !current) return;
+    const signature = JSON.stringify([slug, current, available]);
+    if (signature === this.lastThinkingSignature) return;
+    this.lastThinkingSignature = signature;
+    this.kernel.applyIntent(decodeDshThinkingFrame(current, [...available], slug));
   }
 
   /** 实时增量入账：attemptId 换人即开新账（漏收 start 帧时自愈）。 */

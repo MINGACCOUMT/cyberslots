@@ -139,11 +139,12 @@ export type DshNormalizedEvent =
     }
   | { kind: 'usage'; sessionId: string; usage: DshTokenUsage; seq?: number; time?: number }
   | { kind: 'requestContext'; sessionId: string; provider: string; model: string; contextWindow?: number; seq?: number; time?: number }
+  | { kind: 'modelSelection'; sessionId: string; selection: DshModelSelection; wireType?: 'model/selection' | 'request/header'; seq?: number; time?: number }
   | { kind: 'goalChange'; sessionId: string; operation: string; goal: DshGoalProjection | null }
   | { kind: 'subagentCatalog'; sessionId: string; childId: string; childCreatedAt?: number; mode: string; label?: string; name?: string; seq?: number; time?: number }
   | { kind: 'subagentSettled'; sessionId: string; childId: string; summary: string; text: string; seq?: number; time?: number }
   | { kind: 'approvalRequested'; sessionId: string; eventId: string; toolName: string; callId?: string; reason?: string }
-  | { kind: 'questionRequested'; sessionId: string; eventId: string; questions: DshQuestion[] }
+  | { kind: 'questionRequested'; sessionId: string; eventId: string; questions: DshQuestion[]; timeoutId?: string }
   | { kind: 'waterfallCancelled'; sessionId: string; eventId: string }
   | { kind: 'eventsReset' }
   | { kind: 'agentError'; sessionId: string; message: string }

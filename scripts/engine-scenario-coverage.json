@@ -23,7 +23,7 @@
   ],
   "summary": {
     "covered": 81,
-    "extra": 48,
+    "extra": 49,
     "legacy": 1,
     "n/a": 6,
     "byEngine": {
@@ -51,8 +51,8 @@
       },
       "dsh": {
         "covered": 14,
-        "extra": 3,
-        "total": 17
+        "extra": 4,
+        "total": 18
       },
       "antigravity": {
         "covered": 12,
@@ -71,10 +71,10 @@
       }
     },
     "byDriverType": {
-      "adapter": 122,
+      "adapter": 123,
       "normalize-only": 0,
       "production-composition": 8,
-      "adapterEquivalent": 130
+      "adapterEquivalent": 131
     },
     "plannedScenarios": 0,
     "notRecordableScenarios": 1,
@@ -825,7 +825,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -833,7 +833,7 @@
       "status": "extra",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -841,7 +841,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -849,7 +849,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "production-composition",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -857,7 +857,15 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
+    },
+    {
+      "engine": "dsh",
+      "scenario": "capability-probe",
+      "status": "extra",
+      "source": "recorded",
+      "driverType": "adapter",
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -865,7 +873,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -873,7 +881,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -881,7 +889,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -889,7 +897,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -897,7 +905,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -905,7 +913,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -913,7 +921,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -921,7 +929,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -929,7 +937,7 @@
       "status": "extra",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -937,7 +945,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "dsh",
@@ -945,15 +953,7 @@
       "status": "covered",
       "source": "recorded",
       "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
-    },
-    {
-      "engine": "dsh",
-      "scenario": "tool-result-v4",
-      "status": "extra",
-      "source": "recorded",
-      "driverType": "adapter",
-      "engineVersion": "0.3.0-rc.2"
+      "engineVersion": "0.3.0-rc.4"
     },
     {
       "engine": "antigravity",

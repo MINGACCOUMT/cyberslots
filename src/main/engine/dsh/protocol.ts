@@ -167,6 +167,12 @@ export const PLUGIN_BUNDLES_LIST_ENDPOINT = 'pluginManager/listBundles';
  *  projections 只在**快照**里给（服务端不实时推送投影变化），压缩成功若不主动取
  *  一次，上下文占用环会一直停在压缩前读数。 */
 export const SESSION_PROJECTIONS_ENDPOINT = 'session/projections';
+/** 0.3.0-rc.3 起：交互端接管 CUA 阻塞提问后永久取消 Host deadline。 */
+export const USER_QUESTIONS_HOLD_TIMEOUT_ENDPOINT = 'userQuestions/holdTimeout';
+
+export function userQuestionHoldTimeoutArgs(sessionId: string, timeoutId: string): Record<string, unknown> {
+  return { agent: sessionId, id: timeoutId };
+}
 
 /** 会话 follow 逻辑流的 streamId（一路流对应一个会话订阅）。 */
 export function followStreamId(sessionId: string): string {

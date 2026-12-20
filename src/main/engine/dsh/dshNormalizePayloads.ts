@@ -92,6 +92,11 @@ export function parseModelSelection(value: unknown): DshModelSelection | null {
   return pick(value.next) ?? pick(value.lastUsed);
 }
 
+/** `model/selection` 的单条权威路由（与快照 modelSelection.next/lastUsed 同构）。 */
+export function parseModelSelectionRecord(value: unknown): DshModelSelection | null {
+  return parseModelSelection({ next: value });
+}
+
 export function parseAgentPreset(value: unknown): string | undefined {
   if (typeof value === 'string') return strOr(value);
   if (!isObj(value)) return undefined;
@@ -225,6 +230,19 @@ export function normalizeSessionEvent(
         model: strOr(data.model) ?? '',
         contextWindow: numOr(data.contextWindow),
       };
+    case 'request/header': {
+      const header = isObj(data.header) ? data.header : {};
+      const selection = parseModelSelectionRecord(header.config);
+      return selection
+        ? { kind: 'modelSelection', sessionId, selection, wireType: 'request/header' }
+        : { kind: 'unknown', sessionId, frameType: 'event:request/header:bad-payload', raw: event };
+    }
+    case 'model/selection': {
+      const selection = parseModelSelectionRecord(data);
+      return selection
+        ? { kind: 'modelSelection', sessionId, selection, wireType: 'model/selection' }
+        : { kind: 'unknown', sessionId, frameType: 'event:model/selection:bad-payload', raw: event };
+    }
     case 'goal/change':
       return normalizeGoalChange(sessionId, data);
     case 'llm/retry':

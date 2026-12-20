@@ -50,6 +50,7 @@ export interface DshQuestionHost {
   getSessionId?: () => string;
   onReadOnlySettlementFailed?: (reason: string) => void;
   respondEvent(eventId: string, payload: Record<string, unknown>): Promise<{ ok: boolean; reason?: string }>;
+  holdQuestionTimeout(sessionId: string, timeoutId: string): Promise<{ ok: boolean; reason?: string }>;
   applyIntent(frame: CanonicalFrame): void;
   pauseWatchdog(): void;
   resumeWatchdog(): void;
@@ -150,6 +151,8 @@ export function surfaceDshQuestionFlow(
   host: DshQuestionHost,
   eventId: string,
   questions: DshQuestion[],
+  sessionId: string,
+  timeoutId?: string,
 ): void {
   if (!eventId || questions.length === 0) {
     compatAudit.record('dsh', 'parse-error', 'question/requested:empty', questions);
@@ -158,6 +161,17 @@ export function surfaceDshQuestionFlow(
   if (host.isUnattended()) {
     void host.respondEvent(eventId, questionCancelOutcome()).catch(() => undefined);
     return;
+  }
+  // dsh 0.3.0-rc.3 的 CUA 阻塞提问带 Host 级 deadline（无人值守默认 30s 自动拒）。
+  // 本端已经把问题交给真实用户，就必须先永久 hold 计时器；否则用户读题期间引擎
+  // 会把卡撤成超时。hold 不代替作答、不改变选项，旧版 wait 型提问没有 timeoutId，
+  // 不会调用这个尚不存在的端点。失败绝不假装已 hold：留协议审计，卡片仍如实呈现。
+  if (timeoutId) {
+    void host.holdQuestionTimeout(sessionId, timeoutId).then((r) => {
+      if (!r.ok) compatAudit.record('dsh', 'rejected-method', 'userQuestions/holdTimeout', r.reason ?? 'not held');
+    }).catch((err) => {
+      compatAudit.record('dsh', 'rejected-method', 'userQuestions/holdTimeout', err instanceof Error ? err.message : String(err));
+    });
   }
   // uiId 必须是**全局唯一**的：下游（approvalTracker → 手机端 SessionPage 的
   // seenApprovalIdsRef 去重集、messageFold 的同 id 复位分支）都按 requestId

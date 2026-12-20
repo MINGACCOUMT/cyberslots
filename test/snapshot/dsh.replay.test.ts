@@ -1028,6 +1028,27 @@ function summarizeDshRemote(messages: readonly RemoteMessage[], cwd: string): un
   return out;
 }
 
+/**
+ * 契约 598：目录失效信号何时触发第二次重拉取决于 I/O 时序，不是语义不变量。
+ * 只折叠这三个幂等目录 RPC 的**后续**调用，保留首次调用与其相对位置；commands/list
+ * 等重复次数/顺序有业务意义的 RPC 不进入此归一。
+ */
+function canonicalizeDshSummary<T>(summary: T): T {
+  if (typeof summary !== 'object' || summary === null) return summary;
+  const endpoints = (summary as Record<string, unknown>).httpEndpoints;
+  if (!Array.isArray(endpoints)) return summary;
+  const seen = new Set<string>();
+  const catalogRpcs = new Set(['models/catalog', 'session/modelCatalog', 'agentPresets/list']);
+  return Object.assign({}, summary, {
+    httpEndpoints: endpoints.filter((endpoint) => {
+      if (typeof endpoint !== 'string' || !catalogRpcs.has(endpoint)) return true;
+      if (seen.has(endpoint)) return false;
+      seen.add(endpoint);
+      return true;
+    }),
+  });
+}
+
 function summarizeDshAdapterRun(
   res: DshScenarioRunResult,
   frames: unknown[],
@@ -1097,6 +1118,31 @@ describe(`dsh 适配器会话回放（protocol expected + 真实 DshAdapter / En
     expect(normalized[0]).toMatchObject({ kind: 'textDelta', text: 'hi' });
   });
 
+  it('幂等目录重拉只折叠后续 models/catalog 与 agentPresets/list，不动其它 RPC 顺序', () => {
+    const summary = canonicalizeDshSummary({
+      httpEndpoints: [
+        'session/create',
+        'models/catalog',
+        'agentPresets/list',
+        'commands/list',
+        'commands/list',
+        'session/prompt',
+        'models/catalog',
+        'agentPresets/list',
+      ],
+      marker: 42,
+    });
+    expect(summary.httpEndpoints).toEqual([
+      'session/create',
+      'models/catalog',
+      'agentPresets/list',
+      'commands/list',
+      'commands/list',
+      'session/prompt',
+    ]);
+    expect(summary.marker).toBe(42);
+  });
+
   for (const scenario of scenarios) {
     const ref: ScenarioRef = { engine: ENGINE, scenario };
 
@@ -1121,14 +1167,14 @@ describe(`dsh 适配器会话回放（protocol expected + 真实 DshAdapter / En
         expect(res.remoteMessages.every((m) => typeof m.id === 'string' && m.id.length > 0)).toBe(true);
         assertBuildStreamProjection(res.messages, res.remoteMessages, `dsh/${scenario}`);
 
-        const summary = normalizeTokens(summarizeDshAdapterRun(res, frames, cwd));
+        const summary = normalizeTokens(canonicalizeDshSummary(summarizeDshAdapterRun(res, frames, cwd)));
         const serialized = stableStringify(summary);
         if (mode === 'refresh') {
           writeExpected(ref, summary);
         } else if (mode !== 'eval') {
           const expected = readExpected(ref);
           expect(serialized, `${scenario} DshAdapter 行为或协议与期望不符`).toBe(
-            stableStringify(expected),
+            stableStringify(canonicalizeDshSummary(expected)),
           );
         }
 

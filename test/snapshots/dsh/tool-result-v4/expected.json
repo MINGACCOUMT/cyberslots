@@ -4,6 +4,7 @@
     "session.meta",
     "background.status",
     "models.update",
+    "thinking.update",
     "modes.update",
     "commands.update",
     "turn.started",
@@ -44,6 +45,17 @@
       ],
       "current": "",
       "type": "models.update"
+    },
+    {
+      "available": [
+        "off",
+        "low",
+        "high",
+        "max"
+      ],
+      "current": "<text:length=4>",
+      "model": "deepseek-official/wb/g:deepseek-flash",
+      "type": "thinking.update"
     },
     {
       "available": [
@@ -101,9 +113,24 @@
       "type": "commands.update"
     },
     {
+      "available": [
+        "deepseek-official/deepseek-flash",
+        "deepseek-official/deepseek-v4-pro",
+        "deepseek-official/wb/g:deepseek-flash",
+        "deepseek-official/wb/deepseek-flash",
+        "trae/deepseek-v4.1-flash",
+        "trae/glm-5.4",
+        "trae/minimax-m4",
+        "trae/kimi-k3.1-pro",
+        "minimax/MiniMax-M4"
+      ],
+      "current": "deepseek-official/wb/g:deepseek-flash",
+      "type": "models.update"
+    },
+    {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15878
+      "used": 17299
     },
     {
       "status": "in_progress",
@@ -125,7 +152,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 15965
+      "used": 17385
     },
     {
       "status": "in_progress",
@@ -147,7 +174,7 @@
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 16052
+      "used": 17471
     },
     {
       "status": "in_progress",
@@ -165,11 +192,6 @@
       "toolName": "bash",
       "turnId": 1,
       "type": "tool.upsert"
-    },
-    {
-      "text": "<text:length=25>",
-      "turnId": 1,
-      "type": "text.delta"
     },
     {
       "text": "<text:length=1>",
@@ -177,7 +199,17 @@
       "type": "text.delta"
     },
     {
-      "text": "<text:length=13>",
+      "text": "<text:length=23>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=25>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=14>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -187,12 +219,47 @@
       "type": "text.delta"
     },
     {
+      "text": "<text:length=18>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=12>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=17>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=13>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=17>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=13>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
       "text": "<text:length=15>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
-      "text": "<text:length=11>",
+      "text": "<text:length=15>",
+      "turnId": 1,
+      "type": "text.delta"
+    },
+    {
+      "text": "<text:length=14>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -202,29 +269,14 @@
       "type": "text.delta"
     },
     {
-      "text": "<text:length=9>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=17>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=17>",
-      "turnId": 1,
-      "type": "text.delta"
-    },
-    {
-      "text": "<text:length=11>",
+      "text": "<text:length=7>",
       "turnId": 1,
       "type": "text.delta"
     },
     {
       "size": 1000000,
       "type": "usage.update",
-      "used": 16125
+      "used": 17576
     },
     {
       "backgroundPending": false,
@@ -233,13 +285,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 4,
-        "cachedInputTokens": 56320,
+        "cachedInputTokens": 60672,
         "contextMax": 1000000,
-        "contextUsed": 16125,
-        "inputTokens": 63770,
-        "outputTokens": 250,
-        "totalTokens": 64020,
-        "untimedOutputTokens": 250
+        "contextUsed": 17576,
+        "inputTokens": 69452,
+        "outputTokens": 279,
+        "totalTokens": 69731,
+        "untimedOutputTokens": 279
       }
     },
     {
@@ -285,7 +337,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=25><text:length=1><text:length=13><text:length=18><text:length=15><text:length=11><text:length=16><text:length=9><text:length=17><text:length=17><text:length=11>",
+      "text": "<text:length=1><text:length=23><text:length=25><text:length=14><text:length=18><text:length=18><text:length=12><text:length=17><text:length=13><text:length=17><text:length=13><text:length=15><text:length=15><text:length=14><text:length=16><text:length=7>",
       "turnId": 1
     },
     {
@@ -369,7 +421,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxomq4nm",
+            "sessionId": "wire-mxvg7fmw",
             "updatedAt": "<ts>"
           }
         ],
@@ -439,7 +491,7 @@
               }
             },
             "running": false,
-            "sessionId": "wire-mxomq4nm",
+            "sessionId": "wire-mxvg7fmw",
             "updatedAt": "<ts>"
           }
         ],
@@ -538,7 +590,7 @@
       "raw": {
         "args": [
           "<text:length=13>",
-          1797334794601
+          1797747104696
         ],
         "event": "api-session/activity",
         "type": "emit"
@@ -561,7 +613,7 @@
       "seq": 11,
       "sessionId": "<sessionId>",
       "sourceKind": "agent-instructions",
-      "text": "<text:length=8585>",
+      "text": "<text:length=10272>",
       "time": "<ts>"
     },
     {
@@ -579,7 +631,7 @@
       "seq": 13,
       "sessionId": "<sessionId>",
       "sourceKind": "skill-catalog",
-      "text": "<text:length=5277>",
+      "text": "<text:length=6134>",
       "time": "<ts>"
     },
     {
@@ -590,6 +642,18 @@
       "sourceKind": "time-context",
       "text": "<text:length=298>",
       "time": "<ts>"
+    },
+    {
+      "kind": "modelSelection",
+      "selection": {
+        "model": "wb/g:deepseek-flash",
+        "provider": "deepseek-official",
+        "reasoningEffort": "<text:length=4>"
+      },
+      "seq": 15,
+      "sessionId": "<sessionId>",
+      "time": "<ts>",
+      "wireType": "request/header"
     },
     {
       "contextWindow": 1000000,
@@ -606,14 +670,14 @@
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6596,
-        "output": 66,
+        "input": 8018,
+        "output": 65,
         "reasoning": 0
       }
     },
     {
       "kind": "assistantSettled",
-      "seq": 19,
+      "seq": 20,
       "sessionId": "<sessionId>",
       "step": 1,
       "text": "",
@@ -623,22 +687,22 @@
       "usage": {
         "cacheRead": 9216,
         "cacheWrite": 0,
-        "input": 6596,
-        "output": 66,
+        "input": 8018,
+        "output": 65,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=84>",
-      "callId": "call_9a0761843e88466988859aea",
+      "argumentsText": "<text:length=79>",
+      "callId": "call_064636a6b9ef42c7b7729313",
       "kind": "toolCall",
       "name": "bash",
-      "seq": 20,
+      "seq": 21,
       "sessionId": "<sessionId>",
       "time": "<ts>"
     },
     {
-      "callId": "call_9a0761843e88466988859aea",
+      "callId": "call_064636a6b9ef42c7b7729313",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -653,10 +717,10 @@
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 283,
-        "output": 66,
+        "input": 168,
+        "output": 65,
         "reasoning": 0
       }
     },
@@ -670,16 +734,16 @@
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 283,
-        "output": 66,
+        "input": 168,
+        "output": 65,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=85>",
-      "callId": "call_5053d4c4e6f7424d9f18f4f9",
+      "argumentsText": "<text:length=80>",
+      "callId": "call_54a8e42caea44c7085471836",
       "kind": "toolCall",
       "name": "bash",
       "seq": 28,
@@ -687,7 +751,7 @@
       "time": "<ts>"
     },
     {
-      "callId": "call_5053d4c4e6f7424d9f18f4f9",
+      "callId": "call_54a8e42caea44c7085471836",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -702,10 +766,10 @@
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 370,
-        "output": 66,
+        "input": 254,
+        "output": 65,
         "reasoning": 0
       }
     },
@@ -719,16 +783,16 @@
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 15616,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 370,
-        "output": 66,
+        "input": 254,
+        "output": 65,
         "reasoning": 0
       }
     },
     {
-      "argumentsText": "<text:length=84>",
-      "callId": "call_adf9cd3a5c694f9d92da69dd",
+      "argumentsText": "<text:length=79>",
+      "callId": "call_aea9764b8c7d4ac5915c55e3",
       "kind": "toolCall",
       "name": "bash",
       "seq": 35,
@@ -736,7 +800,7 @@
       "time": "<ts>"
     },
     {
-      "callId": "call_adf9cd3a5c694f9d92da69dd",
+      "callId": "call_aea9764b8c7d4ac5915c55e3",
       "isError": false,
       "kind": "toolResult",
       "meta": {
@@ -748,79 +812,109 @@
       "time": "<ts>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=25>"
-    },
-    {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=1>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=13>"
+      "text": "<text:length=23>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=25>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=14>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=18>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=18>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=12>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=17>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=13>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=17>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=13>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=15>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=11>"
+      "text": "<text:length=15>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
+      "kind": "textDelta",
+      "sessionId": "<sessionId>",
+      "text": "<text:length=14>"
+    },
+    {
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
       "text": "<text:length=16>"
     },
     {
-      "attemptId": "wire-mxomq4nm:4",
+      "attemptId": "wire-mxvg7fmw:4",
       "kind": "textDelta",
       "sessionId": "<sessionId>",
-      "text": "<text:length=9>"
-    },
-    {
-      "attemptId": "wire-mxomq4nm:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=17>"
-    },
-    {
-      "attemptId": "wire-mxomq4nm:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=17>"
-    },
-    {
-      "attemptId": "wire-mxomq4nm:4",
-      "kind": "textDelta",
-      "sessionId": "<sessionId>",
-      "text": "<text:length=11>"
+      "text": "<text:length=7>"
     },
     {
       "kind": "usage",
       "sessionId": "<sessionId>",
       "usage": {
-        "cacheRead": 15872,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 201,
-        "output": 52,
+        "input": 340,
+        "output": 84,
         "reasoning": 0
       }
     },
@@ -829,15 +923,15 @@
       "seq": 41,
       "sessionId": "<sessionId>",
       "step": 4,
-      "text": "<text:length=153>",
+      "text": "<text:length=238>",
       "thinking": "",
       "time": "<ts>",
       "turn": 1,
       "usage": {
-        "cacheRead": 15872,
+        "cacheRead": 17152,
         "cacheWrite": 0,
-        "input": 201,
-        "output": 52,
+        "input": 340,
+        "output": 84,
         "reasoning": 0
       }
     },
@@ -891,7 +985,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=25><text:length=1><text:length=13><text:length=18><text:length=15><text:length=11><text:length=16><text:length=9><text:length=17><text:length=17><text:length=11>",
+      "text": "<text:length=1><text:length=23><text:length=25><text:length=14><text:length=18><text:length=18><text:length=12><text:length=17><text:length=13><text:length=17><text:length=13><text:length=15><text:length=15><text:length=14><text:length=16><text:length=7>",
       "turnId": 1
     },
     {

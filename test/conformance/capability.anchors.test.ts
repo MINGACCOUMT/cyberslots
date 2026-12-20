@@ -1186,6 +1186,52 @@ describe('锚点 · dsh', () => {
     expect(ups.at(-1)!.entries.map((e) => e.content)).toEqual(['第一步', '第二步']);
     await session.dispose();
   });
+
+  it('dsh.thinkingTier：modelSelection/model/selection + 目录值域归一为 thinking.update', async () => {
+    const available = ['low', 'high', 'max'];
+    const session = createFakeDshSession({
+      onRpc: (endpoint) => endpoint === 'models/catalog'
+        ? {
+            ok: true,
+            value: {
+              default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+              groups: [{
+                id: 'deepseek-official',
+                name: 'DeepSeek',
+                models: [{
+                  id: 'deepseek-flash',
+                  name: 'DeepSeek Flash',
+                  reasoning: { efforts: available.map((id) => ({ id })), defaultEffort: 'low' },
+                }],
+              }],
+            },
+          }
+        : undefined,
+    });
+    await session.start();
+    await vi.waitFor(() => {
+      expect(of(session.events, 'thinking.update').at(-1)).toMatchObject({
+        current: 'low', available, model: 'deepseek-official/deepseek-flash',
+      });
+    });
+
+    session.events.length = 0;
+    session.pushFollowWire({
+      type: 'event',
+      event: {
+        type: 'model/selection', seq: 7, time: 7,
+        data: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' },
+      },
+    });
+    expect(of(session.events, 'thinking.update').at(-1)).toMatchObject({ current: 'max', available });
+
+    session.pushFollowWire({
+      type: 'snapshot', cursor: 8, records: [],
+      projections: { values: { modelSelection: { next: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' } } } },
+    });
+    expect(of(session.events, 'thinking.update').at(-1)).toMatchObject({ current: 'high', available });
+    await session.dispose();
+  });
 });
 
 /**
@@ -1754,6 +1800,30 @@ describe('锚点 · omp（RPC 壳 --mode rpc-ui，oh-my-pi 唯一接入形态）
       { content: 'alpha', status: 'in_progress' },
       { content: 'beta', status: 'pending' },
     ]);
+    await dispose();
+  });
+
+  it('omp.planStream：planFilePath 计划审批归一为 planReview 审批卡', async () => {
+    const { emit, events, dispose } = await omp();
+    emit({
+      type: 'extension_ui_request',
+      id: 'plan-ui-1',
+      method: 'select',
+      approval: true,
+      title: 'Approve plan "Refactor" and start implementation?\n\n# Refactor\nStep 1',
+      options: ['Approve and execute', 'Refine plan'],
+      planFilePath: '/nonexistent/omp-plan-anchor.md',
+    });
+    expect(of(events, 'permission.request').at(-1)).toMatchObject({
+      requestId: 'plan-ui-1',
+      isQuestion: false,
+      planReview: true,
+      body: '# Refactor\nStep 1',
+      options: [
+        { optionId: 'Approve and execute', kind: 'allow_once' },
+        { optionId: 'Refine plan', kind: 'reject_once' },
+      ],
+    });
     await dispose();
   });
 

@@ -212,6 +212,10 @@ export function decodeDshModelsFrame(current: string, available: string[]): Cano
   return { kind: 'models.update', current, available };
 }
 
+export function decodeDshThinkingFrame(current: string, available: string[], model: string): CanonicalFrame {
+  return { kind: 'thinking.update', current, available, model };
+}
+
 export function decodeDshModesFrame(
   current: PermissionMode,
   planMode: boolean,

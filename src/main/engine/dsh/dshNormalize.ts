@@ -99,7 +99,18 @@ export function normalizeEventsItem(value: unknown): DshEventsItem | null {
         };
       }
       if (event === 'user-questions/request') {
-        return { kind: 'questionRequested', sessionId, eventId, questions: parseQuestions(request.questions) };
+        const timeout = isObj(request.timeout) ? request.timeout : undefined;
+        const timeoutId = timeout ? strOr(timeout.id) : undefined;
+        if (request.timeout !== undefined && !timeoutId) {
+          return { kind: 'unknown', frameType: 'waterfall:user-questions/request:bad-timeout', raw: value };
+        }
+        return {
+          kind: 'questionRequested',
+          sessionId,
+          eventId,
+          questions: parseQuestions(request.questions),
+          ...(timeoutId ? { timeoutId } : {}),
+        };
       }
       return { kind: 'unknown', frameType: `waterfall:${event}`, raw: value };
     }

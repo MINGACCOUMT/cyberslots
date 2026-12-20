@@ -1962,4 +1962,4 @@ export async function prepareScenario(adapter, args, observer) {
 }
 
 /** 探针里「档位随 prompt 下发、无 setThinkingLevel facet」的引擎（与能力面 thinkingTier 声明同源）。 */
-const CAPABILITY_PROBE_THINKING_ENGINES = new Set(['omp', 'antigravity']);
+const CAPABILITY_PROBE_THINKING_ENGINES = new Set(['omp', 'antigravity', 'dsh']);
