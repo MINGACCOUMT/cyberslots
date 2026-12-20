@@ -271,6 +271,14 @@ jobs:
         if: needs.meta.outputs.skip_checks != '1'
         run: npm run verify:artifacts
 
+      - name: Gate scheduler selftest
+        if: needs.meta.outputs.skip_checks != '1'
+        run: node scripts/run-gates.mjs --selftest
+
+      - name: Lint (oxlint minimal rules)
+        if: needs.meta.outputs.skip_checks != '1'
+        run: npm run lint
+
       - name: Typecheck (node + web + mobile + tests, 含静态守卫)
         if: needs.meta.outputs.skip_checks != '1'
         run: npm run typecheck

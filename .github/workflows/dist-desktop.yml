@@ -1,6 +1,13 @@
 name: Desktop Build
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'README*'
+      - 'assets/**'
+      - 'docs/features/**'
+      - 'docs/bug-patterns/**'
   pull_request:
   workflow_dispatch:
     inputs:
