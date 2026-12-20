@@ -177,7 +177,7 @@ describe('switchCodexSessionProvider', () => {
     expect(l2.meta.effort).toBe('high');
   });
 
-  it('requires explicit confirmRebuild when session has history or bound engineSessionId', async () => {
+  it('rebuilds directly by default when session has history, and only rejects on explicit confirmRebuild: false', async () => {
     const home = makeCodexHome(VALID_MULTI_TOML);
     const { host, live, spies } = makeHost({
       home,
@@ -190,6 +190,7 @@ describe('switchCodexSessionProvider', () => {
         sessionId: 's1',
         providerId: 'deepseek',
         modelId: 'deepseek-chat',
+        confirmRebuild: false,
       }),
     ).rejects.toSatisfy((err: unknown) => err instanceof ProviderSwitchConfirmRequiredError && err.code === CONFIRM_REBUILD_REQUIRED_CODE);
 
@@ -199,13 +200,12 @@ describe('switchCodexSessionProvider', () => {
 
     live.meta.forkPendingFromId = 'thr_fork_src';
     live.meta.forkPendingLastTurnId = 'turn_9';
-    const confirmed = await switchCodexSessionProvider(host, {
+    const switched = await switchCodexSessionProvider(host, {
       sessionId: 's1',
       providerId: 'deepseek',
       modelId: 'deepseek-reasoner',
-      confirmRebuild: true,
     });
-    expect(confirmed.rebuiltThread).toBe(true);
+    expect(switched.rebuiltThread).toBe(true);
     expect(live.meta.codexProviderId).toBe('deepseek');
     expect(live.meta.modelId).toBe('deepseek-reasoner');
     expect(live.meta.engineSessionId).toBeUndefined();
@@ -363,5 +363,149 @@ describe('switchCodexSessionProvider', () => {
     expect(live.meta.engineSessionId).toBe('thr_keep');
     expect(spies.setModelDirect).toHaveBeenCalledWith('s1', 'minimax-m4', undefined);
     expect(spies.close).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale switch request superseded during lock wait, rejects TOCTOU deleted provider, and restores existing contextSeed on persist failure', async () => {
+    const home = makeCodexHome(VALID_MULTI_TOML);
+    // 1) Epoch superseded while awaiting lock
+    let epoch = 0;
+    const { host: raceHost, live: raceLive } = makeHost({ home, meta: { codexProviderId: 'custom' } });
+    raceHost.providerSwitchEpochOf = () => epoch;
+    raceHost.bumpProviderSwitchEpoch = () => {
+      epoch += 1;
+    };
+    const origSerialize = raceHost.serializeProviderHandover;
+    raceHost.serializeProviderHandover = async (sid, s, task) => {
+      epoch = 1; // Simulate newer switch finishing first
+      return origSerialize(sid, s, task);
+    };
+    await expect(
+      switchCodexSessionProvider(raceHost, {
+        sessionId: 's1',
+        providerId: 'deepseek',
+        modelId: 'deepseek-chat',
+      }),
+    ).rejects.toThrow(/更新的 Provider|superseded/);
+    expect(raceLive.meta.codexProviderId).toBe('custom');
+
+    // 2) TOCTOU: provider removed from config.toml before lock commit
+    const toctouHome = makeCodexHome(VALID_MULTI_TOML);
+    const { host: toctouHost, live: toctouLive } = makeHost({ home: toctouHome, meta: { codexProviderId: 'custom' } });
+    const toctouOrigSerialize = toctouHost.serializeProviderHandover;
+    toctouHost.serializeProviderHandover = async (sid, s, task) => {
+      writeFileSync(
+        join(toctouHome, 'config.toml'),
+        [
+          'model_provider = "custom"',
+          '[model_providers.custom]',
+          'name = "Custom"',
+          'base_url = "https://gw.example/v1"',
+          'wire_api = "responses"',
+          'experimental_bearer_token = "placeholder-custom"',
+        ].join('\n'),
+      );
+      return toctouOrigSerialize(sid, s, task);
+    };
+    await expect(
+      switchCodexSessionProvider(toctouHost, {
+        sessionId: 's1',
+        providerId: 'deepseek',
+        modelId: 'deepseek-chat',
+      }),
+    ).rejects.toThrow(/deepseek/);
+    expect(toctouLive.meta.codexProviderId).toBe('custom');
+
+    // 3) Existing external contextSeed restored (NOT deleted) when persistMetasOrThrow rejects
+    const { host: seedHost, live: seedLive } = makeHost({
+      home,
+      meta: { engineSessionId: 'thr_1', contextSeed: 'seed-A' },
+      messages: [{ kind: 'user', id: 'u1', turnId: 1, text: 'hello', createdAt: 1 }],
+      persistError: new Error('ENOSPC'),
+    });
+    const removeSeedFile = vi.fn();
+    const restoreSeedFile = vi.fn(async () => undefined);
+    seedHost.removeSeedFile = removeSeedFile;
+    seedHost.restoreSeedFile = restoreSeedFile;
+
+    await expect(
+      switchCodexSessionProvider(seedHost, {
+        sessionId: 's1',
+        providerId: 'deepseek',
+        modelId: 'deepseek-chat',
+        confirmRebuild: true,
+      }),
+    ).rejects.toThrow('ENOSPC');
+    expect(seedLive.meta.contextSeed).toBe('seed-A');
+    expect(restoreSeedFile).toHaveBeenCalledWith('s1', 'seed-A');
+    expect(removeSeedFile).not.toHaveBeenCalled();
+  });
+
+  it('supersedes slow same-provider fast-path request and rejects default model drift under lock', async () => {
+    const home = makeCodexHome(VALID_MULTI_TOML);
+    // 1) Two concurrent same-provider requests: A pauses inside setModelDirect while B enters and finishes
+    const { host: fastRaceHost, live: fastRaceLive, spies: fastRaceSpies } = makeHost({
+      home,
+      meta: { codexProviderId: 'custom', modelId: 'old-model' },
+    });
+    const setEffortDirect = vi.fn((_sid: string, effort: string | null) => {
+      fastRaceLive.meta.effort = effort ?? undefined;
+    });
+    fastRaceHost.setEffortDirect = setEffortDirect;
+    let releaseA: (() => void) | undefined;
+    let callIdx = 0;
+    fastRaceSpies.setModelDirect.mockImplementation(async (_sid: string, modelId: string) => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        // 模拟 A 先进入 setModelDirect 并在等待期间被 B 抢先；真实 runSerializedModelWrite 保证 A 写完后 B 仍最终胜出。
+        fastRaceLive.meta.modelId = modelId;
+        await new Promise<void>((r) => {
+          releaseA = r;
+        });
+        return;
+      }
+      fastRaceLive.meta.modelId = modelId;
+    });
+    const reqA = switchCodexSessionProvider(fastRaceHost, {
+      sessionId: 's1',
+      providerId: 'custom',
+      modelId: 'model-A',
+      effort: 'low',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const reqB = switchCodexSessionProvider(fastRaceHost, {
+      sessionId: 's1',
+      providerId: 'custom',
+      modelId: 'model-B',
+      effort: 'high',
+    });
+    await reqB;
+    releaseA?.();
+    await expect(reqA).rejects.toThrow(/更新的 Provider|superseded/);
+    expect(fastRaceLive.meta.modelId).toBe('model-B');
+    expect(fastRaceLive.meta.effort).toBe('high');
+    expect(setEffortDirect).toHaveBeenCalledTimes(1);
+    expect(setEffortDirect).toHaveBeenCalledWith('s1', 'high', undefined);
+
+    // 2) Default model drift between initial resolution and lock commit (provider still exists and is ready)
+    const driftHome = makeCodexHome(VALID_MULTI_TOML);
+    const { host: driftHost, live: driftLive } = makeHost({ home: driftHome, meta: { codexProviderId: 'custom' } });
+    const origDriftSerialize = driftHost.serializeProviderHandover;
+    driftHost.serializeProviderHandover = async (sid, s, task) => {
+      writeFileSync(
+        join(driftHome, 'config.toml'),
+        VALID_MULTI_TOML
+          .replace('model = "deepseek-chat"', 'model = "deepseek-v2"')
+          .replace('model_reasoning_effort = "high"', 'model_reasoning_effort = "medium"'),
+      );
+      return origDriftSerialize(sid, s, task);
+    };
+    await expect(
+      switchCodexSessionProvider(driftHost, {
+        sessionId: 's1',
+        providerId: 'deepseek',
+        useProviderDefault: true,
+      }),
+    ).rejects.toThrow(/默认配置已变化|defaults changed/);
+    expect(driftLive.meta.codexProviderId).toBe('custom');
   });
 });

@@ -4,6 +4,7 @@ import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '
 import {
   buildCodexSessionProviderScope,
   engineSupportsSessionProviderSwitch,
+  resolveCodexCatalogForSession,
   type CodexProviderCatalog,
   type SessionProviderScope,
 } from '@shared/codexProvider';
@@ -21,7 +22,6 @@ import { useMenuAnimation } from '../../hooks/useMenuAnimation';
 import { useT } from '../../i18n';
 import { antigravityModelsForSession } from '../../store/antigravityCatalogLoader';
 import { useChatStore } from '../../store/chatStore';
-import { confirmAction } from '../../store/confirmStore';
 import { useEngineConfigsSnapshot } from '../../store/engineConfigsSnapshot';
 import { needsPiCatalog } from '../../store/piCatalogLoader';
 import {
@@ -118,13 +118,44 @@ export function useModelPickerState(sessionId: string) {
     [agyCatalogEngine, antigravitySlotModels, antigravityPoolModels],
   );
 
-  const catalogSlugs = catalog.map((c) => c.slug);
+  const codexProviderScope: SessionProviderScope | undefined = useMemo(
+    () =>
+      engineSupportsSessionProviderSwitch(meta?.engine)
+        ? buildCodexSessionProviderScope({
+            snapshot: engineSnap?.codex,
+            sessionProviderId: meta?.codexProviderId,
+          })
+        : undefined,
+    [meta?.engine, meta?.codexProviderId, engineSnap?.codex],
+  );
+  const currentCodexProviderId = codexProviderScope?.current ?? '';
+  const sessionPinnedNonDefaultCodex =
+    Boolean(
+      codexProviderScope?.effectiveMultiProvider &&
+        currentCodexProviderId &&
+        currentCodexProviderId !== (engineSnap?.codex.activeProvider?.trim() || 'openai'),
+    );
+  const sessionCodexCatalog = useMemo(
+    () =>
+      resolveCodexCatalogForSession({
+        engine: meta?.engine,
+        sessionProviderId: meta?.codexProviderId,
+        codexSnap: engineSnap?.codex,
+        codexProviderCatalogs,
+        globalCatalog: catalog,
+        globalDefaultEffort: cfgDefault,
+        globalDefaultModel: codexDefaultModel,
+      }),
+    [meta?.engine, meta?.codexProviderId, engineSnap?.codex, codexProviderCatalogs, catalog, cfgDefault, codexDefaultModel],
+  );
+
+  const catalogSlugs = sessionCodexCatalog.catalog.map((c) => c.slug);
   const { current, available, active: fallbackActive } = modelPickerFallback({
     engine: meta?.engine,
     current: uiModels?.current || meta?.modelId || '',
     runtimeAvailable: uiModels?.available ?? [],
     codexSlugs: catalogSlugs,
-    codexDefaultModel: codexDefaultModel || catalog.find((c) => c.isDefault)?.slug,
+    codexDefaultModel: sessionCodexCatalog.defaultModel || sessionCodexCatalog.catalog.find((c) => c.isDefault)?.slug,
     ompCatalog,
     opencodeCatalog: ocCatalog,
     piModels,
@@ -138,18 +169,6 @@ export function useModelPickerState(sessionId: string) {
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState('');
-
-  const codexProviderScope: SessionProviderScope | undefined = useMemo(
-    () =>
-      engineSupportsSessionProviderSwitch(meta?.engine)
-        ? buildCodexSessionProviderScope({
-            snapshot: engineSnap?.codex,
-            sessionProviderId: meta?.codexProviderId,
-          })
-        : undefined,
-    [meta?.engine, meta?.codexProviderId, engineSnap?.codex],
-  );
-  const currentCodexProviderId = codexProviderScope?.current ?? '';
   const [browsingProviderId, setBrowsingProviderId] = useState<string>(currentCodexProviderId);
 
   useEffect(() => {
@@ -196,7 +215,7 @@ export function useModelPickerState(sessionId: string) {
   const activeId = current || fallbackActive || available[0] || '';
   const ocEntryOf = (id: string): OpencodeModelEntry | undefined => (usesOpencodeCatalog ? ocCatalog?.models.find((c) => c.slug === id) : undefined);
   const labelFor = (id: string, short?: boolean): string =>
-    modelDisplayLabel(meta?.engine, id, { codexCatalog: catalog, ompCatalog, opencodeCatalog: ocCatalog, dshCatalog, piModels, antigravityModels: antigravityLabelModels, kimiCatalog: uiModels?.catalog, kimiModels, claudeLabels, lang, short });
+    modelDisplayLabel(meta?.engine, id, { codexCatalog: sessionCodexCatalog.catalog, ompCatalog, opencodeCatalog: ocCatalog, dshCatalog, piModels, antigravityModels: antigravityLabelModels, kimiCatalog: uiModels?.catalog, kimiModels, claudeLabels, lang, short });
 
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
   const presentation = useMemo(
@@ -205,7 +224,7 @@ export function useModelPickerState(sessionId: string) {
         engine: meta?.engine,
         available,
         piCatalogEngine,
-        codexCatalog: catalog,
+        codexCatalog: sessionCodexCatalog.catalog,
         ompCatalog,
         opencodeCatalog: ocCatalog,
         dshCatalog,
@@ -222,7 +241,7 @@ export function useModelPickerState(sessionId: string) {
       meta?.engine,
       available,
       piCatalogEngine,
-      catalog,
+      sessionCodexCatalog.catalog,
       ompCatalog,
       ocCatalog,
       dshCatalog,
@@ -238,7 +257,7 @@ export function useModelPickerState(sessionId: string) {
       antigravityLabelModels,
     ],
   );
-  const activeHeading = presentation.activeParts.combined;
+  const activeHeadingParts = presentation.activeParts;
 
   const subagentCap = subagentCapability(meta?.engine);
   const subagentEntryVisible = subagentCap?.level === 'per-role' && subagentRows.length > 0;
@@ -246,14 +265,20 @@ export function useModelPickerState(sessionId: string) {
   const subagentSpecificCount = subagentRows.filter((r) => r.effective !== 'inherit').length;
   const subagentConflict = subagentUi?.conflictActive === true && !!subagentUi?.conflictEnv;
 
+  useEffect(() => {
+    if (sessionPinnedNonDefaultCodex && currentCodexProviderId) {
+      void loadCodexProviderCatalog(currentCodexProviderId);
+    }
+  }, [sessionPinnedNonDefaultCodex, currentCodexProviderId, loadCodexProviderCatalog]);
+
   const resolved = resolveEffectiveEffort({
     engine: meta?.engine,
     override,
     activeModel: activeId,
     kimiModels,
     kimiCatalog: uiModels?.catalog,
-    codexCatalog: catalog,
-    codexDefaultEffort: cfgDefault,
+    codexCatalog: sessionCodexCatalog.catalog,
+    codexDefaultEffort: sessionCodexCatalog.defaultEffort,
     opencodeCatalog: ocCatalog,
     ompCatalog,
     dshCatalog,
@@ -283,8 +308,9 @@ export function useModelPickerState(sessionId: string) {
     const { newOptions, defaultEffort, domainKnown } = resolvePickedModelEfforts({
       engine: meta?.engine,
       modelId: id,
-      codexCatalog: catalog,
-      codexDefaultEffort: cfgDefault,
+      codexCatalog: sessionCodexCatalog.catalog,
+      codexDefaultEffort: sessionCodexCatalog.defaultEffort,
+      codexCatalogReady: sessionCodexCatalog.catalogReady,
       ompCatalog,
       opencodeCatalog: ocCatalog,
       dshCatalog,
@@ -372,13 +398,6 @@ export function useModelPickerState(sessionId: string) {
       : undefined;
   const browsingDifferentProvider =
     Boolean(codexProviderScope?.effectiveMultiProvider && browsingProviderId && browsingProviderId !== codexProviderScope.current);
-  const sessionPinnedNonDefaultCodex =
-    Boolean(
-      codexProviderScope?.effectiveMultiProvider &&
-        browsingProviderId &&
-        browsingProviderId === codexProviderScope.current &&
-        browsingProviderId !== (engineSnap?.codex.activeProvider?.trim() || 'openai'),
-    );
 
   const modelChoices = (): ModelOption[] => {
     if (codexProviderScope?.effectiveMultiProvider && (browsingDifferentProvider || sessionPinnedNonDefaultCodex)) {
@@ -415,26 +434,11 @@ export function useModelPickerState(sessionId: string) {
     }
     const choice = codexProviderScope.providers.find((p) => p.id === browsingProviderId);
     if (!choice || !choice.ready || choice.invalidReason) return false;
-    const state = useChatStore.getState();
-    const liveMeta = state.sessions.find((s) => s.id === sessionId);
-    const liveUi = state.ui[sessionId];
-    const hadHistory = Boolean(liveMeta?.engineSessionId) || (liveUi?.messages?.length ?? 0) > 0;
-    if (hadHistory) {
-      const ok = await confirmAction({
-        title: t('codexProviderSwitchConfirmTitle'),
-        message: t('codexProviderSwitchConfirmBody', {
-          provider: choice.label,
-          model: cleanModel,
-        }),
-        confirmLabel: t('codexProviderSwitchConfirmAction'),
-      });
-      if (!ok) return false;
-    }
     return switchSessionProvider({
       sessionId,
       providerId: browsingProviderId,
       modelId: cleanModel,
-      ...(hadHistory ? { confirmRebuild: true } : {}),
+      confirmRebuild: true,
     });
   };
 
@@ -461,7 +465,7 @@ export function useModelPickerState(sessionId: string) {
     activeId,
     ocEntryOf,
     labelFor,
-    activeHeading,
+    activeHeadingParts,
     activeShortParts: presentation.activeShortParts,
     multiProvider: presentation.multiProvider,
     showModelProvider,

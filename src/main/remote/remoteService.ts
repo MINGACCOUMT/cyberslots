@@ -1369,6 +1369,10 @@ export class RemoteService {
     return this.catalogFallbacks.antigravityEpoch(scope);
   }
 
+  codexCatalogEpoch(scope?: RemoteCatalogScope): number {
+    return this.catalogFallbacks.codexEpoch(scope);
+  }
+
   noteRuntimeObserved(sessionId: string): void {
     this.observedRuntimeSessions.add(sessionId);
   }

@@ -9,6 +9,7 @@
  *     store action 走，不触发提示。
  */
 
+import { resolveCodexCatalogForSession } from '@shared/codexProvider';
 import { stripIpcError } from '@shared/ipcError';
 import {
   isSettingEffectBusy,
@@ -20,6 +21,7 @@ import { translate } from '../i18n';
 import { antigravityModelsForSession } from './antigravityCatalogLoader';
 import { useChatStore } from './chatStore';
 import { enqueueEffortWrite } from './chatStoreRuntime';
+import { getEngineConfigsSnapshot } from './engineConfigsSnapshot';
 import {
   applySessionModeSwitch,
   applySessionModelSwitchDetailed,
@@ -134,11 +136,21 @@ function resolveClampForModel(sessionId: string, modelId: string): ClampEffortOn
   const meta = st.sessions.find((m) => m.id === sessionId);
   if (!meta || !modelId) return { domainKnown: false, newOptions: [] };
   const ui = st.ui[sessionId];
+  const sessionCodex = resolveCodexCatalogForSession({
+    engine: meta.engine,
+    sessionProviderId: meta.codexProviderId,
+    codexSnap: getEngineConfigsSnapshot()?.codex,
+    codexProviderCatalogs: st.codexProviderCatalogs,
+    globalCatalog: st.codexCatalog,
+    globalDefaultEffort: st.codexDefaultEffort,
+    globalDefaultModel: st.codexDefaultModel,
+  });
   return resolvePickedModelEfforts({
     engine: meta.engine,
     modelId,
-    codexCatalog: st.codexCatalog,
-    codexDefaultEffort: st.codexDefaultEffort,
+    codexCatalog: sessionCodex.catalog,
+    codexDefaultEffort: sessionCodex.defaultEffort,
+    codexCatalogReady: sessionCodex.catalogReady,
     ompCatalog: st.ompCatalog,
     opencodeCatalog: st.opencodeCatalog,
     dshCatalog: st.dshCatalog,

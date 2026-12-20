@@ -116,7 +116,7 @@ export function deriveEngineTargetModel({
   const models = modelOptionsFromWire(wireModels, {
     current: resolved.effectiveModelId,
     visibilityRows: seg?.visibility?.rows,
-    resolveGhostGroup: (value) => resolveWireModelGroup(engine, value),
+    resolveGroup: (value) => resolveWireModelGroup(engine, value),
     labelFor: claudeLabels ? claudeLabelOf : undefined,
   });
   const isMultiProvider = summarizeModelProviders(models).isMultiProvider;

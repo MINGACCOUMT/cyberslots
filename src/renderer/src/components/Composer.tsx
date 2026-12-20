@@ -1929,7 +1929,7 @@ export function ModelPicker({
     activeId,
     ocEntryOf,
     labelFor,
-    activeHeading,
+    activeHeadingParts,
     activeShortParts,
     multiProvider,
     showModelProvider,
@@ -2025,7 +2025,7 @@ export function ModelPicker({
             {/* 状态 A: 纯单体算力仪表盘 (Monolithic Dashboard View) */}
             {cardView === 'dashboard' && (
               <ModelPickerDashboard
-                activeLabel={activeHeading}
+                activeParts={activeHeadingParts}
                 resolved={resolved ?? null}
                 effortDisplay={effortDisplay}
                 effortItemLabel={effortItemLabel}

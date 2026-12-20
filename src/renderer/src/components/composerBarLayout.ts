@@ -13,6 +13,7 @@ import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '
 import {
   buildCodexSessionProviderScope,
   engineSupportsSessionProviderSwitch,
+  resolveCodexCatalogForSession,
 } from '@shared/codexProvider';
 import {
   COMPOSER_ACTION_PRIORITY,
@@ -429,6 +430,7 @@ export function useComposerBarLayout(
   const uiUsage = useChatStore((s) => s.ui[sessionId]?.usage);
   const settings = useChatStore((s) => s.settings);
   const catalog = useChatStore((s) => s.codexCatalog);
+  const codexProviderCatalogs = useChatStore((s) => s.codexProviderCatalogs);
   const ompCatalog = useChatStore((s) => s.ompCatalog);
   const ocCatalog = useChatStore((s) => s.opencodeCatalog);
   const dshCatalog = useChatStore((s) => s.dshCatalog);
@@ -453,12 +455,22 @@ export function useComposerBarLayout(
   const races = useRaceStore((s) => s.races);
   const raceActive = racesForComposer(Object.values(races), sessionId).some((r) => r.stage !== 'done');
 
+  const sessionCodex = resolveCodexCatalogForSession({
+    engine: meta?.engine,
+    sessionProviderId: meta?.codexProviderId,
+    codexSnap: engineSnap?.codex,
+    codexProviderCatalogs,
+    globalCatalog: catalog,
+    globalDefaultEffort: cfgDefaultEffort,
+    globalDefaultModel: codexDefaultModel,
+  });
+
   const { current, available, active: fallbackActive } = modelPickerFallback({
     engine: meta?.engine,
     current: uiModels?.current || meta?.modelId || '',
     runtimeAvailable: uiModels?.available ?? [],
-    codexSlugs: catalog.map((c) => c.slug),
-    codexDefaultModel: codexDefaultModel || catalog.find((c) => c.isDefault)?.slug,
+    codexSlugs: sessionCodex.catalog.map((c) => c.slug),
+    codexDefaultModel: sessionCodex.defaultModel || sessionCodex.catalog.find((c) => c.isDefault)?.slug,
     ompCatalog,
     opencodeCatalog: ocCatalog,
     piModels,
@@ -477,7 +489,7 @@ export function useComposerBarLayout(
     : undefined;
   const labelFor = (id: string, short?: boolean): string =>
     modelDisplayLabel(meta?.engine, id, {
-      codexCatalog: catalog,
+      codexCatalog: sessionCodex.catalog,
       ompCatalog,
       opencodeCatalog: ocCatalog,
       dshCatalog,
@@ -493,7 +505,7 @@ export function useComposerBarLayout(
     engine: meta?.engine,
     available,
     piCatalogEngine: needsPiCatalog(meta?.engine),
-    codexCatalog: catalog,
+    codexCatalog: sessionCodex.catalog,
     ompCatalog,
     opencodeCatalog: ocCatalog,
     dshCatalog,
@@ -515,8 +527,8 @@ export function useComposerBarLayout(
     activeModel: activeModelId,
     kimiModels,
     kimiCatalog: uiModels?.catalog,
-    codexCatalog: catalog,
-    codexDefaultEffort: cfgDefaultEffort,
+    codexCatalog: sessionCodex.catalog,
+    codexDefaultEffort: sessionCodex.defaultEffort,
     opencodeCatalog: ocCatalog,
     ompCatalog,
     dshCatalog,

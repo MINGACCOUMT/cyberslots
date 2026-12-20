@@ -491,6 +491,38 @@ export class ContextSeedStore {
     });
   }
 
+  /** 事务回滚时原子恢复已存在的外置种子文件（失败仅记日志并清 persisted 缓存，确保下次 persist 保留内存旧值内联兜底）。 */
+  async restoreSeedFile(sessionId: string, seed: string): Promise<void> {
+    if (!seed) {
+      this.removeSeedFile(sessionId);
+      return;
+    }
+    const file = contextSeedFilePath(this.userDataDir, sessionId);
+    if (!file) return;
+    await this.serializeIo(async () => {
+      const pending = this.pendingReady();
+      if (pending) await pending;
+      try {
+        if (!this.dirEnsured) {
+          await mkdir(this.seedsDir, { recursive: true });
+          this.dirEnsured = true;
+        }
+        await writeFileAtomic(file, seed);
+        this.persisted.set(sessionId, seed);
+        this.failedHydrates.delete(sessionId);
+        this.hydrateSnapshot?.consumedTombstones.delete(sessionId);
+      } catch (err) {
+        this.persisted.delete(sessionId);
+        log.warn(
+          'session',
+          'restore external contextSeed failed; keeping inline fallback in memory',
+          { sessionId },
+          err instanceof Error ? err : undefined,
+        );
+      }
+    });
+  }
+
   /**
    * 仅供测试复位。**不要**挂进 App Quit 清理：退出期 `markInterruptedOnQuit` 的 persistMetasNow 与
    * disposeAll 并行，若先清空 `persisted`，那次落盘既会重写全部种子，又会漏删已消费种子文件，

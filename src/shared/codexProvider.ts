@@ -110,7 +110,7 @@ export interface SwitchProviderRequest {
   readonly modelId?: string;
   readonly useProviderDefault?: boolean;
   readonly effort?: string | null;
-  /** 会话已有历史消息或已绑定引擎线程时必须为 true，否则主进程以 `CONFIRM_REBUILD_REQUIRED` 拒绝。 */
+  /** 会话已有历史消息或已绑定引擎线程时默认直接重建并携带本地历史；仅显式传 `false` 时主进程以 `CONFIRM_REBUILD_REQUIRED` 拒绝。 */
   readonly confirmRebuild?: boolean;
 }
 
@@ -293,7 +293,9 @@ export function buildCodexSessionProviderScope(input: {
 
   const currentChoice = choices.find((c) => c.id === current);
   const currentLabel = currentChoice?.label || codexProviderDisplayLabel(current, snap.providers);
-  const realChoiceCount = choices.filter((c) => c.unavailableReason !== 'provider-not-found').length;
+  const realChoiceCount = choices.filter(
+    (c) => c.unavailableReason !== 'provider-not-found' && c.unavailableReason !== 'openai-auth-missing',
+  ).length;
   return {
     kind: 'codex-provider',
     current,
@@ -323,5 +325,58 @@ export function resolveSessionProviderDisplayParts(
     model: cleanModel,
     combined: `${provider} / ${cleanModel}`,
     alreadyPrefixed: false,
+  };
+}
+
+/** 按会话绑定的 Codex Provider 挑选有效目录与默认思考档/模型（无显式绑定或场景 A 才回退全局默认目录）。 */
+export function resolveCodexCatalogForSession(input: {
+  engine: EngineId | string | undefined;
+  sessionProviderId?: string;
+  codexSnap: Pick<
+    CodexConfigSnapshot,
+    'activeProvider' | 'providers' | 'authMode' | 'requiresOpenaiAuth' | 'model' | 'providerConfigIssue'
+  > | null | undefined;
+  codexProviderCatalogs?: Readonly<Record<string, CodexProviderCatalog>> | null;
+  globalCatalog: CodexCatalogModel[];
+  globalDefaultEffort?: string;
+  globalDefaultModel?: string;
+}): {
+  catalog: CodexCatalogModel[];
+  defaultEffort?: string;
+  defaultModel?: string;
+  /** 非默认 Provider 的专属目录是否已加载（未就绪前禁止误钳制思考档或用全局目录循环切换）。 */
+  catalogReady: boolean;
+} {
+  if (!engineSupportsSessionProviderSwitch(input.engine)) {
+    return {
+      catalog: input.globalCatalog,
+      defaultEffort: input.globalDefaultEffort,
+      defaultModel: input.globalDefaultModel,
+      catalogReady: true,
+    };
+  }
+  const activeConfigProvider = input.codexSnap?.activeProvider?.trim() || DEFAULT_CODEX_PROVIDER_ID;
+  const effectiveProviderId = resolveCodexEffectiveProviderId(
+    input.sessionProviderId,
+    input.codexSnap?.activeProvider,
+  );
+  const scope = buildCodexSessionProviderScope({
+    snapshot: input.codexSnap,
+    sessionProviderId: input.sessionProviderId,
+  });
+  if (scope?.effectiveMultiProvider && effectiveProviderId !== activeConfigProvider) {
+    const entry = input.codexProviderCatalogs?.[effectiveProviderId];
+    return {
+      catalog: entry?.models ? [...entry.models] : [],
+      defaultEffort: entry?.defaultEffort,
+      defaultModel: entry?.defaultModel,
+      catalogReady: entry !== undefined,
+    };
+  }
+  return {
+    catalog: input.globalCatalog,
+    defaultEffort: input.globalDefaultEffort,
+    defaultModel: input.globalDefaultModel,
+    catalogReady: true,
   };
 }

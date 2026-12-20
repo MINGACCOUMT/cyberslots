@@ -122,6 +122,45 @@ describe('Remote Codex multi-provider RPC & catalog isolation', () => {
     fallbacks.setCodexSnapshot({ ...openAiSnap, activeProvider: 'minimax' });
     expect(fallbacks.getModels('codex', scopeDefault)).toBeUndefined();
     expect(fallbacks.getModels('codex', 'provider:openai')).toBeUndefined();
+
+    // catalogModels 摘要变更会推进 provider:default 代次并清空旧桶，但不误推进无关非激活 provider:deepseek 代次
+    fallbacks.setModels('codex', ['ds-keep'], scopeDs);
+    fallbacks.setModels('codex', ['old-default'], scopeDefault);
+    const defaultEpochBefore = fallbacks.codexEpoch(scopeDefault);
+    const dsEpochBefore = fallbacks.codexEpoch(scopeDs);
+    fallbacks.setCodexSnapshot({
+      ...openAiSnap,
+      activeProvider: 'minimax',
+      catalogModels: [{ slug: 'mm-v2', efforts: ['low', 'high'], defaultEffort: 'high' }],
+    });
+    expect(fallbacks.codexEpoch(scopeDefault)).toBeGreaterThan(defaultEpochBefore);
+    expect(fallbacks.getModels('codex', scopeDefault)).toBeUndefined();
+    expect(fallbacks.codexEpoch(scopeDs)).toBe(dsEpochBefore);
+    expect(fallbacks.getModels('codex', scopeDs)).toEqual(['ds-keep']);
+    // 非激活新增 provider 会清掉旧同名桶，不误清无关已存在桶
+    fallbacks.setModels('codex', ['stale-new'], 'provider:newprov');
+    fallbacks.setCodexSnapshot({
+      ...openAiSnap,
+      activeProvider: 'minimax',
+      catalogModels: [{ slug: 'mm-v2', efforts: ['low', 'high'], defaultEffort: 'high' }],
+      providers: [
+        ...openAiSnap.providers,
+        { id: 'newprov', name: 'NewProv', baseUrl: 'https://np.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+      ],
+    });
+    expect(fallbacks.getModels('codex', 'provider:newprov')).toBeUndefined();
+    expect(fallbacks.getModels('codex', scopeDs)).toEqual(['ds-keep']);
+
+    // catalogModels 仅 displayName 变更也必须推进 provider:default 代次并清旧 labels 桶
+    fallbacks.setLabels('codex', { 'mm-v2': 'MiniMax Old' }, scopeDefault);
+    const labelEpochBefore = fallbacks.codexEpoch(scopeDefault);
+    fallbacks.setCodexSnapshot({
+      ...openAiSnap,
+      activeProvider: 'minimax',
+      catalogModels: [{ slug: 'mm-v2', displayName: 'MiniMax Renamed', efforts: ['low', 'high'], defaultEffort: 'high' }],
+    });
+    expect(fallbacks.codexEpoch(scopeDefault)).toBeGreaterThan(labelEpochBefore);
+    expect(fallbacks.getLabels('codex', scopeDefault)).toBeUndefined();
   });
 
   it('maps ProviderSwitchConfirmRequiredError to RemoteError 4092 and broadcasts on confirmed switch', async () => {

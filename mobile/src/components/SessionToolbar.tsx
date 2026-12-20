@@ -303,11 +303,6 @@ export function ModelEffortPicker({
   const [browsingCatalog, setBrowsingCatalog] = useState<CodexProviderCatalog | null>(null);
   const [browsingLoading, setBrowsingLoading] = useState(false);
   const [providerSwitching, setProviderSwitching] = useState(false);
-  const [pendingProviderConfirm, setPendingProviderConfirm] = useState<{
-    providerId: string;
-    providerLabel: string;
-    modelId: string;
-  } | null>(null);
 
   // 外部请求展开（超窗行条「换大模型」快捷入口）：nonce 驱动，重复点击重开。
   const pickerRequest = useRemoteStore((s) => s.modelPickerRequests[sessionId]);
@@ -322,7 +317,6 @@ export function ModelEffortPicker({
     setBrowsingProviderId(currentProviderId);
     setBrowsingCatalog(null);
     setQuery('');
-    setPendingProviderConfirm(null);
   }, [sessionId, currentProviderId]);
 
   useEffect(() => {
@@ -332,7 +326,6 @@ export function ModelEffortPicker({
       setPreviewIdx(null);
       setBrowsingProviderId(currentProviderId);
       setBrowsingCatalog(null);
-      setPendingProviderConfirm(null);
     }
   }, [sheetOpen, currentProviderId]);
 
@@ -392,7 +385,7 @@ export function ModelEffortPicker({
     langAutoLabel: t('langAuto'),
     showModelProvider,
   });
-  const modelHeading = presentation.activeParts.combined;
+  const activeParts = presentation.activeParts;
   const activeShortParts = presentation.activeShortParts;
   const isMultiProvider = presentation.multiProvider === true;
   const showProviderInBar =
@@ -518,9 +511,7 @@ export function ModelEffortPicker({
 
   const executeMobileProviderSwitch = async (
     providerId: string,
-    providerLabel: string,
     modelId: string,
-    confirmRebuild: boolean,
   ): Promise<void> => {
     setProviderSwitching(true);
     try {
@@ -528,15 +519,10 @@ export function ModelEffortPicker({
         sessionId,
         providerId,
         modelId,
-        confirmRebuild,
+        confirmRebuild: true,
         onToast,
       });
-      if (outcome.confirmRequired && !confirmRebuild) {
-        setPendingProviderConfirm({ providerId, providerLabel, modelId });
-        return;
-      }
       if (outcome.ok) {
-        setPendingProviderConfirm(null);
         setView('dashboard');
         setQuery('');
       }
@@ -551,7 +537,7 @@ export function ModelEffortPicker({
     haptics.impact('light');
     if (browsingDifferentProvider && browsingProviderChoice) {
       if (browsingBlocked) return;
-      void executeMobileProviderSwitch(browsingProviderChoice.id, browsingProviderChoice.label, cleanId, false);
+      void executeMobileProviderSwitch(browsingProviderChoice.id, cleanId);
       return;
     }
     setView('dashboard');
@@ -643,8 +629,13 @@ export function ModelEffortPicker({
                 className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center transition active:bg-bg-hover"
               >
                 <span className="shrink-0 text-accent text-[13px]">✦</span>
-                <span className="truncate text-[15px] font-semibold text-ink">
-                  {modelHeading}
+                <span className="min-w-0 text-[15px]">
+                  <ModelPillLabel
+                    parts={activeParts}
+                    showProvider={Boolean(activeParts.provider)}
+                    modelClassName="font-semibold text-ink"
+                    providerClassName="font-normal text-ink-faint"
+                  />
                 </span>
                 {/* 引擎启动期列表仍是兜底：主模型名旁给转圈，否则用户会把这唯一的
                     兜底名当成「该引擎只有一个模型」（桌面退化态胶囊转圈的手机端对应物）。 */}
@@ -943,31 +934,6 @@ export function ModelEffortPicker({
           )}
         </div>
       </Sheet>
-      <ConfirmDialog
-        open={pendingProviderConfirm !== null}
-        portal
-        busy={providerSwitching}
-        title={t('codexProviderSwitchConfirmTitle')}
-        message={
-          pendingProviderConfirm
-            ? t('codexProviderSwitchConfirmBody', {
-                provider: pendingProviderConfirm.providerLabel,
-                model: pendingProviderConfirm.modelId,
-              })
-            : ''
-        }
-        confirmLabel={t('codexProviderSwitchConfirmAction')}
-        onConfirm={() => {
-          if (!pendingProviderConfirm) return;
-          void executeMobileProviderSwitch(
-            pendingProviderConfirm.providerId,
-            pendingProviderConfirm.providerLabel,
-            pendingProviderConfirm.modelId,
-            true,
-          );
-        }}
-        onClose={() => setPendingProviderConfirm(null)}
-      />
     </>
   );
 }

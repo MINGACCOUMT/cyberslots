@@ -432,4 +432,33 @@ describe('summarizeModelProviders / resolveModelDisplayParts / buildEffectiveMod
     });
     expect(ghostFallback[0]?.groupLabel).toBe('WB Studio');
   });
+
+  it('modelOptionsFromWire 传入 resolveGroup 时对每一行生效，避免把 Codex 的 wb/ 前缀误拆成分组', () => {
+    const codexOpts = modelOptionsFromWire(
+      [
+        { value: 'wb/g:deepseek-flash', label: 'wb/g:deepseek-flash' },
+        { value: 'minimax-m4', label: 'minimax-m4' },
+      ],
+      {
+        current: 'wb/g:deepseek-flash',
+        resolveGroup: () => ({ group: '', groupLabel: '' }),
+      },
+    );
+    expect(codexOpts.every((o) => !o.group && !o.groupLabel)).toBe(true);
+    expect(summarizeModelProviders(codexOpts).isMultiProvider).toBe(false);
+
+    const groupedOpts = modelOptionsFromWire(
+      [{ value: 'trae/deepseek-flash', label: 'DeepSeek Flash' }],
+      {
+        resolveGroup: (v) =>
+          v.startsWith('trae/') ? { group: 'trae', groupLabel: 'Trae' } : { group: '', groupLabel: '' },
+      },
+    );
+    expect(groupedOpts[0]).toEqual({
+      value: 'trae/deepseek-flash',
+      label: 'DeepSeek Flash',
+      group: 'trae',
+      groupLabel: 'Trae',
+    });
+  });
 });

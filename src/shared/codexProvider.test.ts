@@ -7,6 +7,7 @@ import {
   codexProviderDisplayLabel,
   extractCodexHost,
   isConfirmRebuildError,
+  resolveCodexCatalogForSession,
   resolveCodexEffectiveProviderId,
   resolveSessionProviderDisplayParts,
   shouldDisableCodexWebSearch,
@@ -134,5 +135,75 @@ describe('codexProvider shared helpers', () => {
     expect(isConfirmRebuildError({ data: { code: CONFIRM_REBUILD_REQUIRED_CODE } })).toBe(true);
     expect(isConfirmRebuildError(new Error(`Error invoking remote method: ${CONFIRM_REBUILD_ERROR_TAG} confirm`))).toBe(true);
     expect(isConfirmRebuildError(new Error('network error'))).toBe(false);
+  });
+
+  it('keeps scene A single-provider when default openai is unauthenticated alongside one custom provider', () => {
+    const baseSnap = {
+      activeProvider: 'openai',
+      authMode: 'none' as const,
+      providers: [{ id: 'wb', name: 'WB', baseUrl: 'https://wb.example/v1', wireApi: 'responses', hasKey: true, ready: true }],
+    };
+    const scopeUnauthed = buildCodexSessionProviderScope({ snapshot: baseSnap });
+    expect(scopeUnauthed?.effectiveMultiProvider).toBe(false);
+    expect(scopeUnauthed?.providers.find((p) => p.id === 'openai')?.unavailableReason).toBe('openai-auth-missing');
+
+    const scopeAuthed = buildCodexSessionProviderScope({ snapshot: { ...baseSnap, authMode: 'chatgpt' } });
+    expect(scopeAuthed?.effectiveMultiProvider).toBe(true);
+
+    const scopeNoAuthNeeded = buildCodexSessionProviderScope({
+      snapshot: { ...baseSnap, requiresOpenaiAuth: false },
+    });
+    expect(scopeNoAuthNeeded?.effectiveMultiProvider).toBe(true);
+  });
+
+  it('selects pinned non-default provider catalog without falling back to global default efforts', () => {
+    const snap = {
+      activeProvider: 'custom',
+      authMode: 'none' as const,
+      providers: [
+        { id: 'custom', name: 'Custom', baseUrl: 'https://c.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+        { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://d.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+      ],
+    };
+    const globalCatalog = [{ slug: 'global-model', efforts: ['low', 'max'], defaultEffort: 'max' }];
+    const dsCatalog = [{ slug: 'ds-model', efforts: ['low', 'medium'], defaultEffort: 'medium' }];
+
+    expect(
+      resolveCodexCatalogForSession({
+        engine: 'codex',
+        sessionProviderId: 'deepseek',
+        codexSnap: snap,
+        codexProviderCatalogs: {
+          deepseek: { providerId: 'deepseek', providerLabel: 'DeepSeek', models: dsCatalog, defaultEffort: 'medium', source: 'endpoint', ready: true },
+        },
+        globalCatalog,
+        globalDefaultEffort: 'max',
+        globalDefaultModel: 'global-model',
+      }),
+    ).toEqual({ catalog: dsCatalog, defaultEffort: 'medium', defaultModel: undefined, catalogReady: true });
+
+    expect(
+      resolveCodexCatalogForSession({
+        engine: 'codex',
+        sessionProviderId: 'deepseek',
+        codexSnap: snap,
+        codexProviderCatalogs: {},
+        globalCatalog,
+        globalDefaultEffort: 'max',
+        globalDefaultModel: 'global-model',
+      }),
+    ).toEqual({ catalog: [], defaultEffort: undefined, defaultModel: undefined, catalogReady: false });
+
+    expect(
+      resolveCodexCatalogForSession({
+        engine: 'codex',
+        sessionProviderId: 'custom',
+        codexSnap: snap,
+        codexProviderCatalogs: {},
+        globalCatalog,
+        globalDefaultEffort: 'max',
+        globalDefaultModel: 'global-model',
+      }),
+    ).toEqual({ catalog: globalCatalog, defaultEffort: 'max', defaultModel: 'global-model', catalogReady: true });
   });
 });

@@ -420,7 +420,7 @@ export async function sessionGetProviderCatalog(
   });
 }
 
-/** session.switchProvider — 会话级切换 Codex Provider 与目标模型（有历史时要求显式 confirmRebuild）。 */
+/** session.switchProvider — 会话级切换 Codex Provider 与目标模型（有历史时默认直接重建并携带本地历史；显式 `confirmRebuild: false` 时拒绝）。 */
 export async function sessionSwitchProvider(
   host: RpcSessionControlHost,
   params: Record<string, unknown>,
@@ -433,7 +433,12 @@ export async function sessionSwitchProvider(
   const modelId = optStr(params.modelId, 256);
   const useProviderDefault = params.useProviderDefault === true;
   const effort = params.effort === null ? null : optStr(params.effort, 64);
-  const confirmRebuild = params.confirmRebuild === true;
+  const confirmRebuild =
+    params.confirmRebuild === true
+      ? true
+      : params.confirmRebuild === false
+        ? false
+        : undefined;
   let result: SwitchProviderResult;
   try {
     result = await sessions.switchProvider({
@@ -442,7 +447,7 @@ export async function sessionSwitchProvider(
       ...(modelId ? { modelId } : {}),
       ...(useProviderDefault ? { useProviderDefault: true } : {}),
       ...(effort !== undefined ? { effort } : {}),
-      ...(confirmRebuild ? { confirmRebuild: true } : {}),
+      ...(confirmRebuild !== undefined ? { confirmRebuild } : {}),
     });
   } catch (err) {
     if (err instanceof ProviderSwitchConfirmRequiredError) {

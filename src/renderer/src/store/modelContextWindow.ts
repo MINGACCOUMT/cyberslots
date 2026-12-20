@@ -1,3 +1,4 @@
+import { resolveCodexCatalogForSession } from '@shared/codexProvider';
 import { isContextOverflow } from '@shared/contextWindowNotice';
 import { engineManifest, type EngineModelCatalogSource } from '@shared/engines';
 import type { EngineId, KimiCatalogModel } from '@shared/types';
@@ -5,6 +6,7 @@ import type { EngineId, KimiCatalogModel } from '@shared/types';
 import type { ChatState } from './chatStoreTypes';
 import { antigravityMetadataModelsForSession } from './antigravityCatalogLoader';
 import { CTX_OVERFLOW_DISMISS_KEY, persistDismissMap } from './dismissMap';
+import { getEngineConfigsSnapshot } from './engineConfigsSnapshot';
 
 type SetFn = (fn: (s: ChatState) => Partial<ChatState>) => void;
 type GetFn = () => ChatState;
@@ -13,7 +15,7 @@ export type ModelContextWindowSource = Pick<
   ChatState,
   'codexCatalog' | 'kimiModels' | 'opencodeCatalog' | 'ompCatalog' | 'dshCatalog' | 'piModels' | 'antigravityModels'
 > &
-  Partial<Pick<ChatState, 'antigravitySlotModels' | 'antigravityActiveSlotModels'>>;
+  Partial<Pick<ChatState, 'antigravitySlotModels' | 'antigravityActiveSlotModels' | 'codexProviderCatalogs'>>;
 
 /** 引擎+模型 → 目录里声明的上下文窗口大小（token）。目录无此模型或未声明
  *  窗口时返回 undefined（保持原值，等引擎 usage 回推）。 */
@@ -23,6 +25,7 @@ export function contextWindowForModel(
   modelId: string,
   kimiCatalog?: ReadonlyArray<KimiCatalogModel>,
   antigravityAccountSlot?: number,
+  codexProviderId?: string,
 ): number | undefined {
   if (!modelId || !engine) return undefined;
   const source = engineManifest(engine)?.modelCatalogSource;
@@ -44,7 +47,14 @@ export function contextWindowForModel(
     'antigravity-probe': () =>
       agyModels.find((m) => m.slug === modelId)?.contextWindow ??
       snap.antigravityModels.find((m) => m.slug === modelId)?.contextWindow,
-    'codex-config': () => snap.codexCatalog.find((c) => c.slug === modelId)?.contextWindow,
+    'codex-config': () =>
+      resolveCodexCatalogForSession({
+        engine,
+        sessionProviderId: codexProviderId,
+        codexSnap: getEngineConfigsSnapshot()?.codex,
+        codexProviderCatalogs: snap.codexProviderCatalogs,
+        globalCatalog: snap.codexCatalog,
+      }).catalog.find((c) => c.slug === modelId)?.contextWindow,
     'claude-aliases': () => undefined,
   };
   return readers[source]();
@@ -76,6 +86,7 @@ export function syncUsageContextWindow(
     modelId,
     s.ui[sessionId]?.models.catalog,
     meta.antigravityAccountSlot,
+    meta.codexProviderId,
   );
   if (!size || size <= 0 || size === usage.size) return;
   set((state) => ({

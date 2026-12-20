@@ -484,6 +484,8 @@ export function modelOptionsFromWire(
     providers?: Readonly<Record<string, string>> | null;
     providerNames?: Readonly<Record<string, string>> | null;
     visibilityRows?: readonly WireVisibilityRow[] | null;
+    /** 引擎感知的每行分组解析器（优先于 `modelProviderOf` 前缀切分；无 Provider 维度引擎返回空组）。 */
+    resolveGroup?: (value: string) => { group: string; groupLabel: string };
     resolveGhostGroup?: (value: string) => { group: string; groupLabel: string };
     /** 当前值不在目录里时用于构造兜底行的展示名（缺省用 value 原样）。 */
     labelFor?: (value: string) => string;
@@ -491,10 +493,22 @@ export function modelOptionsFromWire(
   },
 ): ModelOption[] {
   const out: ModelOption[] = models.map((m) => {
-    const group = m.provider ?? modelProviderOf(m.value, src?.providers);
+    let group = m.provider ?? '';
+    let resolvedLabel = '';
+    if (!group) {
+      if (src?.providers) {
+        group = modelProviderOf(m.value, src.providers);
+      } else if (src?.resolveGroup) {
+        const rg = src.resolveGroup(m.value);
+        group = rg.group;
+        resolvedLabel = rg.groupLabel;
+      } else if (!src?.resolveGhostGroup) {
+        group = modelProviderOf(m.value);
+      }
+    }
     const groupLabel = m.providerLabel
       ? modelProviderLabel(group, { ...(src?.providerNames ?? {}), ...(group ? { [group]: m.providerLabel } : {}) })
-      : modelProviderLabel(group, src?.providerNames);
+      : resolvedLabel || modelProviderLabel(group, src?.providerNames);
     return {
       value: m.value,
       label: stripProviderPrefix(m.label, [m.providerLabel, m.provider]),
@@ -520,7 +534,7 @@ export function modelOptionsFromWire(
             ...(group ? { group, groupLabel } : {}),
           };
         }
-        const resolved = src?.resolveGhostGroup?.(value);
+        const resolved = (src?.resolveGroup ?? src?.resolveGhostGroup)?.(value);
         const group = resolved?.group ?? '';
         const groupLabel = resolved?.groupLabel || (group ? modelProviderLabel(group, src?.providerNames) : '');
         return {

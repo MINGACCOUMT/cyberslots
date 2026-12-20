@@ -56,11 +56,15 @@ export class RemoteCatalogFallbacks {
   private codexSnap: CodexConfigSnapshot | undefined;
   private codexActiveSig: string | undefined;
   private readonly codexProviderSigs = new Map<string, string>();
+  private codexEpochSeq = 0;
+  private readonly codexBucketEpochs = new Map<string, number>();
   private agyEpoch = 0;
   private agyGlobalEpoch = 0;
   private readonly agySlotEpochs = new Map<RemoteCatalogSlotScope, number>();
 
   private clearCodexBucket(scope: string): void {
+    this.codexEpochSeq += 1;
+    this.codexBucketEpochs.set(scope, this.codexEpochSeq);
     for (const key of [...this.labels.keys()]) {
       if (key === scope) this.labels.delete(key);
     }
@@ -72,28 +76,66 @@ export class RemoteCatalogFallbacks {
     }
   }
 
+  /** 读取 Codex 远端目录分桶失效代次（供异步水合防旧配置回写）。 */
+  codexEpoch(scope?: RemoteCatalogScope): number {
+    if (scope === undefined) return this.codexEpochSeq;
+    const key = scopeKey('codex', scope);
+    if (scope === 'provider:default') {
+      return Math.max(this.codexBucketEpochs.get('codex') ?? 0, this.codexBucketEpochs.get(key) ?? 0);
+    }
+    return this.codexBucketEpochs.get(key) ?? 0;
+  }
+
   setCodexSnapshot(snap: CodexConfigSnapshot | undefined): void {
     const prevActiveSig = this.codexActiveSig;
     const prevActiveId = this.codexSnap
       ? this.codexSnap.activeProvider?.trim() || 'openai'
       : undefined;
     const prevAuthSig = this.codexSnap
-      ? `${this.codexSnap.authMode}|${String(this.codexSnap.requiresOpenaiAuth ?? '')}`
+      ? JSON.stringify([this.codexSnap.authMode, this.codexSnap.requiresOpenaiAuth ?? null])
       : undefined;
     const nextAuthSig = snap
-      ? `${snap.authMode}|${String(snap.requiresOpenaiAuth ?? '')}`
+      ? JSON.stringify([snap.authMode, snap.requiresOpenaiAuth ?? null])
       : undefined;
     const nextProviderSigs = new Map<string, string>();
     for (const p of snap?.providers ?? []) {
       if (!p.id) continue;
       nextProviderSigs.set(
         p.id,
-        `${p.baseUrl}|${p.wireApi}|${p.authKind ?? ''}|${String(p.requiresOpenaiAuth ?? '')}|${p.profileModel ?? ''}|${p.profileEffort ?? ''}|${p.profileCatalogRef ?? ''}|${(p.profileModels ?? []).join(',')}|${p.ready ?? p.hasKey}|${p.invalidReason ?? ''}`,
+        JSON.stringify([
+          p.baseUrl,
+          p.wireApi,
+          p.authKind ?? '',
+          p.requiresOpenaiAuth ?? null,
+          p.profileModel ?? '',
+          p.profileEffort ?? '',
+          p.profileCatalogRef ?? '',
+          p.profileModels ?? [],
+          p.ready ?? p.hasKey,
+          p.invalidReason ?? '',
+        ]),
       );
     }
     const activeId = snap?.activeProvider?.trim() || 'openai';
+    const catalogModelsSig = (snap?.catalogModels ?? []).map((m) => [
+      m.slug,
+      m.displayName ?? '',
+      m.isDefault ?? false,
+      m.defaultEffort ?? '',
+      m.efforts ?? [],
+      m.contextWindow ?? null,
+      m.inputModalities ?? [],
+    ]);
     const nextActiveSig = snap
-      ? `${activeId}|${snap.model ?? ''}|${snap.reasoningEffort ?? ''}|${snap.catalogRef ?? ''}|${nextAuthSig ?? ''}|${nextProviderSigs.get(activeId) ?? ''}`
+      ? JSON.stringify([
+          activeId,
+          snap.model ?? '',
+          snap.reasoningEffort ?? '',
+          snap.catalogRef ?? '',
+          nextAuthSig ?? '',
+          nextProviderSigs.get(activeId) ?? '',
+          catalogModelsSig,
+        ])
       : undefined;
     this.codexSnap = snap;
     this.codexActiveSig = nextActiveSig;
@@ -109,6 +151,13 @@ export class RemoteCatalogFallbacks {
     for (const [id, prevSig] of this.codexProviderSigs) {
       if (nextProviderSigs.get(id) !== prevSig) {
         this.clearCodexBucket(`codex#provider:${id}`);
+      }
+    }
+    if (prevActiveSig !== undefined) {
+      for (const id of nextProviderSigs.keys()) {
+        if (!this.codexProviderSigs.has(id)) {
+          this.clearCodexBucket(`codex#provider:${id}`);
+        }
       }
     }
     this.codexProviderSigs.clear();

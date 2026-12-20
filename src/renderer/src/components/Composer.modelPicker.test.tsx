@@ -854,4 +854,66 @@ describe('ModelPicker opencode 默认模型解析与目录入口（C1）', () =>
     root.unmount();
     container.remove();
   });
+
+  it('★ 仪表盘标题复用 ModelPillLabel：Provider 柔和截断优先保模型名，且仅 Provider 溢出时悬停 Tip 仍显示完整组合', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'omp', modelId: 'deepseek-official/DeepSeek-V4.1-Flash' }],
+      ui: {
+        [SID]: {
+          ...uiWithModels(),
+          models: {
+            current: 'deepseek-official/DeepSeek-V4.1-Flash',
+            available: ['deepseek-official/DeepSeek-V4.1-Flash', 'openai/gpt-5'],
+          },
+        },
+      },
+      settings: { language: 'zh' } as never,
+      ompCatalog: {
+        models: [
+          {
+            slug: 'deepseek-official/DeepSeek-V4.1-Flash',
+            provider: 'deepseek-official',
+            providerName: 'deepseek-official',
+            modelID: 'DeepSeek-V4.1-Flash',
+            displayName: 'DeepSeek-V4.1-Flash',
+          },
+          { slug: 'openai/gpt-5', provider: 'openai', providerName: 'OpenAI', modelID: 'gpt-5', displayName: 'GPT-5' },
+        ],
+      } as never,
+      opencodeCatalog: null,
+      codexCatalog: [],
+      kimiModels: [],
+      claudeModelLabels: {},
+      efforts: {},
+    });
+    const { container, root } = mountPicker();
+    await act(async () => {
+      root.render(<ModelPicker sessionId={SID} />);
+    });
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+    const providerSpan = mainRow.querySelector('[data-model-pill-provider]') as HTMLElement | null;
+    const modelSpan = mainRow.querySelector('[data-model-pill-name]') as HTMLElement | null;
+    expect(providerSpan?.textContent).toBe('deepseek-official');
+    expect(providerSpan?.className).toContain('max-w-[72px]');
+    expect(providerSpan?.className).toContain('shrink-[2]');
+    expect(modelSpan?.textContent).toBe('DeepSeek-V4.1-Flash');
+    expect(modelSpan?.className).toContain('shrink');
+    expect(modelSpan?.className).not.toContain('shrink-[2]');
+
+    Object.defineProperty(providerSpan!, 'scrollWidth', { value: 140, configurable: true });
+    Object.defineProperty(providerSpan!, 'clientWidth', { value: 72, configurable: true });
+    act(() => {
+      providerSpan!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('deepseek-official/DeepSeek-V4.1-Flash');
+    root.unmount();
+    container.remove();
+  });
 });

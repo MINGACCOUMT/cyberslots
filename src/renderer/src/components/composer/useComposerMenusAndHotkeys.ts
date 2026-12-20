@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
+import { resolveCodexCatalogForSession } from '@shared/codexProvider';
 import { shouldTriggerSendKey } from '@shared/sendKey';
 import type { FsNode, SlashItem } from '@shared/ipc';
 import {
@@ -13,6 +14,7 @@ import { useT } from '../../i18n';
 import { anyNonZoomOverlayOpen, registerComposerHandler } from '../../shortcuts';
 import { antigravityModelsForSession } from '../../store/antigravityCatalogLoader';
 import { useChatStore } from '../../store/chatStore';
+import { getEngineConfigsSnapshot } from '../../store/engineConfigsSnapshot';
 import { useSessionLinkStore } from '../../store/sessionLinkStore';
 import { showToast } from '../../store/toastStore';
 import { changeSessionEffort, changeSessionModel } from '../../store/sessionSettingController';
@@ -107,12 +109,21 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
     type ChatSnapshot = ReturnType<typeof useChatStore.getState>;
     const fallbackFor = (s: ChatSnapshot, m: ChatSnapshot['sessions'][number]) => {
       const uiModels = s.ui[sessionId]?.models;
-      return modelPickerFallback({
+      const sessionCodex = resolveCodexCatalogForSession({
+        engine: m.engine,
+        sessionProviderId: m.codexProviderId,
+        codexSnap: getEngineConfigsSnapshot()?.codex,
+        codexProviderCatalogs: s.codexProviderCatalogs,
+        globalCatalog: s.codexCatalog,
+        globalDefaultEffort: s.codexDefaultEffort,
+        globalDefaultModel: s.codexDefaultModel,
+      });
+      const fb = modelPickerFallback({
         engine: m.engine,
         current: uiModels?.current || m.modelId || '',
         runtimeAvailable: uiModels?.available ?? [],
-        codexSlugs: s.codexCatalog.map((c) => c.slug),
-        codexDefaultModel: s.codexDefaultModel || s.codexCatalog.find((c) => c.isDefault)?.slug,
+        codexSlugs: sessionCodex.catalog.map((c) => c.slug),
+        codexDefaultModel: sessionCodex.defaultModel || sessionCodex.catalog.find((c) => c.isDefault)?.slug,
         ompCatalog: s.ompCatalog,
         opencodeCatalog: s.opencodeCatalog,
         piModels: s.piModels,
@@ -121,13 +132,15 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
         settings: s.settings,
         dshCatalog: s.dshCatalog,
       });
+      return { ...fb, sessionCodex, hasRuntimeAvailable: Boolean(uiModels?.available?.length) };
     };
 
     const cycleModel = (dir: 1 | -1): void => {
       const s = useChatStore.getState();
       const m = s.sessions.find((x) => x.id === sessionId);
       if (!m || m.archived) return;
-      const { current, active, available } = fallbackFor(s, m);
+      const { current, active, available, sessionCodex, hasRuntimeAvailable } = fallbackFor(s, m);
+      if (!sessionCodex.catalogReady && !hasRuntimeAvailable) return;
       if (available.length < 2) return;
       const base = current || active;
       const idx = available.indexOf(base);
@@ -141,7 +154,8 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
       const m = s.sessions.find((x) => x.id === sessionId);
       if (!m || m.archived) return;
       const uiState = s.ui[sessionId];
-      const { current, active, available } = fallbackFor(s, m);
+      const { current, active, available, sessionCodex } = fallbackFor(s, m);
+      if (!sessionCodex.catalogReady) return;
       const activeModel = current || active || available[0] || m.modelId || '';
       const resolved = resolveEffectiveEffort({
         engine: m.engine,
@@ -149,8 +163,8 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
         activeModel,
         kimiModels: s.kimiModels,
         kimiCatalog: uiState?.models?.catalog,
-        codexCatalog: s.codexCatalog,
-        codexDefaultEffort: s.codexDefaultEffort,
+        codexCatalog: sessionCodex.catalog,
+        codexDefaultEffort: sessionCodex.defaultEffort,
         opencodeCatalog: s.opencodeCatalog,
         ompCatalog: s.ompCatalog,
         dshCatalog: s.dshCatalog,

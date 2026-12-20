@@ -48,9 +48,36 @@ const ENDPOINT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 interface ParsedCodexProviderInternal {
   readonly entry: CodexConfigProvider;
   /** 仅限主进程内存内用于 `/models` 发现；永不外传/落日志。 */
+  readonly rawBaseUrl: string;
   readonly bearerToken?: string;
   readonly httpHeaders?: Record<string, string>;
   readonly envHttpHeaders?: Record<string, string>;
+}
+
+/** 剥离 base_url 中的 userinfo / query / fragment，避免内嵌凭据流入公开快照或 UI（非 http(s) 或无法可靠解析时置空）。 */
+export function sanitizePublicBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function urlHasAuthMaterial(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return Boolean(parsed.username || parsed.password || parsed.search);
+  } catch {
+    return true;
+  }
 }
 
 export interface ParsedCodexProvidersDoc {
@@ -321,10 +348,11 @@ export function parseCodexProvidersFromDoc(
           issues.push(`provider "${id}" model_catalog_json not found: ${prof.catalogRef}`);
         }
       }
+      const rawBaseUrl = optStr(raw.base_url) ?? '';
       const entry: CodexConfigProvider = {
         id,
         name: optStr(raw.name),
-        baseUrl: optStr(raw.base_url) ?? '',
+        baseUrl: sanitizePublicBaseUrl(rawBaseUrl),
         wireApi: optStr(raw.wire_api) ?? 'responses',
         envKey: auth.envKey,
         hasKey: invalidReason ? false : auth.ready,
@@ -340,6 +368,7 @@ export function parseCodexProvidersFromDoc(
       providers.push(entry);
       internal.set(id, {
         entry,
+        rawBaseUrl,
         bearerToken: auth.bearerToken,
         httpHeaders: auth.httpHeaders,
         envHttpHeaders: auth.envHttpHeaders,
@@ -603,6 +632,7 @@ async function fetchEndpointModels(
   baseUrl: string,
   headers: Record<string, string>,
   fetchImpl: typeof fetch,
+  hasAuthMaterial: boolean,
 ): Promise<{ models: CodexCatalogModel[]; error?: string }> {
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
@@ -613,17 +643,13 @@ async function fetchEndpointModels(
     : [`${cleanBase}/models`, `${cleanBase}/v1/models`];
 
   let lastError: string | undefined;
-  const SENSITIVE_AUTH_HEADERS = new Set([
-    'authorization',
-    'proxy-authorization',
-    'x-api-key',
-    'api-key',
-    'x-auth-token',
-  ]);
-  const hasAuthHeader = Object.keys(headers).some((k) => SENSITIVE_AUTH_HEADERS.has(k.toLowerCase()));
+  const hasSensitiveOrCustomHeader =
+    hasAuthMaterial ||
+    urlHasAuthMaterial(cleanBase) ||
+    Object.keys(headers).some((k) => k.toLowerCase() !== 'accept');
   for (const url of candidates) {
-    if (hasAuthHeader && /^http:\/\//i.test(url)) {
-      log.warn('engine.codex', 'refusing to send bearer credentials over plaintext http /models discovery');
+    if (hasSensitiveOrCustomHeader && /^http:\/\//i.test(url)) {
+      log.warn('engine.codex', 'refusing to send credentials or custom headers over plaintext http /models discovery');
       lastError = 'plaintext http rejected for authenticated /models discovery';
       break;
     }
@@ -869,9 +895,20 @@ export function discoverCodexProviderCatalog(
 
     let endpointError: string | undefined;
     let fromEndpoint = false;
-    if (internal && entry?.baseUrl && ready) {
+    if (internal && internal.rawBaseUrl && ready) {
       const headers = buildAuthHeadersForEndpoint(internal, env);
-      const fetched = await fetchEndpointModels(entry.baseUrl, headers, opts.fetchImpl ?? fetch);
+      const hasAuthMaterial = Boolean(
+        internal.bearerToken ||
+          envValue(internal.entry.envKey, env) ||
+          (internal.httpHeaders && Object.keys(internal.httpHeaders).length > 0) ||
+          (internal.envHttpHeaders && Object.keys(internal.envHttpHeaders).length > 0),
+      );
+      const fetched = await fetchEndpointModels(
+        internal.rawBaseUrl,
+        headers,
+        opts.fetchImpl ?? fetch,
+        hasAuthMaterial,
+      );
       if (fetched.models.length > 0) {
         fromEndpoint = true;
         for (const m of fetched.models) pushModel(m);

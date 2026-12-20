@@ -7,6 +7,7 @@ import {
   formatSelectedModelLabel,
   shouldShowModelSearch,
   summarizeModelProviders,
+  type ModelDisplayParts,
   type ModelOption,
 } from '@shared/modelCatalog';
 import { type SubagentCapability } from '@shared/subagentCapabilities';
@@ -16,6 +17,7 @@ import { subagentInheritLabel, useT } from '../../i18n';
 import { ENGINE_LABELS } from '../EngineIcon';
 import { HeightMorph } from '../HeightMorph';
 import { ModelList } from '../ModelList';
+import { ModelPillLabel } from '../ModelPillLabel';
 import { Tip } from '../Tip';
 import { CodexProviderSwitcher } from './CodexProviderSwitcher';
 import { EffortSlider } from './ComposerBars';
@@ -71,7 +73,7 @@ export function OpenCodeDetailCard({
 }
 
 export function ModelPickerDashboard({
-  activeLabel,
+  activeParts,
   resolved,
   effortDisplay,
   effortItemLabel,
@@ -84,7 +86,7 @@ export function ModelPickerDashboard({
   subagentCount,
   onOpenSubagents,
 }: {
-  activeLabel: string;
+  activeParts: ModelDisplayParts;
   resolved: { index: number; options: string[]; value: string; explicit?: boolean } | null;
   effortDisplay: string;
   effortItemLabel: (e: string) => string;
@@ -115,10 +117,15 @@ export function ModelPickerDashboard({
         className="group flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-center transition hover:bg-bg-hover active:scale-[0.99]"
       >
         <span className="shrink-0 text-accent text-[12px]">✦</span>
-        {/* 长 `provider/模型名` 在 320px 浮层里会被 truncate 掉模型名尾部：截断时才弹完整组合（Tooltip 规范：禁原生 title）。 */}
-        <Tip content={activeLabel} onlyOverflow>
-          <span className="truncate text-[13.5px] font-semibold text-ink transition-colors group-hover:text-accent">
-            {activeLabel}
+        {/* 长 `provider/模型名` 在 320px 浮层里复用输入框同款 ModelPillLabel：优先保模型名，Provider 柔和上限截断；溢出时 Tip 展示完整组合。 */}
+        <Tip content={activeParts.combined} onlyOverflow overflowScope="children">
+          <span className="min-w-0 text-[13.5px]">
+            <ModelPillLabel
+              parts={activeParts}
+              showProvider={Boolean(activeParts.provider)}
+              modelClassName="font-semibold text-ink transition-colors group-hover:text-accent"
+              providerClassName="font-normal text-ink-faint"
+            />
           </span>
         </Tip>
         <ChevronRight size={13} className="shrink-0 text-ink-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />

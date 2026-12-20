@@ -8,6 +8,7 @@ import {
   parseCodexProvidersFromDoc,
   parseRemoteModelsResponse,
   resolveCodexProviderLaunchPlan,
+  sanitizePublicBaseUrl,
   sanitizeTomlError,
 } from './codexProviders';
 
@@ -252,5 +253,91 @@ describe('codexProviders config parser & discovery', () => {
       { home, authMode: 'none', env: { K: '1', K2: '2' } },
     );
     expect(missingProf.providerConfigIssue).toContain('non-existent-ds.json');
+  });
+
+  it('blocks custom http_headers/env_http_headers on plaintext http and strips credentials from public baseUrl', async () => {
+    const home = makeTempHome();
+    writeFileSync(
+      join(home, 'config.toml'),
+      [
+        'model_provider = "customhdr"',
+        '[model_providers.customhdr]',
+        'name = "CustomHdr"',
+        'base_url = "http://insecure.example/v1"',
+        'wire_api = "responses"',
+        'http_headers = { "X-Custom-Key" = "placeholder-custom" }',
+        '',
+        '[model_providers.envhdr]',
+        'name = "EnvHdr"',
+        'base_url = "http://insecure-env.example/v1"',
+        'wire_api = "responses"',
+        'env_http_headers = { "X-Env-Secret" = "TEST_ENV_HDR" }',
+        '',
+        '[model_providers.credurl]',
+        'name = "CredUrl"',
+        'base_url = "https://user:pass@gw.example/v1?api_key=secret#frag"',
+        'wire_api = "responses"',
+        'experimental_bearer_token = "placeholder-credurl"',
+      ].join('\n'),
+    );
+    const neverFetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => '{"data":[]}' })) as unknown as typeof fetch;
+    const customCat = await discoverCodexProviderCatalog('customhdr', { home, fetchImpl: neverFetch });
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(customCat.error).toContain('plaintext http');
+
+    const envCat = await discoverCodexProviderCatalog('envhdr', {
+      home,
+      env: { TEST_ENV_HDR: 'placeholder-env-secret' },
+      fetchImpl: neverFetch,
+    });
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(envCat.error).toContain('plaintext http');
+
+    const doc = parseCodexProvidersFromDoc(
+      {
+        model_provider: 'credurl',
+        model_providers: {
+          credurl: {
+            name: 'CredUrl',
+            base_url: 'https://user:pass@gw.example/v1?api_key=secret#frag',
+            wire_api: 'responses',
+            experimental_bearer_token: 'placeholder-credurl',
+          },
+        },
+      },
+      { home, authMode: 'none' },
+    );
+    expect(doc.providers[0]?.baseUrl).toBe('https://gw.example/v1');
+    expect(doc.providers[0]?.baseUrl).not.toContain('pass');
+    expect(doc.providers[0]?.baseUrl).not.toContain('secret');
+    expect(doc.internal.get('credurl')?.rawBaseUrl).toBe('https://user:pass@gw.example/v1?api_key=secret#frag');
+
+    // URL 内嵌 userinfo / query 的明文 HTTP 请求同样拒绝（即使未配置额外 header/token）
+    writeFileSync(
+      join(home, 'config.toml'),
+      [
+        'model_provider = "urlquery"',
+        '[model_providers.urlquery]',
+        'name = "UrlQuery"',
+        'base_url = "http://insecure.example/v1?api_key=placeholder-secret"',
+        'wire_api = "responses"',
+        'requires_openai_auth = false',
+        '',
+        '[model_providers.urluserinfo]',
+        'name = "UrlUserinfo"',
+        'base_url = "http://user:placeholder-pass@insecure.example/v1"',
+        'wire_api = "responses"',
+        'requires_openai_auth = false',
+      ].join('\n'),
+    );
+    const queryCat = await discoverCodexProviderCatalog('urlquery', { home, fetchImpl: neverFetch });
+    const userinfoCat = await discoverCodexProviderCatalog('urluserinfo', { home, fetchImpl: neverFetch });
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(queryCat.error).toContain('plaintext http');
+    expect(userinfoCat.error).toContain('plaintext http');
+
+    // 畸形 / 协议相对 URL 无法可靠解析时返回空串，绝不泄漏 userinfo
+    expect(sanitizePublicBaseUrl('//user:placeholder-pass@evil.example/v1')).toBe('');
+    expect(sanitizePublicBaseUrl('user:placeholder-pass@evil.example/v1')).toBe('');
   });
 });

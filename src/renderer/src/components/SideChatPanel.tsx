@@ -24,6 +24,11 @@ import { useEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
 import { antigravityModelsForSession } from '../store/antigravityCatalogLoader';
 import { needsPiCatalog } from '../store/piCatalogLoader';
 import { antigravityAccountPoolSupported, mergeAntigravityCatalogModels } from '@shared/antigravity';
+import {
+  buildCodexSessionProviderScope,
+  engineSupportsSessionProviderSwitch,
+  resolveCodexCatalogForSession,
+} from '@shared/codexProvider';
 import { modelDisplayLabel } from '@shared/engineModelCatalog';
 import { hiddenModelSlugs, modelPickerFallback } from './modelPickerFallback';
 import { formatComposerEffortDisplay } from './composerBarLayout';
@@ -56,6 +61,7 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
   const ui = useChatStore((s) => s.ui[sessionId]);
   const settings = useChatStore((s) => s.settings);
   const catalog = useChatStore((s) => s.codexCatalog);
+  const codexProviderCatalogs = useChatStore((s) => s.codexProviderCatalogs);
   const ompCatalog = useChatStore((s) => s.ompCatalog);
   const ocCatalog = useChatStore((s) => s.opencodeCatalog);
   const dshCatalog = useChatStore((s) => s.dshCatalog);
@@ -227,12 +233,28 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
       })()
     : undefined;
 
+  const sessionCodex = resolveCodexCatalogForSession({
+    engine: meta?.engine,
+    sessionProviderId: meta?.codexProviderId,
+    codexSnap: engineSnap?.codex,
+    codexProviderCatalogs,
+    globalCatalog: catalog,
+    globalDefaultEffort: cfgDefaultEffort,
+    globalDefaultModel: codexDefaultModel,
+  });
+  const codexProviderScope = engineSupportsSessionProviderSwitch(meta?.engine)
+    ? buildCodexSessionProviderScope({
+        snapshot: engineSnap?.codex,
+        sessionProviderId: meta?.codexProviderId,
+      })
+    : undefined;
+
   const { current: curModel, available: availModels, active: fbActive } = modelPickerFallback({
     engine: meta?.engine,
     current: ui?.models?.current || meta?.modelId || '',
     runtimeAvailable: ui?.models?.available ?? [],
-    codexSlugs: catalog.map((c) => c.slug),
-    codexDefaultModel: codexDefaultModel || catalog.find((c) => c.isDefault)?.slug,
+    codexSlugs: sessionCodex.catalog.map((c) => c.slug),
+    codexDefaultModel: sessionCodex.defaultModel || sessionCodex.catalog.find((c) => c.isDefault)?.slug,
     ompCatalog,
     opencodeCatalog: ocCatalog,
     piModels,
@@ -245,7 +267,7 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
   const labelFor = (id: string, short?: boolean): string =>
     modelDisplayLabel(meta?.engine, id, {
-      codexCatalog: catalog,
+      codexCatalog: sessionCodex.catalog,
       ompCatalog,
       opencodeCatalog: ocCatalog,
       dshCatalog,
@@ -261,13 +283,14 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
     engine: meta?.engine,
     available: availModels,
     piCatalogEngine: needsPiCatalog(meta?.engine),
-    codexCatalog: catalog,
+    codexCatalog: sessionCodex.catalog,
     ompCatalog,
     opencodeCatalog: ocCatalog,
     dshCatalog,
     piModels,
     kimiCatalog: ui?.models?.catalog,
     kimiProviders: engineSnap?.kimi.providers,
+    providerScope: codexProviderScope,
     activeId: activeModelId,
     showModelProvider,
     labelFor: (slug) => labelFor(slug),
@@ -279,8 +302,8 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
     activeModel: activeModelId,
     kimiModels,
     kimiCatalog: ui?.models?.catalog,
-    codexCatalog: catalog,
-    codexDefaultEffort: cfgDefaultEffort,
+    codexCatalog: sessionCodex.catalog,
+    codexDefaultEffort: sessionCodex.defaultEffort,
     opencodeCatalog: ocCatalog,
     ompCatalog,
     dshCatalog,

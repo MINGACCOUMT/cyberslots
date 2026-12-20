@@ -15,6 +15,7 @@ import {
 } from '@shared/subagentPresets';
 import { isValidSubagentModel, subagentCapability } from '@shared/subagentCapabilities';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
+import { resolveWireModelGroup } from '@shared/engineModelCatalog';
 // 移动端 EngineId 是 string 别名（跨进程协议值不做收窄），@shared 的判定按引擎
 // union 收窄 → 调用处显式断言；未知引擎由各函数自身兜底。
 import { engineDisplayLabel, filterKnownEngineIds, type EngineId as SharedEngineId } from '@shared/types';
@@ -358,7 +359,12 @@ function SubagentRolesSection({
   const optionsFor = (current: string): ModelOption[] =>
     modelOptionsFromWire(
       [{ value: 'inherit', label: t('engineDefaultFollow') }, ...subagentModelEntries],
-      { current, sentinelValue: 'inherit', visibilityRows },
+      {
+        current,
+        sentinelValue: 'inherit',
+        visibilityRows,
+        resolveGroup: (value) => resolveWireModelGroup(engine, value),
+      },
     );
   /** 只有**内置** slug 才允许在「不覆盖」时被折掉（存储只留真覆盖，其余由
    *  mergedSubagentRoles 用内置默认补回）；自定义角色任何情况都不折。 */
@@ -464,7 +470,12 @@ function KimiSubagentSection({
       { value: 'inherit', label: t('engineDefaultFollow') },
       ...models.filter((m) => m.value !== 'inherit' && isValidSubagentModel('kimi', m.value)),
     ],
-    { current: model, sentinelValue: 'inherit', ...(visibilityRows ? { visibilityRows } : {}) },
+    {
+      current: model,
+      sentinelValue: 'inherit',
+      ...(visibilityRows ? { visibilityRows } : {}),
+      resolveGroup: (value) => resolveWireModelGroup('kimi', value),
+    },
   );
   const save = async (patch: Partial<NonNullable<PublicSettings['kimiSubagentModel']>>): Promise<void> => {
     const current = useRemoteStore.getState();
@@ -1255,7 +1266,12 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                           // 「跟随引擎默认」= 空串，由本处自行注入并恒在首位；`current`
                           // 指向目录里已消失或被隐藏的 modelId 时优先从 visibility.rows 还原短名与 provider（3A）。
                           [{ value: '', label: t('engineDefaultFollow') }, ...engineModels],
-                          { current: engineDef.modelId, sentinelValue: '', visibilityRows: catalog?.[selectedEngine]?.visibility?.rows },
+                          {
+                            current: engineDef.modelId,
+                            sentinelValue: '',
+                            visibilityRows: catalog?.[selectedEngine]?.visibility?.rows,
+                            resolveGroup: (value) => resolveWireModelGroup(selectedEngine, value),
+                          },
                         )}
                         onChange={(modelId) => {
                           // 只提交被改引擎的条目（服务端按引擎合并），不把本地整表写回，

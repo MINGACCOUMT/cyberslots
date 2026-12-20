@@ -4,7 +4,7 @@
  * 设计不变量（V2+）：
  *  - 绝不修改 `~/.codex/config.toml`：切换仅作用于单条会话的 `meta.codexProviderId`；
  *  - 与 `setModel` 共用 `runSerializedModelWrite` 锁、与 runtime 启动/切号共用 `serializeProviderHandover` 锁，杜绝竞态；
- *  - 有历史消息或已绑定引擎线程时，缺 `confirmRebuild: true` 必拒（`CONFIRM_REBUILD_REQUIRED`），绝不静默丢线程；
+ *  - 有历史消息或已绑定引擎线程时默认直接重建并携带本地历史继续；仅显式传 `confirmRebuild: false` 时以 `CONFIRM_REBUILD_REQUIRED` 拒绝；
  *  - 写盘走严格 `persistMetasOrThrow()`，失败同步回滚全部已改字段；
  *  - 关闭旧进程在 `handovering` 态下执行（保留 Outbox 队列与后台任务、不广播 `destroyed`）。
  */
@@ -65,6 +65,7 @@ export interface ProviderSwitchHost {
   appendSystemText?: (sessionId: string, text: string) => Promise<void>;
   clearSessionRuntimeModels?: (sessionId: string) => void;
   removeSeedFile?: (sessionId: string) => void;
+  restoreSeedFile?: (sessionId: string, seed: string) => Promise<void>;
   retireOrForceDisposeAdapter?: (s: LiveSession) => void;
   providerSwitchEpochOf?: (sessionId: string) => number;
   bumpProviderSwitchEpoch?: (sessionId: string) => void;
@@ -96,21 +97,36 @@ function assertProviderSwitchIdle(host: ProviderSwitchHost, s: LiveSession, sess
   }
 }
 
-async function resolveTargetProviderAndModel(
-  host: ProviderSwitchHost,
-  req: SwitchProviderRequest,
-): Promise<{
-  providerId: string;
+const latestSwitchReqSeq = new Map<string, number>();
+
+function nextSwitchReqSeq(sessionId: string): number {
+  const next = (latestSwitchReqSeq.get(sessionId) ?? 0) + 1;
+  latestSwitchReqSeq.set(sessionId, next);
+  return next;
+}
+
+function isLatestSwitchReq(sessionId: string, seq: number): boolean {
+  return latestSwitchReqSeq.get(sessionId) === seq;
+}
+
+function providerDefaultSignature(
+  parsed: ReturnType<typeof readCodexProvidersSummary>['parsed'],
+  customEntry: ReturnType<typeof readCodexProvidersSummary>['parsed']['providers'][number] | undefined,
+  providerId: string,
+): string {
+  const isDefault = providerId === parsed.activeProvider;
+  const defModel = customEntry?.profileModel ?? (isDefault ? parsed.topModel : undefined) ?? '';
+  const defEffort = customEntry?.profileEffort ?? (isDefault ? parsed.topEffort : undefined) ?? '';
+  return JSON.stringify([defModel, defEffort]);
+}
+
+function validateCodexProviderTarget(codexHome: string | undefined, providerId: string): {
+  home: string;
+  parsed: ReturnType<typeof readCodexProvidersSummary>['parsed'];
+  customEntry: ReturnType<typeof readCodexProvidersSummary>['parsed']['providers'][number] | undefined;
   providerLabel: string;
-  activeConfigProvider: string;
-  modelId: string;
-  effort: string | undefined;
-}> {
-  const providerId = req.providerId.trim();
-  if (!providerId) {
-    throw new Error(L('目标 Provider 不能为空', 'Target provider must not be empty'));
-  }
-  const { home, authMode, parsed, parseError } = readCodexProvidersSummary(host.codexHome);
+} {
+  const { home, authMode, parsed, parseError } = readCodexProvidersSummary(codexHome);
   if (parseError) {
     throw new Error(
       L(
@@ -162,6 +178,28 @@ async function resolveTargetProviderAndModel(
       ),
     );
   }
+  return { home, parsed, customEntry, providerLabel };
+}
+
+async function resolveTargetProviderAndModel(
+  host: ProviderSwitchHost,
+  req: SwitchProviderRequest,
+): Promise<{
+  providerId: string;
+  providerLabel: string;
+  activeConfigProvider: string;
+  modelId: string;
+  effort: string | undefined;
+  defaultSig?: string;
+}> {
+  const providerId = req.providerId.trim();
+  if (!providerId) {
+    throw new Error(L('目标 Provider 不能为空', 'Target provider must not be empty'));
+  }
+  const { home, parsed, customEntry, providerLabel } = validateCodexProviderTarget(host.codexHome, providerId);
+  const defaultSig = req.useProviderDefault
+    ? providerDefaultSignature(parsed, customEntry, providerId)
+    : undefined;
 
   let modelId = req.modelId?.trim() ?? '';
   let effort = req.effort === null ? undefined : req.effort?.trim() || undefined;
@@ -199,6 +237,7 @@ async function resolveTargetProviderAndModel(
     activeConfigProvider: parsed.activeProvider,
     modelId,
     effort,
+    ...(defaultSig !== undefined ? { defaultSig } : {}),
   };
 }
 
@@ -218,6 +257,29 @@ export async function switchCodexSessionProvider(
   }
   assertSessionWriteControlAllowed(initial.meta, 'switchProvider');
   assertProviderSwitchIdle(host, initial, sessionId);
+  const requestSeq = nextSwitchReqSeq(sessionId);
+  const requestProviderEpoch = host.providerSwitchEpochOf?.(sessionId);
+  const assertRequestCurrent = (): void => {
+    if (
+      !isLatestSwitchReq(sessionId, requestSeq) ||
+      (requestProviderEpoch !== undefined && host.providerSwitchEpochOf?.(sessionId) !== requestProviderEpoch)
+    ) {
+      throw new Error(
+        L('已存在更新的 Provider 切换请求，本次旧请求已取消', 'A newer provider switch superseded this request'),
+      );
+    }
+  };
+  const assertDefaultSnapshotStable = (
+    validated: ReturnType<typeof validateCodexProviderTarget>,
+    expectedSig: string | undefined,
+  ): void => {
+    if (expectedSig === undefined) return;
+    if (providerDefaultSignature(validated.parsed, validated.customEntry, validated.customEntry?.id ?? req.providerId.trim()) !== expectedSig) {
+      throw new Error(
+        L('目标 Provider 默认配置已变化，请重新选择后切换', 'Target provider defaults changed; please retry the switch'),
+      );
+    }
+  };
 
   const resolved = await resolveTargetProviderAndModel(host, req);
   const rechecked = host.require(sessionId);
@@ -232,6 +294,7 @@ export async function switchCodexSessionProvider(
   if (host.closingSessions.has(sessionId) || host.isShuttingDown()) {
     throw new Error(L('会话正在关闭，无法切换 Provider', 'Session is closing — cannot switch provider'));
   }
+  assertRequestCurrent();
   assertSessionWriteControlAllowed(rechecked.meta, 'switchProvider');
   assertProviderSwitchIdle(host, rechecked, sessionId);
 
@@ -245,15 +308,16 @@ export async function switchCodexSessionProvider(
       : req.useProviderDefault && resolved.effort !== undefined
         ? resolved.effort
         : undefined;
-  // 同 Provider 仅切模型：直接走普通切模型，不重建线程；按显式 Provider 切换代次守卫，不误伤 autoPersistProvider。
+  // 同 Provider 仅切模型：直接走普通切模型，不重建线程；用单调请求序号 + 显式 Provider 切换代次双重守卫。
   if (initialEffectiveProvider === resolved.providerId) {
-    const expectedEpoch = host.providerSwitchEpochOf?.(sessionId);
+    assertRequestCurrent();
     if (rechecked.meta.modelId !== resolved.modelId) {
-      await host.setModelDirect(sessionId, resolved.modelId, expectedEpoch);
+      await host.setModelDirect(sessionId, resolved.modelId, requestProviderEpoch);
     }
+    assertRequestCurrent();
     const afterModel = host.sessions.get(sessionId) ?? rechecked;
     if (desiredEffortPatch !== undefined && host.setEffortDirect) {
-      host.setEffortDirect(sessionId, desiredEffortPatch, expectedEpoch);
+      host.setEffortDirect(sessionId, desiredEffortPatch, requestProviderEpoch);
     }
     const latest = host.sessions.get(sessionId) ?? afterModel;
     const latestEffective = resolveCodexEffectiveProviderId(
@@ -293,22 +357,28 @@ export async function switchCodexSessionProvider(
     }
     assertSessionWriteControlAllowed(s.meta, 'switchProvider');
     assertProviderSwitchIdle(host, s, sessionId);
+    assertRequestCurrent();
+    // 锁内重读配置，防等待目录发现/交接锁期间外部删改目标 Provider 或默认模型/档位漂移（TOCTOU）。
+    const validatedBefore = validateCodexProviderTarget(host.codexHome, resolved.providerId);
+    assertDefaultSnapshotStable(validatedBefore, resolved.defaultSig);
+    const activeConfigProviderNow = validatedBefore.parsed.activeProvider;
+    const providerLabelNow = validatedBefore.providerLabel;
 
     const currentEffective = resolveCodexEffectiveProviderId(
       s.meta.codexProviderId,
-      resolved.activeConfigProvider,
+      activeConfigProviderNow,
     );
     if (currentEffective === resolved.providerId) {
       sameProviderFastPath = true;
-      sameProviderExpectedEpoch = host.providerSwitchEpochOf?.(sessionId);
+      sameProviderExpectedEpoch = requestProviderEpoch;
       committedEffort = s.meta.effort;
       committedPinned = Boolean(s.meta.codexProviderId?.trim());
       return;
     }
 
     const hadHistory = Boolean(s.meta.engineSessionId) || host.getMessages(sessionId).length > 0;
-    if (hadHistory && req.confirmRebuild !== true) {
-      throw new ProviderSwitchConfirmRequiredError(resolved.providerLabel, resolved.modelId);
+    if (hadHistory && req.confirmRebuild === false) {
+      throw new ProviderSwitchConfirmRequiredError(providerLabelNow, resolved.modelId);
     }
 
     host.onProviderHandoverChange?.(sessionId, true);
@@ -346,7 +416,7 @@ export async function switchCodexSessionProvider(
         raceHandoverReceipt: s.meta.raceHandoverReceipt,
       };
 
-      const restoreSeedFields = (): void => {
+      const restoreSeedFields = async (): Promise<void> => {
         const seedChanged = s.meta.contextSeed !== prev.contextSeed;
         const receiptChanged = s.meta.raceHandoverReceipt !== prev.raceHandoverReceipt;
         Object.assign(s.meta, {
@@ -355,8 +425,21 @@ export async function switchCodexSessionProvider(
           branchSeedTokens: prev.branchSeedTokens,
           raceHandoverReceipt: prev.raceHandoverReceipt,
         });
-        if (seedChanged && !prev.contextSeed) {
-          host.removeSeedFile?.(sessionId);
+        if (seedChanged) {
+          if (!prev.contextSeed) {
+            host.removeSeedFile?.(sessionId);
+          } else if (host.restoreSeedFile) {
+            try {
+              await host.restoreSeedFile(sessionId, prev.contextSeed);
+            } catch (restoreErr) {
+              log.warn(
+                'session',
+                'restore previous contextSeed file failed during provider switch rollback',
+                { sessionId },
+                restoreErr instanceof Error ? restoreErr : undefined,
+              );
+            }
+          }
         }
         if (receiptChanged) {
           host.forward(sessionId, {
@@ -366,18 +449,21 @@ export async function switchCodexSessionProvider(
         }
       };
 
-      // 必须在改写目标字段之前准备上下文种子：种子失败或二次复检失败时均回滚种子字段。
+      // 必须在改写目标字段之前准备上下文种子：种子失败或二次复检失败时均回滚种子字段与外置文件。
       if (hadHistory) {
         host.messageStore.flush(sessionId);
         try {
           await host.seedHistoryFor(sessionId, { replayOriginal: false });
           if (host.sessions.get(sessionId) !== s || host.isShuttingDown() || host.closingSessions.has(sessionId)) {
-            restoreSeedFields();
+            await restoreSeedFields();
             throw new Error(L('会话正在关闭，无法切换 Provider', 'Session is closing — cannot switch provider'));
           }
           assertProviderSwitchIdle(host, s, sessionId);
+          assertRequestCurrent();
+          const validatedAfterSeed = validateCodexProviderTarget(host.codexHome, resolved.providerId);
+          assertDefaultSnapshotStable(validatedAfterSeed, resolved.defaultSig);
         } catch (seedErr) {
-          restoreSeedFields();
+          await restoreSeedFields();
           throw seedErr;
         }
       }
@@ -397,7 +483,7 @@ export async function switchCodexSessionProvider(
       try {
         await host.persistMetasOrThrow();
       } catch (err) {
-        restoreSeedFields();
+        await restoreSeedFields();
         Object.assign(s.meta, prev);
         throw err;
       }
@@ -495,6 +581,7 @@ export async function switchCodexSessionProvider(
   let finalProviderLabel = resolved.providerLabel;
   let finalModelId = resolved.modelId;
   if (sameProviderFastPath) {
+    assertRequestCurrent();
     const before = host.sessions.get(sessionId);
     if (!before || host.closingSessions.has(sessionId) || host.isShuttingDown()) {
       throw new Error(L('会话正在关闭，无法切换 Provider', 'Session is closing — cannot switch provider'));
@@ -502,6 +589,7 @@ export async function switchCodexSessionProvider(
     if (before.meta.modelId !== resolved.modelId) {
       await host.setModelDirect(sessionId, resolved.modelId, sameProviderExpectedEpoch);
     }
+    assertRequestCurrent();
     if (desiredEffortPatch !== undefined && host.setEffortDirect) {
       host.setEffortDirect(sessionId, desiredEffortPatch, sameProviderExpectedEpoch);
     }

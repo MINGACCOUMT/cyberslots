@@ -174,6 +174,8 @@ export interface PickedModelEffortContext {
   modelId: string;
   codexCatalog: readonly CodexCatalogModel[];
   codexDefaultEffort?: string;
+  /** 非默认 Provider 的专属目录是否已加载；false 时返回 domainKnown=false 避免误钳制既有思考档。 */
+  codexCatalogReady?: boolean;
   ompCatalog?: OmpCatalog | null;
   opencodeCatalog?: OpencodeCatalog | null;
   dshCatalog?: DshCatalog | null;
@@ -266,6 +268,9 @@ const PICKED_MODEL_EFFORT_RESOLVERS: Record<
     domainKnown: true,
   }),
   'codex-config': (ctx) => {
+    if (ctx.codexCatalogReady === false) {
+      return { newOptions: [], defaultEffort: undefined, domainKnown: false };
+    }
     const entry = ctx.codexCatalog.find((c) => c.slug === ctx.modelId);
     const newOptions = entry?.efforts ? [...entry.efforts] : [...EFFORTS];
     return {

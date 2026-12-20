@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const fsFaults = vi.hoisted(() => ({
   failReaddir: null as Error | null,
   failRm: null as Error | null,
+  failWriteFile: null as Error | null,
   onWriteJson: null as (() => void) | null,
 }));
 
@@ -27,6 +28,10 @@ vi.mock('../../util/atomicFile', async (importOriginal) => {
     writeJsonAtomic: async (...args: Parameters<typeof real.writeJsonAtomic>) => {
       fsFaults.onWriteJson?.();
       return real.writeJsonAtomic(...args);
+    },
+    writeFileAtomic: async (...args: Parameters<typeof real.writeFileAtomic>) => {
+      if (fsFaults.failWriteFile) throw fsFaults.failWriteFile;
+      return real.writeFileAtomic(...args);
     },
   };
 });
@@ -69,6 +74,7 @@ function makeMeta(id: string, extra?: Partial<SessionMeta>): SessionMeta {
 afterEach(() => {
   fsFaults.failReaddir = null;
   fsFaults.failRm = null;
+  fsFaults.failWriteFile = null;
   fsFaults.onWriteJson = null;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -515,5 +521,38 @@ describe('ContextSeedStore：contextSeed 外置落盘与清扫', () => {
     expect(existsSync(contextSeedFilePath(dir, 'sess-post-fail')!)).toBe(true);
     const disk = JSON.parse(readFileSync(metaFile, 'utf8')) as Array<Record<string, unknown>>;
     expect(disk.find((r) => r.id === 'sess-post-fail')?.contextSeed).toBe('');
+  });
+
+  it('restoreSeedFile 原子重写旧种子文件，写入失败时清 persisted 以保留内联兜底', async () => {
+    const dir = makeDir();
+    const metaFile = join(dir, 'sessions.json');
+    const store = new ContextSeedStore(dir);
+    const meta = makeMeta('sess-restore', { contextSeed: 'seed-A' });
+    await store.persistSessions(metaFile, [meta]);
+    const file = contextSeedFilePath(dir, 'sess-restore')!;
+    expect(readFileSync(file, 'utf8')).toBe('seed-A');
+
+    // 模拟切换中途已写入新种子 B，随后事务回滚要求恢复旧种子 A
+    meta.contextSeed = 'seed-B';
+    await store.persistSessions(metaFile, [meta]);
+    expect(readFileSync(file, 'utf8')).toBe('seed-B');
+
+    meta.contextSeed = 'seed-A';
+    await store.restoreSeedFile('sess-restore', 'seed-A');
+    expect(readFileSync(file, 'utf8')).toBe('seed-A');
+
+    // 模拟恢复写盘失败 → persistSessions 也仍写盘失败时必须保留内联旧值（不误剥离）
+    fsFaults.failWriteFile = Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    await store.restoreSeedFile('sess-restore', 'seed-A');
+    await store.persistSessions(metaFile, [meta]);
+    const inlineDisk = JSON.parse(readFileSync(metaFile, 'utf8')) as Array<Record<string, unknown>>;
+    expect(inlineDisk.find((r) => r.id === 'sess-restore')?.contextSeed).toBe('seed-A');
+
+    // 写盘恢复后，下一次 persist 自动重新外置
+    fsFaults.failWriteFile = null;
+    await store.persistSessions(metaFile, [meta]);
+    expect(readFileSync(file, 'utf8')).toBe('seed-A');
+    const disk = JSON.parse(readFileSync(metaFile, 'utf8')) as Array<Record<string, unknown>>;
+    expect('contextSeed' in disk.find((r) => r.id === 'sess-restore')!).toBe(false);
   });
 });

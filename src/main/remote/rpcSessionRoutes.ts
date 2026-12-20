@@ -293,7 +293,6 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
     };
     const hydrators: Record<EngineModelCatalogSource, () => Promise<HydratedCatalog>> = {
       'codex-config': async () => {
-        deps.service.setCodexConfigSnapshot?.(snap.codex);
         const activeProvider = snap.codex.activeProvider?.trim() || DEFAULT_CODEX_PROVIDER_ID;
         const effectiveProvider = resolveCodexEffectiveProviderId(meta.codexProviderId, snap.codex.activeProvider);
         let models = effectiveProvider === activeProvider ? snap.codex.catalogModels : undefined;
@@ -398,6 +397,10 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
     };
     const manifest = ENGINE_MANIFESTS[meta.engine];
     const source = manifest.modelCatalogSource;
+    // 必须先登记本次 Codex 配置快照，再捕获代次：否则后续尾部复核会把本次刚推进的代次误判为陈旧并丢弃刚发现的目录。
+    if (source === 'codex-config') {
+      deps.service.setCodexConfigSnapshot?.(snap.codex);
+    }
     const agySlotScope = antigravityAccountPoolSupported(meta.engine)
       ? (meta.antigravityAccountSlot ?? 'active')
       : undefined;
@@ -406,12 +409,23 @@ export async function remoteHydrateEngineCatalog(deps: RpcDeps, meta: SessionMet
       agySlotScope !== undefined && typeof deps.service.antigravityCatalogEpoch === 'function'
         ? deps.service.antigravityCatalogEpoch(agySlotScope)
         : undefined;
+    const codexEpochAtStart =
+      providerBucketScope !== undefined && typeof deps.service.codexCatalogEpoch === 'function'
+        ? deps.service.codexCatalogEpoch(providerBucketScope)
+        : undefined;
     const { efforts, defaultEffort, catalog } = await hydrators[source]();
-    // 在途水合期间若账号池已失效或会话已切槽/切 Provider，严禁把旧模型/思考档回写进目标桶
+    // 在途水合期间若账号池或 Codex 配置已失效，或会话已切槽/切 Provider，严禁把旧模型/思考档回写进目标桶
     if (
       agyEpochAtStart !== undefined &&
       typeof deps.service.antigravityCatalogEpoch === 'function' &&
       deps.service.antigravityCatalogEpoch(agySlotScope) !== agyEpochAtStart
+    ) {
+      return;
+    }
+    if (
+      codexEpochAtStart !== undefined &&
+      typeof deps.service.codexCatalogEpoch === 'function' &&
+      deps.service.codexCatalogEpoch(providerBucketScope) !== codexEpochAtStart
     ) {
       return;
     }

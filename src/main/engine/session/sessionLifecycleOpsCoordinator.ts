@@ -362,9 +362,12 @@ export class SessionLifecycleOpsCoordinator {
       ? (req.agentPreset || settings.engineDefaults?.[req.engine]?.agentPreset || undefined)
       : undefined;
     const sessionCwd = effectiveCwd || this.host.makeScratchDir(id);
+    const providerParentMeta = req.parentSessionId
+      ? this.host.sessions.get(req.parentSessionId)?.meta
+      : undefined;
     const inheritedCodexProviderId = engineSupportsSessionProviderSwitch(req.engine)
       ? req.codexProviderId?.trim() ||
-        (parentMeta?.engine === req.engine ? parentMeta.codexProviderId?.trim() || undefined : undefined)
+        (providerParentMeta?.engine === req.engine ? providerParentMeta.codexProviderId?.trim() || undefined : undefined)
       : undefined;
     const handover = contextSnapshot
       ? await this.host.prepareRaceContextHandover(

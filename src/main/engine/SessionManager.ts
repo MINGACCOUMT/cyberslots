@@ -2172,6 +2172,7 @@ export class SessionManager implements SessionPort {
               this.runtimeSnaps.set(id, next);
             },
             removeSeedFile: (id) => this.persistenceCoordinator.contextSeedStore.removeSeedFile(id),
+            restoreSeedFile: (id, seed) => this.persistenceCoordinator.contextSeedStore.restoreSeedFile(id, seed),
             retireOrForceDisposeAdapter: (s) => {
               const old = this.detachAdapter(s);
               s.meta.status = 'closed';
