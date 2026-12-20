@@ -276,10 +276,10 @@ describe('RaceFireSheet DSH 思考深度与模式附属行', () => {
     });
 
     const builderCard = getBuilderCard();
-    const modelBtn = Array.from(builderCard.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'DeepSeek R1',
-    );
-    expect(modelBtn, '执行者卡片的模型选择器触发器').toBeDefined();
+    const modelBtn = builderCard.querySelector<HTMLButtonElement>('[data-role-field="model"]');
+    expect(modelBtn, '执行者卡片的模型选择器触发器').toBeTruthy();
+    expect(modelBtn?.querySelector('[data-model-pill-provider]')?.textContent?.trim()).toBe('DeepSeek');
+    expect(modelBtn?.querySelector('[data-model-pill-name]')?.textContent?.trim()).toBe('DeepSeek R1');
     click(modelBtn!);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));

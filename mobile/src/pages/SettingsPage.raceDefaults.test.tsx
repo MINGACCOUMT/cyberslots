@@ -51,6 +51,7 @@ const CATALOG = {
     models: [
       { value: 'wb/one', label: 'wb / One', efforts: ['high'], provider: 'wb', providerLabel: 'WB Studio' },
       { value: 'wb/two', label: 'wb / Two', efforts: ['high'], provider: 'wb', providerLabel: 'WB Studio' },
+      { value: 'openai/three', label: 'openai / Three', efforts: ['high'], provider: 'openai', providerLabel: 'OpenAI' },
     ],
     defaultEfforts: ['off', 'auto'],
   },

@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 import type { EngineEvent } from '@shared/types';
 import { createFakeCodexSession, MemoryChildProcess, type FakeCodexSession } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { EngineStartError } from '../engineError';
 import { CodexAdapter, isEmptyModelProviderNotConfigured } from './CodexAdapter';
 import { NdjsonRpc, RpcError } from './rpc';
 
@@ -564,11 +565,15 @@ describe('P1-4 空 model_provider 历史行 resume 自愈', () => {
     await adapter.dispose();
   });
 
-  it('非空 model_provider 未配置（如 “anthropic”）绝不代为覆盖，直接降级并如实报错', async () => {
+  it('非空 model_provider 未配置（如 “anthropic”）绝不代为覆盖，也不静默新建线程，直接抛 EngineStartError 交用户处理', async () => {
     useTempCodexHome('model_provider = "custom"\n');
-    const { session, calls, events } = await makeAdapter({
+    const seenMethods: string[] = [];
+    const session = createFakeCodexSession({
+      threadId: 'thread-parent',
+      modelId: 'gpt-5',
       resumeThreadId: 'thread-named-provider',
       onRpcRequest: (method) => {
+        seenMethods.push(method);
         if (method === 'thread/resume') {
           throw new Error('This chat uses model provider “anthropic”, which is no longer configured.');
         }
@@ -578,12 +583,18 @@ describe('P1-4 空 model_provider 历史行 resume 自愈', () => {
         return undefined;
       },
     });
-
-    expect(calls.filter(([m]) => m === 'thread/resume')).toHaveLength(1);
-    expect(calls.filter(([m]) => m === 'thread/start')).toHaveLength(1);
-    const err = events.find((e): e is Extract<EngineEvent, { type: 'error' }> => e.type === 'error');
-    expect(err?.message).toContain('anthropic');
-    await session.dispose();
+    try {
+      await expect(session.start()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof EngineStartError &&
+          err.detail.code === 'codex.provider-resume-failed' &&
+          err.message.includes('anthropic'),
+      );
+      expect(seenMethods.filter((m) => m === 'thread/resume')).toHaveLength(1);
+      expect(seenMethods.filter((m) => m === 'thread/start')).toHaveLength(0);
+    } finally {
+      await session.dispose();
+    }
   });
 
   it('带 config.model_provider 重试仍失败 → 只重试一次后干净回落 thread/start（不把 config 泄漏给新线程）', async () => {

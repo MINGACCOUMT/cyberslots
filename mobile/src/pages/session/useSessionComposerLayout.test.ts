@@ -444,20 +444,21 @@ describe('宽度回写、语音占位与迟滞', () => {
   });
 
   it('激活快捷入口与 voiceSlotPx 共享宽度预算；扩宽恢复需要越过 ±6px 迟滞', async () => {
-    const h = await mount({ isPlan: true, goalMode: true }, { width: 294 });
+    // 阈值：baseFixed(114) + voice(30) + ring(24) + plan(30) + goal(30) + max(ringModelFloorPx(72), modelMin(64)) = 300
+    const h = await mount({ isPlan: true, goalMode: true }, { width: 302 });
     expect(h.result().hide.goal).toBe(false);
-    await h.setWidth(285);
+    await h.setWidth(293);
     expect(h.result().hide.goal).toBe(true);
     expect(h.result().menuActions).toContain('goal');
 
-    // 未越过 292 + 6 迟滞阈值：保持收纳
-    await h.setWidth(295);
+    // 未越过 300 + 6 迟滞阈值：保持收纳
+    await h.setWidth(303);
     expect(h.result().hide.goal).toBe(true);
-    await h.setWidth(300);
+    await h.setWidth(308);
     expect(h.result().hide.goal).toBe(false);
     await h.unmount();
 
-    // 关闭语音输入后省出 voiceSlotPx(30px)，285px 下也能放得下 goal
+    // 关闭语音输入后省出 voiceSlotPx(30px)，阈值降为 270，285px 下也能放得下 goal
     const voiceOff = await mount({ isPlan: true, goalMode: true, sttEnabled: false }, { width: 285 });
     expect(voiceOff.result().hide.goal).toBe(false);
     await voiceOff.unmount();

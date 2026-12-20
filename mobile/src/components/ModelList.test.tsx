@@ -30,7 +30,7 @@ describe('mobile ModelList wrapper', () => {
     host.remove();
   });
 
-  it('渲染共享件：分组头 + 当前项勾选 + 点击回传 value', () => {
+  it('渲染共享件：分组头 + 当前项勾选 + 点击回传 value（多 provider 才出组头）', () => {
     const onPick = vi.fn();
     act(() =>
       root.render(
@@ -38,6 +38,7 @@ describe('mobile ModelList wrapper', () => {
           items={[
             { value: 'inherit', label: '跟随引擎默认' },
             { value: 'wb/a', label: 'A', group: 'wb', groupLabel: 'WB' },
+            { value: 'openai/b', label: 'B', group: 'openai', groupLabel: 'OpenAI' },
           ]}
           current="wb/a"
           onPick={onPick}
@@ -50,5 +51,20 @@ describe('mobile ModelList wrapper', () => {
     expect(current?.getAttribute('data-current')).toBe('');
     act(() => (host.querySelector('[data-value="wb/a"]') as HTMLButtonElement).click());
     expect(onPick).toHaveBeenCalledWith('wb/a');
+
+    // 单 provider（含哨兵项）按 3A 口径不渲染组头
+    act(() =>
+      root.render(
+        <ModelList
+          items={[
+            { value: 'inherit', label: '跟随引擎默认' },
+            { value: 'wb/a', label: 'A', group: 'wb', groupLabel: 'WB' },
+          ]}
+          current="wb/a"
+          onPick={onPick}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-model-group]')).toBeNull();
   });
 });

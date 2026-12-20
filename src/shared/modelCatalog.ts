@@ -322,7 +322,7 @@ export function groupModelOptions<T extends ModelOption>(options: readonly T[]):
   }
   return Array.from(map.entries()).map(([group, items]) => ({
     group,
-    groupLabel: items[0]?.groupLabel ?? group,
+    groupLabel: items.find((it) => it.groupLabel && it.groupLabel !== group)?.groupLabel ?? items[0]?.groupLabel ?? group,
     items,
   }));
 }
@@ -536,7 +536,13 @@ export function modelOptionsFromWire(
         }
         const resolved = (src?.resolveGroup ?? src?.resolveGhostGroup)?.(value);
         const group = resolved?.group ?? '';
-        const groupLabel = resolved?.groupLabel || (group ? modelProviderLabel(group, src?.providerNames) : '');
+        const wireLabel = group ? out.find((o) => o.group === group && o.groupLabel && o.groupLabel !== group)?.groupLabel : undefined;
+        const resolvedLabel = resolved?.groupLabel && resolved.groupLabel !== group ? resolved.groupLabel : '';
+        const groupLabel =
+          (group ? src?.providerNames?.[group] : undefined) ||
+          wireLabel ||
+          resolvedLabel ||
+          (group ? modelProviderLabel(group, src?.providerNames) : '');
         return {
           value,
           label: src?.labelFor?.(value) ?? value,

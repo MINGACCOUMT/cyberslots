@@ -205,8 +205,8 @@ describe('RaceTuneSheet 按环节可调角色', () => {
     });
     await mount(customRace);
 
-    const modelSpan = host.querySelector('.font-mono');
-    expect(modelSpan, '卡面应有 font-mono 模型展示').not.toBeNull();
+    const modelSpan = host.querySelector('[data-role-field="model"] [data-model-pill-name]');
+    expect(modelSpan, '卡面应有模型名展示（ModelPillLabel）').not.toBeNull();
     // 必须是短名 GLM 5.3，绝不能出现双重前缀（如 "wb / wb/glm-5.3" 或 "wb / GLM 5.3"）
     expect(modelSpan?.textContent?.trim()).toBe('GLM 5.3');
   });

@@ -460,5 +460,20 @@ describe('summarizeModelProviders / resolveModelDisplayParts / buildEffectiveMod
       group: 'trae',
       groupLabel: 'Trae',
     });
+
+    // 目录外幽灵行插入首位时，不能以原始 provider id 覆盖同行真实 wire providerLabel（如 WB Studio）
+    const withGhost = modelOptionsFromWire(
+      [
+        { value: 'wb/one', label: 'wb / One', provider: 'wb', providerLabel: 'WB Studio' },
+        { value: 'openai/two', label: 'openai / Two', provider: 'openai', providerLabel: 'OpenAI' },
+      ],
+      {
+        current: 'wb/gone',
+        resolveGroup: (v) =>
+          v.startsWith('wb/') ? { group: 'wb', groupLabel: 'wb' } : { group: '', groupLabel: '' },
+      },
+    );
+    expect(withGhost[0]).toMatchObject({ value: 'wb/gone', group: 'wb', groupLabel: 'WB Studio' });
+    expect(groupModelOptions(withGhost).find((g) => g.group === 'wb')?.groupLabel).toBe('WB Studio');
   });
 });
