@@ -39,13 +39,13 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=366>",
+      "text": "<text:length=394>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
       "status": "in_progress",
-      "text": "<text:length=98>",
+      "text": "<text:length=48>",
       "toolKind": "task",
       "toolName": "Agent",
       "turnId": 1,
@@ -72,7 +72,7 @@
     },
     {
       "status": "completed",
-      "text": "<text:length=98>",
+      "text": "<text:length=48>",
       "toolKind": "task",
       "toolName": "subagent",
       "turnId": 1,
@@ -87,7 +87,12 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=30>",
+      "text": "<text:length=1120>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
+      "text": "<text:length=11>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -101,19 +106,19 @@
         "byModel": [
           {
             "calls": 1,
-            "inputTokens": 14933,
-            "model": "wb/minimax-m4",
-            "outputTokens": 6
+            "inputTokens": 16604,
+            "model": "wb/g:deepseek-flash",
+            "outputTokens": 5
           }
         ],
-        "cachedInputTokens": 23424,
+        "cachedInputTokens": 24832,
         "contextMax": 1048576,
-        "contextUsed": 21985,
-        "inputTokens": 58600,
-        "outputTokens": 194,
-        "totalTokens": 58794,
-        "untimedOutputTokens": 194,
-        "untimedSubagentOutputTokens": 6
+        "contextUsed": 23578,
+        "inputTokens": 62932,
+        "outputTokens": 454,
+        "totalTokens": 63386,
+        "untimedOutputTokens": 454,
+        "untimedSubagentOutputTokens": 5
       }
     },
     {
@@ -129,16 +134,16 @@
       "status": "completed",
       "subagent": {
         "agentType": "coder",
-        "model": "wb/minimax-m4",
+        "model": "wb/g:deepseek-flash",
         "stats": {
-          "totalTokens": 14939,
+          "totalTokens": 16609,
           "totalToolUseCount": 0
         },
         "transcriptIds": [
           "agent-0"
         ]
       },
-      "taskPrompt": "<text:length=98>",
+      "taskPrompt": "<text:length=48>",
       "text": "<text:length=315>",
       "toolKind": "task",
       "toolName": "subagent",
@@ -154,7 +159,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=30>",
+      "text": "<text:length=11>",
       "turnId": 1
     },
     {
@@ -176,13 +181,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=366>",
+      "text": "<text:length=394><text:length=1120>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=30>",
+      "text": "<text:length=11>",
       "turnId": 1
     },
     {
@@ -203,7 +208,7 @@
     "recorded": {
       "items": {
         "assistant_message": 4,
-        "reasoning": 3,
+        "reasoning": 4,
         "tool_call": 2,
         "user_message": 2
       },
@@ -212,11 +217,12 @@
         "config": 1,
         "context": 8,
         "goal": 1,
-        "item.delta": 137,
+        "item.delta": 400,
         "item.ended": 6,
-        "item.started": 4,
-        "item.updated": 3,
-        "session": 3,
+        "item.started": 5,
+        "item.updated": 6,
+        "queue": 4,
+        "session": 4,
         "task": 4,
         "task.list": 2,
         "todo": 2,
@@ -229,7 +235,7 @@
     "replayed": {
       "items": {
         "assistant_message": 4,
-        "reasoning": 3,
+        "reasoning": 4,
         "tool_call": 2,
         "user_message": 2
       },
@@ -239,9 +245,10 @@
         "context": 8,
         "goal": 1,
         "item.ended": 6,
-        "item.started": 4,
-        "item.updated": 3,
-        "session": 3,
+        "item.started": 5,
+        "item.updated": 6,
+        "queue": 4,
+        "session": 4,
         "task": 4,
         "task.list": 2,
         "todo": 2,

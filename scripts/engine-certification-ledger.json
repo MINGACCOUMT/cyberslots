@@ -3312,6 +3312,58 @@
           "contradiction": 0
         }
       }
+    },
+    {
+      "engine": "kimi",
+      "version": "2.10.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "e97fe8ecda0ba1ff0f8fa92bca8851a1039b4ecb6650cad9b0cef22fdb93751a",
+      "recordedAt": "2026-12-20T04:51:47.717Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 已逐帧审阅 kimi 2.10.0→2.10.1 全 14 场景（basic-turn、edit、question、question-multi、cancel、approval、shell、shell-error、subagent、plan、resume、compact、background、steer）wire 结构差异：新增 in:ws:queue 等待队列快照（本端已在 KAP_WS_ENVELOPE_CATALOG 登记 ignored，不产生用户可见卡片或协议告警）；in:ws:config 新增 $.config.skills；in:ws:item.started 新增 $.item.started_at 并移除本端未消费的 $.item.input；in:ws:item.updated 新增 $.set.debug.*（provider/model/finish_reason/usage/timing）；in:ws:session 移除本端未消费的 $.session.environment_id 与 $.session.environment_cwd；in:ws:interaction 与 item.ended/item.updated 的 questions[] 显式带 multi_select（适配器按 === true 处理，等价默认 false）；in:ws:agent 新增 compacting_started_at；background 另有 in:ws:ping/out:ws:pong 心跳（ping 已登记 ignored）。均为纯加性、字段搬移或本端未消费字段，未删除适配器依赖字段、无类型变化、unclassifiedFrames=0；14/14 drive=ok。 (basic-turn:43, edit:34, question:37, question-multi:37, cancel:17, approval:34, shell:34, shell-error:34, subagent:34, plan:42, resume:60, compact:44, background:38, steer:42)",
+        "accepted-review: 已逐场景审阅 staging expected.json（14/14 SEMANTIC_CHANGED）：basic-turn、edit、question、question-multi、cancel、approval、shell、shell-error、subagent、plan、resume、compact、background、steer。差异归类：① 各场景新增或提前 thinking.delta（模型思考块，UI 已有 thinking 渲染；text.delta/tool.upsert/permission.request/turn.ended 未丢失）；② item.updated 的 $.set.debug.*、item.started 的 started_at、session 去掉未消费 environment_id/environment_cwd、config 新增 skills、question 显式 multi_select=false 均属元数据；③ 新增 in:ws:queue 已登记 ignored（本端无引擎队列编辑 UI，不产生卡片或告警）；④ steer 的 session.status/turn.started 相对顺序、compact 的 turn.ended/turn.started 顺序、background 的 permission/background 顺序变化属幂等状态信号（契约 598 非不变量），steer.confirmed 仍落在 turn 2，question 的 ask_user 仍带 answeredOptionId/multiSelect（thinking 消息插入导致 remoteMessages 索引平移）；⑤ subagent 的 model 与 totalTokens 变化来自本机模型配置和单次用量，不是协议退化。14/14 drive=ok、unclassifiedFrames=0、native 22/22、无 contradiction/regression。"
+      ],
+      "revision": {
+        "gitHead": "625fdb577ffd8ec3ad672be52ca308ea5961b3be",
+        "dirty": true,
+        "filesSha256": "f2dd95c330e80e889ccff7708f5d093b4819da1f5d24523c3f116472f56a52a0"
+      },
+      "rollbackCompatible": false,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T05:14:24.340Z",
+        "reason": "S1b-Delta 复核 kimi-code 2.10.0→2.10.1 源码与协议 diff：新增 in:ws:queue（已登记 KAP_WS_ENVELOPE_CATALOG.ignored，本端不提供引擎队列编辑 UI）、pending_compaction/compacting_started_at、item.updated 调试字段、MCP/workspace REST 端点、model catalog capabilities 与 compact accepted_as/prompt_id；逐项对照既有 unsupported：steerCancel 仍无已消费 steer 撤回端点（新增仅排队项 abort/move 与 direct /steer），builtinAgentSwitches、builtinAgentTakeovers、nativeSlashCommand、nativeSkillPrompt、nativeInject、modelDocDetection、contextWindowPush、thinkingTier、contextLostSignal 仍无对应协议面；subagentRoles 仍走 secondary_model unified，commandCatalog 仍为会话 skills 加合成 compact；SUBAGENT_STATS_CAPABILITIES 仍 totalDurationMs deferred(client-not-connected)、totalToolUseCount unproven。S1b-Reality 复核 engine-capability-evidence --check：proven=1/unproven=1/deferred=1，contradiction=0/regressions=0/sideChannelErrors=0。结论：无能力解锁，维持现状；queue 新增帧类型已登记 ignored，不转 engine-onboard。",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 10,
+          "emulatedFaces": 2,
+          "unsupportedSubagentFields": 2,
+          "unsupportedSubagentStats": 1,
+          "deferredSubagentStats": 1,
+          "waivedParityFaces": 6,
+          "unrecordableScenarios": 0,
+          "total": 21
+        }
+      }
     }
   ]
 }

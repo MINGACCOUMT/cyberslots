@@ -1,10 +1,10 @@
 {
   "description": "kimi compact: 公开适配器直连录制（configProfile=probe-default，非 SessionManager 生产装配；脱敏，source=recorded）",
-  "engineVersion": "2.10.0",
+  "engineVersion": "2.10.1",
   "protocolGen": "kimi.kap.conv.v1",
   "source": "recorded",
   "engineVersionSource": "probe",
-  "recordedAt": "2026-12-14T04:00:36.757Z",
+  "recordedAt": "2026-12-20T04:50:30.780Z",
   "sanitizerPolicy": "wire-sanitize-v2",
   "normalizer": "kimi.kap.wire",
   "driverType": "adapter",
@@ -18,11 +18,11 @@
   "phases": [
     {
       "phase": 1,
-      "frames": 45
+      "frames": 65
     },
     {
       "phase": 2,
-      "frames": 18
+      "frames": 16
     }
   ]
 }

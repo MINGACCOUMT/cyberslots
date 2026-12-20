@@ -140,6 +140,7 @@ export const KAP_WS_ENVELOPE_CATALOG = defineDialectCatalog({
     'task.list': 'background task inventory snapshot',
     agent: 'agent registry metadata frame',
     task: 'background task status snapshot frame',
+    queue: 'waiting prompt queue snapshot; this client has no engine-queue editor UI (submissions use the local outbox and steer receipts)',
     'turn.updated': 'intermediate turn metadata update superseded by turn.ended',
     'item.removed': 'cancelled/removed transient conversation item marker',
     'session.meta.updated': 'session metadata refresh marker',

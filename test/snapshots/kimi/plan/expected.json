@@ -32,12 +32,12 @@
       "type": "session.status"
     },
     {
-      "text": "<text:length=357>",
+      "text": "<text:length=132>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
-      "text": "<text:length=766>",
+      "text": "<text:length=696>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -50,11 +50,11 @@
         "apiCalls": 1,
         "cachedInputTokens": 1664,
         "contextMax": 1048576,
-        "contextUsed": 22633,
-        "inputTokens": 22377,
-        "outputTokens": 256,
-        "totalTokens": 22633,
-        "untimedOutputTokens": 256
+        "contextUsed": 23898,
+        "inputTokens": 23709,
+        "outputTokens": 189,
+        "totalTokens": 23898,
+        "untimedOutputTokens": 189
       }
     },
     {
@@ -66,7 +66,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=766>",
+      "text": "<text:length=696>",
       "turnId": 1
     },
     {
@@ -80,13 +80,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=357>",
+      "text": "<text:length=132>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=766>",
+      "text": "<text:length=696>",
       "turnId": 1
     },
     {
@@ -114,10 +114,12 @@
         "config": 1,
         "context": 3,
         "goal": 1,
-        "item.delta": 253,
+        "item.delta": 186,
         "item.ended": 3,
         "item.started": 2,
-        "session": 3,
+        "item.updated": 1,
+        "queue": 3,
+        "session": 4,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 1,
@@ -139,7 +141,9 @@
         "goal": 1,
         "item.ended": 3,
         "item.started": 2,
-        "session": 3,
+        "item.updated": 1,
+        "queue": 3,
+        "session": 4,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 1,

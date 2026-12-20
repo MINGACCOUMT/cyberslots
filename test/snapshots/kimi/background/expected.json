@@ -11,14 +11,14 @@
     "plan.update",
     "usage.update",
     "tool.upsert",
+    "thinking.delta",
     "permission.request",
     "permission.resolved",
     "background.status",
     "background.task.upsert",
     "text.delta",
     "turn.ended",
-    "background.task.settled",
-    "thinking.delta"
+    "background.task.settled"
   ],
   "events": [
     {
@@ -42,6 +42,11 @@
       "toolName": "Bash",
       "turnId": 1,
       "type": "tool.upsert"
+    },
+    {
+      "text": "<text:length=115>",
+      "turnId": 1,
+      "type": "thinking.delta"
     },
     {
       "status": "awaiting",
@@ -73,7 +78,7 @@
     },
     {
       "status": "completed",
-      "text": "<text:length=387>",
+      "text": "<text:length=399>",
       "toolKind": "execute",
       "toolName": "Bash",
       "turnId": 1,
@@ -91,13 +96,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 23296,
+        "cachedInputTokens": 24704,
         "contextMax": 1048576,
-        "contextUsed": 21890,
-        "inputTokens": 43576,
-        "outputTokens": 91,
-        "totalTokens": 43667,
-        "untimedOutputTokens": 91
+        "contextUsed": 23271,
+        "inputTokens": 46291,
+        "outputTokens": 129,
+        "totalTokens": 46420,
+        "untimedOutputTokens": 129
       }
     },
     {
@@ -109,12 +114,12 @@
       "type": "session.status"
     },
     {
-      "text": "<text:length=945>",
+      "text": "<text:length=664>",
       "turnId": 2,
       "type": "thinking.delta"
     },
     {
-      "text": "<text:length=62>",
+      "text": "<text:length=44>",
       "turnId": 2,
       "type": "text.delta"
     },
@@ -125,13 +130,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 1,
-        "cachedInputTokens": 21888,
+        "cachedInputTokens": 23168,
         "contextMax": 1048576,
-        "contextUsed": 22356,
-        "inputTokens": 22125,
-        "outputTokens": 231,
-        "totalTokens": 22356,
-        "untimedOutputTokens": 231
+        "contextUsed": 23655,
+        "inputTokens": 23505,
+        "outputTokens": 150,
+        "totalTokens": 23655,
+        "untimedOutputTokens": 150
       }
     },
     {
@@ -143,7 +148,7 @@
     {
       "kind": "tool_call",
       "status": "completed",
-      "text": "<text:length=387>",
+      "text": "<text:length=399>",
       "toolKind": "execute",
       "toolName": "Bash",
       "turnId": 1
@@ -174,7 +179,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=62>",
+      "text": "<text:length=44>",
       "turnId": 2
     },
     {
@@ -186,11 +191,17 @@
   ],
   "remoteMessages": [
     {
-      "detail": "<text:length=387>",
+      "detail": "<text:length=399>",
       "kind": "tool_call",
       "status": "completed",
       "toolKind": "execute",
       "toolName": "Bash",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": "<text:length=115>",
       "turnId": 1
     },
     {
@@ -207,13 +218,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=945>",
+      "text": "<text:length=664>",
       "turnId": 2
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=62>",
+      "text": "<text:length=44>",
       "turnId": 2
     },
     {
@@ -234,7 +245,7 @@
       "items": {
         "assistant_message": 4,
         "notification": 1,
-        "reasoning": 4,
+        "reasoning": 5,
         "tool_call": 2,
         "user_message": 1
       },
@@ -244,11 +255,12 @@
         "context": 6,
         "goal": 1,
         "interaction": 3,
-        "item.delta": 265,
+        "item.delta": 221,
         "item.ended": 8,
-        "item.started": 4,
-        "item.updated": 5,
-        "session": 8,
+        "item.started": 5,
+        "item.updated": 8,
+        "queue": 3,
+        "session": 10,
         "task": 4,
         "task.list": 1,
         "todo": 1,
@@ -262,7 +274,7 @@
       "items": {
         "assistant_message": 4,
         "notification": 1,
-        "reasoning": 4,
+        "reasoning": 5,
         "tool_call": 2,
         "user_message": 1
       },
@@ -273,9 +285,10 @@
         "goal": 1,
         "interaction": 3,
         "item.ended": 8,
-        "item.started": 4,
-        "item.updated": 5,
-        "session": 8,
+        "item.started": 5,
+        "item.updated": 8,
+        "queue": 3,
+        "session": 10,
         "task": 4,
         "task.list": 1,
         "todo": 1,

@@ -11,9 +11,9 @@
     "plan.update",
     "usage.update",
     "tool.upsert",
+    "thinking.delta",
     "permission.request",
     "permission.resolved",
-    "thinking.delta",
     "text.delta",
     "turn.ended"
   ],
@@ -39,6 +39,11 @@
       "toolName": "AskUserQuestion",
       "turnId": 1,
       "type": "tool.upsert"
+    },
+    {
+      "text": "<text:length=244>",
+      "turnId": 1,
+      "type": "thinking.delta"
     },
     {
       "status": "in_progress",
@@ -70,15 +75,10 @@
     },
     {
       "status": "completed",
-      "text": "<text:length=93>",
+      "text": "<text:length=78>",
       "toolName": "AskUserQuestion",
       "turnId": 1,
       "type": "tool.upsert"
-    },
-    {
-      "text": "<text:length=73>",
-      "turnId": 1,
-      "type": "thinking.delta"
     },
     {
       "text": "<text:length=16>",
@@ -92,13 +92,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 23296,
+        "cachedInputTokens": 24704,
         "contextMax": 1048576,
-        "contextUsed": 21848,
-        "inputTokens": 43503,
-        "outputTokens": 137,
-        "totalTokens": 43640,
-        "untimedOutputTokens": 137
+        "contextUsed": 23213,
+        "inputTokens": 46221,
+        "outputTokens": 169,
+        "totalTokens": 46390,
+        "untimedOutputTokens": 169
       }
     },
     {
@@ -110,7 +110,7 @@
     {
       "kind": "tool_call",
       "status": "completed",
-      "text": "<text:length=93>",
+      "text": "<text:length=78>",
       "toolKind": "other",
       "toolName": "AskUserQuestion",
       "turnId": 1
@@ -141,11 +141,17 @@
   ],
   "remoteMessages": [
     {
-      "detail": "<text:length=93>",
+      "detail": "<text:length=78>",
       "kind": "tool_call",
       "status": "completed",
       "toolKind": "other",
       "toolName": "AskUserQuestion",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": "<text:length=244>",
       "turnId": 1
     },
     {
@@ -157,12 +163,6 @@
         "opt_0_1",
         "skip"
       ],
-      "turnId": 1
-    },
-    {
-      "kind": "thinking",
-      "streaming": false,
-      "text": "<text:length=73>",
       "turnId": 1
     },
     {
@@ -215,11 +215,12 @@
         "context": 4,
         "goal": 1,
         "interaction": 3,
-        "item.delta": 102,
+        "item.delta": 134,
         "item.ended": 5,
         "item.started": 3,
-        "item.updated": 3,
-        "session": 5,
+        "item.updated": 5,
+        "queue": 3,
+        "session": 6,
         "task": 3,
         "task.list": 1,
         "todo": 1,
@@ -244,8 +245,9 @@
         "interaction": 3,
         "item.ended": 5,
         "item.started": 3,
-        "item.updated": 3,
-        "session": 5,
+        "item.updated": 5,
+        "queue": 3,
+        "session": 6,
         "task": 3,
         "task.list": 1,
         "todo": 1,

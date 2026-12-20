@@ -30,10 +30,10 @@ describe('引擎版本认证清单', () => {
     expect(isVersionCertified('claude', undefined)).toBe(false);
     // 有清单（即使为空）≠ 未建立体系：闸门必须仍然生效。
     expect(certifiedVersionList('claude')).toEqual(['2.1.353']);
-    // kimi 2.10.0 已观察期转正（certified=['2.10.0']、probation 不再含 kimi）。
-    expect(certifiedVersionList('kimi')).toEqual(['2.10.0']);
-    expect(ENGINE_PROBATION_VERSIONS.kimi).toBeUndefined();
-    expect(certificationStatusFor('kimi', '2.10.0')).toBe('certified');
+    // kimi 2.10.1 已晋级观察期（certified=[]、probation=['2.10.1']）。
+    expect(certifiedVersionList('kimi')).toEqual([]);
+    expect(ENGINE_PROBATION_VERSIONS.kimi).toEqual(['2.10.1']);
+    expect(certificationStatusFor('kimi', '2.10.1')).toBe('probation');
     // omp 19.6.1 已观察期转正（certified=['19.6.1']、probation 不再含 omp）。
     expect(certifiedVersionList('omp')).toEqual(['19.6.1']);
     expect(certifiedVersionList('omp')).not.toBeUndefined();

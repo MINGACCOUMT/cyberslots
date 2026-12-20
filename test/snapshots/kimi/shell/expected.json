@@ -11,6 +11,7 @@
     "plan.update",
     "usage.update",
     "tool.upsert",
+    "thinking.delta",
     "text.delta",
     "turn.ended"
   ],
@@ -38,6 +39,11 @@
       "type": "tool.upsert"
     },
     {
+      "text": "<text:length=90>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
       "status": "in_progress",
       "toolKind": "execute",
       "toolName": "Bash",
@@ -53,7 +59,7 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=38>",
+      "text": "<text:length=31>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -64,13 +70,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 23168,
+        "cachedInputTokens": 24576,
         "contextMax": 1048576,
-        "contextUsed": 21752,
-        "inputTokens": 43406,
-        "outputTokens": 57,
-        "totalTokens": 43463,
-        "untimedOutputTokens": 57
+        "contextUsed": 23131,
+        "inputTokens": 46121,
+        "outputTokens": 101,
+        "totalTokens": 46222,
+        "untimedOutputTokens": 101
       }
     },
     {
@@ -90,7 +96,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=38>",
+      "text": "<text:length=31>",
       "turnId": 1
     },
     {
@@ -110,9 +116,15 @@
       "turnId": 1
     },
     {
+      "kind": "thinking",
+      "streaming": false,
+      "text": "<text:length=90>",
+      "turnId": 1
+    },
+    {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=38>",
+      "text": "<text:length=31>",
       "turnId": 1
     },
     {
@@ -132,7 +144,7 @@
     "recorded": {
       "items": {
         "assistant_message": 2,
-        "reasoning": 2,
+        "reasoning": 3,
         "tool_call": 2,
         "user_message": 1
       },
@@ -141,11 +153,12 @@
         "config": 1,
         "context": 4,
         "goal": 1,
-        "item.delta": 25,
+        "item.delta": 58,
         "item.ended": 5,
-        "item.started": 2,
-        "item.updated": 3,
-        "session": 3,
+        "item.started": 3,
+        "item.updated": 5,
+        "queue": 3,
+        "session": 4,
         "task": 4,
         "task.list": 1,
         "todo": 1,
@@ -158,7 +171,7 @@
     "replayed": {
       "items": {
         "assistant_message": 2,
-        "reasoning": 2,
+        "reasoning": 3,
         "tool_call": 2,
         "user_message": 1
       },
@@ -168,9 +181,10 @@
         "context": 4,
         "goal": 1,
         "item.ended": 5,
-        "item.started": 2,
-        "item.updated": 3,
-        "session": 3,
+        "item.started": 3,
+        "item.updated": 5,
+        "queue": 3,
+        "session": 4,
         "task": 4,
         "task.list": 1,
         "todo": 1,

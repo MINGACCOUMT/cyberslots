@@ -39,6 +39,11 @@
       "type": "tool.upsert"
     },
     {
+      "text": "<text:length=313>",
+      "turnId": 1,
+      "type": "thinking.delta"
+    },
+    {
       "locations": [
         "<cwd>/WIRE_EDIT.txt"
       ],
@@ -57,19 +62,14 @@
         "<cwd>/WIRE_EDIT.txt"
       ],
       "status": "completed",
-      "text": "<text:length=31>",
+      "text": "<text:length=108>",
       "toolKind": "edit",
       "toolName": "Write",
       "turnId": 1,
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=21>",
-      "turnId": 1,
-      "type": "thinking.delta"
-    },
-    {
-      "text": "<text:length=88>",
+      "text": "<text:length=115>",
       "turnId": 1,
       "type": "text.delta"
     },
@@ -80,13 +80,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 2,
-        "cachedInputTokens": 23296,
+        "cachedInputTokens": 24704,
         "contextMax": 1048576,
-        "contextUsed": 21810,
-        "inputTokens": 43457,
-        "outputTokens": 90,
-        "totalTokens": 43547,
-        "untimedOutputTokens": 90
+        "contextUsed": 23278,
+        "inputTokens": 46257,
+        "outputTokens": 198,
+        "totalTokens": 46455,
+        "untimedOutputTokens": 198
       }
     },
     {
@@ -101,7 +101,7 @@
         "<cwd>/WIRE_EDIT.txt"
       ],
       "status": "completed",
-      "text": "<text:length=31>",
+      "text": "<text:length=108>",
       "toolKind": "edit",
       "toolName": "Write",
       "turnId": 1
@@ -109,7 +109,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=88>",
+      "text": "<text:length=115>",
       "turnId": 1
     },
     {
@@ -121,7 +121,7 @@
   ],
   "remoteMessages": [
     {
-      "detail": "<text:length=31>",
+      "detail": "<text:length=108>",
       "kind": "tool_call",
       "locations": [
         "<cwd>/WIRE_EDIT.txt"
@@ -134,13 +134,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=21>",
+      "text": "<text:length=313>",
       "turnId": 1
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=88>",
+      "text": "<text:length=115>",
       "turnId": 1
     },
     {
@@ -169,11 +169,12 @@
         "config": 1,
         "context": 4,
         "goal": 1,
-        "item.delta": 47,
+        "item.delta": 155,
         "item.ended": 5,
         "item.started": 3,
-        "item.updated": 2,
-        "session": 3,
+        "item.updated": 4,
+        "queue": 3,
+        "session": 4,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 1,
@@ -196,8 +197,9 @@
         "goal": 1,
         "item.ended": 5,
         "item.started": 3,
-        "item.updated": 2,
-        "session": 3,
+        "item.updated": 4,
+        "queue": 3,
+        "session": 4,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 1,

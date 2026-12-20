@@ -62,4 +62,19 @@ describe('kimi dialect catalogs and wire classification', () => {
       expect(KAP_WS_ENVELOPE_CATALOG.isIgnored(ignored)).toBe(true);
     }
   });
+
+  it('登记 kimi-code 2.10.1 新增的 queue 等待队列快照（避免未知帧误报）', () => {
+    expect(KAP_WS_ENVELOPE_CATALOG.isIgnored('queue')).toBe(true);
+    const decoded = decodeKimiWireResult(
+      {
+        type: 'queue',
+        session_id: 's',
+        agent_id: 'main',
+        event_created_at: '2026-12-20T00:00:00.000Z',
+        inputs: [{ prompt_id: 'p1', created_at: '2026-12-20T00:00:00.000Z' }],
+      },
+      { turnId: 1 },
+    );
+    expect(decoded.issues).toEqual([]);
+  });
 });

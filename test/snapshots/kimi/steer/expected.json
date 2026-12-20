@@ -39,6 +39,10 @@
       "type": "turn.ended"
     },
     {
+      "status": "idle",
+      "type": "session.status"
+    },
+    {
       "turnId": 2,
       "type": "turn.started"
     },
@@ -52,12 +56,12 @@
       "type": "steer.confirmed"
     },
     {
-      "text": "<text:length=5240>",
+      "text": "<text:length=9256>",
       "turnId": 2,
       "type": "thinking.delta"
     },
     {
-      "text": "<text:length=4819>",
+      "text": "<text:length=4092>",
       "turnId": 2,
       "type": "text.delta"
     },
@@ -68,13 +72,13 @@
       "type": "turn.ended",
       "usage": {
         "apiCalls": 1,
-        "cachedInputTokens": 21504,
+        "cachedInputTokens": 22784,
         "contextMax": 1048576,
-        "contextUsed": 23691,
-        "inputTokens": 21670,
-        "outputTokens": 2021,
-        "totalTokens": 23691,
-        "untimedOutputTokens": 2021
+        "contextUsed": 25474,
+        "inputTokens": 23004,
+        "outputTokens": 2470,
+        "totalTokens": 25474,
+        "untimedOutputTokens": 2470
       }
     },
     {
@@ -92,7 +96,7 @@
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=4819>",
+      "text": "<text:length=4092>",
       "turnId": 2
     },
     {
@@ -111,13 +115,13 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=5240>",
+      "text": "<text:length=9256>",
       "turnId": 2
     },
     {
       "kind": "text",
       "streaming": false,
-      "text": "<text:length=4819>",
+      "text": "<text:length=4092>",
       "turnId": 2
     },
     {
@@ -146,11 +150,13 @@
         "config": 1,
         "context": 4,
         "goal": 1,
-        "item.delta": 2019,
+        "item.delta": 2493,
         "item.ended": 4,
         "item.removed": 1,
         "item.started": 3,
-        "session": 6,
+        "item.updated": 1,
+        "queue": 5,
+        "session": 7,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 2,
@@ -173,7 +179,9 @@
         "item.ended": 4,
         "item.removed": 1,
         "item.started": 3,
-        "session": 6,
+        "item.updated": 1,
+        "queue": 5,
+        "session": 7,
         "task.list": 1,
         "todo": 1,
         "turn.ended": 2,
