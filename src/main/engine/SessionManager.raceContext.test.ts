@@ -7,6 +7,7 @@ vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('./modelContextWindow', () => ({ resolveModelContextWindow: async () => 128_000 }));
 import { SessionManager } from './SessionManager';
 import type { RaceContextSnapshot, RaceSessionHandover } from '@shared/raceContext';
+import { estimateSeedTokens } from './historySeed';
 import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import {
   createTestSessionManager,
@@ -55,7 +56,7 @@ describe('SessionManager.create · 赛马历史预置', () => {
     expect(meta.forkSeedCount).toBe(2);
     expect(meta.contextSeed).toContain('history seed');
     expect(meta.contextSeedIsHandover).toBe(true);
-    expect(meta.branchSeedTokens).toBe(10);
+    expect(meta.branchSeedTokens).toBe(estimateSeedTokens(meta.contextSeed!));
     expect(meta.engineSessionId).toBeUndefined();
   });
 
@@ -87,7 +88,8 @@ describe('SessionManager.create · 赛马历史预置', () => {
     const meta = await createWithHandover(sm, 'text', { engine: 'kimi', cwd: '', modelId: 'm' });
     expect(meta.contextSeed?.startsWith('SYSTEM_FIRST')).toBe(true);
     expect(meta.contextSeed).toContain('history seed');
-    expect(meta.branchSeedTokens).toBeGreaterThan(10);
+    expect(meta.branchSeedTokens).toBe(estimateSeedTokens(meta.contextSeed!));
+    expect(meta.branchSeedTokens!).toBeGreaterThan(estimateSeedTokens('history seed'));
   });
 
   it('交接种子未消费时降级 resume 不重复叠加历史', async () => {

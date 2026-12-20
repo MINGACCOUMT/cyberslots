@@ -541,7 +541,9 @@ const mobileOnlyEn: MobileOnlyTranslations = {
   forkChatFailed: 'Failed to fork chat',
   engineSwitchOverTitle: 'Cannot hand over the full history',
   engineSwitchOverBody:
-    "This chat's history is about {chars} characters (conservative 1 char ≈ 1 token; {pct} of the {window} window) and a full handover would leave no room for the target engine's system prompt and tool definitions, so the switch was cancelled. Pick a handover mode — the original chat stays intact either way:",
+    "This chat's history is estimated at ~{tokens} tokens ({pct} of the {window} window) and a full handover would leave no room for the target engine's system prompt and tool definitions, so the switch was cancelled. Pick a handover mode — the original chat stays intact either way:",
+  engineSwitchOverBodyLimit:
+    "This chat's full handover text is about {chars} characters (estimated ~{tokens} tokens), exceeding the target engine's single-message character delivery limit, so the switch was cancelled. Pick a handover mode — the original chat stays intact either way:",
   engineSwitchOverKeepProse: 'Keep all prose ({kept} full tool outputs kept)',
   engineSwitchOverKeepProseNone: 'Keep all prose (tool outputs trimmed to headlines)',
   engineSwitchOverKeepProseDesc:
@@ -552,7 +554,7 @@ const mobileOnlyEn: MobileOnlyTranslations = {
   engineSwitchOverKeepProseOverflow: 'Note: the prose alone already exceeds the window — the earliest {dropped} turns will still be omitted whole.',
   engineSwitchOverKeepProseTruncated: 'The carried part will also be tail-truncated.',
   engineSwitchOverKeepProseTokens:
-    'This mode comes to about {chars} characters (conservative 1 char ≈ 1 token; {pct} of the target window)',
+    'This mode is estimated at ~{tokens} tokens ({chars} characters; {pct} of the target window)',
   engineSwitchOverKeepProseDeclaredBudget:
     "Target window unknown: this mode uses a conservative {budget}-character declared budget (not the target window's capacity).",
   engineSwitchOverKeepProseNoWindow:
@@ -917,10 +919,10 @@ const mobileOnlyEn: MobileOnlyTranslations = {
   cronHandoverAuto: 'Auto',
   cronHandoverAutoHint: 'Full handover when it fits; otherwise all prose is kept (only early tool outputs are trimmed) and the run ledger says so',
   cronHandoverFail: 'Fail if it does not fit',
-  cronHandoverLedgerFull: 'Full handover · {turns} turns ≈{chars} characters (conservative 1 char ≈ 1 token)',
+  cronHandoverLedgerFull: 'Full handover · {turns} turns ≈{tokens} tokens',
   cronHandoverLedgerLegacy: 'Legacy mode (retired) · latest {turns} turns only ({dropped} dropped)',
   cronHandoverLedgerKeepProse:
-    'All prose kept · {turns} turns ≈{chars} characters (conservative 1 char ≈ 1 token; {kept} tool outputs kept, {dropped} trimmed)',
+    'All prose kept · {turns} turns ≈{tokens} tokens ({kept} tool outputs kept, {dropped} trimmed)',
   cronHandoverLedgerNative: 'Native handover · {turns} turns ({tools} tool calls, {images} images, {skipped} not inlined)',
   cronFieldModel: 'Model',
   cronFieldEffort: 'Thinking effort',

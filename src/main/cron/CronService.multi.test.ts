@@ -324,7 +324,7 @@ describe('CronService 多目标批量任务', () => {
     expect(svc.list()).toHaveLength(1);
   });
 
-  /** 交接记账的公共桩：假分支带 120 字种子（estTokens 用真实种子长度算）。 */
+  /** 交接记账的公共桩：假分支带 120 个汉字种子（按 0.9 token/汉字估算 = 108 tokens）。 */
   function handoverService(plan?: EngineSwitchPlan, receipt?: EngineHandoverReceipt) {
     const metas = [meta('s1'), meta('s2')];
     const svcBundle = makeService({ metas, plan, receipt });
@@ -362,7 +362,7 @@ describe('CronService 多目标批量任务', () => {
     // handoverReceipt），降级档的取舍由 fork 内部按同一预算自算 —— 传 true 等于每个
     // item 白付一次整份序列化。
     expect(sessions.planEngineSwitch).toHaveBeenCalledWith('s1', 'kimi', { modelId: undefined, effort: undefined }, false);
-    expect(itemOf().handover).toEqual({ mode: 'full', turns: 4, droppedTurns: 0, estTokens: 120, window: 200_000 });
+    expect(itemOf().handover).toEqual({ mode: 'full', turns: 4, droppedTurns: 0, estTokens: 108, window: 200_000 });
   });
 
   it('switchEngine auto 档：全量 over → 降级「正文全留」，条目如实记账（正文一轮不丢）', async () => {
@@ -383,7 +383,7 @@ describe('CronService 多目标批量任务', () => {
     expect(handoverArgOf()).toMatchObject({ handover: { mode: 'keep-prose' } });
     // 该档不按轮数裁剪 → droppedTurns=0（丢的是工具输出原文，非本用例的桩回执可表；
     // 真账由 SessionManager 的 handoverReceipt 提供，见 engineSwitch 套件）。
-    expect(itemOf().handover).toEqual({ mode: 'keep-prose', turns: 9, droppedTurns: 0, estTokens: 120, window: 200_000 });
+    expect(itemOf().handover).toEqual({ mode: 'keep-prose', turns: 9, droppedTurns: 0, estTokens: 108, window: 200_000 });
   });
 
   it('switchEngine full-or-fail 档：全量 over → item 记 error 且不降级重试', async () => {
@@ -495,7 +495,7 @@ describe('CronService 多目标批量任务', () => {
     svc.runNow('t1');
     await vi.waitFor(() => expect(svc.listRuns('t1')[0]?.status).toBe('done'));
     expect(handoverArgOf()).not.toHaveProperty('handover');
-    expect(itemOf().handover).toEqual({ mode: 'full', turns: 9, droppedTurns: 0, estTokens: 120, window: 200_000 });
+    expect(itemOf().handover).toEqual({ mode: 'full', turns: 9, droppedTurns: 0, estTokens: 108, window: 200_000 });
   });
 
   it('switchEngine 预检缺席（窗口未知）→ 按全量档走，不误判 over，且不留半真交接账', async () => {
@@ -650,7 +650,7 @@ describe('CronService 多目标批量任务', () => {
     await vi.waitFor(() => expect(svc.listRuns('t1')[0]?.status).toBe('done'));
     expect(sessions.handoverReceipt).toHaveBeenCalledWith('s1-fork');
     const h = itemOf().handover!;
-    expect(h).toEqual({ mode: 'full', turns: 4, droppedTurns: 0, estTokens: 120, window: 200_000 });
+    expect(h).toEqual({ mode: 'full', turns: 4, droppedTurns: 0, estTokens: 108, window: 200_000 });
     // 兜底路径算不出轮内截断 → 不写该字段（写 false 会谎称「查过」）。
     expect('truncated' in h).toBe(false);
   });

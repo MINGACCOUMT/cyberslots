@@ -540,6 +540,7 @@ export interface MobileOnlyTranslations {
   forkChatFailed: string;
   engineSwitchOverTitle: string;
   engineSwitchOverBody: string;
+  engineSwitchOverBodyLimit: string;
   engineSwitchOverKeepProse: string;
   engineSwitchOverKeepProseNone: string;
   engineSwitchOverKeepProseDesc: string;

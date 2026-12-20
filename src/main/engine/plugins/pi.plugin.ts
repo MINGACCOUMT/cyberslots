@@ -5,6 +5,8 @@ import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engine
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
 import { ENGINE_TIER } from '@shared/engineTiers';
 import { sessionPolicyFor } from '@shared/sessionPolicy';
+import { piNativeCodec } from '../codec/piCodec';
+import { readPiCompaction } from '../compactionReaders';
 import {
   createAuthoritativeKernelModes,
   defineProtocolProfile,
@@ -60,6 +62,8 @@ export const PI_PLUGIN: MainEnginePlugin<'pi'> = {
   supportsHostSubagentTranscript: false,
   isResumeBlockedByCwd: defaultCwdResumeBlocked,
   isMissingResumeTarget: (engineSessionId) => !engineSessionId.trim() || !existsSync(engineSessionId),
+  nativeCodec: piNativeCodec,
+  compactionReader: (sid) => readPiCompaction(sid),
   effortsFor: (modelId) => piEffortsForModel(modelId),
   cliSpec: {
     npmPackage: PI_NPM_PACKAGE,

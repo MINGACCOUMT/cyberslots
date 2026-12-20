@@ -264,6 +264,7 @@ describe('EngineSwitchOverDialog · 正文全留档（keep-prose）', () => {
     const container = await mount(<EngineSwitchOverDialog />);
     expect(container.textContent ?? '').not.toContain('预检不做图片转写');
   });
+
   it('传 sessionId 时仅对所属会话渲染，不跟到其他会话的 Composer 里', async () => {
     withFit();
     const container = await mount(<EngineSwitchOverDialog sessionId="s-other" />);
@@ -283,5 +284,30 @@ describe('EngineSwitchOverDialog · 正文全留档（keep-prose）', () => {
     const leavingDialog = container.querySelector('[role="dialog"]');
     expect(leavingDialog).not.toBeNull();
     expect(leavingDialog?.textContent).toBe(openText);
+  });
+
+  it('overReason=single-prompt-limit 走单次投递字符上限文案，且 keepProseFit.estTokens 驱动占比', async () => {
+    useChatStore.setState({
+      engineSwitchOver: {
+        sessionId: SID,
+        engine: 'antigravity',
+        plan: {
+          ...PLAN,
+          seedChars: 68_000,
+          estTokens: 25_000,
+          window: 1_000_000,
+          ratio: 0.025,
+          overReason: 'single-prompt-limit',
+          keepProseFit: { ...FIT, seedChars: 57_000, estTokens: 20_000, budgetChars: 57_600 },
+        },
+      },
+    });
+    const container = await mount(<EngineSwitchOverDialog sessionId={SID} />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('单次投递字符上限');
+    expect(text).toContain('68000');
+    expect(text).toContain('25000');
+    expect(text).toContain('20000');
+    expect(text).toContain('2%');
   });
 });

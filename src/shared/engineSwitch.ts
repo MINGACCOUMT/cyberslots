@@ -101,8 +101,10 @@ export interface EngineSwitchDetailParams {
   turns?: number;
   /** 正文被整轮省略的轮数。 */
   droppedTurns?: number;
-  /** 实际或估算**字符数**（1 字符≈1 token 的保守上界，不是真实 token）。 */
+  /** 实际字符数（用于补充展示体量）。 */
   chars?: number;
+  /** 按内容密度估算的 token 数（优先展示，避免把字符数冒充 token）。 */
+  tokens?: number;
   /** keep-prose 保留的工具输出数。 */
   keptToolOutputs?: number;
   /** keep-prose 丢弃/精简的早期工具输出数。 */
@@ -127,6 +129,7 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
     turns = 0,
     droppedTurns = 0,
     chars,
+    tokens,
     keptToolOutputs,
     droppedToolOutputs = 0,
     keptSubagents = 0,
@@ -166,7 +169,14 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
     }
 
     // full handover
-    const tok = chars ? ` (≈${chars.toLocaleString()} characters; conservative 1 char ≈ 1 token)` : '';
+    const tok =
+      tokens && chars
+        ? ` (≈${tokens.toLocaleString()} tokens; ${chars.toLocaleString()} characters)`
+        : tokens
+          ? ` (≈${tokens.toLocaleString()} tokens)`
+          : chars
+            ? ` (≈${chars.toLocaleString()} characters)`
+            : '';
     const dropped = droppedTurns > 0 ? ` Earliest ${droppedTurns} turns omitted due to window limit.` : '';
     const trunc = truncated ? ' Carried content was tail-truncated.' : '';
     return `Mode: Full handover.\n• Carried ${turns} turns${tok}.${dropped}${trunc}\n• The original conversation is kept intact and you can switch back anytime.`;
@@ -203,7 +213,14 @@ export function formatEngineSwitchDetail(params: EngineSwitchDetailParams): stri
   }
 
   // full handover
-  const tok = chars ? ` ≈${chars.toLocaleString()} 字符（按 1 字符≈1 token 保守估算）` : '';
+  const tok =
+    tokens && chars
+      ? `（估算约 ${tokens.toLocaleString()} tokens，${chars.toLocaleString()} 字符）`
+      : tokens
+        ? `（估算约 ${tokens.toLocaleString()} tokens）`
+        : chars
+          ? ` ≈${chars.toLocaleString()} 字符`
+          : '';
   const dropped = droppedTurns > 0 ? ` 较早 ${droppedTurns} 轮因超出窗口未随行。` : '';
   const trunc = truncated ? ' 带过来的部分存在尾部截断。' : '';
   return `本次为「全量交接」：\n• 完整交接 ${turns} 轮${tok}。${dropped}${trunc}\n• 原会话完整保留，可随时回切。`;

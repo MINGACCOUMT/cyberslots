@@ -6,6 +6,7 @@ import type { AppSettings, EngineEvent, EngineId, QueuedMessage, SessionMeta } f
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import { writeJsonAtomic } from '../../util/atomicFile';
+import type { ContextSeedStore } from './contextSeedStore';
 import { asCompactable } from '../EngineAdapter';
 import { BackgroundTaskRegistry, type BackgroundTaskEngineEvent } from '../backgroundTaskRegistry';
 import type { MessageStartupFacts, MessageStore } from '../messageStore';
@@ -242,9 +243,14 @@ export function injectSessionHostEvent(deps: {
 export async function writeSessionsAtomically(
   metaFile: string,
   metas: SessionMeta[],
+  contextSeeds?: ContextSeedStore,
 ): Promise<void> {
   try {
-    await writeJsonAtomic(metaFile, metas);
+    if (contextSeeds) {
+      await contextSeeds.persistSessions(metaFile, metas);
+    } else {
+      await writeJsonAtomic(metaFile, metas);
+    }
   } catch (err) {
     log.error('session', 'persist sessions.json failed', { count: metas.length }, err);
   }

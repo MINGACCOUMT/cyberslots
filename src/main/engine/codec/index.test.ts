@@ -14,7 +14,7 @@ import type { EngineId } from '@shared/types';
 import { codecFor } from './index';
 
 /** 已有探针实证的**文件级**引擎（有 encode + materialize：fork 时合成产物）。 */
-const FILE_LEVEL: EngineId[] = ['claude', 'codex', 'omp', 'dsh'];
+const FILE_LEVEL: EngineId[] = ['claude', 'codex', 'omp', 'pi', 'dsh'];
 /** 已有探针实证的**协议级**引擎（只有 inject：注入一个已存在的引擎会话）。 */
 const PROTOCOL_LEVEL: EngineId[] = ['opencode'];
 /** 已有探针实证的引擎（登记在册）。 */
@@ -98,5 +98,12 @@ describe('codecFor：原生交接能力矩阵', () => {
     expect(dsh.capability.note).toContain('attachments');
     // 有可用性闸门（协议版本 + dsh 可定位性收口）—— 不是恒真，故必须是个函数。
     expect(typeof dsh.available).toBe('function');
+  });
+
+  it('★ pi 是文件级：图片内联 base64，恢复目标为落盘绝对路径（resumeTargetFromPath=true）', () => {
+    const pi = codecFor('pi')!;
+    expect(pi.capability.images).toBe(true);
+    expect(pi.resumeTargetFromPath).toBe(true);
+    expect(pi.capability.note).toContain('pi-sessions');
   });
 });

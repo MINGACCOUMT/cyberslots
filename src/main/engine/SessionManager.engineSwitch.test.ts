@@ -35,7 +35,9 @@ vi.mock('./modelContextWindow', async (importOriginal) => {
 import type * as ModelContextWindowModule from './modelContextWindow';
 import type { EngineId, SessionMeta, UnifiedMessage } from '@shared/types';
 import { fullHandoverBlocked } from '@shared/engineSwitch';
-import { handoverSeedBudget } from './historySeed';
+import { SEED_ABSOLUTE_MAX_CHARS, handoverSeedBudget } from './historySeed';
+import { contextSeedFilePath } from './session/contextSeedStore';
+import { piSessionsDir } from './pi/resolvePi';
 import { isContextOverflow } from '@shared/contextWindowNotice';
 import { claudeProjectSlug } from './codec/claudeCodec';
 import { dshNativeCodec } from './codec/dshCodec';
@@ -173,7 +175,8 @@ describe('planEngineSwitch：纯测量 + 四档判定', () => {
     expect(plan.tier).toBe('ok');
     expect(plan.turns).toBe(3);
     expect(plan.seedChars).toBeGreaterThan(0);
-    expect(plan.estTokens).toBe(plan.seedChars); // 上界口径 = 1 token/字符
+    expect(plan.estTokens).toBeGreaterThan(0);
+    expect(plan.estTokens).toBeLessThanOrEqual(plan.seedChars); // 按内容密度校准的 token 估算
     expect(plan.window).toBe(10_000_000);
     expect(plan.ratio).toBeCloseTo(plan.estTokens / 10_000_000);
     // 目标模型走与真切同一条链：引擎默认（未显式传 modelId）
@@ -195,10 +198,10 @@ describe('planEngineSwitch：纯测量 + 四档判定', () => {
     injectSession(sm, metaOf('s1', 'codex'));
     seedMessages(sm, 's1', history(3));
     state.window = 10_000_000;
-    const seedChars = (await sm.planEngineSwitch('s1', 'kimi')).seedChars;
+    const estTokens = (await sm.planEngineSwitch('s1', 'kimi')).estTokens;
     // tier 判的是**可用窗口**（窗口扣掉 SEED_RESERVE_RATIO 的引擎自身开销预留）：
     // 原始占比 0.6 → 可用窗口占比 0.6/0.75 = 0.8 → 落在 tight 带 (0.6, 1]。
-    state.window = Math.ceil(seedChars / 0.6);
+    state.window = Math.ceil(estTokens / 0.6);
     const plan = await sm.planEngineSwitch('s1', 'kimi');
     expect(plan.tier).toBe('tight');
     expect(plan.ratio).toBeCloseTo(0.6, 2);
@@ -323,8 +326,8 @@ describe('forkToEngine 闸门：full 装不下即拒绝（副作用为零）', (
     expect(divider).toContain('全量交接');
     const detail = detailOf(sm, created.id).find((d) => d.includes('全量交接'))!;
     expect(detail).toContain('完整交接 3 轮');
-    // detail 里字符数走 `toLocaleString()`（千分位），故允许逗号。
-    expect(detail).toMatch(/≈[\d,]+ 字符/);
+    // detail 里按内容密度披露估算 tokens 与字符数（均走千分位格式）。
+    expect(detail).toMatch(/估算约 [\d,]+ tokens，[\d,]+ 字符/);
     // 无省略 → 不产生有损披露公告
     expect(dividerOf(sm, created.id).some((t) => t.includes('未随行'))).toBe(false);
   });
@@ -494,11 +497,18 @@ describe('会话 meta 广播投影：只剥广播，不剥落盘', () => {
     // 投影不改内部台账：list()（真源）拿到的 meta 仍有种子
     expect(sm.list().find((m) => m.id === created.id)!.contextSeed).toBe(created.contextSeed);
 
-    // 落盘口径：sessions.json 仍含 contextSeed —— 剥了它重启后首条 prompt 的
-    // 上下文重播就丢了（种子是「投递成功才清」的一次性前缀）。
+    // 落盘口径：大体积 contextSeed 外置至 context-seeds/<id>.txt，sessions.json 不再
+    // 携带冗余大种子正文，同时重启后的新 SessionManager 可完整恢复 contextSeed。
     await sessionManagerSeam(sm).persistMetasNow();
     const onDisk = JSON.parse(readFileSync(join(state.dir, 'sessions.json'), 'utf8')) as SessionMeta[];
-    expect(onDisk.find((m) => m.id === created.id)?.contextSeed).toBe(created.contextSeed);
+    expect('contextSeed' in onDisk.find((m) => m.id === created.id)!).toBe(false);
+    const seedFile = contextSeedFilePath(state.dir, created.id)!;
+    expect(existsSync(seedFile)).toBe(true);
+    expect(readFileSync(seedFile, 'utf8')).toBe(created.contextSeed);
+
+    const smReloaded = makeSM({ kimi: { modelId: 'kimi-k2' } });
+    await smReloaded.whenContextSeedsReady();
+    expect(smReloaded.list().find((m) => m.id === created.id)?.contextSeed).toBe(created.contextSeed);
   });
 
   it('无种子的会话按原引用直出（投影不复制、也不残留 undefined 键）', async () => {
@@ -1389,12 +1399,12 @@ describe('多轮已压缩会话 1M→1M 切引擎 / fork 与原生交接超窗�
     await expect(sm.forkToEngine('s-over', 'claude')).rejects.toThrow(/正文全留/);
     expect(liveSessions(sm).size).toBe(beforeCount);
 
-    // 改选 keep-prose → 裁剪早期工具大输出，保留全部正文并落在 1M 预算内
+    // 改选 keep-prose → 裁剪早期工具大输出，保留全部正文并落在 1M 可用窗口 token 与物理上限内
     const rescued = await sm.forkToEngine('s-over', 'claude', { handover: { mode: 'keep-prose' } });
     expect(rescued.contextSeed).toBeDefined();
-    expect(rescued.contextSeed!.length).toBeLessThanOrEqual(handoverSeedBudget(1_000_000));
+    expect(rescued.contextSeed!.length).toBeLessThanOrEqual(SEED_ABSOLUTE_MAX_CHARS);
     expect(rescued.contextSeed).toContain('总结结论保留');
-    expect(rescued.branchSeedTokens!).toBeLessThanOrEqual(rescued.contextWindow!);
+    expect(rescued.branchSeedTokens!).toBeLessThanOrEqual(handoverSeedBudget(1_000_000));
   });
 
   it('★ 原生转录估算超过模型窗口本身：须目标引擎存在更大模型（或支持超窗压缩）才放行并由行条兜底，否则拦截进「正文全留」', async () => {
@@ -1495,18 +1505,20 @@ describe('多轮已压缩会话 1M→1M 切引擎 / fork 与原生交接超窗�
       expect(dshPlan.overflowCompactable).toBeUndefined();
       expect(dshPlan.maxModelWindow).toBe(1_000_000);
       expect(dshPlan.keepProseFit).toBeDefined();
-      expect(dshPlan.keepProseFit!.budgetChars).toBeLessThanOrEqual(750_000);
+      expect(dshPlan.keepProseFit!.budgetChars).toBeLessThanOrEqual(SEED_ABSOLUTE_MAX_CHARS);
+      expect(dshPlan.keepProseFit!.estTokens).toBeLessThanOrEqual(750_000);
       expect(fullHandoverBlocked(dshPlan)).toBe(true);
 
       const beforeDsh = liveSessions(sm).size;
       await expect(sm.forkToEngine('s-src-1m8', 'dsh')).rejects.toThrow(/正文全留|keep all prose/);
       expect(liveSessions(sm).size).toBe(beforeDsh);
 
-      // 用户在弹窗改选「正文全留」→ 成功按 1M 可用预算裁早期工具输出后交接
+      // 用户在弹窗改选「正文全留」→ 成功按 1M 可用窗口 token 与物理上限裁早期工具输出后交接
       const keepProseDsh = await sm.forkToEngine('s-src-1m8', 'dsh', { handover: { mode: 'keep-prose' } });
       expect(keepProseDsh.engine).toBe('dsh');
       expect(keepProseDsh.contextSeed).toBeDefined();
-      expect(keepProseDsh.contextSeed!.length).toBeLessThanOrEqual(750_000);
+      expect(keepProseDsh.contextSeed!.length).toBeLessThanOrEqual(SEED_ABSOLUTE_MAX_CHARS);
+      expect(keepProseDsh.branchSeedTokens!).toBeLessThanOrEqual(750_000);
     } finally {
       dshAvailSpy.mockRestore();
     }
@@ -1665,5 +1677,50 @@ describe('forkToEngine · error 父会话状态收口', () => {
     unsub();
     expect(liveSessions(sm).get('err-idle')?.meta.status).toBe('idle');
     expect(events).toContain('idle');
+  });
+});
+
+describe('Antigravity → Pi 原生 JSONL 交接闭环', () => {
+  it('★ 91 万字符 ASCII 代码历史从 antigravity 切到 pi：走 piNativeCodec，落盘至 pi-sessions 且不误报超窗', async () => {
+    const cwd = join(state.dir, 'proj-agy-pi');
+    mkdirSync(cwd, { recursive: true });
+    const sm = makeSM({ pi: { modelId: 'wb/g:deepseek-flash' } });
+    injectSession(sm, metaOf('s-agy', 'antigravity', { cwd, modelId: 'gemini-helium', contextWindow: 1_000_000 }));
+    const codeChunk = 'export function handleRequest(id: string): boolean { return id.length > 0; }\n'.repeat(1_200);
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: '排查 AGY 切 Pi 误报超窗问题', createdAt: 1 },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        kind: 'tool_call' as const,
+        id: `r${i}`,
+        turnId: 1,
+        toolCallId: `c${i}`,
+        toolName: `File src/mod-${i}.ts`,
+        title: `File src/mod-${i}.ts`,
+        toolKind: 'read',
+        locations: [`src/mod-${i}.ts`],
+        status: 'completed' as const,
+        content: { text: codeChunk },
+        createdAt: i + 2,
+      })),
+      { kind: 'text', id: 'a1', turnId: 1, text: '已定位根因，可以继续处理。', streaming: false, createdAt: 20 },
+    ];
+    seedMessages(sm, 's-agy', msgs);
+    state.window = 1_000_000;
+
+    const plan = await sm.planEngineSwitch('s-agy', 'pi');
+    expect(plan.nativeCapable).toBe(true);
+    expect(plan.tier).toBe('ok');
+    expect(plan.seedChars).toBeGreaterThan(900_000);
+    expect(plan.estTokens).toBeLessThan(400_000);
+    expect(plan.ratio!).toBeLessThan(0.4);
+
+    const created = await sm.forkToEngine('s-agy', 'pi');
+    expect(created.engine).toBe('pi');
+    expect(created.contextSeed).toBeUndefined();
+    expect(created.engineSessionId).toBeDefined();
+    expect(created.engineSessionId!.startsWith(piSessionsDir(state.dir))).toBe(true);
+    expect(existsSync(created.engineSessionId!)).toBe(true);
+    const firstLine = JSON.parse(readFileSync(created.engineSessionId!, 'utf8').split('\n')[0]!) as Record<string, unknown>;
+    expect(firstLine).toMatchObject({ type: 'session', version: 3, cwd });
   });
 });

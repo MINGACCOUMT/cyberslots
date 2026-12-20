@@ -19,9 +19,10 @@ export async function prepareRaceHandover(
   cwd: string,
   agentPreset: string | undefined,
   host: RaceHandoverHost,
+  initialContextSeed?: string,
 ): Promise<RaceSessionHandover> {
   const window = await host.resolveWindow(engine, modelId);
-  return nativeRaceHandover(snapshot, engine, modelId, cwd, window, agentPreset, host.encodeNative);
+  return nativeRaceHandover(snapshot, engine, modelId, cwd, window, agentPreset, host.encodeNative, initialContextSeed);
 }
 
 /** 降级补种：以最新历史重建种子，保留系统提示且不叠加任何旧历史段。 */
@@ -37,13 +38,19 @@ export function raceHandoverMetaFields(
   engine: EngineId,
 ): Partial<SessionMeta> {
   if (!handover) return { contextSeed: initialContextSeed };
-  return {
-    contextSeed: handover.handover.channel === 'text'
+  const contextSeed =
+    handover.handover.channel === 'text'
       ? joinSeed(initialContextSeed, handover.handover.seed)
-      : initialContextSeed,
+      : initialContextSeed;
+  const branchSeedTokens =
+    handover.handover.channel === 'text'
+      ? (contextSeed ? estimateSeedTokens(contextSeed) : 0)
+      : handover.seedTokens + (initialContextSeed ? estimateSeedTokens(initialContextSeed) : 0);
+  return {
+    contextSeed,
     forkSeedCount: handover.messages.length,
     raceHandoverReceipt: handover.receipt,
-    branchSeedTokens: handover.seedTokens + (initialContextSeed ? estimateSeedTokens(initialContextSeed.length) : 0),
+    branchSeedTokens,
     contextSeedIsHandover: handover.handover.channel === 'text' ? true : undefined,
     contextWindow: handover.window,
     engineSessionId: handover.handover.channel === 'native-file' ? handover.handover.engineSessionId : undefined,

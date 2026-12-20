@@ -271,13 +271,15 @@ export type EngineSwitchHandover = { mode: 'full' } | { mode: 'keep-prose' };
 export type EngineSwitchHandoverMode = 'full' | 'keep-prose';
 
 /** 「正文全留、工具输出按预算回填」档的预检测算（EngineSwitchPlan.keepProseFit）。
- *  **与实际生成的种子同源**：预检与 fork 都调 serializeHistoryFitted、同一个预算
- *  （handoverSeedBudget(目标窗口)），所以框里显示的数字就是切完真正带过去的量 ——
+ *  **与实际生成的种子同源**：预检与 fork 都调 fitHandoverHistoryForWindow（按内容密度推导
+ *  字符预算并在渲染后复核 token 上限），所以框里显示的数字就是切完真正带过去的量 ——
  *  两处各算一次正是「预检说装得下、实际发不出去」的成因。 */
 export interface EngineSwitchFit {
-  /** 该档种子字符数（≈ 上行 token 上界，同 1 token/字符口径）。 */
+  /** 该档种子字符数。 */
   seedChars: number;
-  /** 该档实际使用的字符预算（= 目标窗口可用部分；窗口未知时为 40k 声明地板）。
+  /** 该档种子按内容密度估算的 token 数（供双端准确展示占比；老服务端缺席时 UI 回落 seedChars）。 */
+  estTokens?: number;
+  /** 该档实际使用的字符预算（窗口已知时按内容密度推导并受物理上限钳制；窗口未知时为 40k 声明地板）。
    *  UI 必须在窗口未知时披露「这是保守声明值，不是目标窗口容量」。 */
   budgetChars: number;
   /** 保留完整输出 / 只剩标题行（+ 改动标记）的工具调用条数。只数实际渲染的轮次。 */
@@ -316,9 +318,13 @@ export interface EngineSwitchPlan {
   tier: 'ok' | 'tight' | 'over' | 'unknown';
   /** 全量种子的字符数（未截断、未注入目标引擎）。 */
   seedChars: number;
-  /** 上行估算：文本档=字符上界（1:1 保守）；原生 over=native 转录 token 估算。
-   *  只用于闸门，不低估。 */
+  /** 上行 token 估算：统一按内容密度校准（文本档按全量文本种子、原生档按原生转录估算），
+   *  恒为 token 口径（不再与 seedChars 混用语义）。 */
   estTokens: number;
+  /** `tier === 'over'` 的具体触发闸门：
+   *  · `window`：估算 token 超出目标可用窗口；
+   *  · `single-prompt-limit`：字符数超出目标引擎单次投递上限（如 Antigravity 57.6k 或 1.2M 物理上限）。 */
+  overReason?: 'window' | 'single-prompt-limit';
   /** 目标模型上下文窗口（token）；解析不到时缺省（契约：不猜值）。 */
   window?: number;
   /** 本次要交接的历史轮数（全量口径）。 */

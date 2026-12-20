@@ -49,6 +49,7 @@ vi.mock('./codec', async (importOriginal) => {
 });
 
 import type { EngineId, SessionMeta, UnifiedMessage } from '@shared/types';
+import { estimateSeedTokens } from './historySeed';
 import {
   createTestLiveSession,
   createTestSessionManager,
@@ -112,8 +113,8 @@ describe('原生交接失败回落文本种子：实际种子可投递性（C4�
     expect(created.contextSeed!.length).toBeLessThanOrEqual(7_500);
     expect(created.contextSeed).toContain('/tmp/native-over-0.png');
     expect(created.contextSeed).not.toContain('已由视觉模型转写');
-    // 回落的是文本种子：占用种子必须按实际种子量，而不是原生估算。
-    expect(created.branchSeedTokens).toBe(created.contextSeed!.length);
+    // 回落的是文本种子：占用种子必须按实际种子估算 token，而不是原生估算。
+    expect(created.branchSeedTokens).toBe(estimateSeedTokens(created.contextSeed!));
   });
 
   it('T4b native over + 8 图（文本很小）：早闸过、实际种子（路径文本）仍装得下 → 回落成功', async () => {
@@ -129,10 +130,10 @@ describe('原生交接失败回落文本种子：实际种子可投递性（C4�
     expect(created.contextSeed).toContain('/tmp/native-over-7.png');
   });
 
-  it('T4c native over + 8 图 + 大文本：早闸按文本下界直接拒绝', async () => {
+  it('T4c native over + 8 图 + 大文本：文本种子超过可用窗口 token 上限 → 拒绝', async () => {
     const sm = makeSM();
-    // 文本 8,000 字符 > 7,500 可用窗口 → 早闸拒绝。
-    injectSource(sm, 's1', historyWithImages(8_000, 8));
+    // 25,000 ASCII 字符 ≈ 7,813 tokens > 7,500 可用窗口 → 拒绝回落。
+    injectSource(sm, 's1', historyWithImages(25_000, 8));
     const before = sessionManagerSeam(sm).sessions.size;
 
     await expect(sm.forkToEngine('s1', 'kimi')).rejects.toThrow(/全量文本种子超过可投递上限/);

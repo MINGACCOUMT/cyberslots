@@ -785,6 +785,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     replaySeedBudgetForSync: deps.replaySeedBudgetForSync,
     getMessages: deps.getMessages,
     persistMetas: deps.persistMetas,
+    persistMetasNow: deps.persistMetasNow,
     forward: deps.forward,
     flushBatchNow: deps.flushBatchNow,
     emitLocal: deps.emitLocal,

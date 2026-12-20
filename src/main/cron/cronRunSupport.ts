@@ -166,15 +166,21 @@ export async function switchCronTargetEngine(
   if (plan?.tier === 'over') {
     if (cfg === 'full-or-fail') {
       host.setItem(runRec, item, 'error', {
-        error: plan.window
-          ? L(
-              `全量上下文交接装不下目标窗口：历史 ${plan.turns} 轮 ≈${plan.estTokens} tokens，${ENGINE_LABELS[target]} 窗口 ≈${plan.window} tokens（该任务配置为「装不下即失败」）`,
-              `Full-context handover does not fit: ${plan.turns} turns ≈${plan.estTokens} tokens vs ${ENGINE_LABELS[target]} window ≈${plan.window} tokens (task configured as "fail if it does not fit")`,
-            )
-          : L(
-              `全量上下文交接无法投递：历史 ${plan.turns} 轮 ≈${plan.estTokens} tokens，且 ${ENGINE_LABELS[target]} 的窗口未知（引擎未上报）——已超过可投递上限（该任务配置为「装不下即失败」）`,
-              `Full-context handover cannot be delivered: ${plan.turns} turns ≈${plan.estTokens} tokens and the ${ENGINE_LABELS[target]} window is unknown (never reported) — beyond the deliverable limit (task configured as "fail if it does not fit")`,
-            ),
+        error:
+          plan.overReason === 'single-prompt-limit'
+            ? L(
+                `全量上下文交接超过单次投递字符上限：历史 ${plan.turns} 轮，约 ${plan.seedChars} 字符（估算 ≈${plan.estTokens} tokens）（该任务配置为「装不下即失败」）`,
+                `Full-context handover exceeds the single-message character limit: ${plan.turns} turns, about ${plan.seedChars} chars (estimated ≈${plan.estTokens} tokens) (task configured as "fail if it does not fit")`,
+              )
+            : plan.window
+              ? L(
+                  `全量上下文交接装不下目标窗口：历史 ${plan.turns} 轮 ≈${plan.estTokens} tokens，${ENGINE_LABELS[target]} 窗口 ≈${plan.window} tokens（该任务配置为「装不下即失败」）`,
+                  `Full-context handover does not fit: ${plan.turns} turns ≈${plan.estTokens} tokens vs ${ENGINE_LABELS[target]} window ≈${plan.window} tokens (task configured as "fail if it does not fit")`,
+                )
+              : L(
+                  `全量上下文交接无法投递：历史 ${plan.turns} 轮 ≈${plan.estTokens} tokens，且 ${ENGINE_LABELS[target]} 的窗口未知（引擎未上报）——已超过可投递上限（该任务配置为「装不下即失败」）`,
+                  `Full-context handover cannot be delivered: ${plan.turns} turns ≈${plan.estTokens} tokens and the ${ENGINE_LABELS[target]} window is unknown (never reported) — beyond the deliverable limit (task configured as "fail if it does not fit")`,
+                ),
       });
       return false;
     }
@@ -209,7 +215,7 @@ export async function switchCronTargetEngine(
               mode: receipt.mode,
               turns: receipt.turns,
               droppedTurns: receipt.droppedTurns,
-              estTokens: estimateSeedTokens(receipt.seedChars),
+              estTokens: receipt.seedTokens ?? estimateSeedTokens(receipt.seedChars),
               truncated: receipt.truncated,
               ...(receipt.keptToolOutputs !== undefined
                 ? {
@@ -227,7 +233,7 @@ export async function switchCronTargetEngine(
           mode: handover?.mode ?? 'full',
           turns: keptTurns,
           droppedTurns: Math.max(0, fullTurns - keptTurns),
-          estTokens: estimateSeedTokens(created.contextSeed?.length ?? 0),
+          estTokens: estimateSeedTokens(created.contextSeed ?? ''),
           ...(plan?.window !== undefined ? { window: plan.window } : {}),
         },
       });

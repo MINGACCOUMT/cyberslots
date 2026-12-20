@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  *
  * 运行台账里的换引擎交接披露（手机端 RunDetailSheet）：
- * 1. full 档 → 「全量交接 {turns} 轮 ≈{chars} 字符」（字符走 fmtTokens，禁手搓第二份）；
+ * 1. full 档 → 「全量交接 {turns} 轮 ≈{tokens} tokens」（数值走 fmtTokens，禁手搓第二份）；
  * 2. recent 档 → 「仅带最近 {turns} 轮（省略 {dropped} 轮）」—— 有损交接必须看得见；
  * 3. 没发生过交接的 item（handover 缺省）不渲染任何台账行。
  */
@@ -106,8 +106,8 @@ describe('RunDetailSheet 交接台账披露', () => {
     await act(async () => {});
 
     const text = document.body.textContent ?? '';
-    // full：字符数走共享 fmtTokens（4500 → 4.5k），不出现千分位逗号
-    expect(text).toContain('全量交接 12 轮 ≈4.5k 字符');
+    // full：token 数走共享 fmtTokens（4500 → 4.5k），不出现千分位逗号
+    expect(text).toContain('全量交接 12 轮 ≈4.5k tokens');
     // 历史台账里的 {mode:'recent'} 是**已下线的旧档**，必须如实标注：它与 keep-prose
     // 的取舍完全不同（一个整轮丢正文、一个只裁工具输出原文），混报就是账目撒谎。
     expect(text).toContain('旧档（已下线）：仅带最近 6 轮（省略 9 轮）');
@@ -129,7 +129,7 @@ describe('RunDetailSheet 交接台账披露', () => {
     });
     await act(async () => {});
     const text = document.body.textContent ?? '';
-    expect(text).toContain('正文全留 31 轮 ≈719k 字符');
+    expect(text).toContain('正文全留 31 轮 ≈719k tokens');
     expect(text).not.toContain('全量交接');
     expect(text).not.toContain('仅带最近');
   });
@@ -171,7 +171,7 @@ describe('RunDetailSheet 交接台账披露', () => {
     });
     await act(async () => {});
     const text = document.body.textContent ?? '';
-    expect(text).toContain('全量交接 3 轮 ≈0 字符');
+    expect(text).toContain('全量交接 3 轮 ≈0 tokens');
     expect(text).not.toContain('NaN');
   });
 

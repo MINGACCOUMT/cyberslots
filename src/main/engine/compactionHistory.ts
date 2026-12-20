@@ -24,6 +24,8 @@
 import { isCompactionNotice, isCompletedCompactionMessage } from '@shared/compaction';
 import { isContextOverflow } from '@shared/contextWindowNotice';
 import { engineManifest, engineSupportsOverflowCompact } from '@shared/engines';
+import { countTextTokens, NON_ASCII_TOKENS_PER_CHAR } from '@shared/seedTokens';
+import { cutText } from '@shared/text';
 import type { EngineId, EngineSwitchPlan, SessionMeta, UnifiedMessage } from '@shared/types';
 import { L } from '../i18n';
 import { log } from '../log/logger';
@@ -37,15 +39,21 @@ import {
   type FileLevelForkResult,
   type NativeCompactionExtract,
 } from './compactionReaders';
+import { codecFor } from './codec';
 import { DEFAULT_MAX_IMAGES } from './codec/inlineImages';
+import { userMessageTextWithSelections } from './codec/nativeShared';
 import { isSubagentCard } from './codec/subagentCard';
 import { prepareHandoverDocuments } from './handoverDocuments';
 import {
-  SEED_ABSOLUTE_MAX_CHARS,
+  HISTORY_SEED_CLOSER_EN,
+  HISTORY_SEED_CLOSER_ZH,
   SEED_MAX_CHARS,
   SEED_RESERVE_RATIO,
   SEED_TIGHT_RATIO,
   estimateSeedTokens,
+  handoverSeedCharLimit,
+  handoverSeedTokenBudget,
+  handoverSinglePromptCharLimit,
   serializeHistoryFitted,
   serializeHistoryWithStats,
   type SeedStats,
@@ -488,14 +496,78 @@ export function serializeHandoverHistory(
   budgetChars: number,
 ): SeedStats {
   const split = splitLeadingCompactionSummary(messages);
-  if (!split) return serializeHistoryFitted(messages, budgetChars);
+  if (!split) {
+    const res = serializeHistoryFitted(messages, budgetChars);
+    // 剩余预算小于 `<history>` 信封固定开销时，不返回超限空信封，严守 budgetChars（含 Antigravity 57.6k 硬限）。
+    if (res.text.length > budgetChars) {
+      return {
+        text: '',
+        turns: res.turns,
+        droppedTurns: res.turns,
+        truncated: res.turns > 0,
+        keptToolOutputs: 0,
+        droppedToolOutputs: res.keptToolOutputs + res.droppedToolOutputs,
+        keptSubagentOutputs: 0,
+      };
+    }
+    return res;
+  }
   const pinned = serializeHistoryWithStats(split.pinned, { budget: 'full' });
-  const restBudget = Math.max(1, budgetChars - pinned.text.length);
-  const rest: SeedStats = split.rest.length
-    ? serializeHistoryFitted(split.rest, restBudget)
-    : { text: '', turns: 0, droppedTurns: 0, truncated: false, keptToolOutputs: 0, droppedToolOutputs: 0, keptSubagentOutputs: 0 };
+  const restUserTurns = split.rest.filter((m) => m.kind === 'user').length;
+  // 钉住摘要轮自身就超过物理/预算字符上限时必须硬截断，避免突破协议硬限（如 Antigravity 57.6k）或导致收缩循环空转；
+  // 预算容得下时保留末尾 HISTORY_SEED_CLOSER，保证后续 stripPriorHistorySeed 可干净剥离整段旧种子。
+  if (pinned.text.length > budgetChars) {
+    const closer = L(HISTORY_SEED_CLOSER_ZH, HISTORY_SEED_CLOSER_EN);
+    const suffix = `\n${closer}`;
+    const marker = `${L('\n…（压缩摘要超出当前预算已截断）', '\n…(compaction summary truncated to fit budget)')}${suffix}`;
+    let clipped = '';
+    if (budgetChars >= marker.length) {
+      const head = cutText(pinned.text, budgetChars - marker.length);
+      if (head.includes('<history>')) clipped = `${head}${marker}`;
+    }
+    if (!clipped && budgetChars >= suffix.length) {
+      const head = cutText(pinned.text, budgetChars - suffix.length);
+      if (head.includes('<history>')) clipped = `${head}${suffix}`;
+    }
+    return {
+      text: clipped,
+      turns: pinned.turns + restUserTurns,
+      droppedTurns: clipped ? restUserTurns : pinned.turns + restUserTurns,
+      truncated: true,
+      keptToolOutputs: clipped ? pinned.keptToolOutputs : 0,
+      droppedToolOutputs: clipped ? pinned.droppedToolOutputs : pinned.keptToolOutputs + pinned.droppedToolOutputs,
+      keptSubagentOutputs: clipped ? pinned.keptSubagentOutputs : 0,
+    };
+  }
+  const sepLen = split.rest.length ? 2 : 0;
+  const restBudget = budgetChars - pinned.text.length - sepLen;
+  if (restBudget <= 0 || !split.rest.length) {
+    return {
+      text: pinned.text,
+      turns: pinned.turns + restUserTurns,
+      droppedTurns: restUserTurns,
+      truncated: pinned.truncated,
+      keptToolOutputs: pinned.keptToolOutputs,
+      droppedToolOutputs: pinned.droppedToolOutputs,
+      keptSubagentOutputs: pinned.keptSubagentOutputs,
+    };
+  }
+  const rest: SeedStats = serializeHistoryFitted(split.rest, restBudget);
+  const combined = [pinned.text, rest.text].filter(Boolean).join('\n\n');
+  // 剩余预算小于 `<history>` 信封与改动清单不可再压底长时，放弃超限余部，严守 budgetChars（含 Antigravity 57.6k 硬限）。
+  if (combined.length > budgetChars) {
+    return {
+      text: pinned.text,
+      turns: pinned.turns + restUserTurns,
+      droppedTurns: restUserTurns,
+      truncated: pinned.truncated,
+      keptToolOutputs: pinned.keptToolOutputs,
+      droppedToolOutputs: pinned.droppedToolOutputs,
+      keptSubagentOutputs: pinned.keptSubagentOutputs,
+    };
+  }
   return {
-    text: [pinned.text, rest.text].filter(Boolean).join('\n\n'),
+    text: combined,
     turns: pinned.turns + rest.turns,
     droppedTurns: rest.droppedTurns,
     truncated: rest.truncated,
@@ -507,24 +579,127 @@ export function serializeHandoverHistory(
 
 // ────────────────────── 原生转录上下文 Token 估算 ──────────────────────
 
-const ASCII_TOKENS_PER_CHAR = 1 / 3.2;
-const NON_ASCII_TOKENS_PER_CHAR = 0.9;
 const TOKENS_PER_INLINED_IMAGE = 1_600;
 
-function countTextTokens(text: string): number {
-  if (!text) return 0;
-  let ascii = 0;
-  let nonAscii = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) < 0x80) ascii++;
-    else nonAscii++;
+/**
+ * 「正文全留」档按本份种子自身内容密度推导字符预算，并在渲染后按估算 token 复核收口。
+ *
+ * 为什么不能用全局固定比例换算：
+ *   1. 纯中文种子约 0.9 token/字符、纯 ASCII 代码约 0.31 token/字符，固定比例必然顾此失彼；
+ *   2. 混合历史（早期大量 ASCII 工具输出 + 近期中文问答）在裁掉早期 ASCII 输出后，剩余文本的
+ *      中文密度会显著升高 —— 渲染后必须再用 `estimateSeedTokens(stats.text)` 复核，超标时按
+ *      实测比例收紧重渲（最多 4 轮，实测 1–2 轮收敛），4 轮仍超标时兜底按最坏非 ASCII 密度
+ *      `tokenBudget / 0.9` 硬钳制，同时始终受目标引擎物理字符硬限钳制。
+ *
+ * 预检（`keepProseFitFor`）与实际切换（`forkToEngineInner`）必须共用本函数，保证口径零漂移。
+ */
+export interface FitHandoverOptions {
+  /** 最终会与拟合种子通过 `joinSeed` 拼接的前置/后置文本（如隔离注记、初始系统提示）；预留其字符与 token 开销以防二次拼接顶破双闸。 */
+  extraText?: string;
+}
+
+export function fitHandoverHistoryForWindow(
+  messages: UnifiedMessage[],
+  windowTokens: number | undefined,
+  engine?: EngineId,
+  opts?: FitHandoverOptions,
+): { stats: SeedStats; budgetChars: number; estTokens: number } {
+  const extraText = opts?.extraText?.trim() ? opts.extraText : undefined;
+  const extraChars = extraText ? extraText.length + 2 : 0;
+  const extraTokens = extraText ? estimateSeedTokens(extraText) : 0;
+  const rawTokenBudget = handoverSeedTokenBudget(windowTokens);
+  const rawCharCap = handoverSeedCharLimit(windowTokens, engine);
+  if (extraChars >= rawCharCap || extraTokens >= rawTokenBudget) {
+    const turns = messages.filter((m) => m.kind === 'user').length;
+    return {
+      stats: {
+        text: '',
+        turns,
+        droppedTurns: turns,
+        truncated: turns > 0,
+        keptToolOutputs: 0,
+        droppedToolOutputs: 0,
+        keptSubagentOutputs: 0,
+      },
+      budgetChars: 0,
+      estTokens: 0,
+    };
   }
-  return ascii * ASCII_TOKENS_PER_CHAR + nonAscii * NON_ASCII_TOKENS_PER_CHAR;
+  const tokenBudget = rawTokenBudget - extraTokens;
+  const charCap = rawCharCap - extraChars;
+  const usableTokens = windowTokens && windowTokens > 0 ? Math.floor(windowTokens * (1 - SEED_RESERVE_RATIO)) : 0;
+  // 窗口未知或极小（落 40k 声明地板）：直接使用地板字符上限（扣除附注预留），确保与 UI 披露的保守预算一致。
+  if (usableTokens <= SEED_MAX_CHARS) {
+    const stats = serializeHandoverHistory(messages, charCap);
+    return { stats, budgetChars: charCap, estTokens: estimateSeedTokens(stats.text) };
+  }
+
+  const fullText = serializeHistoryWithStats(messages, { budget: 'full' }).text;
+  const fullChars = fullText.length;
+  const fullTokens = estimateSeedTokens(fullText);
+  const derived =
+    fullTokens > 0 && fullChars > 0
+      ? Math.floor((tokenBudget * fullChars) / fullTokens)
+      : tokenBudget;
+  let charBudget = Math.max(1, Math.min(charCap, derived));
+  let stats = serializeHandoverHistory(messages, charBudget);
+  let estTokens = estimateSeedTokens(stats.text);
+
+  // 渲染后 token 复核：防止裁掉早期 ASCII 工具输出后，剩余高密度中文/高熵正文突破 tokenBudget。
+  // 基于实测 `min(charBudget, stats.text.length)` 缩放，避免早期大块 ASCII 被裁导致 `charBudget > prevLen` 时提前跳出。
+  for (let round = 0; round < 4 && estTokens > tokenBudget && charBudget > 1; round++) {
+    const prevLen = stats.text.length;
+    const baseChars = Math.min(charBudget, prevLen);
+    if (baseChars <= 1) break;
+    const nextBudget = Math.min(
+      baseChars - 1,
+      Math.max(1, Math.floor((baseChars * tokenBudget * 0.98) / estTokens)),
+    );
+    charBudget = nextBudget;
+    stats = serializeHandoverHistory(messages, charBudget);
+    estTokens = estimateSeedTokens(stats.text);
+    // 已无法进一步缩短时提前跳出，避免空转重渲。
+    if (stats.text.length >= prevLen) break;
+  }
+  // 兜底硬钳制：若 4 轮后密度仍继续抬升导致略超 tokenBudget，按单字符最坏非 ASCII 权重 0.9 强制收口。
+  if (estTokens > tokenBudget && charBudget > 1) {
+    const worstCaseBudget = Math.max(
+      1,
+      Math.min(charCap, Math.floor(tokenBudget / NON_ASCII_TOKENS_PER_CHAR)),
+    );
+    if (worstCaseBudget < charBudget) {
+      charBudget = worstCaseBudget;
+      stats = serializeHandoverHistory(messages, charBudget);
+      estTokens = estimateSeedTokens(stats.text);
+    }
+  }
+  return { stats, budgetChars: charBudget, estTokens };
 }
 
 /**
+ * 尚未在自身 codec 文件声明 `tokenAccounting` 的引擎事实兜底表（`dshCodec.ts` / `opencodeCodec.ts`
+ * 在本会话允许改动面之外；若 codec 自身显式声明 `tokenAccounting`，以下合并以 codec 声明为准）。
+ */
+const FALLBACK_TOKEN_ACCOUNTING: Partial<
+  Record<
+    EngineId,
+    {
+      duplicateSubagentGoal?: boolean;
+      includeEditDiffArgs?: boolean;
+      duplicateEditBody?: boolean;
+      includeThinking?: boolean;
+      includeDualTextAndPatch?: boolean;
+    }
+  >
+> = {
+  dsh: { duplicateSubagentGoal: true, duplicateEditBody: true },
+  opencode: { includeThinking: true },
+};
+
+/**
  * 估算 `NativeCodec` 写入目标引擎后实际进入模型上下文的 token 数：
- *  - 只统计五个 `NativeCodec` 真正编码进模型上下文的字段（排除 `thinking` / `turn_end` / `system` / `compact` 卡）；
+ *  - 只统计六个 `NativeCodec` 真正编码进模型上下文的字段（排除 `turn_end` / `system` / `compact` 卡，以及不写推理链引擎的 `thinking`）；
+ *  - 计入 `userMessageTextWithSelections` 选区信封、`nativeShared.toolResultBody` 的 text+patch 双留量及各 codec 的额外重复字段；
  *  - 区分 ASCII 代码文本（~3.2 字符/token）与非 ASCII 中文文本（~0.9 token/字符），并计入内联图片开销。
  */
 export function estimateNativeTranscriptTokens(
@@ -533,6 +708,10 @@ export function estimateNativeTranscriptTokens(
 ): number {
   if (messages.length === 0) return 0;
   const maxImages = engineManifest(engine)?.fiveImageLimit ? 5 : DEFAULT_MAX_IMAGES;
+  const accounting = {
+    ...(engine ? FALLBACK_TOKEN_ACCOUNTING[engine] : undefined),
+    ...(engine ? codecFor(engine)?.tokenAccounting : undefined),
+  };
   let lastPlanId: string | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]!.kind === 'plan') {
@@ -545,7 +724,7 @@ export function estimateNativeTranscriptTokens(
   for (const m of messages) {
     switch (m.kind) {
       case 'user': {
-        total += countTextTokens(m.text) + 8;
+        total += countTextTokens(userMessageTextWithSelections(m)) + 8;
         for (const att of m.attachments ?? []) {
           if (inlinedImages < maxImages) {
             inlinedImages++;
@@ -559,20 +738,55 @@ export function estimateNativeTranscriptTokens(
       case 'text':
         total += countTextTokens(m.text) + 8;
         break;
+      case 'thinking':
+        if (accounting.includeThinking && m.text.trim()) {
+          total += countTextTokens(m.text) + 8;
+        }
+        break;
       case 'tool_call': {
         if (m.toolKind === 'think' || m.toolKind === 'compact') break;
+        const text = m.content?.text ?? '';
+        const patch = m.content?.patch ?? '';
+        // 所有共用 nativeShared.toolResultBody / subagentResultText 的原生 codec 在 text 与 patch 不同时均会双留量。
+        const outTokens =
+          accounting.includeDualTextAndPatch !== false &&
+          text.trim() &&
+          patch.trim() &&
+          text.trim() !== patch.trim()
+            ? countTextTokens(text) + countTextTokens(patch)
+            : countTextTokens(patch.trim() ? patch : text);
         if (isSubagentCard(m)) {
-          total +=
-            countTextTokens(m.title) +
-            countTextTokens(m.content?.taskPrompt ?? '') +
-            countTextTokens(m.content?.text ?? '') +
-            24;
+          if (accounting.duplicateSubagentGoal) {
+            // 无内置子代理工具的 codec（Pi / DSH）同时写入降级注记与工具命令，任务书实际占两份。
+            const goal = m.content?.taskPrompt?.trim() || m.title;
+            total +=
+              countTextTokens(m.title) +
+              countTextTokens(goal) * 2 +
+              outTokens +
+              48;
+          } else {
+            total +=
+              countTextTokens(m.title) +
+              countTextTokens(m.content?.taskPrompt ?? '') +
+              outTokens +
+              24;
+          }
         } else {
-          const out = m.content?.patch ?? m.content?.text ?? '';
+          const diff =
+            accounting.includeEditDiffArgs && m.toolKind === 'edit' ? m.content?.diff : undefined;
+          const diffTokens = diff
+            ? countTextTokens(diff.oldText ?? '') + countTextTokens(diff.newText ?? '')
+            : 0;
+          const editBodyDupTokens =
+            accounting.duplicateEditBody && m.toolKind === 'edit'
+              ? countTextTokens(patch.trim() || text.trim())
+              : 0;
           total +=
             countTextTokens(m.title) +
             countTextTokens(m.content?.command ?? '') +
-            countTextTokens(out) +
+            outTokens +
+            diffTokens +
+            editBodyDupTokens +
             20;
         }
         break;
@@ -642,17 +856,17 @@ export function planSwitchMeasurement(input: SwitchMeasurementInput): SwitchMeas
   }
 
   // 预检保持同步（契约 469）：这里刻意用**不含文档正文**的同步切片，量到的是文本
-  // 种子字符数的下界；真实交接生成种子后还有一次「按实际长度补判」。
+  // 种子体量的下界；真实交接生成种子后还有一次「按实际内容与长度补判」。
   const resolved = resolveCompactedHistorySync(srcMeta, history, lookupSession);
   const effectiveHistory = resolved.messages;
   const measured = serializeHistoryWithStats(effectiveHistory, { budget: 'full' });
   const seedChars = effectiveHistory.length ? measured.text.length : 0;
-  const textEstTokens = estimateSeedTokens(seedChars);
+  const textEstTokens = effectiveHistory.length ? estimateSeedTokens(measured.text) : 0;
   const nativeEstTokens = nativeCapable ? estimateNativeTranscriptTokens(effectiveHistory, engine) : 0;
 
   const base = {
     seedChars,
-    estTokens: textEstTokens,
+    estTokens: nativeCapable ? nativeEstTokens : textEstTokens,
     turns: measured.turns,
     targetModelId: targetModel,
     ...(nativeCapable ? { nativeCapable: true } : {}),
@@ -669,8 +883,8 @@ export function planSwitchMeasurement(input: SwitchMeasurementInput): SwitchMeas
     return {
       plan: {
         tier: over ? 'over' : 'ok',
+        ...(over ? { overReason: 'window' as const } : {}),
         ...base,
-        ...(over ? { estTokens: nativeEstTokens } : {}),
         window,
         ratio: nativeEstTokens / window,
       },
@@ -680,10 +894,13 @@ export function planSwitchMeasurement(input: SwitchMeasurementInput): SwitchMeas
     };
   }
 
-  if (seedChars > SEED_ABSOLUTE_MAX_CHARS) {
+  const protocolLimit = handoverSinglePromptCharLimit(engine);
+  if (seedChars > protocolLimit) {
+    const windowExceeded = Boolean(window && window > 0 && textEstTokens > window * (1 - SEED_RESERVE_RATIO));
     return {
       plan: {
         tier: 'over',
+        overReason: windowExceeded ? 'window' : 'single-prompt-limit',
         ...base,
         ...(window && window > 0 ? { window, ratio: textEstTokens / window } : {}),
       },
@@ -699,7 +916,7 @@ export function planSwitchMeasurement(input: SwitchMeasurementInput): SwitchMeas
   const ratio = textEstTokens / window;
   const tier = textEstTokens <= usable * SEED_TIGHT_RATIO ? 'ok' : textEstTokens <= usable ? 'tight' : 'over';
   return {
-    plan: { tier, ...base, window, ratio },
+    plan: { tier, ...(tier === 'over' ? { overReason: 'window' as const } : {}), ...base, window, ratio },
     effectiveHistory,
     compacted: resolved.compacted,
     nativeEstTokens: 0,

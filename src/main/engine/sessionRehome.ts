@@ -12,7 +12,8 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { formatEngineSwitchDetail } from '@shared/engineSwitch';
+import { formatEngineSwitchDetail, fullHandoverBlocked } from '@shared/engineSwitch';
+import { engineSupportsOverflowCompact } from '@shared/engines';
 import type { WorktreeMergeFinalizeEntry } from '@shared/ipc';
 import type { AppSettings, EngineEvent, EngineId, SessionMeta, UnifiedMessage } from '@shared/types';
 import { ENGINE_LABELS } from '@shared/types';
@@ -21,16 +22,13 @@ import { L, mainLang } from '../i18n';
 import { log } from '../log/logger';
 import { codecFor, NativeInjectFailure, type NativeCodec, type NativeCodecContext, type NativeCodecStats } from './codec';
 import { compatAudit } from './compatAudit';
-import { resolveCompactedHistory, serializeHandoverHistory } from './compactionHistory';
+import { estimateNativeTranscriptTokens, resolveCompactedHistory, serializeHandoverHistory } from './compactionHistory';
 import { isDocumentNativeForced } from './documentPolicy';
 import { prepareHandoverDocuments } from './handoverDocuments';
-import type { SeedStats } from './historySeed';
+import { HISTORY_SEED_CLOSER_EN, HISTORY_SEED_CLOSER_ZH, SEED_RESERVE_RATIO, type SeedStats } from './historySeed';
 import type { MessageStore } from './messageStore';
 import { CWD_BOUND_SESSION_ENGINES, cwdBoundResumeBlocked } from './sessionCwdBinding';
 import { joinSeed } from './workspaceFacts';
-
-const HISTORY_SEED_CLOSER_ZH = '请基于以上上下文回答用户接下来的消息。';
-const HISTORY_SEED_CLOSER_EN = "Please answer the user's next message based on the above context.";
 
 export type RehomeHandoverOutcome =
   | {
@@ -331,6 +329,7 @@ export function runNativeHandover(
   model: string,
   history: UnifiedMessage[],
   agentPreset?: string,
+  userDataDir?: string,
 ): { engineSessionId: string; chars: number; path: string; stats: NativeCodecStats } | undefined {
   if (codec.available && !codec.available()) {
     const reason = codec.unavailableReason?.() ?? 'native transcript handover not supported by this CLI/build';
@@ -351,16 +350,18 @@ export function runNativeHandover(
     cwd,
     model,
     agentPreset,
+    ...(userDataDir ? { userDataDir } : {}),
     now: Date.now(),
   };
   try {
     if (codec.newSessionId) ctx.sessionId = codec.newSessionId(ctx);
     const { artifact, stats } = codec.encode(history, ctx);
     const path = codec.materialize(artifact, ctx);
+    const engineSessionId = codec.resumeTargetFromPath ? path : ctx.sessionId;
     const chars = artifact.length;
     log.info('session', 'native session artifact synthesized', {
       engine: codec.engine,
-      engineSessionId: ctx.sessionId,
+      engineSessionId,
       path,
       chars,
       turns: stats.turns,
@@ -370,7 +371,7 @@ export function runNativeHandover(
       skipped: stats.skipped,
       ...(stats.extra ?? {}),
     });
-    return { engineSessionId: ctx.sessionId, chars, path, stats };
+    return { engineSessionId, chars, path, stats };
   } catch (err) {
     compatAudit.record(codec.engine, 'parse-error', `native handover failed: ${err instanceof Error ? err.message : String(err)}`);
     log.warn('session', 'native transcript handover failed, falling back to text seed', {
@@ -402,6 +403,7 @@ export interface CwdRehomeSessionRef {
 }
 
 export interface CwdRehomeHost {
+  readonly userDataDir?: string;
   getMessages(sessionId: string): UnifiedMessage[];
   lookupSessionMeta(sessionId: string): SessionMeta | undefined;
   effectiveModelId(sessionId: string, meta: SessionMeta): string;
@@ -456,7 +458,14 @@ export async function runPrepareCwdRehome(
   if (codec?.encode && codec.materialize) {
     const effective = (await resolveCompactedHistory(s.meta, messages, (sid) => host.lookupSessionMeta(sid))).messages;
     const prepared = await prepareHandoverDocuments(effective, new Set());
-    const native = runNativeHandover(codec, s.meta.cwd, modelId, prepared.messages, s.meta.agentPreset);
+    const native = runNativeHandover(
+      codec,
+      s.meta.cwd,
+      modelId,
+      prepared.messages,
+      s.meta.agentPreset,
+      host.userDataDir,
+    );
     if (native) {
       s.meta.engineSessionId = native.engineSessionId;
       s.meta.engineSessionCwd = s.meta.cwd;
@@ -503,6 +512,8 @@ export interface PendingInjectHost extends CwdRehomeHost {
   documentNativeExtensions(s: CwdRehomeSessionRef): Set<string>;
   adapterModelDocumentExtensions(): ReadonlySet<string> | undefined;
   nativeInjectTransport(): unknown;
+  /** 可选：查询目标引擎当前可用目录中的最大上下文窗口，供文档提取后复闸判定更大模型自救是否仍成立。 */
+  maxAvailableContextWindow?(engine: EngineId, currentWindow: number): Promise<number | undefined>;
 }
 
 function resolvePendingMergeNote(
@@ -613,6 +624,45 @@ export async function runPendingNativeHandover(host: PendingInjectHost, s: CwdRe
     const nativeForHandover =
       modelDocs === undefined && !userForcedNative ? new Set<string>() : docNativeExts;
     const prepared = await prepareHandoverDocuments(effective, nativeForHandover);
+    // 文档提取正文后复用同一窗口闸（fullHandoverBlocked）复核：
+    // 1) 落入 (0.75W, W] 预留带（行条不现）一律回落文本裁剪种子；
+    // 2) 真超窗（> W）且既无超窗分片压缩也无更大可用模型时同样回落，避免陷入无解超窗 400。
+    const postTokens =
+      prepared.messages !== effective ? estimateNativeTranscriptTokens(prepared.messages, engine) : undefined;
+    if (postTokens !== undefined && s.meta.contextWindow && s.meta.contextWindow > 0) {
+      const win = s.meta.contextWindow;
+      const usable = Math.floor(win * (1 - SEED_RESERVE_RATIO));
+      if (postTokens > usable) {
+        const maxWindow =
+          postTokens > win && host.maxAvailableContextWindow
+            ? await host.maxAvailableContextWindow(engine, win).catch(() => undefined)
+            : undefined;
+        if (
+          fullHandoverBlocked(
+            {
+              tier: 'over',
+              nativeCapable: true,
+              window: win,
+              estTokens: postTokens,
+              overflowCompactable: engineSupportsOverflowCompact(engine),
+              ...(maxWindow && maxWindow > 0 ? { maxModelWindow: maxWindow } : {}),
+            },
+            'full',
+          )
+        ) {
+          log.warn('session', 'native injection skipped after document extraction exceeded usable window — falling back to text seed', {
+            sessionId,
+            engine,
+            preTokens: estimateNativeTranscriptTokens(effective, engine),
+            postTokens,
+            usable,
+            maxWindow,
+          });
+          await fallbackEarly();
+          return;
+        }
+      }
+    }
     const ctx: NativeCodecContext & { transport: unknown } = {
       sessionId: engineSessionId,
       cwd: s.meta.cwd,
@@ -622,11 +672,18 @@ export async function runPendingNativeHandover(host: PendingInjectHost, s: CwdRe
       handoverDocuments: prepared.inline,
     };
     const stats = await codec.inject(prepared.messages, ctx);
+    let needPersist = false;
+    if (postTokens !== undefined) {
+      s.meta.branchSeedTokens = postTokens;
+      host.clearUsageSeedCache(sessionId);
+      needPersist = true;
+    }
     if (s.meta.raceHandoverReceipt) {
       s.meta.raceHandoverReceipt = { ...s.meta.raceHandoverReceipt, channel: 'native', turns: stats.turns, chars: 0, droppedTurns: 0, truncated: false, pending: undefined };
-      host.persistMetas();
       host.forward(sessionId, { type: 'session.meta', patch: { raceHandoverReceipt: s.meta.raceHandoverReceipt } });
+      needPersist = true;
     }
+    if (needPersist) host.persistMetas();
     host.setCompletedHandoverReceipt(sessionId, stats);
     log.info('session', 'native injection into engine session completed', {
       sessionId,

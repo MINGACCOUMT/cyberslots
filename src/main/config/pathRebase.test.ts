@@ -12,6 +12,7 @@ import {
   rebaseCronTasks,
   rebaseMessages,
   rebaseOutbox,
+  rebasePiSessionHeaderCwd,
   rebaseRaces,
   rebaseSessionMetas,
 } from './pathRebase';
@@ -174,6 +175,17 @@ describe('rebaseSessionMetas', () => {
     expect(e.repoRoot).toBe('D:\\work\\proj');
     expect(e.sourceRepo).toBe('D:\\work\\proj');
   });
+
+  it('Pi 的 userData 下绝对路径 engineSessionId 随迁移改写；UUID 型 engineSessionId 不动', () => {
+    const metas = [
+      { id: 'pi-1', cwd: 'D:\\work\\proj', engineSessionId: `${OLD}\\pi-sessions\\2026-12-19_abc.jsonl` },
+      { id: 'cl-1', cwd: 'D:\\work\\proj', engineSessionId: '019c1234-5678-7abc-8def-0123456789ab' },
+    ];
+    const r = rebaseSessionMetas(metas, OLD, NEW);
+    expect(r.changed).toBe(true);
+    expect(r.metas[0]!.engineSessionId).toBe(`${NEW}\\pi-sessions\\2026-12-19_abc.jsonl`);
+    expect(r.metas[1]).toBe(metas[1]);
+  });
 });
 
 describe('rebaseCronTasks / rebaseRaces', () => {
@@ -220,5 +232,71 @@ describe('POSIX 含反斜杠兄弟路径防护', () => {
     expect(rebasePath('/Users/alice/data/sub\\file.png', '/Users/alice/data', '/Volumes/New')).toBe(
       '/Volumes/New/sub\\file.png',
     );
+  });
+});
+
+describe('Pi 会话迁移：engineSessionCwd / forkPendingFromId / JSONL 首行 cwd 联动', () => {
+  it('rebaseSessionMetas 仅对白名单内已验证的 Pi 会话同步改写 engineSessionCwd；失败 Pi 与非 Pi 引擎一律保持旧 cwd 阻断', () => {
+    const metas = [
+      {
+        id: 'pi-ok',
+        engine: 'pi',
+        cwd: `${OLD}\\scratch-chats\\pi-ok`,
+        engineSessionCwd: `${OLD}\\scratch-chats\\pi-ok`,
+        engineSessionId: `${OLD}\\pi-sessions\\ok.jsonl`,
+        forkPendingFromId: `${OLD}\\pi-sessions\\parent.jsonl`,
+      },
+      {
+        id: 'pi-hdr-failed',
+        engine: 'pi',
+        cwd: `${OLD}\\scratch-chats\\pi-fail`,
+        engineSessionId: `${OLD}\\pi-sessions\\fail.jsonl`,
+      },
+      {
+        id: 'dsh-ext',
+        engine: 'dsh',
+        cwd: `${OLD}\\scratch-chats\\dsh-ext`,
+        engineSessionCwd: `${OLD}\\scratch-chats\\dsh-ext`,
+        engineSessionId: '00000000-0000-4000-8000-000000000002',
+      },
+    ];
+    const r = rebaseSessionMetas(metas, OLD, NEW, {
+      verifiedPiSessionFiles: new Set([`${NEW}/pi-sessions/ok.jsonl`]),
+    });
+    expect(r.changed).toBe(true);
+    expect(r.metas[0]!.cwd).toBe(`${NEW}\\scratch-chats\\pi-ok`);
+    expect(r.metas[0]!.engineSessionCwd).toBe(`${NEW}\\scratch-chats\\pi-ok`);
+    expect(r.metas[0]!.engineSessionId).toBe(`${NEW}\\pi-sessions\\ok.jsonl`);
+    expect(r.metas[0]!.forkPendingFromId).toBe(`${NEW}\\pi-sessions\\parent.jsonl`);
+    // 首行改写失败（未入白名单）且原无 engineSessionCwd：锚定旧 cwd，确保 cwdBoundResumeBlocked 阻断误在旧目录恢复
+    expect(r.metas[1]!.cwd).toBe(`${NEW}\\scratch-chats\\pi-fail`);
+    expect(r.metas[1]!.engineSessionCwd).toBe(`${OLD}\\scratch-chats\\pi-fail`);
+    // 非 Pi 外部存储引擎（dsh/omp/opencode/antigravity）：内部 cwd 未随迁改写，engineSessionCwd 必须留在旧根
+    expect(r.metas[2]!.cwd).toBe(`${NEW}\\scratch-chats\\dsh-ext`);
+    expect(r.metas[2]!.engineSessionCwd).toBe(`${OLD}\\scratch-chats\\dsh-ext`);
+  });
+
+  it('rebasePiSessionHeaderCwd 仅改写首行 session.cwd 并原样保留后续行与 CRLF；损坏/非 session 首行标 validHeader=false', () => {
+    const body = '{"type":"message","id":"a1","parentId":null}\r\n';
+    const raw = `${JSON.stringify({ type: 'session', version: 3, id: 's1', cwd: `${OLD}\\scratch-chats\\s1` })}\r\n${body}`;
+    const r = rebasePiSessionHeaderCwd(raw, OLD, NEW);
+    expect(r.changed).toBe(true);
+    expect(r.validHeader).toBe(true);
+    const [first, ...rest] = r.content.split('\r\n');
+    expect((JSON.parse(first!) as { cwd: string }).cwd).toBe(`${NEW}\\scratch-chats\\s1`);
+    expect(rest.join('\r\n')).toBe(body);
+
+    // 外部仓库 cwd 不命中 oldRoot → validHeader=true 且不改动
+    const external = `${JSON.stringify({ type: 'session', version: 3, id: 's2', cwd: 'E:\\external\\repo' })}\n`;
+    expect(rebasePiSessionHeaderCwd(external, OLD, NEW)).toEqual({ changed: false, content: external, validHeader: true });
+
+    // 损坏 / 空 / 非 session 首行 → validHeader=false
+    expect(rebasePiSessionHeaderCwd('', OLD, NEW)).toEqual({ changed: false, content: '', validHeader: false });
+    expect(rebasePiSessionHeaderCwd('{bad-json\n', OLD, NEW)).toEqual({ changed: false, content: '{bad-json\n', validHeader: false });
+    expect(rebasePiSessionHeaderCwd('{"type":"message","cwd":"x"}\n', OLD, NEW)).toEqual({
+      changed: false,
+      content: '{"type":"message","cwd":"x"}\n',
+      validHeader: false,
+    });
   });
 });

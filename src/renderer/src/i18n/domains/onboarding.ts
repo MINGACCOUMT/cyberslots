@@ -110,7 +110,9 @@ export const zh = {
   switchingEngine: "正在切换引擎…",
   engineSwitchOverTitle: "无法整体交接历史",
   engineSwitchOverBody:
-    "全量交接约 {chars} 字符（按 1 字符≈1 token 保守估算；目标窗口 {window} 的 {pct}），会撑满目标引擎的可用上下文（须为系统提示与工具定义留出空间），本次切换已取消。请选一种交接口径 —— 原会话都完整保留，可随时重切：",
+    "全量交接估算约 {tokens} tokens（目标窗口 {window} 的 {pct}），会撑满目标引擎的可用上下文（须为系统提示与工具定义留出空间），本次切换已取消。请选一种交接口径 —— 原会话都完整保留，可随时重切：",
+  engineSwitchOverBodyLimit:
+    "全量交接文本种子约 {chars} 字符（估算 ≈ {tokens} tokens），超过目标引擎单次投递字符上限，本次切换已取消。请选一种交接口径 —— 原会话都完整保留，可随时重切：",
   engineSwitchOverKeepProse: "正文全留（保留 {kept} 条完整输出）",
   // kept=0 的变体：真实存在这种会话（本机 77M 字符级会话实测 —— 地板本身超预算，
   // 一条输出都留不下）。此时「保留 0 条」读起来像故障，而它其实是这一档的正常态。
@@ -121,7 +123,7 @@ export const zh = {
   engineSwitchOverKeepProseSub: "子代理/任务卡结论 {sub} 条不受裁剪，原文全部保留。",
   engineSwitchOverKeepProseOverflow: "注意：正文本身已超出窗口，最早 {dropped} 轮仍会整轮省略。",
   engineSwitchOverKeepProseTruncated: "带过来的部分尾部还会截断。",
-  engineSwitchOverKeepProseTokens: "该档实际约 {chars} 字符（按 1 字符≈1 token 保守估算；占目标窗口 {pct}）",
+  engineSwitchOverKeepProseTokens: "该档估算约 {tokens} tokens（{chars} 字符；占目标窗口 {pct}）",
   engineSwitchOverKeepProseDeclaredBudget:
     "目标窗口未知：本档按保守 {budget} 字符预算裁切（这是声明地板，不是目标窗口容量）。",
   // 兼容面：旧主进程/异常缺 `keepProseFit` 时仍如实说明；新主进程窗口未知时
@@ -304,7 +306,9 @@ export const en: Record<keyof typeof zh, string> = {
   switchingEngine: "Switching engine…",
   engineSwitchOverTitle: "Cannot hand over the full history",
   engineSwitchOverBody:
-    "A full handover is about {chars} characters (conservative 1 char ≈ 1 token; {pct} of the {window} window) and would leave no room for the target engine's system prompt and tool definitions. The switch was cancelled — pick a handover mode (the original conversation is kept intact either way):",
+    "A full handover is estimated at ~{tokens} tokens ({pct} of the {window} window) and would leave no room for the target engine's system prompt and tool definitions. The switch was cancelled — pick a handover mode (the original conversation is kept intact either way):",
+  engineSwitchOverBodyLimit:
+    "A full handover text seed is about {chars} characters (estimated ~{tokens} tokens), exceeding the target engine's single-message character delivery limit. The switch was cancelled — pick a handover mode (the original conversation is kept intact either way):",
   engineSwitchOverKeepProse: "Keep all prose ({kept} full tool outputs kept)",
   engineSwitchOverKeepProseNone: "Keep all prose (tool outputs trimmed to headlines)",
   engineSwitchOverKeepProseDesc:
@@ -315,7 +319,7 @@ export const en: Record<keyof typeof zh, string> = {
   engineSwitchOverKeepProseOverflow: "Note: the prose alone already exceeds the window — the earliest {dropped} turns will still be omitted whole.",
   engineSwitchOverKeepProseTruncated: "The carried part will also be tail-truncated.",
   engineSwitchOverKeepProseTokens:
-    "This mode comes to about {chars} characters (conservative 1 char ≈ 1 token; {pct} of the target window)",
+    "This mode is estimated at ~{tokens} tokens ({chars} characters; {pct} of the target window)",
   engineSwitchOverKeepProseDeclaredBudget:
     "Target window unknown: this mode uses a conservative {budget}-character declared budget (not the target window's capacity).",
   engineSwitchOverKeepProseNoWindow:

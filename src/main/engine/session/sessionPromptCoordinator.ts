@@ -181,6 +181,7 @@ export interface PromptHost {
   replaySeedBudgetForSync: (sessionId: string) => number;
   getMessages: (sessionId: string) => UnifiedMessage[];
   persistMetas: () => void;
+  persistMetasNow?: () => Promise<void>;
   forward: (sessionId: string, event: EngineEvent) => void;
   flushBatchNow?: () => void;
   emitLocal?: (sessionId: string, event: EngineEvent) => void;
@@ -940,12 +941,16 @@ export class SessionPromptCoordinator {
             seedChars: s.meta.contextSeed.length,
             budget: budgetNow,
           });
-          const prevSeedLen = s.meta.contextSeed.length;
+          const prevSeedTokens = estimateSeedTokens(s.meta.contextSeed);
+          const prevSeedChars = s.meta.contextSeed.length;
           s.meta.contextSeed = shrunk.text;
           if (s.meta.branchSeedTokens !== undefined) {
             const prevBranch = s.meta.branchSeedTokens;
-            const nativePart = Math.max(0, prevBranch - prevSeedLen);
-            s.meta.branchSeedTokens = nativePart + estimateSeedTokens(shrunk.text.length);
+            // 兼容升级前按 1:1 字符数落盘的旧 branchSeedTokens：避免把 `prevSeedChars - prevSeedTokens` 误当原生增量；
+            // 同时保留 imported-unverified 等无 engineSessionId 但携带原生 E+S 上界的 E 部分（不乐观下调）。
+            const basePrevSeed = prevBranch === prevSeedChars ? prevSeedChars : prevSeedTokens;
+            const nativePart = Math.max(0, prevBranch - basePrevSeed);
+            s.meta.branchSeedTokens = nativePart + estimateSeedTokens(shrunk.text);
             this.host.usageSeedCache.delete(s.meta.id);
             const snap = this.host.lastUsageSnapshot.get(s.meta.id);
             if (snap && snap.used === prevBranch) {
@@ -1152,7 +1157,12 @@ export class SessionPromptCoordinator {
             s.meta.raceHandoverReceipt = { ...s.meta.raceHandoverReceipt, pending: undefined };
             this.host.forward(s.meta.id, { type: 'session.meta', patch: { raceHandoverReceipt: s.meta.raceHandoverReceipt } });
           }
-          this.host.persistMetas();
+          // 立即串行落盘并删除外置 .txt 种子文件，避免 200ms 防抖窗口内进程崩溃导致已消费历史冷启复活。
+          if (this.host.persistMetasNow) {
+            await this.host.persistMetasNow();
+          } else {
+            this.host.persistMetas();
+          }
         }
         if (!s.meta.contextSeed) this.host.handoverReceipts.delete(s.meta.id);
         log.info('session', 'prompt turn completed', { sessionId, ms: Date.now() - promptStart });

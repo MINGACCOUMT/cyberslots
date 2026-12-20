@@ -194,7 +194,8 @@ export function keepProseFitDetail(
   const fit = plan?.keepProseFit;
   if (!plan || !fit) return '';
   const turns = Math.max(0, plan.turns - fit.droppedTurns);
-  const pct = plan.window ? `${Math.round((fit.seedChars / plan.window) * 100)}%` : '—';
+  const fitEstTokens = fit.estTokens ?? fit.seedChars;
+  const pct = plan.window ? `${Math.round((fitEstTokens / plan.window) * 100)}%` : '—';
   return [
     fit.droppedToolOutputs > 0
       ? t('engineSwitchOverKeepProseDesc', { turns, dropped: fit.droppedToolOutputs })
@@ -202,7 +203,11 @@ export function keepProseFitDetail(
     fit.keptSubagentOutputs > 0 ? t('engineSwitchOverKeepProseSub', { sub: fit.keptSubagentOutputs }) : '',
     fit.droppedTurns > 0 ? t('engineSwitchOverKeepProseOverflow', { dropped: fit.droppedTurns }) : '',
     fit.truncated ? t('engineSwitchOverKeepProseTruncated') : '',
-    t('engineSwitchOverKeepProseTokens', { chars: groupDigits(fit.seedChars), pct }),
+    t('engineSwitchOverKeepProseTokens', {
+      tokens: groupDigits(fitEstTokens),
+      chars: groupDigits(fit.seedChars),
+      pct,
+    }),
     // 窗口未知：这一档的预算回落到 40k 声明地板 —— 必须说清它不是目标窗口容量。
     plan.window == null
       ? t('engineSwitchOverKeepProseDeclaredBudget', { budget: groupDigits(fit.budgetChars) })

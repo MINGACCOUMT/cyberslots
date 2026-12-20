@@ -279,12 +279,12 @@ export function RunDetailModal({
                             : item.handover.mode === 'full'
                               ? t('cronHandoverLedgerFull', {
                                   turns: fmtInt(item.handover.turns),
-                                  chars: fmtTokens(item.handover.estTokens),
+                                  tokens: fmtTokens(item.handover.estTokens),
                                 })
                               : item.handover.mode === 'keep-prose'
                                 ? t('cronHandoverLedgerKeepProse', {
                                     turns: fmtInt(item.handover.turns),
-                                    chars: fmtTokens(item.handover.estTokens),
+                                    tokens: fmtTokens(item.handover.estTokens),
                                     kept: fmtInt(item.handover.keptToolOutputs ?? 0),
                                     dropped: fmtInt(item.handover.droppedToolOutputs ?? 0),
                                   })

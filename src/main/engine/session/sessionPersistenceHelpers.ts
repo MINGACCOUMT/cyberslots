@@ -56,6 +56,7 @@ import {
   resolveDerivedSubagentSessionFile,
   SUBAGENT_TRANSCRIPT_FILE_MAX_ENTRIES,
 } from '../subagentTranscriptFile';
+import { ContextSeedStore } from './contextSeedStore';
 import {
   SUBAGENT_TRANSCRIPT_CACHE_MAX,
   type LiveSession,
@@ -130,11 +131,14 @@ export class SessionPersistenceCoordinator {
   });
   private readonly liveActivityListeners = new Set<(sessionId: string, snippet: string) => void>();
   private lastLiveSnippetEmit = 0;
+  readonly contextSeedStore: ContextSeedStore;
 
   constructor(
     private readonly host: PersistenceHost,
     private readonly searchIo: PersistenceSearchIo = { stat, readFile },
-  ) {}
+  ) {
+    this.contextSeedStore = new ContextSeedStore(host.userDataDir);
+  }
 
   /** 应用退出（disposeAll，契约 448）：清空子代理转录缓存、串行链、搜索索引及活跃片段订阅。 */
   clearAll(): void {
@@ -143,6 +147,7 @@ export class SessionPersistenceCoordinator {
     this.searchIndexCache.clear();
     this.liveActivityListeners.clear();
     this.lastLiveSnippetEmit = 0;
+    // contextSeedStore 刻意不在此清空：退出期仍可能有一次并行落盘依赖其已落盘索引（见 ContextSeedStore.clearCache）。
   }
 
   appendUserMessageFromPrompt(
@@ -812,6 +817,7 @@ export class SessionPersistenceCoordinator {
     } catch (err) {
       log.warn('session', 'browser payload dir removal failed', { sessionId: meta.id }, err instanceof Error ? err : undefined);
     }
+    this.contextSeedStore.removeSeedFile(meta.id);
   }
 
   loadPersistedMetas(metaFile: string): void {
@@ -821,6 +827,7 @@ export class SessionPersistenceCoordinator {
       const metas = JSON.parse(readFileSync(metaFile, 'utf8')) as SessionMeta[];
       let engineMigrated = false;
       let permissionModeMigrated = false;
+      const liveMetas: SessionMeta[] = [];
       for (const meta of metas) {
         if ((meta.engine as string) === LEGACY_ENGINE_ID_OMP_RPC) {
           meta.engine = 'omp';
@@ -865,19 +872,21 @@ export class SessionPersistenceCoordinator {
         const wasActive =
           meta.status === 'running' || meta.status === 'awaiting' || meta.status === 'starting';
         const alreadyRead = meta.unread === false;
+        const liveMeta: SessionMeta = {
+          ...meta,
+          status: 'closed',
+          unread: meta.sidechat ? false : meta.unread || wasActive,
+          interrupted: meta.sidechat
+            ? undefined
+            : wasActive
+              ? { at: meta.updatedAt || Date.now() }
+              : alreadyRead
+                ? undefined
+                : meta.interrupted,
+        };
+        liveMetas.push(liveMeta);
         this.host.sessions.set(meta.id, {
-          meta: {
-            ...meta,
-            status: 'closed',
-            unread: meta.sidechat ? false : meta.unread || wasActive,
-            interrupted: meta.sidechat
-              ? undefined
-              : wasActive
-                ? { at: meta.updatedAt || Date.now() }
-                : alreadyRead
-                  ? undefined
-                  : meta.interrupted,
-          },
+          meta: liveMeta,
           adapter: undefined,
           adapterEpoch: 0,
           adapterLastUsedAt: 0,
@@ -885,7 +894,8 @@ export class SessionPersistenceCoordinator {
           bgPending: 0,
         });
       }
-      if (engineMigrated || permissionModeMigrated) this.host.persistMetas();
+      const seedHydrate = this.contextSeedStore.startHydrate(liveMetas);
+      if (engineMigrated || permissionModeMigrated || seedHydrate.migratedInline) this.host.persistMetas();
       log.info('session', 'persisted sessions restored', { count: this.host.sessions.size });
     } catch (err) {
       log.error('session', 'load sessions.json failed', undefined, err);

@@ -39,6 +39,7 @@ import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import type { SessionIsolateChangeCheck } from '../changeTrackerTypes';
 import {
+  fitHandoverHistoryForWindow,
   prepareFileLevelFork,
   resolveCompactedHistory,
   serializeHandoverHistory,
@@ -48,7 +49,7 @@ import { resolveAntigravitySlotModelFallback } from '../engineCatalogFacade';
 import { asForkSourceable } from '../EngineAdapter';
 import { prepareHandoverDocuments } from '../handoverDocuments';
 import { recoverInterruptedMessages } from '../historyRecovery';
-import { estimateSeedTokens, handoverSeedBudget } from '../historySeed';
+import { estimateSeedTokens } from '../historySeed';
 import { evaluateHostControlCommand, type HostControlState } from '../ir';
 import type { WorktreeError } from '../../worktree/gitRunner';
 import type { worktreeService } from '../../worktree/WorktreeService';
@@ -370,7 +371,7 @@ async function prepareBranchHandover(
   host: WorktreeBranchOutHost,
   src: LiveSession,
   newCwd: string,
-  opts: { forceSeedOnly: boolean },
+  opts: { forceSeedOnly: boolean; extraSeedText?: string },
 ): Promise<PreparedBranchHandover> {
   const engine = src.meta.engine;
   const inheritedSlot = host.resolveInheritedAntigravitySlot(src.meta, engine, src.meta.modelId);
@@ -450,12 +451,16 @@ async function prepareBranchHandover(
       await resolveCompactedHistory(src.meta, history, (sid) => host.sessions.get(sid)?.meta)
     ).messages;
     forkWindow = await host.forkWindowFor(engine, branchModel, src.meta.contextWindow);
-    const forkBudget = handoverSeedBudget(forkWindow, engine);
     const seedSource = host.hydrateUnfinishedSubagents
       ? host.hydrateUnfinishedSubagents(src.meta.id, effectiveHistory)
       : effectiveHistory;
     const preparedDocs = (await prepareHandoverDocuments(seedSource, new Set())).messages;
-    const stats = serializeHandoverHistory(preparedDocs, forkBudget);
+    const { stats } = fitHandoverHistoryForWindow(
+      preparedDocs,
+      forkWindow,
+      engine,
+      opts.extraSeedText ? { extraText: opts.extraSeedText } : undefined,
+    );
     if (stats.text) seedText = stats.text;
   }
 
@@ -473,7 +478,7 @@ async function prepareBranchHandover(
     forkPendingLastTurnId: lazyFork?.lastTurnId,
     contextSeed: seedText,
     isTextHandover,
-    ...(seedText ? { branchSeedTokens: estimateSeedTokens(seedText.length) } : {}),
+    ...(seedText ? { branchSeedTokens: estimateSeedTokens(seedText) } : {}),
     contextWindow,
   };
 }
@@ -531,12 +536,17 @@ async function branchSessionToWorktreeLocked(
         );
       });
 
+    const isolateNote = worktreeIsolateNote(created.worktree.branch, newCwd, sourceRoot);
     const handover = await prepareBranchHandover(host, src, newCwd, {
       forceSeedOnly: Boolean(req.exitPlanMode || req.forPlan),
+      extraSeedText: isolateNote,
     });
 
-    const isolateNote = worktreeIsolateNote(created.worktree.branch, newCwd, sourceRoot);
     const contextSeed = joinSeed(handover.contextSeed, isolateNote);
+    const finalBranchSeedTokens =
+      handover.isTextHandover && contextSeed
+        ? estimateSeedTokens(contextSeed)
+        : handover.branchSeedTokens;
     const forkAnchor = [...handover.history].reverse().find((m) => m.kind === 'user') as
       | { id: string; text: string }
       | undefined;
@@ -569,7 +579,7 @@ async function branchSessionToWorktreeLocked(
       title: host.inheritedBranchTitle(src.meta),
       contextSeed,
       ...(handover.isTextHandover ? { contextSeedIsHandover: true as const } : {}),
-      ...(handover.branchSeedTokens !== undefined ? { branchSeedTokens: handover.branchSeedTokens } : {}),
+      ...(finalBranchSeedTokens !== undefined ? { branchSeedTokens: finalBranchSeedTokens } : {}),
       forkSeedCount: handover.history.length,
       forkAnchorId: forkAnchor?.id,
       forkAnchorText: forkAnchor?.text.replace(/\s+/g, ' ').trim().slice(0, 60) || undefined,

@@ -39,6 +39,8 @@ import {
 } from '../EngineAdapter';
 import { codecFor, type NativeCodec, type NativeCodecStats } from '../codec';
 import {
+  estimateNativeTranscriptTokens,
+  fitHandoverHistoryForWindow,
   planSwitchMeasurement,
   prepareFileLevelFork,
   resolveCompactedHistory,
@@ -48,17 +50,17 @@ import { prepareHandoverDocuments } from '../handoverDocuments';
 import { enrichAntigravityUnfinishedSubagentProgress, isUnfinishedSubagentCard } from '../subagentHandoverProgress';
 import { recoverInterruptedMessages } from '../historyRecovery';
 import {
-  estimateNativeTranscriptTokens,
-} from '../compactionHistory';
-import {
+  SEED_RESERVE_RATIO,
   dropTailUser,
   estimateSeedTokens,
   handoverSeedBudget,
+  handoverSinglePromptCharLimit,
   replaySeedBudget,
   serializeHistoryWithStats,
   type SeedStats,
   textSeedFits,
 } from '../historySeed';
+import { buildInitialContextSeed } from '../systemPromptSeed';
 import type { MessageStore } from '../messageStore';
 import { CWD_BOUND_SESSION_ENGINES } from '../sessionCwdBinding';
 import {
@@ -68,6 +70,7 @@ import {
   runNativeHandover,
   runPendingNativeHandover,
   runPrepareCwdRehome,
+  stripPriorHistorySeed,
   type CwdRehomeHost,
 } from '../sessionRehome';
 import type { RuntimeSnap } from './sessionEventRouter';
@@ -280,10 +283,19 @@ export class SessionSwitchCoordinator {
     const preparedSnapshot = prepared.messages === snapshot.messages
       ? snapshot
       : { ...snapshot, messages: prepared.messages };
-    const plan = await prepareRaceHandover(preparedSnapshot, engine, modelId, cwd, agentPreset, {
-      resolveWindow: (target, model) => this.forkWindowFor(target, model),
-      encodeNative: (codec, dir, model, history, preset) => this.nativeHandover(codec, dir, model, history, preset),
-    });
+    const initialContextSeed = buildInitialContextSeed(this.host.settings.get().engineDefaults, engine);
+    const plan = await prepareRaceHandover(
+      preparedSnapshot,
+      engine,
+      modelId,
+      cwd,
+      agentPreset,
+      {
+        resolveWindow: (target, model) => this.forkWindowFor(target, model),
+        encodeNative: (codec, dir, model, history, preset) => this.nativeHandover(codec, dir, model, history, preset),
+      },
+      initialContextSeed,
+    );
     return plan.messages === snapshot.messages ? plan : { ...plan, messages: snapshot.messages };
   }
 
@@ -373,12 +385,13 @@ export class SessionSwitchCoordinator {
       ? (await resolveCompactedHistory(src.meta, history, (sid) => this.host.sessions.get(sid)?.meta)).messages
       : history;
     const forkWindow = useSeed ? await this.forkWindowFor(src.meta.engine, branchModel, src.meta.contextWindow) : undefined;
-    const forkBudget = useSeed ? handoverSeedBudget(forkWindow, src.meta.engine) : 0;
     const forkSeedSource = useSeed ? this.hydrateUnfinishedSubagents(sessionId, effectiveHistory) : effectiveHistory;
     const forkSeedHistory = useSeed
       ? (await prepareHandoverDocuments(forkSeedSource, new Set())).messages
       : forkSeedSource;
-    const forkSeed = useSeed ? serializeHandoverHistory(forkSeedHistory, forkBudget) : undefined;
+    const forkSeed = useSeed
+      ? fitHandoverHistoryForWindow(forkSeedHistory, forkWindow, src.meta.engine).stats
+      : undefined;
     const forkAnchor = [...history].reverse().find((m) => m.kind === 'user') as
       | { id: string; text: string }
       | undefined;
@@ -408,8 +421,8 @@ export class SessionSwitchCoordinator {
       parentId: src.meta.id,
       sidechat: opts?.sidechat || undefined,
       chained: undefined,
-      contextSeed: forkSeed?.text,
-      ...(forkSeed?.text ? { contextSeedIsHandover: true, branchSeedTokens: estimateSeedTokens(forkSeed.text.length) } : {}),
+      contextSeed: forkSeed?.text || undefined,
+      ...(forkSeed?.text ? { contextSeedIsHandover: true, branchSeedTokens: estimateSeedTokens(forkSeed.text) } : {}),
       forkSeedCount: history.length,
       forkAnchorId: forkAnchor?.id,
       forkAnchorText: forkAnchor?.text.replace(/\s+/g, ' ').trim().slice(0, 60) || undefined,
@@ -556,7 +569,7 @@ export class SessionSwitchCoordinator {
       targetModelIssue,
       lookupSession: (sid) => this.host.sessions.get(sid)?.meta,
     });
-    if (!nativeCapable && !textSeedFits(window, plan.seedChars, engine)) plan.tier = 'over';
+    if (!nativeCapable && !textSeedFits(window, plan.seedChars, engine, plan.estTokens)) plan.tier = 'over';
     if (nativeCapable && plan.tier === 'over' && plan.window && plan.window > 0 && plan.estTokens > plan.window) {
       const maxWindow = await this.maxAvailableContextWindowFor(engine, plan.window);
       if (maxWindow > 0) plan.maxModelWindow = maxWindow;
@@ -639,12 +652,12 @@ export class SessionSwitchCoordinator {
     engine: SessionMeta['engine'],
   ): { keepProseFit?: EngineSwitchFit } {
     if (plan.tier !== 'over') return {};
-    const budget = handoverSeedBudget(plan.window, engine);
-    const fit = serializeHandoverHistory(history, budget);
+    const { stats: fit, budgetChars, estTokens } = fitHandoverHistoryForWindow(history, plan.window, engine);
     return {
       keepProseFit: {
         seedChars: fit.text.length,
-        budgetChars: budget,
+        estTokens,
+        budgetChars,
         keptToolOutputs: fit.keptToolOutputs,
         droppedToolOutputs: fit.droppedToolOutputs,
         droppedTurns: fit.droppedTurns,
@@ -661,7 +674,7 @@ export class SessionSwitchCoordinator {
     history: UnifiedMessage[],
     agentPreset?: string,
   ): { engineSessionId: string; chars: number; path: string; stats: NativeCodecStats } | undefined {
-    return runNativeHandover(codec, cwd, model, history, agentPreset);
+    return runNativeHandover(codec, cwd, model, history, agentPreset, this.host.userDataDir);
   }
 
   async injectPendingNativeHandover(s: LiveSession, adapter: FacetedEngineAdapter): Promise<void> {
@@ -683,6 +696,7 @@ export class SessionSwitchCoordinator {
         clearUsageSeedCache: (sid) => {
           this.host.usageSeedCache.delete(sid);
         },
+        maxAvailableContextWindow: (eng, currentWindow) => this.maxAvailableContextWindowFor(eng, currentWindow),
         forward: (sid, event) => this.host.forward(sid, event),
         closeSession: (sid) => this.host.close(sid),
         patchDividerDetail: (sid, detail) => this.patchDividerDetail(sid, detail),
@@ -766,8 +780,9 @@ export class SessionSwitchCoordinator {
       prepared.messages,
       this.replaySeedBudgetForSync(sessionId),
     ).text;
+    if (!nextSeed) return;
     s.meta.contextSeed = nextSeed;
-    const delta = nextSeed.length - expectedSeed.length;
+    const delta = estimateSeedTokens(nextSeed) - estimateSeedTokens(expectedSeed);
     if (s.meta.branchSeedTokens !== undefined && delta > 0) s.meta.branchSeedTokens += delta;
     this.host.usageSeedCache.delete(sessionId);
     this.host.persistMetas();
@@ -815,25 +830,32 @@ export class SessionSwitchCoordinator {
       s.meta,
       this.host.userDataDir,
     );
-    const stats = serializeHandoverHistory(enrichedHistory, budget);
-    const seed = stats.text;
-    if (!hasHistorySeedBody(seed)) return { wrote: false, stats, budget };
     const existing = opts?.replayOriginal !== undefined ? undefined : s.meta.contextSeed;
     const raceHandover = !!s.meta.raceHandoverReceipt;
-    if (existing && s.meta.contextSeedIsHandover) return { wrote: false, stats, budget };
+    if (existing && s.meta.contextSeedIsHandover) return { wrote: false, budget };
+    const trailingOnly = raceHandover ? undefined : stripPriorHistorySeed(existing);
+    const extraSuffix = raceHandover
+      ? buildInitialContextSeed(this.host.settings.get().engineDefaults, s.meta.engine)
+      : trailingOnly;
+    const extraReserve = extraSuffix ? extraSuffix.length + 2 : 0;
+    if (extraReserve >= budget) return { wrote: false, budget };
+    const effectiveBudget = budget - extraReserve;
+    const stats = serializeHandoverHistory(enrichedHistory, effectiveBudget);
+    const seed = stats.text;
+    if (!hasHistorySeedBody(seed)) return { wrote: false, stats, budget };
     if (!raceHandover && existing?.startsWith(seed)) return { wrote: false, stats, budget };
     if (raceHandover) {
       s.meta.contextSeed = raceSeedWithInitial(s.meta, seed, this.host.settings.get());
       s.meta.contextSeedIsHandover = true;
     } else {
-      s.meta.contextSeed = existing ? `${seed}\n\n${existing}` : seed;
+      s.meta.contextSeed = trailingOnly ? `${seed}\n\n${trailingOnly}` : seed;
     }
     if (s.meta.branchSeedTokens !== undefined) {
-      const actualSeedChars = s.meta.contextSeed.length;
+      const actualSeedTokens = estimateSeedTokens(s.meta.contextSeed);
       s.meta.branchSeedTokens =
         opts?.branchSeed === 'add'
-          ? s.meta.branchSeedTokens + estimateSeedTokens(actualSeedChars)
-          : estimateSeedTokens(actualSeedChars);
+          ? s.meta.branchSeedTokens + actualSeedTokens
+          : actualSeedTokens;
       this.host.usageSeedCache.delete(sessionId);
     }
     if (s.meta.raceHandoverReceipt) {
@@ -967,13 +989,18 @@ export class SessionSwitchCoordinator {
                   `原生转录估算 ≈${plan.estTokens} tokens，已进入 ${targetLabel} 窗口 ≈${plan.window} tokens 的预留带（系统提示/工具定义/输出需要余量）；切过去不会出现超窗行条，请改选「正文全留」或换更大窗口的模型。`,
                   `Native transcript estimate ≈${plan.estTokens} tokens is inside the reserve band of ${targetLabel}'s ≈${plan.window}-token window (system prompt / tool definitions / output need headroom); switching would show no overflow rail — choose "keep all prose" or a larger-window model.`,
                 )
-            : L(
-                `上下文全量交接超过单次投递上限（装不下目标窗口）：历史 ${plan.turns} 轮 ≈${plan.estTokens} 字符（按 1 字符≈1 token 保守估算）。请改选「正文全留（只裁早期工具输出）」再切换。`,
-                `Full-context handover exceeds the single-message delivery limit (does not fit the target window): ${plan.turns} turns ≈${plan.estTokens} characters (conservative 1 char ≈ 1 token). Choose "keep all prose (trims early tool output)".`,
-              )
+            : plan.overReason === 'single-prompt-limit'
+              ? L(
+                  `上下文全量交接超过单次投递上限（字符数）：历史 ${plan.turns} 轮，约 ${plan.seedChars} 字符（估算 ≈${plan.estTokens} tokens）。请改选「正文全留（只裁早期工具输出）」再切换。`,
+                  `Full-context handover exceeds the single-message delivery limit (character count): ${plan.turns} turns, about ${plan.seedChars} characters (estimated ≈${plan.estTokens} tokens). Choose "keep all prose (trims early tool output)".`,
+                )
+              : L(
+                  `上下文全量交接超出目标可用窗口（装不下目标窗口）：历史 ${plan.turns} 轮估算 ≈${plan.estTokens} tokens（${plan.seedChars} 字符；目标窗口 ${plan.window}）。请改选「正文全留（只裁早期工具输出）」再切换。`,
+                  `Full-context handover exceeds the target usable window (does not fit the target window): ${plan.turns} turns estimated ≈${plan.estTokens} tokens (${plan.seedChars} characters; target window ${plan.window}). Choose "keep all prose (trims early tool output)".`,
+                )
           : L(
-              `历史过大，无法整体交接：${plan.turns} 轮 ≈${plan.estTokens} 字符（按 1 字符≈1 token 保守估算），且 ${targetLabel} 的窗口未知（引擎未上报）。请改选「正文全留（按保守 ${fallbackBudget} 字符预算）」或换窗口更大的引擎/模型后重试。`,
-              `History too large to hand over in full: ${plan.turns} turns ≈${plan.estTokens} characters (conservative 1 char ≈ 1 token), and the ${targetLabel} window is unknown (never reported). Choose "keep all prose (conservative ${fallbackBudget}-character budget)" or switch to an engine/model with a larger window.`,
+              `历史过大，无法整体交接：${plan.turns} 轮估算 ≈${plan.estTokens} tokens（${plan.seedChars} 字符），且 ${targetLabel} 的窗口未知（引擎未上报）。请改选「正文全留（按保守 ${fallbackBudget} 字符预算）」或换窗口更大的引擎/模型后重试。`,
+              `History too large to hand over in full: ${plan.turns} turns estimated ≈${plan.estTokens} tokens (${plan.seedChars} characters), and the ${targetLabel} window is unknown (never reported). Choose "keep all prose (conservative ${fallbackBudget}-character budget)" or switch to an engine/model with a larger window.`,
             ),
       );
     }
@@ -1014,13 +1041,58 @@ export class SessionSwitchCoordinator {
       ? undefined
       : await prepareHandoverDocuments(handoverWithProgress, new Set());
     const handoverForEncoding = preparedHandover?.messages ?? handoverWithProgress;
+    // 文档提取正文 / 未完成子代理进度回填后，原生转录体量可能超出预检下界；写盘前复用同一窗口闸复核一次。
+    if (handover.mode === 'full' && nativeCodec?.encode && plan.window && plan.window > 0) {
+      const postDocTokens = estimateNativeTranscriptTokens(handoverForEncoding, engine);
+      if (postDocTokens > Math.floor(plan.window * (1 - SEED_RESERVE_RATIO))) {
+        const maxModelWindow =
+          plan.maxModelWindow ??
+          (postDocTokens > plan.window ? await this.maxAvailableContextWindowFor(engine, plan.window) : undefined);
+        if (
+          fullHandoverBlocked(
+            {
+              ...plan,
+              tier: 'over',
+              estTokens: postDocTokens,
+              nativeCapable: true,
+              ...(maxModelWindow && maxModelWindow > 0 ? { maxModelWindow } : {}),
+            },
+            handover.mode,
+          )
+        ) {
+          if (forkedWorktree) {
+            await this.host.worktree.cleanup(forkedWorktree).catch((err) => {
+              log.warn('worktree', 'cleanup after post-doc native handover rejection failed', { sessionId, engine }, err);
+            });
+          }
+          const docsExtracted = !!preparedHandover && preparedHandover.messages !== handoverWithProgress;
+          const targetLabel = `${ENGINE_LABELS[engine]}·${plan.targetModelId}`;
+          throw new Error(
+            docsExtracted
+              ? L(
+                  `补齐文档正文后，原生转录估算 ≈${postDocTokens} tokens 超出 ${targetLabel} 窗口 ≈${plan.window} tokens 可用范围；请改选「正文全留（只裁早期工具输出）」或换更大窗口模型后重试。`,
+                  `After extracting attached documents, the native transcript estimate ≈${postDocTokens} tokens exceeds the usable capacity of ${targetLabel}'s ≈${plan.window}-token window; choose "keep all prose (trims early tool output)" or a larger-window model and retry.`,
+                )
+              : L(
+                  `补齐未完成子代理进度后，原生转录估算 ≈${postDocTokens} tokens 超出 ${targetLabel} 窗口 ≈${plan.window} tokens 可用范围；请改选「正文全留（只裁早期工具输出）」或换更大窗口模型后重试。`,
+                  `After hydrating unfinished subagent progress, the native transcript estimate ≈${postDocTokens} tokens exceeds the usable capacity of ${targetLabel}'s ≈${plan.window}-token window; choose "keep all prose (trims early tool output)" or a larger-window model and retry.`,
+                ),
+          );
+        }
+      }
+    }
     const native =
       nativeCodec?.encode
         ? this.nativeHandover(nativeCodec, cwd, targetModelId, handoverForEncoding, targetPreset)
         : undefined;
     const nativeish = !!native || !!pendingInject;
     if (handover.mode === 'full' && plan.nativeCapable && !nativeish) {
-      if (!textSeedFits(plan.window, plan.seedChars, engine)) {
+      if (plan.seedChars > handoverSinglePromptCharLimit(engine)) {
+        if (forkedWorktree) {
+          await this.host.worktree.cleanup(forkedWorktree).catch((err) => {
+            log.warn('worktree', 'cleanup after rejected full handover failed', { sessionId, engine }, err);
+          });
+        }
         throw new Error(
           L(
             '原生交接失败，且全量文本种子超过可投递上限；请改选「正文全留」后重试。',
@@ -1032,20 +1104,25 @@ export class SessionSwitchCoordinator {
     const seed = nativeish
       ? undefined
       : handover.mode === 'keep-prose'
-        ? serializeHandoverHistory(handoverForEncoding, handoverSeedBudget(plan.window, engine))
+        ? fitHandoverHistoryForWindow(handoverForEncoding, plan.window, engine).stats
         : serializeHistoryWithStats(handoverForEncoding, { budget: 'full' });
     const seedText = seed?.text ?? '';
-    if (handover.mode === 'full' && !nativeish && !textSeedFits(plan.window, seedText.length, engine)) {
+    if (handover.mode === 'full' && !nativeish && !textSeedFits(plan.window, seedText, engine)) {
       if (forkedWorktree) {
         await this.host.worktree.cleanup(forkedWorktree).catch((err) => {
           log.warn('worktree', 'cleanup after rejected full handover failed', { sessionId, engine }, err);
         });
       }
       throw new Error(
-        L(
-          '全量交接的文本种子（含图历史 / 压缩摘要 / 文档提取正文）超过可投递上限；请改选「正文全留」后重试。',
-          'The full-context text seed (image-bearing history / compaction summary / extracted document text) exceeds the deliverability ceiling; choose "keep all prose" and retry.',
-        ),
+        plan.nativeCapable
+          ? L(
+              '原生交接失败，且全量文本种子超过可投递上限；请改选「正文全留」后重试。',
+              'Native handover failed and the full text seed exceeds the deliverability ceiling; choose "keep all prose" and retry.',
+            )
+          : L(
+              '全量交接的文本种子（含图历史 / 压缩摘要 / 文档提取正文）超过可投递上限；请改选「正文全留」后重试。',
+              'The full-context text seed (image-bearing history / compaction summary / extracted document text) exceeds the deliverability ceiling; choose "keep all prose" and retry.',
+            ),
       );
     }
 
@@ -1056,7 +1133,7 @@ export class SessionSwitchCoordinator {
     const keptSub = seed?.keptSubagentOutputs ?? 0;
     const handoverTokens = nativeish
       ? estimateNativeTranscriptTokens(handoverForEncoding, engine)
-      : estimateSeedTokens(seedText.length);
+      : estimateSeedTokens(seedText);
     const inheritedSlot = this.resolveInheritedAntigravitySlot(src.meta, engine, targetModel);
     const effectiveTargetEffort =
       antigravityAccountPoolSupported(engine) && inheritedSlot.slot !== undefined && targetEffort
@@ -1116,6 +1193,7 @@ export class SessionSwitchCoordinator {
         droppedTurns: native ? 0 : (seed?.droppedTurns ?? 0),
         truncated: native ? false : (seed?.truncated ?? false),
         seedChars: carriedChars,
+        seedTokens: handoverTokens,
         ...(handover.mode === 'keep-prose' && !native
           ? { keptToolOutputs: keptOut, droppedToolOutputs: droppedOut, keptSubagentOutputs: keptSub }
           : {}),
@@ -1134,7 +1212,6 @@ export class SessionSwitchCoordinator {
     this.host.persistMetas();
 
     const lang = mainLang();
-    const actualChars = handoverTokens;
     const capImages = nativeCodec?.capability.images ?? false;
     const nativeSummary = native ? formatNativeStatsSummary(capImages, native.stats) : undefined;
     const handoverMode: EngineSwitchDividerMode = native ? 'native' : pendingInject ? 'pending-inject' : handover.mode;
@@ -1148,7 +1225,8 @@ export class SessionSwitchCoordinator {
         lang,
         turns: native ? native.stats.turns : seedCarriedTurns,
         droppedTurns: seed?.droppedTurns ?? 0,
-        chars: actualChars,
+        chars: carriedChars,
+        tokens: handoverTokens,
         keptToolOutputs: keptOut,
         droppedToolOutputs: droppedOut,
         keptSubagents: keptSub,
@@ -1213,6 +1291,7 @@ export class SessionSwitchCoordinator {
 
   rehomeHost(): CwdRehomeHost {
     return {
+      userDataDir: this.host.userDataDir,
       getMessages: (sid) => this.host.getMessages(sid),
       lookupSessionMeta: (sid) => this.host.sessions.get(sid)?.meta,
       effectiveModelId: (sid, meta) => meta.modelId || this.host.runtimeSnaps.get(sid)?.models?.current || '',

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RaceContextSnapshot } from '@shared/raceContext';
+import { estimateSeedTokens } from '../historySeed';
+import { raceHandoverMetaFields } from './raceHandover';
 import { textRaceHandover, nativeRaceHandover } from './raceHistoryInjector';
 
 const snapshot: RaceContextSnapshot = {
@@ -106,5 +108,36 @@ describe('raceHistoryInjector · 交接计划', () => {
       stats: { turns: 1, toolCalls: 1, images: 0, imagesSkipped: 0, skipped: { thinking: 0, turnEnd: 0, system: 0 } },
     }));
     expect(ompRes.handover).toEqual({ channel: 'native-file', engineSessionId: 'omp-native' });
+  });
+
+  it('★ raceHandoverMetaFields 按文本内容校准 initialContextSeed（不按 1:1 字符数虚高），textRaceHandover 遵守目标引擎单条硬限与拼接预留', () => {
+    const initialAscii = 'System prompt instruction line.\n'.repeat(300); // 9,600 ASCII chars ≈ 3,000 tokens
+    const handover = textRaceHandover(snapshot, 1_000_000, 'kimi', initialAscii);
+    const fields = raceHandoverMetaFields(handover, initialAscii, 'kimi');
+    expect(fields.branchSeedTokens).toBe(estimateSeedTokens(fields.contextSeed!));
+    expect(fields.branchSeedTokens!).toBeLessThan(handover.seedTokens + initialAscii.length * 0.4);
+
+    const bigAsciiSnapshot: RaceContextSnapshot = {
+      ...snapshot,
+      messages: [
+        { kind: 'user', id: 'u', text: 'read large file', turnId: 1, createdAt: 1 },
+        {
+          kind: 'tool_call',
+          id: 'tc1',
+          turnId: 1,
+          toolCallId: 'c1',
+          title: 'a.ts',
+          toolKind: 'read',
+          status: 'completed',
+          content: { text: 'const x = 1;\n'.repeat(8_000) }, // 104k ASCII chars
+          createdAt: 2,
+        },
+      ],
+    };
+    const agyText = textRaceHandover(bigAsciiSnapshot, 1_000_000, 'antigravity', initialAscii);
+    expect(agyText.handover.channel).toBe('text');
+    const agyFields = raceHandoverMetaFields(agyText, initialAscii, 'antigravity');
+    expect(agyFields.contextSeed!.length).toBeLessThanOrEqual(57_600);
+    expect(agyFields.branchSeedTokens).toBe(estimateSeedTokens(agyFields.contextSeed!));
   });
 });

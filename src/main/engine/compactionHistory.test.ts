@@ -16,6 +16,7 @@ import { opencodeV2ToolCall } from './codec/opencodeCodec';
 import { zstdCompressFrame } from './codec/zstdFrames';
 import {
   estimateNativeTranscriptTokens,
+  fitHandoverHistoryForWindow,
   forkClaudeTranscript,
   forkOmpTranscript,
   DIGEST_DOCUMENTS_TOTAL_CHARS,
@@ -27,6 +28,7 @@ import {
   serializeHandoverHistory,
 } from './compactionHistory';
 import { SEED_MAX_CHARS, serializeHistoryWithStats } from './historySeed';
+import { stripPriorHistorySeed } from './sessionRehome';
 
 describe('compactionHistory — 多轮压缩会话上下文切片、文件级分叉与窗口测算', () => {
   let fakeHome = '';
@@ -714,5 +716,345 @@ describe('compactionHistory — 多轮压缩会话上下文切片、文件级分
     });
     expect(overPlan.plan.tier).toBe('over');
     expect(overPlan.plan.estTokens).toBeGreaterThan(750_000);
+  });
+
+  it('★ 非原生文本种子按内容密度估算：1M 窗口下 ~95 万字符 ASCII 代码判 ok，不再按 1:1 误判 over', () => {
+    const codeChunk = 'export function parseFrame(buf: string): number { return buf.length; }\n'.repeat(1_400);
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: '核查源码', createdAt: 1 },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        kind: 'tool_call' as const,
+        id: `t${i}`,
+        turnId: 1,
+        toolCallId: `c${i}`,
+        title: `src/file-${i}.ts`,
+        toolKind: 'read',
+        status: 'completed' as const,
+        content: { text: codeChunk },
+        createdAt: i + 2,
+      })),
+    ];
+    const res = planSwitchMeasurement({
+      srcMeta: makeMeta({ engine: 'antigravity' }),
+      history: msgs,
+      engine: 'kimi',
+      targetModel: 'kimi-k2',
+      window: 1_000_000,
+      nativeCapable: false,
+      targetModelIssue: undefined,
+    });
+    expect(res.plan.seedChars).toBeGreaterThan(900_000);
+    expect(res.plan.estTokens).toBeLessThan(400_000);
+    expect(res.plan.tier).toBe('ok');
+  });
+
+  it('★ fitHandoverHistoryForWindow：裁掉早期 ASCII 工具输出后剩余中文密度升高时，渲染后复核自动收紧至 token 预算内', () => {
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: '第一轮查代码', createdAt: 1 },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        kind: 'tool_call' as const,
+        id: `ascii-${i}`,
+        turnId: 1,
+        toolCallId: `ca-${i}`,
+        title: `src/a-${i}.ts`,
+        toolKind: 'read',
+        status: 'completed' as const,
+        content: { text: 'const alpha = 12345;\n'.repeat(10_000) },
+        createdAt: i + 2,
+      })),
+      { kind: 'user', id: 'u2', turnId: 2, text: '第二轮中文长总结', createdAt: 20 },
+      { kind: 'text', id: 'a2', turnId: 2, text: '这是一段非常密集的中文总结正文内容。'.repeat(15_000), streaming: false, createdAt: 21 },
+    ];
+    const fitted = fitHandoverHistoryForWindow(msgs, 200_000, 'kimi');
+    // 200k 窗口可用预算 = 150k tokens：即便全量平均密度被早期 ASCII 拉低，渲染后复核必须收紧到 ≤150k tokens
+    expect(fitted.estTokens).toBeLessThanOrEqual(150_000);
+  });
+
+  it('★ serializeHandoverHistory & fitHandoverHistoryForWindow：超大钉住摘要不得突破协议字符硬限（如 Antigravity 57.6k）与 token 预算', () => {
+    const hugePinned: UnifiedMessage = {
+      kind: 'user',
+      id: 'compact-summary-huge',
+      turnId: 1,
+      text: `以下为之前压缩后的对话摘要：\n${'摘'.repeat(80_000)}`,
+      createdAt: 1,
+    };
+    const ack: UnifiedMessage = { kind: 'text', id: 'compact-ack-huge', turnId: 1, text: 'ok', streaming: false, createdAt: 2 };
+    const tail: UnifiedMessage = { kind: 'user', id: 'u2', turnId: 2, text: '继续', createdAt: 3 };
+
+    const capped = serializeHandoverHistory([hugePinned, ack, tail], 57_600);
+    expect(capped.text.length).toBeLessThanOrEqual(57_600);
+    expect(capped.truncated).toBe(true);
+    expect(capped.droppedTurns).toBe(1);
+
+    // Antigravity 1M 窗口但单条字符硬限 57,600：钉住摘要必须被严格夹在 57,600 字符内
+    const agyFitted = fitHandoverHistoryForWindow([hugePinned, ack, tail], 1_000_000, 'antigravity');
+    expect(agyFitted.stats.text.length).toBeLessThanOrEqual(57_600);
+    expect(agyFitted.estTokens).toBeLessThanOrEqual(750_000);
+  });
+
+  it('★ serializeHandoverHistory：钉住摘要后余量极小（不足以装下空 <history> 信封）时不得突破 budgetChars', () => {
+    const pinnedCloseToCap: UnifiedMessage = {
+      kind: 'user',
+      id: 'compact-summary-tight',
+      turnId: 1,
+      text: `以下为之前压缩后的对话摘要：\n${'摘'.repeat(57_460)}`,
+      createdAt: 1,
+    };
+    const ack: UnifiedMessage = { kind: 'text', id: 'compact-ack-tight', turnId: 1, text: 'ok', streaming: false, createdAt: 2 };
+    const tail: UnifiedMessage = { kind: 'user', id: 'u2', turnId: 2, text: '继续处理', createdAt: 3 };
+    const capped = serializeHandoverHistory([pinnedCloseToCap, ack, tail], 57_600);
+    expect(capped.text.length).toBeLessThanOrEqual(57_600);
+    expect(capped.droppedTurns).toBe(1);
+  });
+
+  it('★ fitHandoverHistoryForWindow：早期大块 ASCII 被裁后基于实测长度收敛（不跌落 0.9 过度砍正文），并预留 extraText', () => {
+    // 早期 1M ASCII 工具输出 + 第 2 轮中英混合正文（密度 ~0.606 tok/char → 略超 150k token 预算）
+    const mixedChunk = '中文总结与 English code note 1234567890 '; // ~40 chars, mixed density
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: 'read huge log', createdAt: 1 },
+      {
+        kind: 'tool_call',
+        id: 'tc-big',
+        turnId: 1,
+        toolCallId: 'c-big',
+        title: 'huge.log',
+        toolKind: 'read',
+        status: 'completed',
+        content: { text: 'const line = "ascii payload";\n'.repeat(35_000) },
+        createdAt: 2,
+      },
+      { kind: 'user', id: 'u2', turnId: 2, text: '继续', createdAt: 3 },
+      { kind: 'text', id: 'a2', turnId: 2, text: mixedChunk.repeat(7_500), streaming: false, createdAt: 4 },
+    ];
+    const fitted = fitHandoverHistoryForWindow(msgs, 200_000, 'kimi');
+    expect(fitted.estTokens).toBeLessThanOrEqual(150_000);
+    // 若错误退回最坏中文 0.9 兜底，字符会被猛砍到 ≤166,666；按实测长度收敛应保留 >200,000 字符的混合正文
+    expect(fitted.stats.text.length).toBeGreaterThan(200_000);
+
+    // extraText 预留：Antigravity 57.6k 协议硬限下，拼接附注后总长仍严格 ≤ 57,600
+    const note = `Worktree isolation note: ${'n'.repeat(800)}`;
+    const withExtra = fitHandoverHistoryForWindow(msgs, 1_000_000, 'antigravity', { extraText: note });
+    expect(withExtra.stats.text.length + 2 + note.length).toBeLessThanOrEqual(57_600);
+  });
+
+  it('★ estimateNativeTranscriptTokens（Pi 方言）：补计子代理双写任务书、diff.oldText/newText 与 text+patch 双留量', () => {
+    const subagentMsg: UnifiedMessage = {
+      kind: 'tool_call',
+      id: 'sub1',
+      turnId: 1,
+      toolCallId: 's1',
+      title: '调研模块',
+      toolKind: 'task',
+      status: 'completed',
+      content: {
+        taskPrompt: 'Inspect every edge case in module A. '.repeat(200),
+        text: 'done',
+      },
+      createdAt: 1,
+    };
+    const editMsg: UnifiedMessage = {
+      kind: 'tool_call',
+      id: 'ed1',
+      turnId: 1,
+      toolCallId: 'e1',
+      title: 'a.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      locations: ['a.ts'],
+      content: {
+        diff: {
+          path: 'a.ts',
+          oldText: 'old line content;\n'.repeat(300),
+          newText: 'new line content;\n'.repeat(300),
+        },
+        text: 'Edit applied summary line.\n'.repeat(100),
+        patch: '@@ -1,2 +1,2 @@\n-old\n+new\n'.repeat(100),
+      },
+      createdAt: 2,
+    };
+    const piTokens = estimateNativeTranscriptTokens([subagentMsg, editMsg], 'pi');
+    const genericTokens = estimateNativeTranscriptTokens([subagentMsg, editMsg], 'claude');
+    expect(piTokens).toBeGreaterThan(genericTokens + 3_000);
+
+    // 子代理结果同时携带不同 text 与 patch 时（subagentResultText -> toolResultBody），Pi 估算必须计入 patch
+    const subWithPatch: UnifiedMessage = {
+      ...subagentMsg,
+      content: {
+        ...subagentMsg.content,
+        patch: '@@ -1,5 +1,5 @@\n-old line\n+new line\n'.repeat(150),
+      },
+    };
+    expect(estimateNativeTranscriptTokens([subWithPatch], 'pi')).toBeGreaterThan(
+      estimateNativeTranscriptTokens([subagentMsg], 'pi') + 1_000,
+    );
+  });
+
+  it('★ 小余量边界（extraText 几乎占满硬限）：不输出超限空信封；超预算钉住摘要截断后保留 closer 供剥离', () => {
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: 'hello world', createdAt: 1 },
+      { kind: 'text', id: 'a1', turnId: 1, text: 'reply text', streaming: false, createdAt: 2 },
+    ];
+    // 剩余字符预算仅 20（小于 <history> 信封 ~141 开销）
+    const tinyNote = 'N'.repeat(57_600 - 22);
+    const tinyFit = fitHandoverHistoryForWindow(msgs, 1_000_000, 'antigravity', { extraText: tinyNote });
+    expect(tinyFit.stats.text).toBe('');
+    expect(tinyFit.estTokens).toBe(0);
+
+    const directTiny = serializeHandoverHistory(msgs, 20);
+    expect(directTiny.text).toBe('');
+    expect(directTiny.droppedTurns).toBe(1);
+
+    // 超预算钉住摘要被硬截断时仍保留末尾 closer，确保 stripPriorHistorySeed 可剥离整段旧种子
+    const hugePinned: UnifiedMessage = {
+      kind: 'user',
+      id: 'compact-summary-huge-closer',
+      turnId: 1,
+      text: '摘'.repeat(80_000),
+      createdAt: 1,
+    };
+    const capped = serializeHandoverHistory([hugePinned], 57_600);
+    expect(capped.text.length).toBeLessThanOrEqual(57_600);
+    expect(capped.truncated).toBe(true);
+    expect(capped.text.endsWith('请基于以上上下文回答用户接下来的消息。') || capped.text.endsWith("Please answer the user's next message based on the above context.")).toBe(true);
+    expect(stripPriorHistorySeed(capped.text)).toBeUndefined();
+
+    // 极小预算（不足以容纳 <history> + closer）必须返回空串；凡非空结果都必须含 <history> 且可被 stripPriorHistorySeed 剥离
+    for (const budget of [10, 30, 50, 70, 90, 100]) {
+      const tinyPinned = serializeHandoverHistory([hugePinned], budget);
+      expect(tinyPinned.text.length).toBeLessThanOrEqual(budget);
+      if (tinyPinned.text) {
+        expect(tinyPinned.text).toContain('<history>');
+        expect(stripPriorHistorySeed(tinyPinned.text)).toBeUndefined();
+      }
+    }
+    expect(serializeHandoverHistory([hugePinned], 10).text).toBe('');
+    expect(serializeHandoverHistory([hugePinned], 30).text).toBe('');
+    expect(serializeHandoverHistory([hugePinned], 50).text).toBe('');
+    expect(serializeHandoverHistory([hugePinned], 10).droppedTurns).toBe(1);
+
+    // UTF-16 代理对安全：截断边界落在 emoji 上不得产出孤立高代理项
+    const emojiPinned: UnifiedMessage = {
+      kind: 'user',
+      id: 'compact-summary-emoji',
+      turnId: 1,
+      text: '😀'.repeat(35_000),
+      createdAt: 1,
+    };
+    for (const budget of [500, 501, 502, 503]) {
+      const eCapped = serializeHandoverHistory([emojiPinned], budget);
+      expect(eCapped.text.length).toBeLessThanOrEqual(budget);
+      expect(eCapped.text).toMatch(/^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/);
+      expect(stripPriorHistorySeed(eCapped.text)).toBeUndefined();
+    }
+  });
+
+  it('★ estimateNativeTranscriptTokens（全六家原生方言）：text+patch 双留量、大选区信封、omp/dsh 双写与 opencode reasoning', () => {
+    // 1. text + patch 双留量对所有共用 toolResultBody 的原生 codec 生效；patch:"" 不得吞掉 text
+    const dualTool: UnifiedMessage = {
+      kind: 'tool_call',
+      id: 'dual-1',
+      turnId: 1,
+      toolCallId: 'c-dual-1',
+      title: 'edit a.ts',
+      toolKind: 'read',
+      status: 'completed',
+      content: {
+        text: 'Summary stdout payload line.\n'.repeat(120),
+        patch: '@@ -1,3 +1,3 @@\n-old\n+new\n'.repeat(120),
+      },
+      createdAt: 1,
+    };
+    const textOnlyTool: UnifiedMessage = {
+      ...dualTool,
+      content: { text: dualTool.content!.text },
+    };
+    const emptyPatchTool: UnifiedMessage = {
+      ...dualTool,
+      content: { text: dualTool.content!.text, patch: '' },
+    };
+    for (const eng of ['claude', 'codex', 'opencode', 'omp', 'dsh', 'pi'] as const) {
+      expect(estimateNativeTranscriptTokens([dualTool], eng)).toBeGreaterThan(
+        estimateNativeTranscriptTokens([textOnlyTool], eng) + 500,
+      );
+      expect(estimateNativeTranscriptTokens([emptyPatchTool], eng)).toBe(
+        estimateNativeTranscriptTokens([textOnlyTool], eng),
+      );
+    }
+
+    // 2. omp / dsh 的 edit 命令侧重复写入 patch/text
+    const editTool: UnifiedMessage = {
+      ...dualTool,
+      toolKind: 'edit',
+      content: { patch: '@@ -1,5 +1,5 @@\n-before\n+after\n'.repeat(150) },
+    };
+    const claudeEdit = estimateNativeTranscriptTokens([editTool], 'claude');
+    expect(estimateNativeTranscriptTokens([editTool], 'omp')).toBeGreaterThan(claudeEdit + 1_000);
+    expect(estimateNativeTranscriptTokens([editTool], 'dsh')).toBeGreaterThan(claudeEdit + 1_000);
+
+    // 3. includeEditDiffArgs 仅计 toolKind === 'edit'
+    const nonEditWithDiff: UnifiedMessage = {
+      ...dualTool,
+      toolKind: 'read',
+      content: {
+        text: 'ok',
+        diff: { path: 'a.ts', oldText: 'old\n'.repeat(500), newText: 'new\n'.repeat(500) },
+      },
+    };
+    expect(estimateNativeTranscriptTokens([nonEditWithDiff], 'pi')).toBe(
+      estimateNativeTranscriptTokens([{ ...nonEditWithDiff, content: { text: 'ok' } }], 'pi'),
+    );
+
+    // 4. dsh 子代理任务书双写
+    const subMsg: UnifiedMessage = {
+      kind: 'tool_call',
+      id: 'dsh-sub',
+      turnId: 1,
+      toolCallId: 's-dsh',
+      title: '调研',
+      toolKind: 'task',
+      status: 'completed',
+      content: { taskPrompt: 'Check every invariant carefully. '.repeat(200), text: 'done' },
+      createdAt: 2,
+    };
+    expect(estimateNativeTranscriptTokens([subMsg], 'dsh')).toBeGreaterThan(
+      estimateNativeTranscriptTokens([subMsg], 'claude') + 1_500,
+    );
+
+    // 5. 大选区信封（m.text 为空、正文存于 selections）必须计入所有原生 codec
+    const bigSelUser: UnifiedMessage = {
+      kind: 'user',
+      id: 'u-sel',
+      turnId: 2,
+      text: '',
+      selections: [1, 2, 3].map((i) => ({
+        id: `sel-${i}`,
+        path: `/repo/src/big-${i}.ts`,
+        fileName: `big-${i}.ts`,
+        ext: 'ts',
+        startLine: 1,
+        endLine: 200,
+        text: 'export const x = "selection body line";\n'.repeat(100),
+      })),
+      createdAt: 3,
+    };
+    const emptyUser: UnifiedMessage = { kind: 'user', id: 'u-empty', turnId: 2, text: '', createdAt: 3 };
+    for (const eng of ['claude', 'codex', 'opencode', 'omp', 'dsh', 'pi'] as const) {
+      expect(estimateNativeTranscriptTokens([bigSelUser], eng)).toBeGreaterThan(
+        estimateNativeTranscriptTokens([emptyUser], eng) + 1_500,
+      );
+    }
+
+    // 6. opencode 计入非空 thinking（reasoning 块），其余 codec 跳过
+    const thinkMsg: UnifiedMessage = {
+      kind: 'thinking',
+      id: 'th-1',
+      turnId: 3,
+      text: 'Detailed internal reasoning step. '.repeat(200),
+      streaming: false,
+      createdAt: 4,
+    };
+    expect(estimateNativeTranscriptTokens([thinkMsg], 'opencode')).toBeGreaterThan(1_500);
+    expect(estimateNativeTranscriptTokens([thinkMsg], 'claude')).toBe(0);
+    expect(estimateNativeTranscriptTokens([thinkMsg], 'pi')).toBe(0);
   });
 });

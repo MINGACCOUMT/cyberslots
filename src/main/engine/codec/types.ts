@@ -73,6 +73,9 @@ export interface NativeCodecContext {
    *  与请求值冲突（agent-preset/conflict），用户配置在交接路径静默失效。
    *  缺省由各 codec 自行决定（dsh 回落 'minimal' 以兼容既有产物）。 */
   agentPreset?: string;
+  /** 应用自管数据目录（`app.getPath('userData')`）：仅将原生会话文件落在 CyberSlots
+   *  自管目录的引擎消费（如 pi 的 `<userDataDir>/pi-sessions`）。 */
+  userDataDir?: string;
   /**
    * 交接期由调用方**读好**的文档附件（附件路径 → base64 载荷）。
    *
@@ -97,10 +100,10 @@ export interface HandoverDocumentAttachment {
 /**
  * 一个引擎的「原生格式 codec」—— 两条互斥的实现路线：
  *
- * · **文件级**（claude / codex / omp / dsh）：`encode` 产出一份内存里的**产物串**，
+ * · **文件级**（claude / codex / omp / pi / dsh）：`encode` 产出一份内存里的**产物串**，
  *   `materialize` 把它落盘到引擎约定的位置。产物串有两种形态，都装在
  *   `artifact: string` 里：
- *     - **文本**（JSONL）：claude / codex / omp 的产物本身就是引擎的文本会话文件；
+ *     - **文本**（JSONL）：claude / codex / omp / pi 的产物本身就是引擎的文本会话文件；
  *     - **base64 承载的二进制帧**（**dsh**）：产物是 zstd 帧拼接的
  *       `session.v3.jsonl.zstd`，字符串只是无损载体（base64 会把长度虚高约 1/3，
  *       故真字节数必须由 codec 在 `stats.extra.diskBytes` 里另报）。
@@ -112,6 +115,25 @@ export interface HandoverDocumentAttachment {
  */
 export interface NativeCodec {
   readonly engine: EngineId;
+  /** true = 引擎恢复目标（`SessionMeta.engineSessionId`）是 `materialize()` 返回的
+   *  会话文件绝对路径（如 pi 的 `--session <path>`），而 JSONL 头里的 `id` 仍保持 UUIDv7。 */
+  readonly resumeTargetFromPath?: boolean;
+  /**
+   * 原生转录 token 估算特征声明（可选）：使 `estimateNativeTranscriptTokens` 按 codec 实际
+   * 编码的额外载荷口径计数，避免硬编码引擎名。
+   */
+  readonly tokenAccounting?: {
+    /** 子代理任务书同时写入降级注记与工具入参（如 Pi/DSH 写注记 + shell heredoc），需按两倍计入。 */
+    duplicateSubagentGoal?: boolean;
+    /** edit/write 入参会完整写入 diff.oldText / diff.newText（如 Pi）。 */
+    includeEditDiffArgs?: boolean;
+    /** edit 命令/入参会完整重复写入 patch 或 text（如 OMP/DSH），与配对 toolResult 形成双份。 */
+    duplicateEditBody?: boolean;
+    /** 推理链 `thinking` 会作为 reasoning 内容块写入目标上下文（如 opencode v2）。 */
+    includeThinking?: boolean;
+    /** toolResult 在 text 与 patch 不同时会同时保留两段正文（缺省 true：共用 nativeShared.toolResultBody 的 codec 皆然）。 */
+    includeDualTextAndPatch?: boolean;
+  };
   /**
    * 能力声明：**不支持的能力一律 false**。界面 / 日志据此如实说明，禁止假装
    * 支持（例如某引擎的原生会话格式里没有图片块，就必须声明 images:false，

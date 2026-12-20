@@ -8,8 +8,7 @@ import type { EngineId, UnifiedMessage } from '@shared/types';
 import { fullHandoverBlocked } from '@shared/engineSwitch';
 import type { RaceContextSnapshot, RaceSessionHandover } from '@shared/raceContext';
 import { codecFor, type NativeCodec, type NativeCodecStats } from '../codec';
-import { planSwitchMeasurement } from '../compactionHistory';
-import { estimateSeedTokens, handoverSeedBudget, serializeHistoryFitted } from '../historySeed';
+import { fitHandoverHistoryForWindow, planSwitchMeasurement } from '../compactionHistory';
 
 export interface NativeHandoverResult {
   engineSessionId: string;
@@ -27,8 +26,18 @@ function receipt(
   return { channel, turns: snapshot.turns, seedCount: snapshot.seedCount, chars, ...stats };
 }
 
-export function textRaceHandover(snapshot: RaceContextSnapshot, window: number | undefined): RaceSessionHandover {
-  const seed = serializeHistoryFitted(snapshot.messages, handoverSeedBudget(window));
+export function textRaceHandover(
+  snapshot: RaceContextSnapshot,
+  window: number | undefined,
+  engine?: EngineId,
+  initialContextSeed?: string,
+): RaceSessionHandover {
+  const { stats: seed, estTokens } = fitHandoverHistoryForWindow(
+    snapshot.messages,
+    window,
+    engine,
+    initialContextSeed ? { extraText: initialContextSeed } : undefined,
+  );
   return {
     messages: snapshot.messages,
     window,
@@ -39,7 +48,7 @@ export function textRaceHandover(snapshot: RaceContextSnapshot, window: number |
       keptSubagentOutputs: seed.keptSubagentOutputs,
     },
     handover: { channel: 'text', seed: seed.text },
-    seedTokens: estimateSeedTokens(seed.text.length),
+    seedTokens: estTokens,
   };
 }
 
@@ -52,9 +61,10 @@ export function nativeRaceHandover(
   window: number | undefined,
   agentPreset: string | undefined,
   encodeNative: (codec: NativeCodec, cwd: string, model: string, history: UnifiedMessage[], preset?: string) => NativeHandoverResult | undefined,
+  initialContextSeed?: string,
 ): RaceSessionHandover {
   const codec = codecFor(engine);
-  if (!codec || !modelId.trim()) return textRaceHandover(snapshot, window);
+  if (!codec || !modelId.trim()) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   // 与切引擎共用压缩历史与窗口分级，不在赛马侧另写 0.75/tier 规则。
   const measurement = planSwitchMeasurement({
     srcMeta: { id: snapshot.raceId, engine, cwd, parentId: undefined },
@@ -66,7 +76,7 @@ export function nativeRaceHandover(
     targetModelIssue: undefined,
   });
   const tokens = measurement.nativeEstTokens;
-  if (fullHandoverBlocked(measurement.plan, 'full')) return textRaceHandover(snapshot, window);
+  if (fullHandoverBlocked(measurement.plan, 'full')) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   if (!codec.encode) {
     return {
       messages: snapshot.messages,
@@ -76,11 +86,11 @@ export function nativeRaceHandover(
       seedTokens: tokens,
     };
   }
-  if (!codec.materialize) return textRaceHandover(snapshot, window);
+  if (!codec.materialize) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   // nativeHandover 自身已记录可用性/编码/落盘失败并返回 undefined；意外异常继续上抛，
   // 不得在这里无声吞成「已降级」。
   const native = encodeNative(codec, cwd, modelId, snapshot.messages, agentPreset);
-  if (!native) return textRaceHandover(snapshot, window);
+  if (!native) return textRaceHandover(snapshot, window, engine, initialContextSeed);
   return {
     messages: snapshot.messages,
     window,

@@ -325,10 +325,9 @@ describe('SessionManager 恢复会话用量种子', () => {
     expect(branch.id).not.toBe('src');
     expect(branch.contextWindow).toBe(200000);
     // 同引擎 fork：**文件级**复制不设 branchSeedTokens（父读数即分支准确占用）；
-    // 本用例是假 adapter + 无 codex 转录文件 → 走种子档，HEAD 起会写交接量种子
-    // （= 种子字符数）供首回合前占用环。两者都不得漏。
+    // 本用例是假 adapter + 无 codex 转录文件 → 走种子档，按种子正文估算 token 数供首回合前占用环。两者都不得漏。
     expect(branch.contextSeed).toBeDefined();
-    expect(branch.branchSeedTokens).toBe(estimateSeedTokens(branch.contextSeed!.length));
+    expect(branch.branchSeedTokens).toBe(estimateSeedTokens(branch.contextSeed!));
     expect(branch.branchSeedTokens!).toBeLessThanOrEqual(200000 * 0.75);
   });
 

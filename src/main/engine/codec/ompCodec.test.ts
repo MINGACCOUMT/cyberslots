@@ -269,11 +269,20 @@ describe('encodeOmpTranscript：工具回合配对与工具名映射', () => {
       name: 'grep',
       args: { pattern: 'needle' },
     });
-    // edit 的入参是自由文本补丁位（input），有 patch 用 patch
+    // edit 的入参是自由文本补丁位（input），有 patch 用 patch；空串/纯空白 patch 退回 text，再退回路径
     expect(ompToolCall(toolMsg({ toolKind: 'edit', content: { patch: '--- a\n+++ b' } }), CWD)).toEqual({
       name: 'edit',
       args: { input: '--- a\n+++ b' },
     });
+    expect(ompToolCall(toolMsg({ toolKind: 'edit', locations: ['a.ts'], content: { patch: '', text: 'fallback body' } }), CWD)).toEqual({
+      name: 'edit',
+      args: { input: 'fallback body' },
+    });
+    expect(ompToolCall(toolMsg({ toolKind: 'edit', locations: ['a.ts'], content: { patch: '   ', text: '  ' } }), CWD)).toEqual({
+      name: 'edit',
+      args: { input: 'a.ts' },
+    });
+    expect(ompNativeCodec.tokenAccounting?.duplicateEditBody).toBe(true);
     // omp **没有** fetch 这个内置工具 → 走 bash（不写清单外的工具名）
     expect(ompToolCall(toolMsg({ toolKind: 'fetch', locations: ['https://x/y'] }), CWD)).toMatchObject({
       name: 'bash',

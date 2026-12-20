@@ -707,7 +707,7 @@ describe('协议级原生交接：延迟注入骨架（假 codec，真注册表�
 
     expect(live.meta.engineSessionId).toBe('eng-pre'); // 会话仍可用
     expect(live.meta.status).not.toBe('closed');
-    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!.length));
+    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!));
     // 缓存失效必须真的发生（seedUsageOnStart 会另写 lastUsageSnapshot，单看
     // usageSnapshotFor 返回值抓不到漏删）。
     expect(cacheDelete).toHaveBeenCalledWith(created.id);
@@ -726,7 +726,7 @@ describe('协议级原生交接：延迟注入骨架（假 codec，真注册表�
 
     expect(live.meta.engineSessionId).toBe('eng-iu');
     expect(live.meta.status).not.toBe('closed');
-    expect(live.meta.branchSeedTokens).toBe(nativeSeed + estimateSeedTokens(live.meta.contextSeed!.length));
+    expect(live.meta.branchSeedTokens).toBe(nativeSeed + estimateSeedTokens(live.meta.contextSeed!));
     expect(live.meta.branchSeedTokens).toBeGreaterThan(nativeSeed);
   });
 
@@ -741,7 +741,7 @@ describe('协议级原生交接：延迟注入骨架（假 codec，真注册表�
 
     expect(live.meta.engineSessionId).toBeUndefined();
     expect(live.meta.status).toBe('closed');
-    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!.length));
+    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!));
   });
 
   it('★ 注入时已无历史（fork 后 undo 到空）：清 branchSeedTokens，不凭空显示超窗行条', async () => {

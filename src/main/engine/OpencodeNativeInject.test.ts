@@ -288,7 +288,7 @@ describe('协议级交接（真 opencode v2 codec + 假传输层）', () => {
       expect(live.meta.engineSessionId).toBeUndefined();
       expect(live.meta.status).toBe('closed');
       // 回落的是文本种子 → 行条按实际种子量，而不是原生转录估算。
-      expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!.length));
+      expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!));
       expect(auditSpy).toHaveBeenCalledWith('opencode', 'parse-error', expect.stringContaining('native injection failed'));
       // 文案同 SessionManager.nativeInject.test.ts：只能报「未能核实」（客户端无法区分
       // 「真失败」与「已写入但读模型滞后」），并如实提示可能的重复上下文。
@@ -316,7 +316,7 @@ describe('协议级交接（真 opencode v2 codec + 假传输层）', () => {
       expect(live.meta.contextSeed).toContain('【助手】回答 3 的内容');
       // import 已成功、回读不通过：目标引擎**可能已收到**原生历史 → 上界 = 原生估算 + 种子量，
       // 绝不能乐观下调成种子量（那会把「可能超窗」伪装成「不超窗」）。
-      expect(live.meta.branchSeedTokens).toBe(nativeSeed + estimateSeedTokens(live.meta.contextSeed!.length));
+      expect(live.meta.branchSeedTokens).toBe(nativeSeed + estimateSeedTokens(live.meta.contextSeed!));
       // 会话仍在（import 已生效）—— 不清 id、不关闭，只回落种子。
       expect(live.meta.engineSessionId).toBeTruthy();
       expect(live.meta.status).not.toBe('closed');
@@ -346,7 +346,7 @@ describe('协议级交接（真 opencode v2 codec + 假传输层）', () => {
       // 占位会话仍可用（不关闭、不清 id）——阶段映射写反会红。
       expect(live.meta.engineSessionId).toBe('ses_del_fail');
       expect(live.meta.status).not.toBe('closed');
-      expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!.length));
+      expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(live.meta.contextSeed!));
     } finally {
       auditSpy.mockRestore();
     }

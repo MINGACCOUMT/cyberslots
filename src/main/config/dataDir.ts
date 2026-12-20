@@ -17,7 +17,7 @@
  */
 
 import { app, shell } from 'electron';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { type Dirent, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
 import { cp, lstat, readdir, readlink, stat, statfs, symlink, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, posix, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -34,7 +34,14 @@ import {
   pathVolumeCaseInsensitive,
   samePhysicalPath,
 } from '../util/pathIdentity';
-import { rebaseCronTasks, rebaseMessages, rebaseOutbox, rebaseRaces, rebaseSessionMetas } from './pathRebase';
+import {
+  rebaseCronTasks,
+  rebaseMessages,
+  rebaseOutbox,
+  rebasePiSessionHeaderCwd,
+  rebaseRaces,
+  rebaseSessionMetas,
+} from './pathRebase';
 import { repairMigratedWorktrees } from '../worktree/WorktreeService';
 
 function isSamePathIdentity(a: string, b: string): boolean {
@@ -803,8 +810,53 @@ function rebaseTargetDir(target: string, oldRoot: string): number {
   } catch {
     /* 目录不存在 = 无消息，跳过 */
   }
+  // pi-sessions/**/*.jsonl：递归原子改写首行 session.cwd（涵盖扁平交接文件与按项目分子目录的真实会话）。
+  // 采用白名单制：仅把确认首行合法且已完成对齐的 .jsonl 记入 verifiedPiSessionFiles；
+  // 任一目录读错（非 ENOENT）、文件读/写错或损坏首行均不进白名单，由 rebaseSessionMetas 自动保持旧 engineSessionCwd 阻断恢复。
+  const verifiedPiSessionFiles = new Set<string>();
+  const piDir = join(target, 'pi-sessions');
+  const piWalkStack = [piDir];
+  while (piWalkStack.length > 0) {
+    const dir = piWalkStack.pop()!;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        log.warn('settings', 'path rebase pi-sessions dir scan skipped', { dir }, err);
+      }
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = join(dir, String(entry.name));
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        piWalkStack.push(fullPath);
+        continue;
+      }
+      if (!entry.isFile() || !String(entry.name).endsWith('.jsonl')) continue;
+      try {
+        const raw = readFileSync(fullPath, 'utf8');
+        const r = rebasePiSessionHeaderCwd(raw, oldRoot, target, rebaseOptions);
+        if (!r.validHeader) {
+          log.warn('settings', 'path rebase pi session header invalid; resume will stay cwd-blocked', { file: fullPath });
+          continue;
+        }
+        if (r.changed) {
+          writeFileAtomicSync(fullPath, r.content);
+          count += 1;
+        }
+        verifiedPiSessionFiles.add(fullPath);
+      } catch (err) {
+        log.warn('settings', 'path rebase pi session header skipped', { file: fullPath }, err);
+      }
+    }
+  }
   rewrite(join(target, 'sessions.json'), (p) => {
-    const r = rebaseSessionMetas(p, oldRoot, target, rebaseOptions);
+    const r = rebaseSessionMetas(p, oldRoot, target, {
+      ...rebaseOptions,
+      verifiedPiSessionFiles,
+    });
     return { changed: r.changed, value: r.metas };
   });
   rewrite(join(target, 'cron-tasks.json'), (p) => {

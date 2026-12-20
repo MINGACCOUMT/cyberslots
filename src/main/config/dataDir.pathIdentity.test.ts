@@ -10,7 +10,27 @@ import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ base: '', appData: '', userData: '', execDir: '' }));
+const state = vi.hoisted(() => ({
+  base: '',
+  appData: '',
+  userData: '',
+  execDir: '',
+  failReaddirSuffix: null as string | null,
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...real,
+    readdirSync: ((...args: Parameters<typeof real.readdirSync>) => {
+      const p = args[0];
+      if (state.failReaddirSuffix && typeof p === 'string' && p.endsWith(state.failReaddirSuffix)) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return real.readdirSync(...args);
+    }) as typeof real.readdirSync,
+  };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -375,5 +395,149 @@ describe('dataDir 临时目录判定', () => {
     } finally {
       state.userData = prevUserData;
     }
+  });
+
+  it('migrateDataDir：Pi scratch 会话迁移同步改写 sessions.json 与 pi-sessions/*.jsonl 首行 cwd', async () => {
+    const oldRoot = state.userData;
+    const newRoot = join(state.base, 'migrated-data');
+    const oldScratch = join(oldRoot, 'scratch-chats', 'pi-s1');
+    const oldPiDir = join(oldRoot, 'pi-sessions');
+    mkdirSync(oldScratch, { recursive: true });
+    mkdirSync(oldPiDir, { recursive: true });
+    const oldJsonl = join(oldPiDir, '2026-12-19_pi-s1.jsonl');
+    const bodyLine = JSON.stringify({ type: 'message', id: '00000001', parentId: null, message: { role: 'user', content: [] } });
+    writeFileSync(
+      oldJsonl,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'pi-s1', timestamp: '2026-12-19T00:00:00.000Z', cwd: oldScratch })}\n${bodyLine}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(oldRoot, 'sessions.json'),
+      JSON.stringify([
+        {
+          id: 'pi-s1',
+          engine: 'pi',
+          cwd: oldScratch,
+          engineSessionCwd: oldScratch,
+          engineSessionId: oldJsonl,
+          forkPendingFromId: join(oldPiDir, 'parent.jsonl'),
+        },
+      ]),
+      'utf8',
+    );
+
+    const res = await migrateDataDir(newRoot);
+    expect(res.rebased).toBeGreaterThanOrEqual(2);
+
+    const newScratch = join(newRoot, 'scratch-chats', 'pi-s1');
+    const newJsonl = join(newRoot, 'pi-sessions', '2026-12-19_pi-s1.jsonl');
+    const migratedMetas = JSON.parse(readFileSync(join(newRoot, 'sessions.json'), 'utf8')) as Array<Record<string, unknown>>;
+    expect(migratedMetas[0]!.cwd).toBe(newScratch);
+    expect(migratedMetas[0]!.engineSessionCwd).toBe(newScratch);
+    expect(migratedMetas[0]!.engineSessionId).toBe(newJsonl);
+    expect(migratedMetas[0]!.forkPendingFromId).toBe(join(newRoot, 'pi-sessions', 'parent.jsonl'));
+
+    const lines = readFileSync(newJsonl, 'utf8').trimEnd().split('\n');
+    expect((JSON.parse(lines[0]!) as { cwd: string }).cwd).toBe(newScratch);
+    expect(lines[1]).toBe(bodyLine);
+  });
+
+  it('migrateDataDir：递归改写 pi-sessions/<slug>/*.jsonl；损坏首行 Pi 会话与非 Pi 引擎保持旧 engineSessionCwd 阻断恢复', async () => {
+    const oldRoot = state.userData;
+    const newRoot = join(state.base, 'migrated-recursive');
+    const oldScratch = join(oldRoot, 'scratch-chats', 's-shared');
+    const oldSubDir = join(oldRoot, 'pi-sessions', '-project-slug');
+    mkdirSync(oldScratch, { recursive: true });
+    mkdirSync(oldSubDir, { recursive: true });
+    const goodSubJsonl = join(oldSubDir, 'good.jsonl');
+    const badSubJsonl = join(oldSubDir, 'corrupt.jsonl');
+    writeFileSync(
+      goodSubJsonl,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'good', timestamp: '2026-12-19T00:00:00.000Z', cwd: oldScratch })}\n`,
+      'utf8',
+    );
+    writeFileSync(badSubJsonl, '{not-valid-json\n', 'utf8');
+    writeFileSync(
+      join(oldRoot, 'sessions.json'),
+      JSON.stringify([
+        {
+          id: 'pi-good',
+          engine: 'pi',
+          cwd: oldScratch,
+          engineSessionCwd: oldScratch,
+          engineSessionId: goodSubJsonl,
+        },
+        {
+          id: 'pi-bad',
+          engine: 'pi',
+          cwd: oldScratch,
+          engineSessionCwd: oldScratch,
+          engineSessionId: badSubJsonl,
+        },
+        {
+          id: 'omp-ext',
+          engine: 'omp',
+          cwd: oldScratch,
+          engineSessionCwd: oldScratch,
+          engineSessionId: '01950000-0000-7000-8000-000000000001',
+        },
+      ]),
+      'utf8',
+    );
+
+    await migrateDataDir(newRoot);
+    const newScratch = join(newRoot, 'scratch-chats', 's-shared');
+    const newGoodJsonl = join(newRoot, 'pi-sessions', '-project-slug', 'good.jsonl');
+    const migrated = JSON.parse(readFileSync(join(newRoot, 'sessions.json'), 'utf8')) as Array<Record<string, unknown>>;
+
+    // 子目录合法 Pi 会话完成首行改写并同步 engineSessionCwd
+    expect(migrated[0]!.engineSessionId).toBe(newGoodJsonl);
+    expect(migrated[0]!.engineSessionCwd).toBe(newScratch);
+    expect((JSON.parse(readFileSync(newGoodJsonl, 'utf8').trim()) as { cwd: string }).cwd).toBe(newScratch);
+
+    // 损坏首行 Pi 会话未进白名单：保留旧 engineSessionCwd，触发 cwdBoundResumeBlocked
+    expect(migrated[1]!.cwd).toBe(newScratch);
+    expect(migrated[1]!.engineSessionCwd).toBe(oldScratch);
+
+    // 非 Pi 外部存储引擎（omp）：同样保留旧 engineSessionCwd，防止绕过 cwdBoundResumeBlocked
+    expect(migrated[2]!.cwd).toBe(newScratch);
+    expect(migrated[2]!.engineSessionCwd).toBe(oldScratch);
+  });
+
+  it('migrateDataDir：pi-sessions 子目录出现非 ENOENT 读错时，不入白名单并保留旧 engineSessionCwd', async () => {
+    const oldRoot = state.userData;
+    const newRoot = join(state.base, 'migrated-eacces');
+    const oldScratch = join(oldRoot, 'scratch-chats', 's-eacces');
+    const oldSubDir = join(oldRoot, 'pi-sessions', '-locked-slug');
+    mkdirSync(oldScratch, { recursive: true });
+    mkdirSync(oldSubDir, { recursive: true });
+    const lockedJsonl = join(oldSubDir, 'locked.jsonl');
+    writeFileSync(
+      lockedJsonl,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'locked', timestamp: '2026-12-19T00:00:00.000Z', cwd: oldScratch })}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      join(oldRoot, 'sessions.json'),
+      JSON.stringify([
+        {
+          id: 'pi-locked',
+          engine: 'pi',
+          cwd: oldScratch,
+          engineSessionCwd: oldScratch,
+          engineSessionId: lockedJsonl,
+        },
+      ]),
+      'utf8',
+    );
+    state.failReaddirSuffix = join('migrated-eacces', 'pi-sessions', '-locked-slug');
+    try {
+      await migrateDataDir(newRoot);
+    } finally {
+      state.failReaddirSuffix = null;
+    }
+    const migrated = JSON.parse(readFileSync(join(newRoot, 'sessions.json'), 'utf8')) as Array<Record<string, unknown>>;
+    expect(migrated[0]!.cwd).toBe(join(newRoot, 'scratch-chats', 's-eacces'));
+    expect(migrated[0]!.engineSessionCwd).toBe(oldScratch);
   });
 });

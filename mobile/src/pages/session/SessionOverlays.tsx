@@ -733,11 +733,16 @@ export function SessionOverlays(props: SessionOverlaysProps): JSX.Element {
         open={engineSwitchOverOpen}
         title={t('engineSwitchOverTitle')}
         message={[
-          t('engineSwitchOverBody', {
-            chars: swPlan ? groupDigits(swPlan.estTokens) : '',
-            window: swPlan?.window ? groupDigits(swPlan.window) : '—',
-            pct: swPlan?.ratio != null ? `${Math.round(swPlan.ratio * 100)}%` : '—',
-          }),
+          swPlan?.overReason === 'single-prompt-limit'
+            ? t('engineSwitchOverBodyLimit', {
+                chars: groupDigits(swPlan.seedChars),
+                tokens: groupDigits(swPlan.estTokens),
+              })
+            : t('engineSwitchOverBody', {
+                tokens: swPlan ? groupDigits(swPlan.estTokens) : '',
+                window: swPlan?.window ? groupDigits(swPlan.window) : '—',
+                pct: swPlan?.ratio != null ? `${Math.round(swPlan.ratio * 100)}%` : '—',
+              }),
           keepProseFitDetail(t, swPlan ?? null),
           swKeep ? '' : swPlan?.window == null ? t('engineSwitchOverKeepProseNoWindow') : '',
         ]

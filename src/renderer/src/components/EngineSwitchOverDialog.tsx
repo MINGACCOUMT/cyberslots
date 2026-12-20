@@ -49,9 +49,10 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
   const shown = activePending ?? snapshot;
   const plan = shown?.plan;
   // 三个数字都直接取自主进程预检结果（renderer 不自己算，避免口径漂移）；
-  // window 未知时如实显示 ——（破折号）而非编个数。estTokens 是**字符数**
-  // （1 字符≈1 token 的保守上界），文案必须写字符，不能冒充真实 token。
-  const chars = plan ? String(plan.estTokens) : '—';
+  // window 未知时如实显示 ——（破折号）而非编个数。estTokens 统一为内容密度校准后的
+  // token 估算（原生与文本通道同口径）。
+  const tokens = plan ? String(plan.estTokens) : '—';
+  const seedChars = plan ? String(plan.seedChars) : '—';
   const windowTokens = plan?.window != null ? String(plan.window) : '—';
   const pct = plan?.ratio != null ? `${Math.round(plan.ratio * 100)}%` : '—';
   // 「正文全留」档的取舍。窗口未知时预算回落 40k 声明地板（主进程 keepProseFitFor
@@ -60,7 +61,8 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
   const fit = plan?.keepProseFit;
   const fitUnavailableByWindow = !!plan && plan.tier === 'over' && plan.window == null && !fit;
   const fitTurns = plan && fit ? Math.max(0, plan.turns - fit.droppedTurns) : 0;
-  const fitPct = fit && plan?.window ? `${Math.round((fit.seedChars / plan.window) * 100)}%` : '—';
+  const fitEstTokens = fit ? (fit.estTokens ?? fit.seedChars) : 0;
+  const fitPct = fit && plan?.window ? `${Math.round((fitEstTokens / plan.window) * 100)}%` : '—';
   // 披露句子按**真实取舍**拼：一条不裁 / 裁了几条 / 正文自身超窗 / 尾部截断 / 子代理保底。
   const fitDetail = fit
     ? [
@@ -70,7 +72,11 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
         fit.keptSubagentOutputs > 0 ? t('engineSwitchOverKeepProseSub', { sub: String(fit.keptSubagentOutputs) }) : '',
         fit.droppedTurns > 0 ? t('engineSwitchOverKeepProseOverflow', { dropped: String(fit.droppedTurns) }) : '',
         fit.truncated ? t('engineSwitchOverKeepProseTruncated') : '',
-        t('engineSwitchOverKeepProseTokens', { chars: String(fit.seedChars), pct: fitPct }),
+        t('engineSwitchOverKeepProseTokens', {
+          tokens: String(fitEstTokens),
+          chars: String(fit.seedChars),
+          pct: fitPct,
+        }),
         // 窗口未知：这一档的预算不是窗口推导值，而是 40k 声明地板 —— 必须说清。
         plan?.window == null
           ? t('engineSwitchOverKeepProseDeclaredBudget', { budget: String(fit.budgetChars) })
@@ -93,7 +99,9 @@ export default function EngineSwitchOverDialog({ sessionId }: { sessionId?: stri
         {t('engineSwitchOverTitle')}
       </div>
       <p className="mb-4 text-ui leading-6 text-ink-soft">
-        {t('engineSwitchOverBody', { chars, window: windowTokens, pct })}
+        {plan?.overReason === 'single-prompt-limit'
+          ? t('engineSwitchOverBodyLimit', { chars: seedChars, tokens })
+          : t('engineSwitchOverBody', { tokens, window: windowTokens, pct })}
       </p>
       {fit && (
         <div className="mb-4 rounded-lg border border-line bg-bg-panel p-3">

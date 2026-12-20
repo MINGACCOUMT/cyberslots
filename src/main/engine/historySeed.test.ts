@@ -139,7 +139,7 @@ describe('serializeHistoryWithStats 档位（全量 / recentN）', () => {
     expect(stats.text).toContain('<history>');
   });
 
-  it('estimateSeedTokens 是粗略估计（1 token/字符：英文偏高、极端中文可能偏低）', () => {
+  it('estimateSeedTokens 仅传字符数时退回 1:1 保守上界', () => {
     expect(estimateSeedTokens(12_345)).toBe(12_345);
     expect(estimateSeedTokens(0)).toBe(0);
     expect(estimateSeedTokens(10_000)).toBeGreaterThanOrEqual(10_000 * 0.5);
@@ -386,6 +386,47 @@ describe('textSeedFits（全量文本种子可投递性唯一判据）', () => {
     expect(textSeedFits(undefined, 1_200_000)).toBe(true);
     expect(textSeedFits(undefined, 1_200_001)).toBe(false);
     expect(textSeedFits(0, 1_200_001)).toBe(false);
+  });
+
+  it('★ 双闸分离：1M 窗口下 100 万字符纯 ASCII 代码放行，125 万字符物理闸拦，90 万纯中文窗口 token 闸拦', () => {
+    const ascii1M = 'const ok = true;\n'.repeat(60_000); // ~1.02M chars ≈ 319k tokens
+    expect(ascii1M.length).toBeGreaterThan(1_000_000);
+    expect(ascii1M.length).toBeLessThan(1_200_000);
+    expect(textSeedFits(1_000_000, ascii1M, 'kimi')).toBe(true);
+
+    const asciiOverPhysical = 'const ok = true;\n'.repeat(75_000); // ~1.275M chars > 1.2M physical ceiling
+    expect(asciiOverPhysical.length).toBeGreaterThan(1_200_000);
+    expect(textSeedFits(1_000_000, asciiOverPhysical, 'kimi')).toBe(false);
+
+    const zhOverWindow = '中文正文内容'.repeat(150_000); // 900k chars ≈ 810k tokens > 750k usable
+    expect(zhOverWindow.length).toBe(900_000);
+    expect(textSeedFits(1_000_000, zhOverWindow, 'kimi')).toBe(false);
+
+    // Antigravity 57.6k 协议硬限恒按字符判，不受 ASCII 密度放宽影响
+    const ascii60k = 'a'.repeat(60_000);
+    expect(textSeedFits(1_000_000, ascii60k, 'antigravity')).toBe(false);
+  });
+
+  it('★ toolName === title 复读合并：改为 [toolKind] title，同时保留工具输出 4 空格缩进', () => {
+    const msgs: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: '跑单测', createdAt: 1 },
+      {
+        kind: 'tool_call',
+        id: 't1',
+        turnId: 1,
+        toolCallId: 'c1',
+        toolName: 'npm run test -- src/a.ts',
+        title: 'npm run test -- src/a.ts',
+        toolKind: 'execute',
+        status: 'completed',
+        content: { text: 'line1\nline2' },
+        createdAt: 2,
+      },
+    ];
+    const seed = serializeHistoryWithStats(msgs, { budget: 'full' }).text;
+    expect(seed).toContain('· [execute] npm run test -- src/a.ts');
+    expect(seed).not.toContain('[npm run test -- src/a.ts] npm run test -- src/a.ts');
+    expect(seed).toContain('  ↳ line1\n    line2');
   });
 });
 

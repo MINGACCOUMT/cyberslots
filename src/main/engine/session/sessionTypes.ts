@@ -102,6 +102,8 @@ export interface EngineHandoverReceipt {
   droppedTurns: number;
   truncated: boolean;
   seedChars: number;
+  /** 按内容密度校准的上行估算 token（文本档由 seedText 实算，原生档为转录估算）。 */
+  seedTokens?: number;
   native: boolean;
   nativeStats?: { toolCalls: number; images: number; imagesSkipped: number };
   keptToolOutputs?: number;

@@ -220,7 +220,15 @@ function seedLine(
       if (m.status === 'failed') marks.push(L('失败', 'failed'));
       else if (m.status === 'canceled') marks.push(L('被中断', 'interrupted'));
       const marksBlock = marks.length ? L(`（${marks.join('，')}）`, ` (${marks.join(', ')})`) : '';
-      let line = `· [${m.toolName ?? m.toolKind}] ${m.title}${marksBlock}`;
+      const rawTitle = m.title ?? '';
+      const trimmedTitle = rawTitle.trim();
+      const rawToolName = m.toolName?.trim();
+      // Antigravity ACP 等引擎常把 toolName 回落成 title（整条命令/路径），避免 `[title] title` 复读。
+      const toolLabel = rawToolName && rawToolName !== trimmedTitle ? rawToolName : m.toolKind;
+      let line =
+        toolLabel && toolLabel.trim() === trimmedTitle
+          ? `· [${toolLabel}]${marksBlock}`
+          : `· [${toolLabel ?? m.toolKind}] ${rawTitle}${marksBlock}`;
       if (keepOutput) {
         // 补丁优于输出预览（编辑类工具的 patch 信息密度更高）；命令卡在结果到达前
         // 只有 command（如 dsh 的参数文本），补它作兜底，别让种子丢这一段。
@@ -269,6 +277,10 @@ function seedLine(
  *  budget:'full' = 全量档（不丢轮次、不做单条截断）。thinking / turn_end 两种
  *  消息任何档位都不入种子（既有取舍：跨模型重放内部推理易被模仿，统计行无信
  *  息量），这是全量档下唯一的「信息不完整」之处，由本注释显式声明。 */
+/** 历史重播信封结尾锚点（`historySeed` / `compactionHistory` / `sessionRehome` 共用单一真源）。 */
+export const HISTORY_SEED_CLOSER_ZH = '请基于以上上下文回答用户接下来的消息。';
+export const HISTORY_SEED_CLOSER_EN = "Please answer the user's next message based on the above context.";
+
 export function serializeHistoryWithStats(
   messages: UnifiedMessage[],
   opts?: SeedOptions,
@@ -464,10 +476,7 @@ export function serializeHistoryWithStats(
     '历史中的工具调用与文件改动都已真实执行完毕，请勿重复执行；磁盘文件以当前实际内容为准。',
     'All tool calls and file changes in this history have already been executed; do NOT re-run them. The current files on disk are the source of truth.',
   );
-  const historyCloseText = L(
-    '请基于以上上下文回答用户接下来的消息。',
-    "Please answer the user's next message based on the above context.",
-  );
+  const historyCloseText = L(HISTORY_SEED_CLOSER_ZH, HISTORY_SEED_CLOSER_EN);
   const overhead =
     [
       historyOpenText,
@@ -560,21 +569,55 @@ export function serializeHistory(messages: UnifiedMessage[]): string {
  *  预算是 40k 而可用只有 37.5k，理论上这条出路在小窗口上仍可能超窗。现实六个引擎
  *  窗口都 ≥128k（该档又只在 over 档、窗口已知时提供），故保留地板而不夹这一刀：
  *  夹了会让「预算」这个数在双端文案里变得难以解释。 */
+/** 「正文全留」档的目标 token 预算真源 = 目标窗口扣除引擎自身开销预留后的可用部分。
+ *  窗口未知或极小（可用窗口 ≤ 40k 地板）时回落 SEED_MAX_CHARS。 */
+export function handoverSeedTokenBudget(windowTokens: number | undefined): number {
+  return !windowTokens || windowTokens <= 0
+    ? SEED_MAX_CHARS
+    : Math.max(SEED_MAX_CHARS, Math.floor(windowTokens * (1 - SEED_RESERVE_RATIO)));
+}
+
+/** 文本种子的物理/协议字符上限（单位恒为字符，绝不按 token 换算）。 */
+export function handoverSinglePromptCharLimit(engine?: EngineId): number {
+  return (engine ? engineManifest(engine)?.handoverSinglePromptLimit : undefined) ?? SEED_ABSOLUTE_MAX_CHARS;
+}
+
+/** 「正文全留」档的字符硬上限：窗口未知或落 40k 地板时取 min(SEED_MAX_CHARS, 协议硬限)，
+ *  窗口已知且大于地板时取协议/物理硬限（具体字符预算再由内容密度推导）。 */
+export function handoverSeedCharLimit(windowTokens: number | undefined, engine?: EngineId): number {
+  const protocolLimit = handoverSinglePromptCharLimit(engine);
+  const usable = windowTokens && windowTokens > 0 ? Math.floor(windowTokens * (1 - SEED_RESERVE_RATIO)) : 0;
+  return usable <= SEED_MAX_CHARS ? Math.min(SEED_MAX_CHARS, protocolLimit) : protocolLimit;
+}
+
+/** 「正文全留、工具输出按预算回填」档的**标量预算**（兼容存量调用与单测）：
+ *  取目标可用窗口 token 预算与目标引擎单条字符硬限的较小值；按内容密度推导实际字符预算
+ *  见 `compactionHistory.fitHandoverHistoryForWindow`。 */
 export function handoverSeedBudget(windowTokens: number | undefined, engine?: EngineId): number {
-  const base = !windowTokens || windowTokens <= 0 ? SEED_MAX_CHARS : Math.max(SEED_MAX_CHARS, Math.floor(windowTokens * (1 - SEED_RESERVE_RATIO)));
+  const base = handoverSeedTokenBudget(windowTokens);
   const limit = engine ? engineManifest(engine)?.handoverSinglePromptLimit : undefined;
   return limit !== undefined ? Math.min(base, limit) : base;
 }
 
-/** 全量**文本种子**能否作为一条消息投递（切引擎「原生失败回落」共用）。
- *  窗口已知按可用窗口（扣除引擎自身开销预留）判；窗口未知按绝对可投递上限判。
- *  **只该有一个实现**：预检的 seedChars 与 fork 侧的实际种子必须同源，两处各写
- *  一份就会出现「下界过、实际超限」的静默超限种子。 */
-export function textSeedFits(windowTokens: number | undefined, chars: number, engine?: EngineId): boolean {
-  const protocolLimit = (engine ? engineManifest(engine)?.handoverSinglePromptLimit : undefined) ?? SEED_ABSOLUTE_MAX_CHARS;
-  return windowTokens && windowTokens > 0
-    ? chars <= Math.min(windowTokens * (1 - SEED_RESERVE_RATIO), protocolLimit)
-    : chars <= protocolLimit;
+/** 全量**文本种子**能否作为一条消息投递（双闸分离，切引擎预检与原生失败回落共用）：
+ *   1. 物理/协议闸（单位恒为字符）：`chars <= handoverSinglePromptLimit ?? SEED_ABSOLUTE_MAX_CHARS`；
+ *   2. 窗口闸（单位恒为 token，窗口已知时生效）：`estTokens <= windowTokens * (1 - SEED_RESERVE_RATIO)`。
+ *  传入文本串时自动按内容密度估算 token；仅传数字时按 1:1 保守上界（或采信显式 `estTokensOverride`）。 */
+export function textSeedFits(
+  windowTokens: number | undefined,
+  seedOrChars: string | number,
+  engine?: EngineId,
+  estTokensOverride?: number,
+): boolean {
+  const chars = typeof seedOrChars === 'string' ? seedOrChars.length : seedOrChars;
+  const protocolLimit = handoverSinglePromptCharLimit(engine);
+  if (chars > protocolLimit) return false;
+  if (windowTokens && windowTokens > 0) {
+    const estTokens =
+      estTokensOverride ?? (typeof seedOrChars === 'string' ? estimateSeedTokens(seedOrChars) : chars);
+    return estTokens <= windowTokens * (1 - SEED_RESERVE_RATIO);
+  }
+  return true;
 }
 
 /** 「正文全留、工具输出按预算回填」档 —— 大历史切引擎的出路（预检 over 档的推荐项）。

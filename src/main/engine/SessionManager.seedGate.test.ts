@@ -31,6 +31,7 @@ import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import { minimalPdf } from '../../../test/helpers/minimalPdf';
 import { worktreeService } from '../worktree/WorktreeService';
 import { planSwitchMeasurement } from './compactionHistory';
+import { estimateSeedTokens } from './historySeed';
 import { SessionManager } from './SessionManager';
 import {
   createTestLiveSession,
@@ -145,11 +146,11 @@ describe('B1 预投递闸门不得砍「切引擎交接」种子', () => {
       baseMeta('s1', { contextSeed: 'x'.repeat(100_000), branchSeedTokens: 100_000, contextWindow: 100_000 }),
       bigHistory(),
     );
-    let seen: { seed?: number; branch?: number } = {};
+    let seen: { seed?: number; seedText?: string; branch?: number } = {};
     it.sessions.get('s1')!.adapter = makeFakeEngineAdapter({
       prompt: async () => {
         const meta = it.sessions.get('s1')!.meta;
-        seen = { seed: meta.contextSeed?.length, branch: meta.branchSeedTokens };
+        seen = { seed: meta.contextSeed?.length, seedText: meta.contextSeed, branch: meta.branchSeedTokens };
       },
       snapshotInFlightUsage: () => null,
     });
@@ -159,30 +160,32 @@ describe('B1 预投递闸门不得砍「切引擎交接」种子', () => {
     expect(seen.seed).toBeDefined();
     expect(seen.seed!).toBeLessThan(100_000); // 确实被收窄
     expect(seen.seed!).toBeLessThanOrEqual(50_000); // replaySeedBudget(100k)
-    expect(seen.branch).toBe(seen.seed); // ★ 同步写者：删掉 C9 的赋值即红
+    expect(seen.branch).toBe(estimateSeedTokens(seen.seedText!)); // ★ 同步写者：旧 1:1 落盘也不虚抬 nativePart
   });
 
   it('★ imported-unverified 的 E+S 上界：闸门收窄只改文本部分，保留原生 E（不乐观下调）', async () => {
-    // 注入回读失败 → branchSeedTokens=E+S（这里 E=20k、S=100k）→ 首条 prompt 前
+    // 注入回读失败 → branchSeedTokens=E+S（这里 E=20k、S=estimateSeedTokens(seed)）→ 首条 prompt 前
     // 窗口切到 100k → 闸门把文本种子收窄到 ≤50k。原生 E 不能被一起抹掉，否则
     // 行条从「可能超窗」变「不超窗」，而目标引擎可能真的已收到那 20k 原生历史。
     const sm = makeSM({ kimi: { modelId: 'kimi-k2' } });
     state.window = 100_000;
+    const initialSeed = 'x'.repeat(100_000);
+    const initialBranch = 20_000 + estimateSeedTokens(initialSeed);
     const it = inject(
       sm,
-      baseMeta('s1', { contextSeed: 'x'.repeat(100_000), branchSeedTokens: 120_000, contextWindow: 100_000 }),
+      baseMeta('s1', { contextSeed: initialSeed, branchSeedTokens: initialBranch, contextWindow: 100_000 }),
       bigHistory(),
     );
-    let seen: { seed?: number; branch?: number } = {};
+    let seen: { seed?: number; seedText?: string; branch?: number } = {};
     const forward = installMethodSpy(sm, 'forward', () => vi.fn());
     const cacheDelete = vi.spyOn(sessionManagerSeam(sm).usageSeedCache, 'delete');
     // 模拟注入失败后 seedUsageOnStart 已写过「收窄前」的种子派生快照；随后切到
-    // 100k 窗口（C6 只改 size、不改 used）→ 快照 = {used: 120k, size: 100k}。
-    sessionManagerSeam(sm).lastUsageSnapshot.set('s1', { used: 120_000, size: 100_000 });
+    // 100k 窗口（C6 只改 size、不改 used）→ 快照 = {used: initialBranch, size: 100k}。
+    sessionManagerSeam(sm).lastUsageSnapshot.set('s1', { used: initialBranch, size: 100_000 });
     it.sessions.get('s1')!.adapter = makeFakeEngineAdapter({
       prompt: async () => {
         const meta = it.sessions.get('s1')!.meta;
-        seen = { seed: meta.contextSeed?.length, branch: meta.branchSeedTokens };
+        seen = { seed: meta.contextSeed?.length, seedText: meta.contextSeed, branch: meta.branchSeedTokens };
       },
       snapshotInFlightUsage: () => null,
     });
@@ -190,7 +193,7 @@ describe('B1 预投递闸门不得砍「切引擎交接」种子', () => {
     await sm.prompt('s1', '接着干');
 
     expect(seen.seed).toBeLessThanOrEqual(50_000);
-    expect(seen.branch).toBe(seen.seed! + 20_000); // E 保留，只改 S
+    expect(seen.branch).toBe(estimateSeedTokens(seen.seedText!) + 20_000); // E 保留，只改 S
     // 种子派生快照必须同批改成收窄后的 used（否则行条继续按旧 120k 报假超窗）。
     expect(sessionManagerSeam(sm).lastUsageSnapshot.get('s1')).toEqual({ used: seen.branch, size: 100_000 });
     expect(forward).toHaveBeenCalledWith('s1', {
@@ -473,7 +476,7 @@ describe('contextLost 种子的文档升级（后台 + 发送前等待）', () =
 describe('交接文档的两个出口（全量超窗拒绝 / 收窄不丢正文）', () => {
   it('★ 全量档文本种子含文档后超窗 → 建会话前拒绝（不发必撞窗口的种子）', async () => {
     const sm = makeSM({ kimi: { modelId: 'kimi-k2' } });
-    state.window = 1_000; // textSeedFits 上界 = 窗口 × 0.75 ≈ 750 字符
+    state.window = 500; // textSeedFits 窗口上界 = 窗口 × 0.75 = 375 tokens（原文 ~170 tokens 放行，含提取 PDF 后 ~736 tokens 拦截）
     const pdf = join(state.dir, 'big-resume.pdf');
     writeFileSync(pdf, minimalPdf('A'.repeat(2_000)));
     inject(sm, baseMeta('s1'), [

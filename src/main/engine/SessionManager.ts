@@ -1255,19 +1255,23 @@ export class SessionManager implements SessionPort {
     onAccepted?: () => void,
     onPostAckError?: (info: { reason: string; turnStarted: boolean }) => void,
   ): Promise<PromptDeliveryResult> {
-    return this.promptCoordinator.prompt(
-      sessionId,
-      text,
-      attachments,
-      effort,
-      userMessageId,
-      origin,
-      userMsgExtras,
-      ack,
-      skipAccountRecoveryWait,
-      commandId,
-      onAccepted,
-      onPostAckError,
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () =>
+        this.promptCoordinator.prompt(
+          sessionId,
+          text,
+          attachments,
+          effort,
+          userMessageId,
+          origin,
+          userMsgExtras,
+          ack,
+          skipAccountRecoveryWait,
+          commandId,
+          onAccepted,
+          onPostAckError,
+        ),
+      { sessionId, strict: true },
     );
   }
 
@@ -1295,7 +1299,10 @@ export class SessionManager implements SessionPort {
 
   /** Lazily revive the engine process for sessions closed by app restart. */
   private ensureRuntime(s: LiveSession, opts?: { unattendedAuto?: boolean }): Promise<void> {
-    return this.runtimeLifecycle.ensureRuntime(s, opts);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.runtimeLifecycle.ensureRuntime(s, opts),
+      { sessionId: s.meta.id },
+    );
   }
 
   /** Wait briefly for an async dispose on a suspended adapter. */
@@ -1551,7 +1558,10 @@ export class SessionManager implements SessionPort {
 
   /** 预热：选中会话时提前唤醒引擎（已在跑则无操作）， 使模型/思考深度/命令等 models.update 事件即时就绪。 */
   async warmUp(sessionId: string): Promise<void> {
-    return this.runtimeLifecycle.warmUp(sessionId);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.runtimeLifecycle.warmUp(sessionId),
+      { sessionId },
+    );
   }
 
   /** 会话是否仍存在（含重启后懒恢复的「已持久化待唤醒」状态）。 */
@@ -1599,8 +1609,11 @@ export class SessionManager implements SessionPort {
    * records forkSeedCount so SideChatPanel can hide that inherited history
    * and only render questions asked inside the branch (§4.8).
    */
-  async fork(sessionId: string, opts?: { sidechat?: boolean }): Promise<SessionMeta> {
-    return this.switchCoordinator.fork(sessionId, opts);
+  fork(sessionId: string, opts?: { sidechat?: boolean }): Promise<SessionMeta> {
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.switchCoordinator.fork(sessionId, opts),
+      { sessionId, strict: true },
+    );
   }
 
   private async applySidechatDefaults(meta: SessionMeta): Promise<SessionMeta> {
@@ -1614,12 +1627,20 @@ export class SessionManager implements SessionPort {
   }
 
   /** “换引擎继续聊”入口：同会话同目标引擎的并发请求汇合到同一个 promise。 */
-  async forkToEngine(
+  forkToEngine(
     sessionId: string,
     engine: SessionMeta['engine'],
     opts?: EngineSwitchOptions,
   ): Promise<SessionMeta> {
-    return this.switchCoordinator.forkToEngine(sessionId, engine, opts);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.switchCoordinator.forkToEngine(sessionId, engine, opts),
+      { sessionId, strict: true },
+    );
+  }
+
+  /** 等待启动期外置 contextSeed 异步水合完成（测试与显式冷启同步用）。 */
+  whenContextSeedsReady(): Promise<void> {
+    return this.persistenceCoordinator.contextSeedStore.whenReady();
   }
 
   /** 切引擎的目标模型/思考档/preset 解析 —— **唯一真源**：`planEngineSwitch`（预检） */
@@ -1732,11 +1753,14 @@ export class SessionManager implements SessionPort {
   }
 
   /** 把本会话当前历史序列化进 `contextSeed`（下一条 prompt 自动附带重播）。 */
-  private async seedHistoryFor(
+  private seedHistoryFor(
     sessionId: string,
     opts?: { branchSeed?: 'replace' | 'add'; replayOriginal?: boolean },
   ): Promise<{ wrote: boolean; stats?: SeedStats; budget?: number }> {
-    return this.switchCoordinator.seedHistoryFor(sessionId, opts);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.switchCoordinator.seedHistoryFor(sessionId, opts),
+      { sessionId, strict: true },
+    );
   }
 
   /** 分支标题继承：源会话仍是默认哨兵（新会话/New chat）时，沿 parentId 找 最近的非默认祖先标题。 */
@@ -1840,11 +1864,25 @@ export class SessionManager implements SessionPort {
    * 上下文（下次 prompt 以截断后历史作 contextSeed 新建引擎会话）。
    * 返回被移除的提问内容供输入框回填。
    */
-  async undoToMessage(
+  undoToMessage(
     sessionId: string,
     messageId: string,
   ): ReturnType<SessionLifecycleOpsCoordinator['undoToMessage']> {
-    return this.lifecycleOpsCoordinator.undoToMessage(sessionId, messageId);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      async () => {
+        const res = await this.lifecycleOpsCoordinator.undoToMessage(sessionId, messageId);
+        // undo 截断后内存 contextSeed 已由剩余历史重建（截空时为 undefined）；清除陈旧水合失败记录，
+        // 并在截空时主动删除磁盘遗留 .txt，避免旧故障阻断新首轮或把 undo 前的旧种子复活。
+        const meta = this.sessions.get(sessionId)?.meta;
+        if (meta && !meta.contextSeed) {
+          this.persistenceCoordinator.contextSeedStore.removeSeedFile(sessionId);
+        } else {
+          this.persistenceCoordinator.contextSeedStore.clearFailedHydrate(sessionId);
+        }
+        return res;
+      },
+      { sessionId },
+    );
   }
 
   /** Steer the running turn; false = not supported / not steerable (re-queue). */
@@ -2403,7 +2441,10 @@ export class SessionManager implements SessionPort {
   }
 
   async delete(sessionId: string, opts?: { worktreeForce?: boolean }): Promise<void> {
-    return this.lifecycleOpsCoordinator.delete(sessionId, opts);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.lifecycleOpsCoordinator.delete(sessionId, opts),
+      { sessionId },
+    );
   }
 
   /** worktree 删除预检（渲染层确认框数据源）；非 worktree 会话 = null。 */
@@ -2481,13 +2522,19 @@ export class SessionManager implements SessionPort {
   }
 
   /** 普通空闲 work 会话派生独立隔离 Worktree 会话。 */
-  async worktreeBranchToWorktree(req: WorktreeBranchToWorktreeRequest): Promise<WorktreeBranchToWorktreeResult> {
-    return this.worktreeCoordinator.worktreeBranchToWorktree(req);
+  worktreeBranchToWorktree(req: WorktreeBranchToWorktreeRequest): Promise<WorktreeBranchToWorktreeResult> {
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.worktreeCoordinator.worktreeBranchToWorktree(req),
+      { sessionId: req.sessionId, strict: true },
+    );
   }
 
   /** Plan 审批卡一键派生独立隔离 Worktree 并派发实施指令。 */
-  async worktreeImplementPlanInWorktree(req: WorktreeImplementPlanRequest): Promise<WorktreeImplementPlanResult> {
-    return this.worktreeCoordinator.worktreeImplementPlanInWorktree(req);
+  worktreeImplementPlanInWorktree(req: WorktreeImplementPlanRequest): Promise<WorktreeImplementPlanResult> {
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.worktreeCoordinator.worktreeImplementPlanInWorktree(req),
+      { sessionId: req.sessionId, strict: true },
+    );
   }
 
   private get noticeOpsHost() {
@@ -2533,12 +2580,15 @@ export class SessionManager implements SessionPort {
     return this.switchCoordinator.rehomeHost();
   }
 
-  private async prepareCwdRehome(
+  private prepareCwdRehome(
     s: LiveSession,
     trailingNote: string | undefined,
     mergeNote?: { id: string; text: string },
   ): Promise<void> {
-    return this.switchCoordinator.prepareCwdRehome(s, trailingNote, mergeNote);
+    return this.persistenceCoordinator.contextSeedStore.withReady(
+      () => this.switchCoordinator.prepareCwdRehome(s, trailingNote, mergeNote),
+      { sessionId: s.meta.id, strict: true },
+    );
   }
 
   /** 把「主进程已改写库内容」这件事送到渲染层：**只带 ops**（`put` 原位替换） */
@@ -3226,8 +3276,13 @@ export class SessionManager implements SessionPort {
   }
 
   persistMetasNow(): Promise<void> {
+    if (this.persistMetasTimer) {
+      clearTimeout(this.persistMetasTimer);
+      this.persistMetasTimer = null;
+    }
     const file = this.metaFile;
-    const run = (): Promise<void> => writeSessionsAtomically(file, this.list());
+    const run = (): Promise<void> =>
+      writeSessionsAtomically(file, this.list(), this.persistenceCoordinator.contextSeedStore);
     const next = this.metaWriteChain.then(run, run);
     this.metaWriteChain = next;
     next.finally(() => this.emitMetasChanged()).catch(() => {});

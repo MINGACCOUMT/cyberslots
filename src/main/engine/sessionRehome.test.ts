@@ -1,15 +1,57 @@
-import { describe, expect, it } from 'vitest';
-import type { UnifiedMessage } from '@shared/types';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings, EngineId, UnifiedMessage } from '@shared/types';
+import { minimalPdf } from '../../../test/helpers/minimalPdf';
+
+const mockInject = vi.hoisted(() => ({
+  calls: 0,
+}));
+
+vi.mock('./codec', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./codec')>();
+  const fake = {
+    engine: 'opencode' as const,
+    capability: { images: true, toolTurns: true, note: 'fake protocol codec for sessionRehome tests' },
+    available: () => true,
+    inject: async () => {
+      mockInject.calls++;
+      return {
+        turns: 1,
+        toolCalls: 0,
+        images: 0,
+        imagesSkipped: 0,
+        skipped: { thinking: 0, turnEnd: 0, system: 0 },
+      };
+    },
+  };
+  return {
+    ...real,
+    codecFor: (engine: EngineId) => (engine === 'opencode' ? fake : real.codecFor(engine)),
+  };
+});
+
 import { serializeHistory } from './historySeed';
+import { estimateNativeTranscriptTokens } from './compactionHistory';
 import {
   applyRehomeToMergeNote,
   buildStandaloneRehomeNote,
   buildUnexpectedSeedDowngradeNote,
   formatNativeStatsSummary,
   hasConversationalHistory,
+  runPendingNativeHandover,
   shouldWarnMergeReturnTrimsContext,
   stripPriorHistorySeed,
+  type CwdRehomeSessionRef,
+  type PendingInjectHost,
 } from './sessionRehome';
+
+const tmpDirs: string[] = [];
+afterEach(() => {
+  mockInject.calls = 0;
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 const userMsg = (n: number): UnifiedMessage => ({
   kind: 'user',
@@ -250,5 +292,154 @@ describe('sessionRehome 纯函数契约', () => {
       messages: [{ kind: 'system', id: 's', turnId: -1, text: '公告', createdAt: 1 }],
       budget: 40_000,
     })).toBe(false);
+  });
+});
+
+describe('runPendingNativeHandover：文档提取后复闸（含预留带）与 branchSeedTokens 回写', () => {
+  function makePdfHistory(text: string): { messages: UnifiedMessage[]; pdfPath: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'rehome-pdf-'));
+    tmpDirs.push(dir);
+    const pdfPath = join(dir, 'doc.pdf');
+    writeFileSync(pdfPath, minimalPdf(text));
+    return {
+      pdfPath,
+      messages: [
+        {
+          kind: 'user',
+          id: 'u1',
+          turnId: 1,
+          text: 'Please summarize this document.',
+          attachments: [pdfPath],
+          createdAt: 1,
+        },
+      ],
+    };
+  }
+
+  function makeHost(messages: UnifiedMessage[], maxWindow?: number) {
+    let fallbackCount = 0;
+    let clearedCache = 0;
+    const host: PendingInjectHost = {
+      settings: () => ({} as AppSettings),
+      effectiveModelId: (_sid, meta) => meta.modelId,
+      getMessages: () => messages,
+      lookupSessionMeta: () => undefined,
+      persistMetas: () => {},
+      seedHistoryFor: async () => {
+        fallbackCount++;
+        return { wrote: true };
+      },
+      appendSystemNote: async () => {},
+      patchNoteById: () => undefined,
+      dropPendingHandoverReceipt: () => {},
+      setCompletedHandoverReceipt: () => {},
+      clearUsageSeedCache: () => {
+        clearedCache++;
+      },
+      forward: () => {},
+      closeSession: async () => {},
+      patchDividerDetail: () => undefined,
+      documentNativeExtensions: () => new Set<string>(),
+      adapterModelDocumentExtensions: () => undefined,
+      nativeInjectTransport: () => ({}),
+      maxAvailableContextWindow: async () => maxWindow,
+    };
+    return { host, getFallbackCount: () => fallbackCount, getClearedCache: () => clearedCache };
+  }
+
+  it('preTokens 已在预留带 (0.75W, W] 且文档提取后仍处预留带时，必须回落文本种子而非继续注入', async () => {
+    const { messages } = makePdfHistory('Reserve band extra text line. '.repeat(8));
+    const preTokens = estimateNativeTranscriptTokens(messages, 'opencode');
+    // 选取 W 使 preTokens 落在 (0.75W, W]，且提取 PDF 后 postTokens 仍落在 (0.75W, W]
+    const win = Math.ceil(preTokens / 0.78);
+    // 确保 PDF 文本提取后确实增加了 token 但未突破 W
+    const { host, getFallbackCount } = makeHost(messages, win * 2);
+    const s: CwdRehomeSessionRef = {
+      meta: {
+        id: 's-reserve',
+        engine: 'opencode',
+        cwd: '/repo',
+        modelId: 'm1',
+        engineSessionId: 'eng-1',
+        nativeHandoverPending: 'opencode',
+        contextWindow: win,
+        branchSeedTokens: preTokens,
+        chatMode: 'work',
+        permissionMode: 'default',
+        planMode: false,
+        title: 't',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 1,
+        pinned: false,
+      },
+    };
+
+    await runPendingNativeHandover(host, s);
+    expect(mockInject.calls).toBe(0);
+    expect(getFallbackCount()).toBe(1);
+  });
+
+  it('文档提取后仍装得下 usable 窗口时正常注入，并回写 branchSeedTokens 为 postTokens', async () => {
+    const { messages } = makePdfHistory('Extracted handbook paragraph. '.repeat(40));
+    const preTokens = estimateNativeTranscriptTokens(messages, 'opencode');
+    const { host, getFallbackCount, getClearedCache } = makeHost(messages);
+    const s: CwdRehomeSessionRef = {
+      meta: {
+        id: 's-update-tokens',
+        engine: 'opencode',
+        cwd: '/repo',
+        modelId: 'm1',
+        engineSessionId: 'eng-2',
+        nativeHandoverPending: 'opencode',
+        contextWindow: 100_000,
+        branchSeedTokens: preTokens,
+        chatMode: 'work',
+        permissionMode: 'default',
+        planMode: false,
+        title: 't',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 1,
+        pinned: false,
+      },
+    };
+
+    await runPendingNativeHandover(host, s);
+    expect(getFallbackCount()).toBe(0);
+    expect(mockInject.calls).toBe(1);
+    expect(s.meta.branchSeedTokens).toBeGreaterThan(preTokens);
+    expect(getClearedCache()).toBe(1);
+  });
+
+  it('文档提取后真超窗 (> W) 且无更大可用模型时，必须回落文本种子', async () => {
+    const { messages } = makePdfHistory('Overflow document payload line. '.repeat(120));
+    const preTokens = estimateNativeTranscriptTokens(messages, 'opencode');
+    const win = preTokens + 150;
+    const { host, getFallbackCount } = makeHost(messages, win);
+    const s: CwdRehomeSessionRef = {
+      meta: {
+        id: 's-over-doc',
+        engine: 'opencode',
+        cwd: '/repo',
+        modelId: 'm1',
+        engineSessionId: 'eng-3',
+        nativeHandoverPending: 'opencode',
+        contextWindow: win,
+        branchSeedTokens: preTokens,
+        chatMode: 'work',
+        permissionMode: 'default',
+        planMode: false,
+        title: 't',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 1,
+        pinned: false,
+      },
+    };
+
+    await runPendingNativeHandover(host, s);
+    expect(mockInject.calls).toBe(0);
+    expect(getFallbackCount()).toBe(1);
   });
 });

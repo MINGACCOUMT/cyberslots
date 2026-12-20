@@ -211,10 +211,64 @@ export function readClaudeCompaction(sessionId: string, cwd: string): NativeComp
   }
 }
 
-export function readOmpCompaction(cwd: string, engineSessionId: string): NativeCompactionExtract | undefined {
+/**
+ * 沿当前活跃叶节点的 `parentId` 链回溯，排除 Pi/omp 分支式 JSONL 中已废弃分支的条目。
+ *
+ * 兼容真实协议与存量简化样本：
+ *  - 跳过 `type: 'session'` 头与 OMP 定宽 `type: 'title'` 槽（二者无 `id`）；
+ *  - 仅把同时具备 `id` 与 `'parentId' in obj`（含根分叉 `parentId: null`）的条目视为树节点，
+ *    尾部无 `parentId` 的 `custom` / `session_info` / `label` 等辅助条目不覆盖活跃叶，也不迫使退回全文件；
+ *  - 若条目携带 `activeLeafId`（OMP 非活跃分支延迟账单/后台回执），优先按其指向维护真实活跃叶；
+ *  - 若整份文件无任何树节点（老式无 `parentId` 线性测试桩），原样回落平铺数组。
+ */
+function activePiFamilyBranch(parsed: Record<string, unknown>[]): Record<string, unknown>[] {
+  const byId = new Map<string, Record<string, unknown>>();
+  let leaf: Record<string, unknown> | undefined;
+  let treeCount = 0;
+  for (const obj of parsed) {
+    if (obj.type === 'session' || obj.type === 'title') continue;
+    const hasId = typeof obj.id === 'string' && obj.id.length > 0;
+    const isTreeNode =
+      hasId &&
+      'parentId' in obj &&
+      (obj.parentId === null || typeof obj.parentId === 'string');
+    if (isTreeNode) {
+      byId.set(obj.id as string, obj);
+      treeCount++;
+    }
+    if ('activeLeafId' in obj) {
+      if (typeof obj.activeLeafId === 'string' && obj.activeLeafId) {
+        leaf = byId.get(obj.activeLeafId) ?? leaf;
+      } else if (obj.activeLeafId === null) {
+        leaf = undefined;
+      }
+    } else if (isTreeNode) {
+      leaf = obj;
+    }
+  }
+  if (treeCount === 0) return parsed;
+  if (!leaf) return [];
+  const chain: Record<string, unknown>[] = [];
+  const visited = new Set<string>();
+  let cur: Record<string, unknown> | undefined = leaf;
+  while (cur) {
+    const id = typeof cur.id === 'string' ? cur.id : '';
+    if (id) {
+      if (visited.has(id)) break;
+      visited.add(id);
+    }
+    chain.push(cur);
+    const pid = typeof cur.parentId === 'string' ? cur.parentId : '';
+    if (!pid) break;
+    cur = byId.get(pid);
+  }
+  chain.reverse();
+  return chain;
+}
+
+/** Pi 与 oh-my-pi 同源 v3 JSONL 的压缩摘要解析（共用同一套 `type:'compaction'` 边界读取）。 */
+function readPiFamilyCompactionFile(file: string): NativeCompactionExtract | undefined {
   try {
-    const file = resolveOmpResumeTarget(cwd, engineSessionId);
-    if (!file) return undefined;
     const lines = readCompleteJsonlLines(file);
     const parsed: Record<string, unknown>[] = [];
     for (const line of lines) {
@@ -224,12 +278,13 @@ export function readOmpCompaction(cwd: string, engineSessionId: string): NativeC
         /* ignore */
       }
     }
+    const active = activePiFamilyBranch(parsed);
     let lastCompactIdx = -1;
     let summary = '';
     let firstKeptId = '';
     let firstUserText = '';
-    for (let i = 0; i < parsed.length; i++) {
-      const obj = parsed[i]!;
+    for (let i = 0; i < active.length; i++) {
+      const obj = active[i]!;
       if (!firstUserText && obj.type === 'message') {
         const msg = obj.message as Record<string, unknown> | undefined;
         if (msg?.role === 'user') firstUserText = extractTextFromBlocks(msg.content);
@@ -243,12 +298,12 @@ export function readOmpCompaction(cwd: string, engineSessionId: string): NativeC
     if (lastCompactIdx >= 0 && summary) {
       let startIdx = lastCompactIdx + 1;
       if (firstKeptId) {
-        const hit = parsed.findIndex((e) => e.id === firstKeptId);
+        const hit = active.findIndex((e) => e.id === firstKeptId);
         if (hit >= 0) startIdx = hit;
       }
       let postUserTurns = 0;
-      for (let i = startIdx; i < parsed.length; i++) {
-        const obj = parsed[i]!;
+      for (let i = startIdx; i < active.length; i++) {
+        const obj = active[i]!;
         if (obj.type !== 'message') continue;
         const msg = obj.message as Record<string, unknown> | undefined;
         if (msg?.role === 'user' && msg.attribution !== 'agent') postUserTurns++;
@@ -260,6 +315,21 @@ export function readOmpCompaction(cwd: string, engineSessionId: string): NativeC
   } catch {
     return undefined;
   }
+}
+
+export function readOmpCompaction(cwd: string, engineSessionId: string): NativeCompactionExtract | undefined {
+  try {
+    const file = resolveOmpResumeTarget(cwd, engineSessionId);
+    return file ? readPiFamilyCompactionFile(file) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function readPiCompaction(engineSessionId: string): NativeCompactionExtract | undefined {
+  const file = engineSessionId.trim();
+  if (!file) return undefined;
+  return readPiFamilyCompactionFile(file);
 }
 
 function findCodexRolloutFile(threadId: string): string | undefined {

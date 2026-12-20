@@ -360,15 +360,15 @@ describe('worktreeMergeFinalize 跨目录原生接续与单条合并公告（契
     expect(sysNotes[0]!.detail).toContain('完整迁移 2 轮（1 次工具调用、0 张图片）');
   });
 
-  it('无 NativeCodec 引擎（pi）合流回源：历史进种子，结果原位合并进同一条 ✅ 公告 + ⓘ detail；超预算时 precheck 提前标记 returnTrimsContext', async () => {
+  it('无 NativeCodec 的 cwd 绑死引擎（antigravity）合流回源：历史进种子，结果原位合并进同一条 ✅ 公告 + ⓘ detail；超预算时 precheck 提前标记 returnTrimsContext', async () => {
     const sm = makeSM();
     const src = SRC();
-    const wtPath = join(state.dir, `wt-pi-${++seq}`);
+    const wtPath = join(state.dir, `wt-agy-${++seq}`);
     mkdirSync(wtPath, { recursive: true });
     const wt: SessionWorktree = {
-      branch: 'cs/1102-pi',
+      branch: 'cs/1102-agy',
       entries: [
-        { repoRoot: src, sourceRepo: src, path: wtPath, branch: 'cs/1102-pi', baseBranch: 'main', managed: true, baseCommit: '' },
+        { repoRoot: src, sourceRepo: src, path: wtPath, branch: 'cs/1102-agy', baseBranch: 'main', managed: true, baseCommit: '' },
       ],
     };
     vi.spyOn(worktreeService, 'mergePrecheck').mockResolvedValue({
@@ -378,9 +378,9 @@ describe('worktreeMergeFinalize 跨目录原生接续与单条合并公告（契
       nothingToMerge: false,
     });
 
-    const meta = metaOf('s-pi-merge', 'pi', {
+    const meta = metaOf('s-agy-merge', 'antigravity', {
       cwd: wtPath,
-      engineSessionId: '/tmp/pi-old.jsonl',
+      engineSessionId: 'agy-conv-old',
       engineSessionCwd: wtPath,
       worktree: wt,
     });
@@ -392,19 +392,19 @@ describe('worktreeMergeFinalize 跨目录原生接续与单条合并公告（契
       toolCallMsg('t2', 2, 'Y'.repeat(30_000)),
       textMsg('a2', 2),
     ];
-    writeMessages('s-pi-merge', bigMsgs);
+    writeMessages('s-agy-merge', bigMsgs);
     const live = injectSession(sm, meta);
-    stubBuildAdapter(sm, '/tmp/pi-fresh.jsonl');
+    stubBuildAdapter(sm, 'agy-conv-fresh');
 
-    // 合流前预检：pi 无 codec 且 60k 工具输出超出 40k 默认重播预算 → returnTrimsContext = true
-    const pre = await sm.worktreeMergePrecheck('s-pi-merge');
+    // 合流前预检：antigravity 无 codec 且 60k 工具输出超出 40k 默认重播预算 → returnTrimsContext = true
+    const pre = await sm.worktreeMergePrecheck('s-agy-merge');
     expect(pre?.returnTrimsContext).toBe(true);
 
-    await sm.worktreeMergeFinalize({ sessionId: 's-pi-merge', cleanup: true, returnToSource: true });
+    await sm.worktreeMergeFinalize({ sessionId: 's-agy-merge', cleanup: true, returnToSource: true });
     // 即使随后懒唤醒，也不会再追发第二条系统消息
     await sessionManagerSeam(sm).startRuntime(live);
 
-    const sysNotes = sm.getMessages('s-pi-merge').filter((m) => m.kind === 'system') as Array<Extract<UnifiedMessage, { kind: 'system' }>>;
+    const sysNotes = sm.getMessages('s-agy-merge').filter((m) => m.kind === 'system') as Array<Extract<UnifiedMessage, { kind: 'system' }>>;
     expect(sysNotes).toHaveLength(1);
     expect(sysNotes[0]!.text).toContain('· 早期工具输出已精简。');
     expect(sysNotes[0]!.text).not.toContain('未能恢复自己的会话记录');
@@ -548,7 +548,7 @@ describe('worktreeMergeFinalize 跨目录原生接续与单条合并公告（契
     expect(notes[0]!.text).not.toContain('✓ 原生注入完成');
   });
 
-  it('工作区切换有历史时：OMP 走原生种子无 <history>，Pi 仅补一条中性 ℹ 公告', async () => {
+  it('工作区切换有历史时：OMP 与 Pi 走原生交接无 <history>，无 NativeCodec 的 Antigravity 补一条中性 ℹ 公告', async () => {
     const sm = makeSM();
     const src = SRC();
     const other = SRC();
@@ -577,7 +577,23 @@ describe('worktreeMergeFinalize 跨目录原生接续与单条合并公告（契
     const piLive = injectSession(sm, piMeta);
     piLive.adapter = undefined;
     await sm.sessionWorkspaceUpdate({ sessionId: 's-workspace-pi', members: [src, other], activeCwd: other });
-    const notes = sm.getMessages('s-workspace-pi').filter((m) => m.kind === 'system') as Array<Extract<UnifiedMessage, { kind: 'system' }>>;
+    expect(piMeta.contextSeed).not.toContain('<history>');
+    expect(piMeta.engineSessionCwd).toBe(other);
+    expect(piMeta.engineSessionId).toBeTruthy();
+    expect(existsSync(piMeta.engineSessionId!)).toBe(true);
+    expect(sm.getMessages('s-workspace-pi').filter((m) => m.kind === 'system')).toHaveLength(0);
+
+    const agyMeta = metaOf('s-workspace-agy', 'antigravity', {
+      cwd: src,
+      workspaceRoots: [src],
+      engineSessionId: 'agy-workspace-old',
+      engineSessionCwd: src,
+    });
+    writeMessages('s-workspace-agy', msgs);
+    const agyLive = injectSession(sm, agyMeta);
+    agyLive.adapter = undefined;
+    await sm.sessionWorkspaceUpdate({ sessionId: 's-workspace-agy', members: [src, other], activeCwd: other });
+    const notes = sm.getMessages('s-workspace-agy').filter((m) => m.kind === 'system') as Array<Extract<UnifiedMessage, { kind: 'system' }>>;
     expect(notes).toHaveLength(1);
     expect(notes[0]!.text).toMatch(/^ℹ 工作目录已切换/);
     expect(notes[0]!.detail).toContain('1/1 轮');

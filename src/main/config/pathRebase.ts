@@ -172,23 +172,127 @@ export function rebaseMessages(
 /** sessions.json：SessionMeta.cwd / workspaceRoots[] / worktree.entries[].path
  *  命中前缀才改写（worktree 检出在 userData 下，sourceRepo/repoRoot 在 userData
  *  外不改）。路径改写后 git 双指针断裂由 repairMigratedWorktrees 修复。 */
+export interface RebaseSessionMetasOptions extends PathRebaseOptions {
+  /**
+   * 已确认首行 `session.cwd` 与迁移目标对齐的 Pi `.jsonl` 文件白名单（由 `dataDir.ts` 递归扫改
+   * `pi-sessions/**\/*.jsonl` 后传入）。
+   * - 仅当会话的 `engineSessionId` 随迁移改写（即 `<oldRoot>/pi-sessions/...`）且命中此白名单时，
+   *   才同步改写 `meta.engineSessionCwd`；
+   * - 其余所有引擎（`omp`/`dsh`/`opencode`/`antigravity` 等外部存储且内部 cwd 未随迁改写）以及
+   *   因目录不可读 / 首行损坏 / 写失败未入白名单的 Pi 会话，一律保留旧 `engineSessionCwd`
+   *   （原缺省且 `cwd` 变了的 Pi 会话锚定旧 `cwd`），由 `cwdBoundResumeBlocked` 安全阻断误恢复。
+   */
+  verifiedPiSessionFiles?: ReadonlySet<string>;
+}
+
+/** 改写 Pi v3 JSONL 首行 `session` 头的 `cwd` 字段（仅首行命中 `oldRoot` 时修改，其余字节原样保留）。 */
+export function rebasePiSessionHeaderCwd(
+  raw: string,
+  oldRoot: string,
+  newRoot: string,
+  options: PathRebaseOptions = {},
+): { changed: boolean; content: string; validHeader: boolean } {
+  if (!raw) return { changed: false, content: raw, validHeader: false };
+  const nl = raw.indexOf('\n');
+  const firstRaw = nl >= 0 ? raw.slice(0, nl) : raw;
+  const hasCr = firstRaw.endsWith('\r');
+  const firstLine = (hasCr ? firstRaw.slice(0, -1) : firstRaw).replace(/^\uFEFF/, '');
+  if (!firstLine.trim()) return { changed: false, content: raw, validHeader: false };
+  let obj: unknown;
+  try {
+    obj = JSON.parse(firstLine) as unknown;
+  } catch {
+    return { changed: false, content: raw, validHeader: false };
+  }
+  if (!obj || typeof obj !== 'object') return { changed: false, content: raw, validHeader: false };
+  const rec = obj as Record<string, unknown>;
+  if (rec.type !== 'session' || typeof rec.cwd !== 'string') {
+    return { changed: false, content: raw, validHeader: false };
+  }
+  const nextCwd = rebasePath(rec.cwd, oldRoot, newRoot, options);
+  if (nextCwd === rec.cwd) return { changed: false, content: raw, validHeader: true };
+  const rest = nl >= 0 ? raw.slice(nl) : '';
+  return {
+    changed: true,
+    content: JSON.stringify({ ...rec, cwd: nextCwd }) + (hasCr ? '\r' : '') + rest,
+    validHeader: true,
+  };
+}
+
 export function rebaseSessionMetas(
   metas: unknown,
   oldRoot: string,
   newRoot: string,
-  options: PathRebaseOptions = {},
+  options: RebaseSessionMetasOptions = {},
 ): { changed: boolean; metas: SessionMeta[] } {
   if (!Array.isArray(metas)) return { changed: false, metas: metas as SessionMeta[] };
+  const verifiedPiKeys = options.verifiedPiSessionFiles
+    ? new Set(
+        [...options.verifiedPiSessionFiles].map((f) => {
+          const w = winLike(newRoot) || winLike(f);
+          return pathKey(f, w, options.caseInsensitive ?? w);
+        }),
+      )
+    : undefined;
   let changed = false;
   const next = metas.map((m) => {
     if (!m || typeof m !== 'object') return m;
     const meta = m as Record<string, unknown>;
     const out: Record<string, unknown> = { ...meta };
     let hit = false;
+    let cwdChanged = false;
     if (typeof meta.cwd === 'string') {
       const r = rebasePath(meta.cwd, oldRoot, newRoot, options);
       if (r !== meta.cwd) {
         out.cwd = r;
+        cwdChanged = true;
+        hit = true;
+      }
+    }
+    // Pi 会话的 engineSessionId / forkPendingFromId 为 `<userData>/pi-sessions/**/*.jsonl` 绝对路径，
+    // 随数据目录迁移同步改写；UUID 型 ID 不命中 oldRoot 前缀，保持原样。
+    let rebasedEngineSessionId: string | undefined;
+    let engineSessionIdRebased = false;
+    if (typeof meta.engineSessionId === 'string') {
+      const r = rebasePath(meta.engineSessionId, oldRoot, newRoot, options);
+      rebasedEngineSessionId = r;
+      if (r !== meta.engineSessionId) {
+        out.engineSessionId = r;
+        engineSessionIdRebased = true;
+        hit = true;
+      }
+    }
+    if (typeof meta.forkPendingFromId === 'string') {
+      const r = rebasePath(meta.forkPendingFromId, oldRoot, newRoot, options);
+      if (r !== meta.forkPendingFromId) {
+        out.forkPendingFromId = r;
+        hit = true;
+      }
+    }
+    // 仅当该会话本身是随数据目录迁移的 Pi 文件会话（engineSessionId 改写命中）时才联动 engineSessionCwd；
+    // 其它引擎（omp / dsh / opencode / antigravity）原生会话文件不在 pi-sessions 中且内部 cwd 未改写，
+    // 其 engineSessionCwd 必须留在旧根以触发 cwdBoundResumeBlocked 安全兜底。
+    if (engineSessionIdRebased && rebasedEngineSessionId) {
+      const piHeaderVerified =
+        verifiedPiKeys === undefined ||
+        verifiedPiKeys.has(
+          pathKey(
+            rebasedEngineSessionId,
+            winLike(newRoot) || winLike(rebasedEngineSessionId),
+            options.caseInsensitive ?? (winLike(newRoot) || winLike(rebasedEngineSessionId)),
+          ),
+        );
+      if (piHeaderVerified) {
+        if (typeof meta.engineSessionCwd === 'string' && meta.engineSessionCwd) {
+          const r = rebasePath(meta.engineSessionCwd, oldRoot, newRoot, options);
+          if (r !== meta.engineSessionCwd) {
+            out.engineSessionCwd = r;
+            hit = true;
+          }
+        }
+      } else if (cwdChanged && !meta.engineSessionCwd && typeof meta.cwd === 'string') {
+        // JSONL 首行 cwd 未能确认改写成功且原无 engineSessionCwd：锚定旧 cwd，确保 cwdBoundResumeBlocked 阻断误在旧目录运行。
+        out.engineSessionCwd = meta.cwd;
         hit = true;
       }
     }

@@ -1311,7 +1311,7 @@ describe('S30：预投递 shrink 只收窄 seed，事实独立（≤400）且 br
     const shrunkSeed = rest.slice(0, -suffix.length);
     expect(shrunkSeed.length).toBeLessThan(bigSeed.length);
     expect(live.meta.contextSeed).toBeUndefined();
-    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(shrunkSeed.length));
+    expect(live.meta.branchSeedTokens).toBe(estimateSeedTokens(shrunkSeed));
   });
 });
 
