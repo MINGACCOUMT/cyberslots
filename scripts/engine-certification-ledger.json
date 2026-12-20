@@ -2843,7 +2843,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified",
       "capabilityAudit": {
         "auditedAt": "2026-12-15T11:30:25.376Z",
@@ -3178,6 +3178,43 @@
           "contradiction": 0
         }
       }
+    },
+    {
+      "engine": "claude",
+      "version": "2.1.353",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "7d14fe8746ceb2382f00d8b95750b32a04c6414826fec20e6917d2761de54090",
+      "recordedAt": "2026-12-20T04:43:59.464Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 逐条审阅 2.1.353 真机 14 场景 wire 结构差异：仅 in:proc:user 的 tool_result_meta 纯加性新增——edit 的 $.tool_result_meta[].write_kind（string），question/question-multi/subagent 的 $.tool_result_meta[].parts[]（含 parts[].kind/parts[].length）；无删除、无类型变化、无新增帧类型/方法/工具，unclassifiedFrames 为空，适配器不消费这些可选元数据且 14 场景回放 drive=ok、方差 0，故无行为差异。 (edit:1, question:4, question-multi:4, subagent:4)",
+        "accepted-review: 逐场景核对 2.1.353 staging 重算 expected.json 相对 2.1.347 的差异（14/14 drive=ok、无 runtime 不变量违例）：approval 的 events[19].costUsd/used 与 messages/remoteMessages 正文长度变化；background 的 events 26→28 为 thinking/text/background.status/tool.upsert 等事件序列位移，后台起收不变量不变；basic-turn 的 costUsd/used 与正文变化；cancel 的 costUsd/used 与正文变化，aborted_streaming 终态不变；compact 的 used/costUsd 与正文变化，压缩卡边界正常；edit 的 costUsd/used 与 messages 正文变化，文件变更卡与工具终态不变；plan 的 costUsd/used 与 plan 正文变化，ExitPlanMode 映射不变；question 的 costUsd/used 与提问正文变化，提问卡选项/答案结构不变；question-multi 的 costUsd/used 与 messages 正文变化，提问卡与 turn.ended 收口不变；resume 的 costUsd/used 与 messages 正文变化，续接 session id/get_context_usage 语义不变；shell 的 costUsd/used 与正文变化，shell 卡状态不变；shell-error 的 costUsd/used 与正文变化，失败态映射不变；steer 的 costUsd/used 与 messages 正文变化，steer 确认/收口顺序与 prompt_ids 关联不变；subagent 的 subagent.stats.totalDurationMs/totalTokens 与 costUsd/used、正文变化，子代理卡 taskPrompt/transcript/resultText/stats 映射不变。差异均源于本轮模型产出与用量/时长波动及流式分片事件重排，无 IR 映射退化，卡片/提问/审批/子代理外观无用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "625fdb577ffd8ec3ad672be52ca308ea5961b3be",
+        "dirty": true,
+        "filesSha256": "f894083a0c60582b5990909c0e09de22b9baf98360ed1c52d44bf392412f0ce4"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
     }
   ]
 }

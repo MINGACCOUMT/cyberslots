@@ -60,7 +60,7 @@
       "type": "commands.update"
     },
     {
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=6><text:length=8><text:length=1><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=8><text:length=4><text:length=9><text:length=7><text:length=3><text:length=6><text:length=1><text:length=1><text:length=8><text:length=1><text:length=5><text:length=7><text:length=5><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=4><text:length=10><text:length=2><text:length=2><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=1><text:length=2><text:length=5><text:length=10><text:length=5><text:length=4><text:length=4><text:length=8><text:length=1><text:length=7><text:length=7><text:length=8><text:length=10><text:length=9><text:length=8><text:length=9><text:length=6><text:length=10><text:length=7><text:length=1><text:length=5><text:length=13><text:length=9><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=2><text:length=7><text:length=5><text:length=5><text:length=8><text:length=4><text:length=10><text:length=6><text:length=5><text:length=1><text:length=8><text:length=3><text:length=1><text:length=1><text:length=3><text:length=5><text:length=6><text:length=6><text:length=1><text:length=5><text:length=6><text:length=7><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=5><text:length=5><text:length=3><text:length=6><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=7><text:length=1><text:length=6><text:length=4><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=2><text:length=1><text:length=2><text:length=4><text:length=7><text:length=6><text:length=4><text:length=2><text:length=5><text:length=9><text:length=6><text:length=3><text:length=4><text:length=7><text:length=2><text:length=4><text:length=6><text:length=6><text:length=1><text:length=7><text:length=5><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=5><text:length=2><text:length=6><text:length=2><text:length=1><text:length=4><text:length=2><text:length=6><text:length=2><text:length=2><text:length=7><text:length=5><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=5><text:length=9><text:length=8><text:length=1><text:length=3><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=9><text:length=1><text:length=2><text:length=3><text:length=5><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=3><text:length=4><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=5><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=4><text:length=3><text:length=7><text:length=1><text:length=5><text:length=6><text:length=5><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=4><text:length=4><text:length=4><text:length=6><text:length=6><text:length=2><text:length=7><text:length=5><text:length=5><text:length=4><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=5><text:length=9><text:length=1><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=9><text:length=8><text:length=1><text:length=6><text:length=4><text:length=10><text:length=7><text:length=9><text:length=7><text:length=2><text:length=2><text:length=1><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=1><text:length=2><text:length=1><text:length=5><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=5><text:length=3><text:length=11><text:length=1><text:length=7><text:length=5><text:length=3><text:length=6><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=4><text:length=4><text:length=4><text:length=8><text:length=5><text:length=4><text:length=9><text:length=7><text:length=2><text:length=9><text:length=1><text:length=9><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=8><text:length=7><text:length=7><text:length=2><text:length=1><text:length=7><text:length=2><text:length=13><text:length=1><text:length=6><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=1><text:length=3><text:length=10><text:length=4><text:length=4><text:length=8><text:length=5><text:length=1><text:length=3><text:length=5><text:length=5><text:length=3><text:length=4><text:length=6><text:length=4><text:length=6><text:length=3><text:length=5><text:length=5><text:length=4><text:length=5><text:length=9><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=4><text:length=7><text:length=7><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1,
       "type": "thinking.delta"
     },
@@ -100,7 +100,7 @@
       "type": "tool.upsert"
     },
     {
-      "text": "<text:length=3><text:length=8><text:length=8><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=1><text:length=3><text:length=6><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=5><text:length=1>",
       "turnId": 1,
       "type": "thinking.delta"
     },
@@ -110,10 +110,10 @@
       "type": "text.delta"
     },
     {
-      "costUsd": 0.042995,
+      "costUsd": 0.0456455,
       "size": 1000000,
       "type": "usage.update",
-      "used": 19103
+      "used": 20133
     },
     {
       "backgroundPending": false,
@@ -125,16 +125,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 34370,
+            "cachedInputTokens": 36151,
             "calls": 2,
-            "inputTokens": 37857,
-            "outputTokens": 335
+            "inputTokens": 39900,
+            "outputTokens": 353
           }
         ],
-        "cachedInputTokens": 34370,
-        "inputTokens": 37857,
-        "outputTokens": 335,
-        "totalTokens": 38192
+        "cachedInputTokens": 36151,
+        "inputTokens": 39900,
+        "outputTokens": 353,
+        "totalTokens": 40253
       }
     },
     {
@@ -146,7 +146,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=6><text:length=8><text:length=1><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=8><text:length=4><text:length=9><text:length=7><text:length=3><text:length=6><text:length=1><text:length=1><text:length=8><text:length=1><text:length=5><text:length=7><text:length=5><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=4><text:length=10><text:length=2><text:length=2><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=1><text:length=2><text:length=5><text:length=10><text:length=5><text:length=4><text:length=4><text:length=8><text:length=1><text:length=7><text:length=7><text:length=8><text:length=10><text:length=9><text:length=8><text:length=9><text:length=6><text:length=10><text:length=7><text:length=1><text:length=5><text:length=13><text:length=9><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=2><text:length=7><text:length=5><text:length=5><text:length=8><text:length=4><text:length=10><text:length=6><text:length=5><text:length=1><text:length=8><text:length=3><text:length=1><text:length=1><text:length=3><text:length=5><text:length=6><text:length=6><text:length=1><text:length=5><text:length=6><text:length=7><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=5><text:length=5><text:length=3><text:length=6><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=7><text:length=1><text:length=6><text:length=4><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=2><text:length=1><text:length=2><text:length=4><text:length=7><text:length=6><text:length=4><text:length=2><text:length=5><text:length=9><text:length=6><text:length=3><text:length=4><text:length=7><text:length=2><text:length=4><text:length=6><text:length=6><text:length=1><text:length=7><text:length=5><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=5><text:length=2><text:length=6><text:length=2><text:length=1><text:length=4><text:length=2><text:length=6><text:length=2><text:length=2><text:length=7><text:length=5><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=5><text:length=9><text:length=8><text:length=1><text:length=3><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=9><text:length=1><text:length=2><text:length=3><text:length=5><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=3><text:length=4><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=5><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=4><text:length=3><text:length=7><text:length=1><text:length=5><text:length=6><text:length=5><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=4><text:length=4><text:length=4><text:length=6><text:length=6><text:length=2><text:length=7><text:length=5><text:length=5><text:length=4><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=5><text:length=9><text:length=1><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=9><text:length=8><text:length=1><text:length=6><text:length=4><text:length=10><text:length=7><text:length=9><text:length=7><text:length=2><text:length=2><text:length=1><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=1><text:length=2><text:length=1><text:length=5><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=5><text:length=3><text:length=11><text:length=1><text:length=7><text:length=5><text:length=3><text:length=6><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=4><text:length=4><text:length=4><text:length=8><text:length=5><text:length=4><text:length=9><text:length=7><text:length=2><text:length=9><text:length=1><text:length=9><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=8><text:length=7><text:length=7><text:length=2><text:length=1><text:length=7><text:length=2><text:length=13><text:length=1><text:length=6><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=1><text:length=3><text:length=10><text:length=4><text:length=4><text:length=8><text:length=5><text:length=1><text:length=3><text:length=5><text:length=5><text:length=3><text:length=4><text:length=6><text:length=4><text:length=6><text:length=3><text:length=5><text:length=5><text:length=4><text:length=5><text:length=9><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=4><text:length=7><text:length=7><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -171,7 +171,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=8><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=1><text:length=3><text:length=6><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -191,16 +191,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 34370,
+            "cachedInputTokens": 36151,
             "calls": 2,
-            "inputTokens": 37857,
-            "outputTokens": 335
+            "inputTokens": 39900,
+            "outputTokens": 353
           }
         ],
-        "cachedInputTokens": 34370,
-        "inputTokens": 37857,
-        "outputTokens": 335,
-        "totalTokens": 38192
+        "cachedInputTokens": 36151,
+        "inputTokens": 39900,
+        "outputTokens": 353,
+        "totalTokens": 40253
       }
     }
   ],
@@ -208,7 +208,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=6><text:length=8><text:length=1><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=8><text:length=4><text:length=9><text:length=7><text:length=3><text:length=6><text:length=1><text:length=1><text:length=8><text:length=1><text:length=5><text:length=7><text:length=5><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=4><text:length=10><text:length=2><text:length=2><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=1><text:length=2><text:length=5><text:length=10><text:length=5><text:length=4><text:length=4><text:length=8><text:length=1><text:length=7><text:length=7><text:length=8><text:length=10><text:length=9><text:length=8><text:length=9><text:length=6><text:length=10><text:length=7><text:length=1><text:length=5><text:length=13><text:length=9><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=2><text:length=7><text:length=5><text:length=5><text:length=8><text:length=4><text:length=10><text:length=6><text:length=5><text:length=1><text:length=8><text:length=3><text:length=1><text:length=1><text:length=3><text:length=5><text:length=6><text:length=6><text:length=1><text:length=5><text:length=6><text:length=7><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=5><text:length=5><text:length=3><text:length=6><text:length=7><text:length=1><text:length=7><text:length=5><text:length=5><text:length=7><text:length=1><text:length=6><text:length=4><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=2><text:length=1><text:length=2><text:length=4><text:length=7><text:length=6><text:length=4><text:length=2><text:length=5><text:length=9><text:length=6><text:length=3><text:length=4><text:length=7><text:length=2><text:length=4><text:length=6><text:length=6><text:length=1><text:length=7><text:length=5><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=5><text:length=2><text:length=6><text:length=2><text:length=1><text:length=4><text:length=2><text:length=6><text:length=2><text:length=2><text:length=7><text:length=5><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=5><text:length=9><text:length=8><text:length=1><text:length=3><text:length=5><text:length=1>",
+      "text": "<text:length=1><text:length=5><text:length=8><text:length=3><text:length=5><text:length=9><text:length=1><text:length=2><text:length=3><text:length=5><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=3><text:length=4><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=5><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=4><text:length=3><text:length=7><text:length=1><text:length=5><text:length=6><text:length=5><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=4><text:length=4><text:length=4><text:length=6><text:length=6><text:length=2><text:length=7><text:length=5><text:length=5><text:length=4><text:length=4><text:length=8><text:length=8><text:length=5><text:length=1><text:length=3><text:length=6><text:length=4><text:length=8><text:length=1><text:length=5><text:length=5><text:length=9><text:length=1><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=7><text:length=1><text:length=3><text:length=6><text:length=6><text:length=1><text:length=7><text:length=7><text:length=9><text:length=8><text:length=1><text:length=6><text:length=4><text:length=10><text:length=7><text:length=9><text:length=7><text:length=2><text:length=2><text:length=1><text:length=2><text:length=5><text:length=7><text:length=6><text:length=4><text:length=5><text:length=3><text:length=7><text:length=2><text:length=8><text:length=2><text:length=1><text:length=2><text:length=1><text:length=5><text:length=3><text:length=8><text:length=4><text:length=9><text:length=7><text:length=9><text:length=1><text:length=5><text:length=3><text:length=11><text:length=1><text:length=7><text:length=5><text:length=3><text:length=6><text:length=5><text:length=8><text:length=5><text:length=5><text:length=1><text:length=4><text:length=4><text:length=4><text:length=8><text:length=5><text:length=4><text:length=9><text:length=7><text:length=2><text:length=9><text:length=1><text:length=9><text:length=2><text:length=5><text:length=7><text:length=3><text:length=4><text:length=7><text:length=2><text:length=8><text:length=7><text:length=7><text:length=2><text:length=1><text:length=7><text:length=2><text:length=13><text:length=1><text:length=6><text:length=6><text:length=6><text:length=1><text:length=5><text:length=5><text:length=4><text:length=4><text:length=5><text:length=2><text:length=9><text:length=5><text:length=1><text:length=3><text:length=10><text:length=4><text:length=4><text:length=8><text:length=5><text:length=1><text:length=3><text:length=5><text:length=5><text:length=3><text:length=4><text:length=6><text:length=4><text:length=6><text:length=3><text:length=5><text:length=5><text:length=4><text:length=5><text:length=9><text:length=3><text:length=6><text:length=6><text:length=1><text:length=5><text:length=4><text:length=7><text:length=7><text:length=1><text:length=5><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -233,7 +233,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=3><text:length=8><text:length=8><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=1><text:length=3><text:length=6><text:length=1>",
+      "text": "<text:length=3><text:length=8><text:length=6><text:length=2><text:length=3><text:length=6><text:length=3><text:length=3><text:length=4><text:length=7><text:length=1><text:length=3><text:length=5><text:length=1>",
       "turnId": 1
     },
     {
@@ -274,7 +274,7 @@
               },
               "questions": [
                 {
-                  "header": "<text:length=6>",
+                  "header": "<text:length=9>",
                   "multiSelect": false,
                   "options": [
                     {
@@ -298,14 +298,14 @@
     ],
     "recorded": {
       "channels": {
-        "proc:in": 498,
+        "proc:in": 535,
         "proc:out": 2
       },
       "in": {
         "assistant": 4,
         "control_request": 1,
         "result:success": 1,
-        "stream_event:content_block_delta": 271,
+        "stream_event:content_block_delta": 289,
         "stream_event:content_block_start": 4,
         "stream_event:content_block_stop": 4,
         "stream_event:message_delta": 2,
@@ -313,22 +313,22 @@
         "stream_event:message_stop": 2,
         "system:init": 1,
         "system:status": 2,
-        "system:thinking_tokens": 203,
+        "system:thinking_tokens": 222,
         "user": 1
       },
       "out": {
         "control_response": 1,
         "user": 1
       },
-      "total": 500
+      "total": 537
     },
     "replayed": {
-      "frames": 498,
+      "frames": 535,
       "in": {
         "assistant": 4,
         "control_request": 1,
         "result:success": 1,
-        "stream_event:content_block_delta": 271,
+        "stream_event:content_block_delta": 289,
         "stream_event:content_block_start": 4,
         "stream_event:content_block_stop": 4,
         "stream_event:message_delta": 2,
@@ -336,7 +336,7 @@
         "stream_event:message_stop": 2,
         "system:init": 1,
         "system:status": 2,
-        "system:thinking_tokens": 203,
+        "system:thinking_tokens": 222,
         "user": 1
       }
     }

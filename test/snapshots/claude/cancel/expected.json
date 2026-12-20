@@ -56,15 +56,15 @@
       "type": "commands.update"
     },
     {
-      "text": "<text:length=1><text:length=3><text:length=5>",
+      "text": "<text:length=1><text:length=5><text:length=8>",
       "turnId": 1,
       "type": "thinking.delta"
     },
     {
-      "costUsd": 0.023478,
+      "costUsd": 0.025126999999999997,
       "size": 1000000,
       "type": "usage.update",
-      "used": 18735
+      "used": 19746
     },
     {
       "backgroundPending": false,
@@ -76,16 +76,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 15616,
+            "cachedInputTokens": 16384,
             "calls": 2,
-            "inputTokens": 18735,
-            "outputTokens": 3
+            "inputTokens": 19746,
+            "outputTokens": 5
           }
         ],
-        "cachedInputTokens": 15616,
-        "inputTokens": 18735,
-        "outputTokens": 3,
-        "totalTokens": 18738
+        "cachedInputTokens": 16384,
+        "inputTokens": 19746,
+        "outputTokens": 5,
+        "totalTokens": 19751
       }
     },
     {
@@ -97,7 +97,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=3><text:length=5>",
+      "text": "<text:length=1><text:length=5><text:length=8>",
       "turnId": 1
     },
     {
@@ -111,16 +111,16 @@
         "apiCalls": 2,
         "byModel": [
           {
-            "cachedInputTokens": 15616,
+            "cachedInputTokens": 16384,
             "calls": 2,
-            "inputTokens": 18735,
-            "outputTokens": 3
+            "inputTokens": 19746,
+            "outputTokens": 5
           }
         ],
-        "cachedInputTokens": 15616,
-        "inputTokens": 18735,
-        "outputTokens": 3,
-        "totalTokens": 18738
+        "cachedInputTokens": 16384,
+        "inputTokens": 19746,
+        "outputTokens": 5,
+        "totalTokens": 19751
       }
     }
   ],
@@ -128,7 +128,7 @@
     {
       "kind": "thinking",
       "streaming": false,
-      "text": "<text:length=1><text:length=3><text:length=5>",
+      "text": "<text:length=1><text:length=5><text:length=8>",
       "turnId": 1
     },
     {

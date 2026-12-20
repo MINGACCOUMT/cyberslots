@@ -170,5 +170,10 @@ export const CLAUDE_CAPABILITY_CATALOG = defineDialectCatalog({
     // 保留在目录内（旧版本仍在用，删掉会让历史会话重放产出未知位漂移）。
     'file_attachments_keep_existing_v1', 'rewind_replaces_restart_v1',
     'draft_activity_no_model_request_v1', 'lifecycle_idle_v1', 'comment_images_v1',
+    // 2.1.353 新增（2.1.353 真机 init 实测）：远端控制权限询问、MCP 服务器启动态、
+    // 回退 v2/占用保护/未答保护、语音通话续行。均为可选成员门控位，只登记不加行为。
+    'ask_remote_control_permission_v1', 'mcp_set_servers_starts_in_v1',
+    'rewind_replaces_restart_v2', 'rewind_refuse_if_open_elsewhere_v1',
+    'rewind_if_unanswered_v1', 'voice_call_talk_line_v1:next',
   ],
 });

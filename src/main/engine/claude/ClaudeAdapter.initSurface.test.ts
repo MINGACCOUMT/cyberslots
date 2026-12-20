@@ -1,9 +1,9 @@
 /**
- * ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 init 运行时面 + ToolSearch/tool_reference 回归。
+ * ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运行时面 + ToolSearch/tool_reference 回归。
  *
  * 覆盖：
  *  ① `init.tools` 出现 ToolSearch/DeferredToolPlaceholder、`init.capabilities` 出现
- *     2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 新增能力位时**不得**再打 `surface:` 漂移审计；
+ *     2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 新增能力位时**不得**再打 `surface:` 漂移审计；
  *  ② ToolSearch 的 `tool_reference` 结果块必须被归一成可读文本（工具名），
  *     否则通用卡只剩文字前缀、用户看不到加载了哪些工具。
  *
@@ -82,6 +82,19 @@ const CLAUDE_2_1_347_NEW_CAPABILITIES = [
   'comment_images_v1',
 ] as const;
 
+/**
+ * Claude Code 2.1.353 `system/init.capabilities` 相比 2.1.347 新增的 6 个能力位
+ * （2.1.353 真机 init 实测；同批 silent_resend_files_v1 仍不再上报，目录保留兼容旧版本）。
+ */
+const CLAUDE_2_1_353_NEW_CAPABILITIES = [
+  'ask_remote_control_permission_v1',
+  'mcp_set_servers_starts_in_v1',
+  'rewind_replaces_restart_v2',
+  'rewind_refuse_if_open_elsewhere_v1',
+  'rewind_if_unanswered_v1',
+  'voice_call_talk_line_v1:next',
+] as const;
+
 const recordedDetails = (): string[] =>
   vi.mocked(compatAudit.record).mock.calls.map((c) => String(c[2]));
 
@@ -96,7 +109,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 init 运行时面', () => {
+describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运行时面', () => {
   it('ToolSearch / DeferredToolPlaceholder 与 2.1.311 新能力位不再触发 surface 漂移', async () => {
     const as = makeAdapter();
     await as.startTurn();
@@ -189,6 +202,32 @@ describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 init 运行时面'
     }));
     const details = recordedDetails();
     for (const cap of CLAUDE_2_1_347_NEW_CAPABILITIES) {
+      expect(details).not.toContain(`surface:init.capabilities:+${cap}`);
+    }
+    expect(details.filter((d) => d.startsWith('surface:'))).toEqual([]);
+  });
+
+  it('2.1.353 真实 init 的 6 个新增能力位已登记，不再产生 surface 漂移', async () => {
+    const as = makeAdapter();
+    await as.startTurn();
+    as.handleLine(line({
+      type: 'system',
+      subtype: 'init',
+      session_id: 's-init-2-1-353',
+      cwd: '.',
+      permissionMode: 'default',
+      tools: ['Bash', 'ToolSearch', 'DeferredToolPlaceholder'],
+      capabilities: [
+        'msg_lifecycle_v1',
+        'ui_surface_v1',
+        ...CLAUDE_2_1_329_NEW_CAPABILITIES,
+        ...CLAUDE_2_1_331_NEW_CAPABILITIES,
+        ...CLAUDE_2_1_347_NEW_CAPABILITIES,
+        ...CLAUDE_2_1_353_NEW_CAPABILITIES,
+      ],
+    }));
+    const details = recordedDetails();
+    for (const cap of CLAUDE_2_1_353_NEW_CAPABILITIES) {
       expect(details).not.toContain(`surface:init.capabilities:+${cap}`);
     }
     expect(details.filter((d) => d.startsWith('surface:'))).toEqual([]);
