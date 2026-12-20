@@ -837,7 +837,7 @@ describe('compactionHistory — 多轮压缩会话上下文切片、文件级分
     expect(withExtra.stats.text.length + 2 + note.length).toBeLessThanOrEqual(57_600);
   });
 
-  it('★ estimateNativeTranscriptTokens（Pi 方言）：补计子代理双写任务书、diff.oldText/newText 与 text+patch 双留量', () => {
+  it('★ estimateNativeTranscriptTokens（Pi 方言）：补计子代理双写任务书与 text+patch 双留量，且不重复计入 diff.oldText/newText', () => {
     const subagentMsg: UnifiedMessage = {
       kind: 'tool_call',
       id: 'sub1',
@@ -872,9 +872,14 @@ describe('compactionHistory — 多轮压缩会话上下文切片、文件级分
       },
       createdAt: 2,
     };
+    // Pi 仅保留子代理双写任务书增量（≈2,300 tokens），editMsg 不再叠加整份 diff.oldText/newText（≈3,375 tokens）
     const piTokens = estimateNativeTranscriptTokens([subagentMsg, editMsg], 'pi');
     const genericTokens = estimateNativeTranscriptTokens([subagentMsg, editMsg], 'claude');
-    expect(piTokens).toBeGreaterThan(genericTokens + 3_000);
+    expect(piTokens).toBeGreaterThan(genericTokens + 2_000);
+    expect(piTokens).toBeLessThan(genericTokens + 3_000);
+    expect(estimateNativeTranscriptTokens([editMsg], 'pi')).toBe(
+      estimateNativeTranscriptTokens([editMsg], 'claude'),
+    );
 
     // 子代理结果同时携带不同 text 与 patch 时（subagentResultText -> toolResultBody），Pi 估算必须计入 patch
     const subWithPatch: UnifiedMessage = {
@@ -991,17 +996,37 @@ describe('compactionHistory — 多轮压缩会话上下文切片、文件级分
     expect(estimateNativeTranscriptTokens([editTool], 'omp')).toBeGreaterThan(claudeEdit + 1_000);
     expect(estimateNativeTranscriptTokens([editTool], 'dsh')).toBeGreaterThan(claudeEdit + 1_000);
 
-    // 3. includeEditDiffArgs 仅计 toolKind === 'edit'
-    const nonEditWithDiff: UnifiedMessage = {
+    // 3. 整文件 diff 快照单点修改：六家原生 codec（含 Pi）统一只计紧凑 unified diff（不计整文件 oldText/newText，且 omp/dsh 不误双计）
+    const bigLines = Array.from({ length: 1_500 }, (_, i) => `export const row_${i} = ${i};\n`);
+    const nextBigLines = [...bigLines];
+    nextBigLines[750] = 'export const row_750 = 42;\n';
+    const fullFileDiffEdit: UnifiedMessage = {
       ...dualTool,
-      toolKind: 'read',
+      toolKind: 'edit',
       content: {
-        text: 'ok',
-        diff: { path: 'a.ts', oldText: 'old\n'.repeat(500), newText: 'new\n'.repeat(500) },
+        diff: { path: 'src/big.ts', oldText: bigLines.join(''), newText: nextBigLines.join('') },
       },
     };
-    expect(estimateNativeTranscriptTokens([nonEditWithDiff], 'pi')).toBe(
-      estimateNativeTranscriptTokens([{ ...nonEditWithDiff, content: { text: 'ok' } }], 'pi'),
+    const emptyEdit: UnifiedMessage = { ...dualTool, toolKind: 'edit', content: {} };
+    const compactDelta = estimateNativeTranscriptTokens([fullFileDiffEdit], 'pi') - estimateNativeTranscriptTokens([emptyEdit], 'pi');
+    expect(compactDelta).toBeGreaterThan(50);
+    expect(compactDelta).toBeLessThan(600);
+    for (const eng of ['claude', 'codex', 'opencode', 'omp', 'dsh', 'pi'] as const) {
+      expect(estimateNativeTranscriptTokens([fullFileDiffEdit], eng)).toBe(
+        estimateNativeTranscriptTokens([fullFileDiffEdit], 'claude'),
+      );
+    }
+    // diff + text（无原始 patch）两段均计入
+    const diffAndTextEdit: UnifiedMessage = {
+      ...dualTool,
+      toolKind: 'edit',
+      content: {
+        text: 'Edited src/big.ts successfully.\n'.repeat(40),
+        diff: { path: 'src/big.ts', oldText: 'const x = 1;\n', newText: 'const x = 2;\n' },
+      },
+    };
+    expect(estimateNativeTranscriptTokens([diffAndTextEdit], 'claude')).toBeGreaterThan(
+      estimateNativeTranscriptTokens([{ ...diffAndTextEdit, content: { text: diffAndTextEdit.content!.text } }], 'claude') + 20,
     );
 
     // 4. dsh 子代理任务书双写
