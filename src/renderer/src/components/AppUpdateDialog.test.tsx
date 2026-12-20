@@ -348,4 +348,43 @@ describe('AppUpdateDialog', () => {
     expect(enText).not.toContain('中文更新亮点');
     expect(enText).not.toContain('内部提交信息');
   });
+
+  it('中文主面 + 英文折叠（zh-top）按界面语言切换展示并过滤完整变更记录', () => {
+    const zhTop = [
+      '## ✨ 本版本新增',
+      '',
+      '- ⚙️ **中文主面亮点** — 很快。',
+      '',
+      '<details>',
+      '<summary>🇬🇧 English Release Notes</summary>',
+      '',
+      '### ✨ New in this release',
+      '',
+      '- ⚙️ **English fold highlight** — fast.',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log · 完整变更记录 (1 条)</summary>',
+      '',
+      '- **engine** 内部提交信息',
+      '',
+      '</details>',
+    ].join('\n');
+
+    setI18nLang('zh');
+    setState({ release: { ...makeState().release!, body: zhTop } });
+    const zhText = dialog()!.querySelector('.md-body')!.textContent ?? '';
+    expect(zhText).toContain('中文主面亮点');
+    expect(zhText).not.toContain('English fold highlight');
+    expect(zhText).not.toContain('内部提交信息');
+
+    act(() => {
+      setI18nLang('en');
+    });
+    const enText = dialog()!.querySelector('.md-body')!.textContent ?? '';
+    expect(enText).toContain('English fold highlight');
+    expect(enText).not.toContain('中文主面亮点');
+    expect(enText).not.toContain('内部提交信息');
+  });
 });

@@ -456,6 +456,101 @@ describe('更新说明清洗', () => {
     expect(enTruncated).not.toContain('Commit Log');
     expect(enTruncated).not.toContain('内部技术细节');
   });
+
+  it('中文主面 + 英文折叠（zh-top）：zh 展示中文主面，en 提取英文折叠并剥掉变更记录与中文下载表', () => {
+    const zhTopBody = [
+      '## ✨ 本版本新增',
+      '',
+      '- ⚙️ **启动更快** — 缩短冷启动耗时。',
+      '',
+      '<details>',
+      '<summary>🇬🇧 English Release Notes</summary>',
+      '',
+      '### ✨ New in this release',
+      '',
+      '- ⚙️ **Faster startup** — cuts cold-start latency.',
+      '',
+      '<script>alert(1)</script>',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log · 完整变更记录 (2 条)</summary>',
+      '',
+      '### ⚙️ 引擎适配',
+      '',
+      '- **engine** 内部调试详情',
+      '',
+      '</details>',
+      '',
+      '### 按系统下载',
+      '',
+      '| 系统 | 下载 |',
+      '| --- | --- |',
+      '| Windows | [exe](https://github.com/x) |',
+      '',
+      '**完整变更对比**: [ChangeLog](https://github.com/x/compare/v1...v2)',
+    ].join('\n');
+
+    const zhOut = cleanReleaseNotes(zhTopBody, 'zh');
+    expect(zhOut).toContain('启动更快');
+    expect(zhOut).toContain('完整变更对比');
+    expect(zhOut).not.toContain('English Release Notes');
+    expect(zhOut).not.toContain('Faster startup');
+    expect(zhOut).not.toContain('完整变更记录');
+    expect(zhOut).not.toContain('内部调试详情');
+    expect(zhOut).not.toContain('按系统下载');
+    expect(cleanReleaseNotes(zhTopBody)).toBe(zhOut);
+
+    const enOut = cleanReleaseNotes(zhTopBody, 'en');
+    expect(enOut).toContain('### ✨ New in this release');
+    expect(enOut).toContain('Faster startup');
+    expect(enOut).not.toContain('English Release Notes');
+    expect(enOut).not.toContain('启动更快');
+    expect(enOut).not.toContain('完整变更记录');
+    expect(enOut).not.toContain('内部调试详情');
+    expect(enOut).not.toContain('alert(1)');
+
+    const enMarkerOnly = [
+      '## ✨ 本版本新增',
+      '- 中文亮点',
+      '',
+      '<details>',
+      '<summary>Localized Notes</summary>',
+      '<!-- release-notes:en -->',
+      '### Highlights',
+      '- English item',
+      '</details>',
+    ].join('\n');
+    const markedEnOut = cleanReleaseNotes(enMarkerOnly, 'en');
+    expect(markedEnOut).toContain('English item');
+    expect(markedEnOut).not.toContain('Localized Notes');
+    expect(markedEnOut).not.toContain('中文亮点');
+
+    const truncatedZhCommitLog = [
+      '## ✨ 本版本新增',
+      '- 更快启动',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log · 完整变更记录 (200 条)</summary>',
+      '- **engine** 内部截断日志',
+    ].join('\n');
+    const zhTruncated = cleanReleaseNotes(truncatedZhCommitLog, 'zh');
+    expect(zhTruncated).toContain('更快启动');
+    expect(zhTruncated).not.toContain('完整变更记录');
+    expect(zhTruncated).not.toContain('内部截断日志');
+
+    const truncatedEnFold = [
+      '## ✨ 本版本新增',
+      '- 更快启动',
+      '',
+      '<details>',
+      '<summary>🇬🇧 English Release Notes</summary>',
+      '- Truncated English item',
+    ].join('\n');
+    expect(cleanReleaseNotes(truncatedEnFold, 'zh')).not.toContain('Truncated English item');
+    expect(cleanReleaseNotes(truncatedEnFold, 'en')).toContain('Truncated English item');
+  });
 });
 
 describe('状态派生', () => {

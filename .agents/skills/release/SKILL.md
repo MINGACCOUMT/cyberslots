@@ -1,7 +1,7 @@
 ---
 name: release
 command: release
-description: CyberSlots GitHub Release 发布与双语更新说明标准流程。当用户要求准备发版、打 tag、起草或更新 Release Notes、走草稿/正式发布流水线时使用；确保主屏纯英文、中文说明折叠、原始中文 commit 自动折叠并保持客户端弹窗解析联动（契约 841）。
+description: CyberSlots GitHub Release 发布与双语更新说明标准流程。当用户要求准备发版、打 tag、起草或更新 Release Notes、走草稿/正式发布流水线时使用；确保主屏中文面向用户、英文说明折叠、原始中文 commit 自动折叠并保持新老客户端弹窗解析联动（契约 841）。
 ---
 
 # CyberSlots Release（发版与双语 Release Notes 规范）
@@ -10,32 +10,35 @@ description: CyberSlots GitHub Release 发布与双语更新说明标准流程�
 
 ## 1. Release Notes 硬红线（由 `release-notes.mjs --check` 静态守卫）
 
-1. **文件命名**：放在 `.github/release-notes/<tag>.md`（必须带 `v` 前缀，如 `v1.1.4.md`）。
-2. **主屏纯英文（用户语言）**：
-   - `<details>` 之外的内容**严禁出现中文或全角标点**；
-   - 使用 `## ✨ New in this release` 与 `## 🐛 Bug fixes`，每条采用 `- <emoji> **Bold lead-in** — user-facing summary`；
+1. **文件命名**：放在 `.github/release-notes/<tag>.md`（必须带 `v` 前缀，如 `v1.2.2.md`）。
+2. **主屏中文（面向中文社区用户）**：
+   - `<details>` 之外直接写中文用户向更新说明（校验要求含中文内容）；
+   - 使用 `## ✨ 本版本新增` 与 `## 🐛 问题修复`，每条采用 `- <emoji> **功能标题** — 面向用户的简洁说明。`；
    - 禁写 `契约 N`、`台账`、内部类名/文件名/PR 内部流程黑话。
-3. **随附中文折叠说明**：
-   - 在英文段落下方紧跟 `<details>` 折叠块（供中文用户展开，也供桌面客户端中文界面自动摘取）：
+3. **随附英文折叠说明**：
+   - 在中文段落下方紧跟 `<details>` 折叠块（供海外用户展开，也供桌面客户端英文界面自动摘取）：
      ```markdown
      <details>
-     <summary>🇨🇳 中文更新说明</summary>
+     <summary>🇬🇧 English Release Notes</summary>
 
-     ### ✨ 本版本新增
+     ### ✨ New in this release
 
-     - ⚙️ **功能标题** — 面向用户的简洁说明。
+     - ⚙️ **Bold lead-in** — user-facing summary.
 
-     ### 🐛 问题修复
+     ### 🐛 Bug fixes
 
-     - 🧹 **修复标题** — 面向用户的简洁说明。
+     - 🧹 **Fix title** — user-facing summary.
 
      </details>
      ```
-   - 中文块同样**严禁出现 `契约 N`** 或内部研发术语。
+   - 英文折叠块标题与正文**严禁出现中文或全角标点**，同样**严禁出现 `契约 N`** 或内部研发术语。
 4. **禁止手写自动生成区**：
-   - 禁止在 `.github/release-notes/<tag>.md` 中手写 `## 📋 What's Changed`、`📋 Commit Log`、`### Download based on your OS:`、下载徽章或 ChangeLog 链接——这些全部由 [`scripts/release-notes.mjs`](../../../scripts/release-notes.mjs) 自动拼装并折叠。
-5. **跨端解析锚点不可单边改名**（契约 841）：
-   - `🇨🇳 中文更新说明`（或 `<!-- release-notes:zh -->`）、`Commit Log`、`Maintenance` 与 `### Download based on your OS:` 是桌面端 [`cleanReleaseNotes`](../../../src/shared/appUpdate.ts) 的识别锚点，改名须同步修改客户端代码与单测。
+   - 禁止在 `.github/release-notes/<tag>.md` 中手写 `## 📋 更新内容`、`## 📋 What's Changed`、`📋 Commit Log`、`完整变更记录`、`维护与内部变更`、`### Download based on your OS:`、`### 按系统下载`、下载徽章或 ChangeLog 链接——这些全部由 [`scripts/release-notes.mjs`](../../../scripts/release-notes.mjs) 自动拼装并折叠。
+5. **跨端兼容锚点不可单边改名**（契约 841）：
+   - `🇬🇧 English Release Notes`（或 `<!-- release-notes:en -->`）与历史 `🇨🇳 中文更新说明`（或 `<!-- release-notes:zh -->`）是桌面端 [`cleanReleaseNotes`](../../../src/shared/appUpdate.ts) 的语言切换锚点；
+   - 生成层保留 `Commit Log`（写作 `📋 Commit Log · 完整变更记录 (N 条)`）、`Maintenance`（无摘要回退时）与 `### Download based on your OS:` 英文关键词，确保**已发布的老版本客户端**在 64KB 截断防泄露与下载表剥离上继续兼容。
+6. **历史版本不回改**：
+   - `v1.1.3.md`、`v1.2.0.md`、`v1.2.1.md` 属存量历史发布，继续按旧版「英文主面 + 中文折叠」校验，保持原样只读；后续新版本一律走「中文主面 + 英文折叠」。
 
 ## 2. 标准发版流程
 
@@ -46,7 +49,7 @@ git log --no-merges --oneline <prevTag>..HEAD
 ```
 
 - 结合当前周变更分片 `docs/features/changelog/YYYY-Www.md` 提炼用户可见的变更与修复；
-- 忽略纯内部维护提交（`chore` / `docs` / `test` / `ci` 等会由脚本自动归入 `Commit Log` 内的 `Maintenance`）。
+- 忽略纯内部维护提交（`chore` / `docs` / `test` / `ci` 等会由脚本自动归入折叠日志内的「维护与内部变更」）。
 
 ### Step 2：起草 `.github/release-notes/<tag>.md` 并校验
 
@@ -59,10 +62,10 @@ node scripts/release-notes.mjs --repo seeyaSisyphus/cyberslots --tag <tag> --pre
 ```
 
 确认预览输出结构顺序为：
-1. `## ✨ New in this release` / `## 🐛 Bug fixes`（纯英文）
-2. `<details><summary>🇨🇳 中文更新说明</summary>...</details>`
-3. `<details><summary>📋 Commit Log (N commits)</summary>...</details>`
-4. 下载总数徽章 → `### Download based on your OS:` 表格 → `ChangeLog` 对比链接
+1. `## ✨ 本版本新增` / `## 🐛 问题修复`（中文主面，可直接复用到 LINUX DO / 社群发帖）
+2. `<details><summary>🇬🇧 English Release Notes</summary>...</details>`（纯英文折叠）
+3. `<details><summary>📋 Commit Log · 完整变更记录 (N 条)</summary>...</details>`（中文模块分类）
+4. 下载总数徽章 → `### Download based on your OS:` 表格（老客户端剥离锚点）→ `**完整变更对比**: [ChangeLog](...)` 链接
 
 ### Step 3：版本号、提交与流水线触发
 

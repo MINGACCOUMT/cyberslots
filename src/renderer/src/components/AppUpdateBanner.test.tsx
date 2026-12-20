@@ -391,4 +391,44 @@ describe('AppUpdateBanner', () => {
     expect(bannerEn).not.toContain('中文首条亮点');
     expect(bannerEn).not.toContain('内部提交日志');
   });
+
+  it('中文主面 + 英文折叠（zh-top）摘要按界面语言摘取对应首条亮点', () => {
+    const zhTop = [
+      '## ✨ 本版本新增',
+      '',
+      '- ⚙️ **中文主面首条** — 更适合中文社区。',
+      '',
+      '<details>',
+      '<summary>🇬🇧 English Release Notes</summary>',
+      '',
+      '### ✨ New in this release',
+      '',
+      '- ⚙️ **English fold snippet** — cleaner releases.',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>📋 Commit Log · 完整变更记录 (1 条)</summary>',
+      '',
+      '- **engine** 内部提交日志',
+      '',
+      '</details>',
+    ].join('\n');
+
+    setI18nLang('zh');
+    setState({ release: { ...makeState().release!, body: zhTop } });
+    render(<AppUpdateBanner suppressed={false} />);
+    const bannerZh = container.querySelector('[data-app-update-banner]')!.textContent ?? '';
+    expect(bannerZh).toContain('中文主面首条');
+    expect(bannerZh).not.toContain('English fold snippet');
+    expect(bannerZh).not.toContain('内部提交日志');
+
+    act(() => {
+      setI18nLang('en');
+    });
+    const bannerEn = container.querySelector('[data-app-update-banner]')!.textContent ?? '';
+    expect(bannerEn).toContain('English fold snippet');
+    expect(bannerEn).not.toContain('中文主面首条');
+    expect(bannerEn).not.toContain('内部提交日志');
+  });
 });

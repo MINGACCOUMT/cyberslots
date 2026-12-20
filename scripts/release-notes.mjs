@@ -2,10 +2,11 @@
 /**
  * Generate formatted GitHub Release notes:
  *   - optional bilingual highlights layer (.github/release-notes/<tag>.md, or --highlights <file>):
- *     English highlights on top + <details><summary>🇨🇳 中文更新说明</summary>...</details>
- *   - when highlights exist, automated commit log (module groups + Maintenance) collapses into
- *     <details><summary>📋 Commit Log (...)</summary>; otherwise falls back to expanded "What's Changed"
- *   - download badge + OS download table + ChangeLog link
+ *     Chinese highlights on top + <details><summary>🇬🇧 English Release Notes</summary>...</details>
+ *     (legacy releases v1.1.3 / v1.2.0 / v1.2.1 keep English-top + Chinese-fold)
+ *   - when highlights exist, automated commit log (Chinese module groups + maintenance) collapses into
+ *     <details><summary>📋 Commit Log · 完整变更记录 (...)</summary> (keeps "Commit Log" anchor for older clients)
+ *   - download badge + OS download table ("Download based on your OS:" kept for older clients) + ChangeLog link
  *
  * Usage:
  *   node scripts/release-notes.mjs --repo owner/name --tag v1.0.2 --assets a.exe,b.dmg [--prev v1.0.1] [--out notes.md]
@@ -32,16 +33,16 @@ const BREAKING_ICON = '⚠️ ';
 const MODULES = [
   {
     id: 'engines',
-    title: '⚙️ Engines',
+    title: '⚙️ 引擎适配',
     scopes: new Set([
       'engine', 'engines', 'antigravity', 'agy', 'codex', 'claude', 'kimi', 'opencode', 'omp', 'pi', 'dsh',
       'provider', 'providers', 'model', 'models', 'xagent', 'subagent', 'cli', 'compat',
     ]),
   },
-  { id: 'race', title: '🏁 Model Racing', scopes: new Set(['race']) },
+  { id: 'race', title: '🏁 模型赛马', scopes: new Set(['race']) },
   {
     id: 'chat',
-    title: '💬 Chat & Sessions',
+    title: '💬 对话与会话',
     scopes: new Set([
       'session', 'sessions', 'chat', 'composer', 'queue', 'stream', 'sidechat', 'message', 'messages',
       'compact', 'compaction', 'goal', 'share', 'transcript', 'prompt',
@@ -49,22 +50,22 @@ const MODULES = [
   },
   {
     id: 'workspace',
-    title: '🗂️ Workspace & Files',
+    title: '🗂️ 工作区与文件',
     scopes: new Set(['workspace', 'worktree', 'git', 'files', 'fs', 'editor', 'preview', 'shell', 'terminal', 'search']),
   },
   {
     id: 'browser',
-    title: '🌐 Built-in Browser & Computer Use',
+    title: '🌐 内置浏览器与桌面控制',
     scopes: new Set(['webbrowser', 'browser', 'computer', 'computer-use']),
   },
   {
     id: 'remote',
-    title: '📱 Mobile & Remote',
+    title: '📱 手机与远程',
     scopes: new Set(['remote', 'mobile', 'pwa', 'sessionlink', 'link', 'push', 'relay']),
   },
   {
     id: 'ui',
-    title: '🎨 Interface',
+    title: '🎨 界面体验',
     scopes: new Set([
       'ui', 'renderer', 'theme', 'settings', 'sidebar', 'dock', 'rail', 'layout', 'i18n', 'toprails',
       'mission', 'usage', 'quota', 'stt', 'voice',
@@ -72,15 +73,15 @@ const MODULES = [
   },
   {
     id: 'platform',
-    title: '📦 Platform & Packaging',
+    title: '📦 平台与打包',
     scopes: new Set(['platform', 'packaging', 'release', 'dist', 'build', 'install', 'updater', 'update', 'linux', 'macos', 'windows']),
   },
   {
     id: 'security',
-    title: '🔒 Security & Privacy',
+    title: '🔒 安全与隐私',
     scopes: new Set(['security', 'privacy', 'pii', 'auth', 'permission', 'permissions']),
   },
-  { id: 'other', title: '🧩 Other Changes', scopes: null },
+  { id: 'other', title: '🧩 其他变更', scopes: null },
 ];
 
 /** Parse conventional commits into structured entries (either subject strings or { shortSha, subject }). */
@@ -216,24 +217,27 @@ export function formatReleaseNotes({ repo, tag, prevTag, commits, subjects, asse
     const logSections = [...sections];
     if (maintenance.length > 0) {
       const lines = maintenance.map((e) => formatMaintenanceEntry(e, repo)).join('\n');
-      logSections.push(`### 🔧 Maintenance (${maintenance.length})\n\n${lines}`);
+      logSections.push(`### 🔧 维护与内部变更 (${maintenance.length})\n\n${lines}`);
     }
     if (logSections.length > 0) {
-      const noun = entries.length === 1 ? 'commit' : 'commits';
+      // 保留 Commit Log 英文关键词，确保已发布的老版本客户端在 64KB 截断时仍可隔离未闭合折叠块。
       parts.push(
-        `<details>\n<summary>📋 Commit Log (${entries.length} ${noun})</summary>\n\n${logSections.join('\n\n')}\n\n</details>`,
+        `<details>\n<summary>📋 Commit Log · 完整变更记录 (${entries.length} 条)</summary>\n\n${logSections.join('\n\n')}\n\n</details>`,
       );
     }
   } else {
     if (sections.length > 0) {
-      parts.push(`## 📋 What's Changed\n\n${sections.join('\n\n')}`);
+      parts.push(`## 📋 更新内容\n\n${sections.join('\n\n')}`);
     }
     if (maintenance.length > 0) {
       const lines = maintenance.map((e) => formatMaintenanceEntry(e, repo)).join('\n');
-      parts.push(`<details>\n<summary>Maintenance (${maintenance.length})</summary>\n\n${lines}\n\n</details>`);
+      // 保留 Maintenance 英文关键词以兼容老版本客户端折叠隔离。
+      parts.push(
+        `<details>\n<summary>🔧 维护与内部变更 · Maintenance (${maintenance.length})</summary>\n\n${lines}\n\n</details>`,
+      );
     }
     if (entries.length === 0) {
-      parts.push(`## What's Changed\n\nRelease ${tag}.`);
+      parts.push(`## 更新内容\n\n版本 ${tag} 发布。`);
     }
   }
 
@@ -242,13 +246,14 @@ export function formatReleaseNotes({ repo, tag, prevTag, commits, subjects, asse
 
   const rows = buildOsDownloadRows(repo, tag, assetNames);
   if (rows.length > 0) {
+    // 保留 "### Download based on your OS:" 标题，确保已发布的老版本客户端弹窗仍可剥离重复下载表。
     parts.push(
       '### Download based on your OS:\n\n| OS | Download |\n| --- | --- |\n' + rows.join('\n'),
     );
   }
 
   if (prevTag) {
-    parts.push(`**List of all changes**: [ChangeLog](https://github.com/${repo}/compare/${prevTag}...${tag})`);
+    parts.push(`**完整变更对比**: [ChangeLog](https://github.com/${repo}/compare/${prevTag}...${tag})`);
   }
 
   return parts.join('\n\n') + '\n';
@@ -293,9 +298,13 @@ const DETAILS_TAG_RE = /<\/?details\b[^>]*>/gi;
 const SUMMARY_BLOCK_RE = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i;
 const ZH_FOLD_SUMMARY_RE = /中文更新说明|中文说明|简体中文|中文版/i;
 const ZH_FOLD_COMMENT_RE = /<!--\s*release-notes:zh\s*-->/i;
+const EN_FOLD_SUMMARY_RE = /English Release Notes|English Notes|English Version|\bEnglish\b/i;
+const EN_FOLD_COMMENT_RE = /<!--\s*release-notes:en\s*-->/i;
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const CONTRACT_REF_RE = /契约\s*\d+/u;
 const RELEASE_NOTE_FILENAME_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.md$/;
+/** 存量历史发布沿用旧版「英文主面 + 中文折叠」校验，不再回改历史文件；后续版本一律走中文主面。 */
+const LEGACY_EN_TOP_FILES = new Set(['v1.1.3.md', 'v1.2.0.md', 'v1.2.1.md']);
 
 /** 按 CommonMark 代码围栏把正文切分为「围栏内 / 围栏外」连续片段。 */
 function splitFenceChunks(text) {
@@ -397,7 +406,8 @@ function parseDetailsFolds(chunks) {
 }
 
 /** 校验单份 `.github/release-notes/<tag>.md` 精选说明是否符合双语出版规范（契约 841）。 */
-export function validateReleaseNotesHighlight(content, fileLabel = 'release-notes.md') {
+export function validateReleaseNotesHighlight(content, fileLabel = 'release-notes.md', options = {}) {
+  const mode = options?.mode === 'en-top' ? 'en-top' : 'zh-top';
   const problems = [];
   const normalized = String(content ?? '').replace(/\r\n?/g, '\n');
   if (!normalized.trim()) {
@@ -424,54 +434,96 @@ export function validateReleaseNotesHighlight(content, fileLabel = 'release-note
 
   const outsideAllText = outside.map((c) => c.text).join('');
   const outsideNonFence = outside.filter((c) => !c.fenced).map((c) => c.text).join('');
-  if (!outsideAllText.trim()) {
-    problems.push(`${fileLabel}: <details> 之外缺少英文主屏更新说明`);
-  } else {
-    const cjkLineIdx = outsideAllText.split('\n').findIndex((line) => CJK_RE.test(line));
-    if (cjkLineIdx >= 0) {
-      problems.push(`${fileLabel}: 英文主屏（<details> 之外）禁止出现中文或全角标点（第 ${cjkLineIdx + 1} 行）`);
-    }
-  }
   if (/<summary\b/i.test(outsideNonFence)) {
     problems.push(`${fileLabel}: <summary> 必须位于 <details> 折叠块内部`);
   }
 
-  const zhFolds = [];
-  for (const fold of folds) {
-    const foldNonFence = fold.filter((c) => !c.fenced).map((c) => c.text).join('');
-    const foldAll = fold.map((c) => c.text).join('');
-    const summaryMatch = SUMMARY_BLOCK_RE.exec(foldNonFence);
-    const summaryText = (summaryMatch?.[1] ?? '').trim();
-    const isZh = ZH_FOLD_SUMMARY_RE.test(summaryText) || ZH_FOLD_COMMENT_RE.test(foldNonFence);
-    if (!isZh) continue;
-    const bodyWithoutSummary = foldAll
-      .replace(SUMMARY_BLOCK_RE, '')
-      .replace(HTML_COMMENT_RE, '')
-      .trim();
-    zhFolds.push({ summaryText, bodyWithoutSummary });
-  }
-  if (zhFolds.length === 0) {
-    problems.push(
-      `${fileLabel}: 缺少中文折叠块（需包含 <details><summary>🇨🇳 中文更新说明</summary> 或 <!-- release-notes:zh -->）`,
-    );
-  } else if (zhFolds.every((z) => !z.bodyWithoutSummary)) {
-    problems.push(`${fileLabel}: 中文折叠块正文为空`);
+  if (mode === 'en-top') {
+    if (!outsideAllText.trim()) {
+      problems.push(`${fileLabel}: <details> 之外缺少英文主屏更新说明`);
+    } else {
+      const cjkLineIdx = outsideAllText.split('\n').findIndex((line) => CJK_RE.test(line));
+      if (cjkLineIdx >= 0) {
+        problems.push(`${fileLabel}: 英文主屏（<details> 之外）禁止出现中文或全角标点（第 ${cjkLineIdx + 1} 行）`);
+      }
+    }
+
+    const zhFolds = [];
+    for (const fold of folds) {
+      const foldNonFence = fold.filter((c) => !c.fenced).map((c) => c.text).join('');
+      const foldAll = fold.map((c) => c.text).join('');
+      const summaryMatch = SUMMARY_BLOCK_RE.exec(foldNonFence);
+      const summaryText = (summaryMatch?.[1] ?? '').trim();
+      const isZh = ZH_FOLD_SUMMARY_RE.test(summaryText) || ZH_FOLD_COMMENT_RE.test(foldNonFence);
+      if (!isZh) continue;
+      const bodyWithoutSummary = foldAll
+        .replace(SUMMARY_BLOCK_RE, '')
+        .replace(HTML_COMMENT_RE, '')
+        .trim();
+      zhFolds.push({ summaryText, bodyWithoutSummary });
+    }
+    if (zhFolds.length === 0) {
+      problems.push(
+        `${fileLabel}: 缺少中文折叠块（需包含 <details><summary>🇨🇳 中文更新说明</summary> 或 <!-- release-notes:zh -->）`,
+      );
+    } else if (zhFolds.every((z) => !z.bodyWithoutSummary)) {
+      problems.push(`${fileLabel}: 中文折叠块正文为空`);
+    }
+  } else {
+    if (!outsideAllText.trim()) {
+      problems.push(`${fileLabel}: <details> 之外缺少中文主屏更新说明`);
+    } else if (!CJK_RE.test(outsideAllText)) {
+      problems.push(`${fileLabel}: 中文主屏（<details> 之外）未检测到中文内容，请将中文更新说明置于顶层`);
+    }
+
+    const enFolds = [];
+    for (const fold of folds) {
+      const foldNonFence = fold.filter((c) => !c.fenced).map((c) => c.text).join('');
+      const foldAll = fold.map((c) => c.text).join('');
+      const summaryMatch = SUMMARY_BLOCK_RE.exec(foldNonFence);
+      const summaryText = (summaryMatch?.[1] ?? '').trim();
+      const isEn = EN_FOLD_SUMMARY_RE.test(summaryText) || EN_FOLD_COMMENT_RE.test(foldNonFence);
+      if (!isEn) continue;
+      const bodyWithoutSummary = foldAll
+        .replace(SUMMARY_BLOCK_RE, '')
+        .replace(HTML_COMMENT_RE, '')
+        .trim();
+      enFolds.push({ summaryText, bodyWithoutSummary });
+    }
+    if (enFolds.length === 0) {
+      problems.push(
+        `${fileLabel}: 缺少英文折叠块（需包含 <details><summary>🇬🇧 English Release Notes</summary> 或 <!-- release-notes:en -->）`,
+      );
+    } else {
+      if (enFolds.every((e) => !e.bodyWithoutSummary)) {
+        problems.push(`${fileLabel}: 英文折叠块正文为空`);
+      }
+      for (const e of enFolds) {
+        if (CJK_RE.test(e.summaryText)) {
+          problems.push(`${fileLabel}: 英文折叠块标题禁止出现中文或全角标点`);
+        }
+        const cjkLineIdx = e.bodyWithoutSummary.split('\n').findIndex((line) => CJK_RE.test(line));
+        if (cjkLineIdx >= 0) {
+          problems.push(`${fileLabel}: 英文折叠块正文禁止出现中文或全角标点`);
+        }
+      }
+    }
   }
 
   const allNonFence = chunks.filter((c) => !c.fenced).map((c) => c.text).join('');
-  if (/^#{1,6}\s*(?:📋\s*)?What's Changed\b/im.test(allNonFence)) {
-    problems.push(`${fileLabel}: 禁止手写 "## 📋 What's Changed"（由脚本自动汇总并折叠）`);
+  if (/^#{1,6}\s*(?:📋\s*)?(?:What's Changed\b|更新内容\s*$)/im.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 "What's Changed / 更新内容" 区块（由脚本自动汇总并折叠）`);
   }
-  if (/^#{1,6}\s*Download based on your OS\b/im.test(allNonFence)) {
-    problems.push(`${fileLabel}: 禁止手写 "### Download based on your OS:" 下载表（由脚本自动生成）`);
+  if (/^#{1,6}\s*(?:Download based on your OS\b|按系统下载)/im.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 "Download based on your OS / 按系统下载" 下载表（由脚本自动生成）`);
   }
-  if (/<summary\b[^>]*>[^<]*(?:📋\s*Commit Log|Maintenance\s*\(\d+\))/i.test(allNonFence)) {
-    problems.push(`${fileLabel}: 禁止手写 Commit Log / Maintenance 折叠块（由脚本自动汇总）`);
+  if (/<summary\b[^>]*>[^<]*(?:Commit Log|完整变更记录|Maintenance\s*\(\d+\)|维护与内部变更)/i.test(allNonFence)) {
+    problems.push(`${fileLabel}: 禁止手写 Commit Log / 完整变更记录 / Maintenance 折叠块（由脚本自动汇总）`);
   }
   if (/img\.shields\.io\/github\/downloads\//i.test(allNonFence)) {
     problems.push(`${fileLabel}: 禁止手写下载量徽章（由脚本自动生成）`);
   }
-  if (/^\*\*List of all changes\*\*:\s*\[ChangeLog\]/im.test(allNonFence)) {
+  if (/^\*\*(?:List of all changes|完整变更对比)\*\*:\s*\[ChangeLog\]/im.test(allNonFence)) {
     problems.push(`${fileLabel}: 禁止手写 ChangeLog 对比链接（由脚本自动生成）`);
   }
 
@@ -482,7 +534,7 @@ export function validateReleaseNotesHighlight(content, fileLabel = 'release-note
 export function checkReleaseNotesDir(rootDir = ROOT) {
   const notesDir = resolve(rootDir, '.github', 'release-notes');
   if (!existsSync(notesDir)) {
-    return { checkedCount: 0, problems: ['缺少 .github/release-notes 目录'] };
+    return { checkedCount: 0, zhTopCount: 0, legacyCount: 0, problems: ['缺少 .github/release-notes 目录'] };
   }
   const entries = readdirSync(notesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   const problems = [];
@@ -500,14 +552,19 @@ export function checkReleaseNotesDir(rootDir = ROOT) {
   }
   if (noteFiles.length === 0) {
     problems.push('.github/release-notes/ 下扫描到 0 个 v*.md 文件（空扫描拒绝）');
-    return { checkedCount: 0, problems };
+    return { checkedCount: 0, zhTopCount: 0, legacyCount: 0, problems };
   }
+  let zhTopCount = 0;
+  let legacyCount = 0;
   for (const name of noteFiles) {
     const rel = `.github/release-notes/${name}`;
     const content = readFileSync(join(notesDir, name), 'utf8');
-    problems.push(...validateReleaseNotesHighlight(content, rel));
+    const isLegacy = LEGACY_EN_TOP_FILES.has(name);
+    if (isLegacy) legacyCount += 1;
+    else zhTopCount += 1;
+    problems.push(...validateReleaseNotesHighlight(content, rel, { mode: isLegacy ? 'en-top' : 'zh-top' }));
   }
-  return { checkedCount: noteFiles.length, problems };
+  return { checkedCount: noteFiles.length, zhTopCount, legacyCount, problems };
 }
 
 /** 校验门禁双处真实接线：package.json `typecheck:web` 与 scripts/run-gates.mjs `ci-static`。 */
@@ -549,7 +606,7 @@ function readActualWiring(rootDir = ROOT) {
 }
 
 function runCheck(rootDir = ROOT, verifyWiring = true) {
-  const { checkedCount, problems } = checkReleaseNotesDir(rootDir);
+  const { checkedCount, zhTopCount, legacyCount, problems } = checkReleaseNotesDir(rootDir);
   if (verifyWiring) {
     problems.push(...checkWiring(readActualWiring(rootDir)));
   }
@@ -558,7 +615,9 @@ function runCheck(rootDir = ROOT, verifyWiring = true) {
     for (const p of problems) console.error(`  ✗ ${p}`);
     process.exit(1);
   }
-  console.log(`[release-notes] check 通过（已校验 ${checkedCount} 份发布说明${verifyWiring ? ' + 双处门禁接线' : ''}）。`);
+  console.log(
+    `[release-notes] check 通过（已校验 ${checkedCount} 份发布说明：中文主面 ${zhTopCount} / 历史英文主面 ${legacyCount}${verifyWiring ? ' + 双处门禁接线' : ''}）。`,
+  );
 }
 
 function runSelftest() {
@@ -589,11 +648,11 @@ function runSelftest() {
     commits,
     assetNames: assets,
   });
-  assert.match(md, /## 📋 What's Changed/);
-  assert.match(md, /### ⚙️ Engines/);
-  assert.match(md, /### 🏁 Model Racing/);
-  assert.match(md, /### 💬 Chat & Sessions/);
-  assert.match(md, /### 🎨 Interface/);
+  assert.match(md, /## 📋 更新内容/);
+  assert.match(md, /### ⚙️ 引擎适配/);
+  assert.match(md, /### 🏁 模型赛马/);
+  assert.match(md, /### 💬 对话与会话/);
+  assert.match(md, /### 🎨 界面体验/);
   assert.match(
     md,
     /- \*\*session\*\* add archive delete flow \(\[abc1234\]\(https:\/\/github\.com\/seeyaSisyphus\/cyberslots\/commit\/abc1234\)\)/,
@@ -601,7 +660,7 @@ function runSelftest() {
   assert.match(md, /- 🐛 \*\*ui\*\* clear skill proposal recheck timer on unmount/);
   assert.match(md, /- ⚡ \*\*engine\*\* trim wire capture frames/);
   assert.match(md, /- ⚠️ drop legacy transport/);
-  assert.match(md, /<details>[\s\S]*<summary>Maintenance \(2\)<\/summary>/);
+  assert.match(md, /<details>[\s\S]*<summary>🔧 维护与内部变更 · Maintenance \(2\)<\/summary>/);
   assert.match(md, /- \*\*chore\(release\)\*\* bump version to 1\.0\.2/);
   assert.match(md, /- \*\*test\(engine\)\*\* add replay scenario/);
   assert.doesNotMatch(md, /^## Features/m);
@@ -609,7 +668,7 @@ function runSelftest() {
   assert.match(md, /\| Windows \| /);
   assert.match(md, /\| macOS \| /);
   assert.match(md, /\| Linux \| /);
-  assert.match(md, /\[ChangeLog\]\(https:\/\/github\.com\/seeyaSisyphus\/cyberslots\/compare\/v1\.0\.1\.\.\.v1\.0\.2\)/);
+  assert.match(md, /\*\*完整变更对比\*\*: \[ChangeLog\]\(https:\/\/github\.com\/seeyaSisyphus\/cyberslots\/compare\/v1\.0\.1\.\.\.v1\.0\.2\)/);
 
   const withHighlights = formatReleaseNotes({
     repo: 'seeyaSisyphus/cyberslots',
@@ -618,15 +677,15 @@ function runSelftest() {
     commits,
     assetNames: assets,
     highlights:
-      '## ✨ New in this release\n\n- ⚙️ **Big news**\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n### ✨ 本版本新增\n\n- ⚙️ **重磅更新**\n\n</details>',
+      '## ✨ 本版本新增\n\n- ⚙️ **重磅更新**\n\n<details>\n<summary>🇬🇧 English Release Notes</summary>\n\n### ✨ New in this release\n\n- ⚙️ **Big news**\n\n</details>',
   });
   assert.match(
     withHighlights,
-    /^## ✨ New in this release\n\n- ⚙️ \*\*Big news\*\*[\s\S]*<summary>🇨🇳 中文更新说明<\/summary>[\s\S]*<details>\n<summary>📋 Commit Log \(7 commits\)<\/summary>/,
+    /^## ✨ 本版本新增\n\n- ⚙️ \*\*重磅更新\*\*[\s\S]*<summary>🇬🇧 English Release Notes<\/summary>[\s\S]*<details>\n<summary>📋 Commit Log · 完整变更记录 \(7 条\)<\/summary>/,
   );
-  assert.doesNotMatch(withHighlights, /^## 📋 What's Changed/m);
-  assert.match(withHighlights, /### ⚙️ Engines/);
-  assert.match(withHighlights, /### 🔧 Maintenance \(2\)/);
+  assert.doesNotMatch(withHighlights, /^## 📋 更新内容/m);
+  assert.match(withHighlights, /### ⚙️ 引擎适配/);
+  assert.match(withHighlights, /### 🔧 维护与内部变更 \(2\)/);
   assert.doesNotMatch(withHighlights, /<summary>Maintenance \(2\)<\/summary>/);
 
   const withHighlightsSingle = formatReleaseNotes({
@@ -634,19 +693,19 @@ function runSelftest() {
     tag: 'v1.0.2',
     commits: [{ shortSha: 'abc1234', subject: 'feat(race): single commit' }],
     assetNames: [],
-    highlights: '## ✨ New in this release\n\n- 🏁 **Race**',
+    highlights: '## ✨ 本版本新增\n\n- 🏁 **赛马**',
   });
-  assert.match(withHighlightsSingle, /<summary>📋 Commit Log \(1 commit\)<\/summary>/);
+  assert.match(withHighlightsSingle, /<summary>📋 Commit Log · 完整变更记录 \(1 条\)<\/summary>/);
 
   const withHighlightsEmpty = formatReleaseNotes({
     repo: 'seeyaSisyphus/cyberslots',
     tag: 'v1.0.2',
     commits: [],
     assetNames: [],
-    highlights: '## ✨ New in this release\n\n- Notes only',
+    highlights: '## ✨ 本版本新增\n\n- 仅更新说明',
   });
   assert.doesNotMatch(withHighlightsEmpty, /Commit Log/);
-  assert.doesNotMatch(withHighlightsEmpty, /## What's Changed/);
+  assert.doesNotMatch(withHighlightsEmpty, /## 更新内容/);
 
   const plain = formatReleaseNotes({
     repo: 'seeyaSisyphus/cyberslots',
@@ -662,17 +721,135 @@ function runSelftest() {
     commits: [],
     assetNames: [],
   });
-  assert.match(fallback, /## What's Changed\n\nRelease v1\.0\.2\./);
+  assert.match(fallback, /## 更新内容\n\n版本 v1\.0\.2 发布。/);
 
-  // --- 双语校验正反例 ---
-  const validBilingual = [
-    '## ✨ New in this release',
+  // --- 新规范（中文主面 + 英文折叠）校验正反例 ---
+  const validZhTop = [
+    '## ✨ 本版本新增',
+    '',
+    '- ⚙️ **启动更快** — 缩短冷启动耗时。',
+    '',
+    '## 🐛 问题修复',
+    '',
+    '- 🧹 **会话清理** — 退出时移除过期临时文件。',
+    '',
+    '<details>',
+    '<summary>🇬🇧 English Release Notes</summary>',
+    '',
+    '### ✨ New in this release',
     '',
     '- ⚙️ **Faster startup** — trims initial load latency.',
     '',
-    '## 🐛 Bug fixes',
+    '</details>',
     '',
-    '- 🧹 **Session cleanup** — removes stale temp files on exit.',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validZhTop, 'valid-zh-top.md'), []);
+
+  const validEnComment = [
+    '## ✨ 本版本新增',
+    '',
+    '- ⚙️ **功能** — 用户向说明。',
+    '',
+    '<details>',
+    '<summary>Localized Notes</summary>',
+    '<!-- release-notes:en -->',
+    '',
+    '- ⚙️ **Feature** — user summary.',
+    '',
+    '</details>',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validEnComment, 'en-comment.md'), []);
+
+  const validWithFence = [
+    '## ✨ 本版本新增',
+    '',
+    '- ⚙️ **Markdown 渲染** — 保留代码块内的折叠标签：',
+    '',
+    '```html',
+    '<details><summary>literal sample</summary></details>',
+    '```',
+    '',
+    '<details>',
+    '<summary>🇬🇧 English Release Notes</summary>',
+    '',
+    '- ⚙️ **Rendering polish** — fenced tags are preserved verbatim.',
+    '',
+    '</details>',
+  ].join('\n');
+  assert.deepEqual(validateReleaseNotesHighlight(validWithFence, 'fenced.md'), []);
+
+  const expectInvalid = (label, text, needle, options) => {
+    const errs = validateReleaseNotesHighlight(text, `${label}.md`, options);
+    assert.ok(
+      errs.some((e) => e.includes(needle)),
+      `${label} 应检出「${needle}」，实际：${errs.join('；') || '（空）'}`,
+    );
+  };
+  expectInvalid('empty', '   \n', '内容为空');
+  expectInvalid('unclosed-fence', '## ✨ 新增\n\n```ts\nconst x = 1;\n', '未闭合的代码围栏');
+  expectInvalid('unclosed-details', '## ✨ 新增\n\n- 甲\n\n<details>\n<summary>🇬🇧 English Release Notes</summary>\n\n- A\n', '未闭合的 <details>');
+  expectInvalid('extra-close', '## ✨ 新增\n\n- 甲\n</details>\n', '多余的 </details>');
+  expectInvalid('stray-summary', '## ✨ 新增\n\n<summary>🇬🇧 English Release Notes</summary>\n', '必须位于 <details> 折叠块内部');
+  expectInvalid('missing-zh-main', '<details>\n<summary>🇬🇧 English Release Notes</summary>\n\n- A\n</details>', '缺少中文主屏');
+  expectInvalid('en-only-main', validZhTop.replace('## ✨ 本版本新增\n\n- ⚙️ **启动更快** — 缩短冷启动耗时。\n\n## 🐛 问题修复\n\n- 🧹 **会话清理** — 退出时移除过期临时文件。', '## ✨ New\n\n- Fast startup.'), '未检测到中文内容');
+  expectInvalid('missing-en-fold', '## ✨ 本版本新增\n\n- ⚙️ **启动更快** — 缩短耗时。', '缺少英文折叠块');
+  expectInvalid(
+    'empty-en-fold',
+    '## ✨ 本版本新增\n\n- 甲\n\n<details>\n<summary>🇬🇧 English Release Notes</summary>\n\n</details>',
+    '英文折叠块正文为空',
+  );
+  expectInvalid('cjk-in-en-fold', validZhTop.replace('trims initial load latency', '缩短加载耗时'), '英文折叠块正文禁止出现中文');
+  expectInvalid('fullwidth-in-en-fold', validZhTop.replace('load latency.', 'load latency，'), '英文折叠块正文禁止出现中文');
+  expectInvalid(
+    'cjk-in-en-fold-summary',
+    validZhTop.replace('🇬🇧 English Release Notes', '🇬🇧 English 英文版'),
+    '英文折叠块标题禁止出现中文',
+  );
+
+  // 动态拼接占位编号，避免被 scripts/agents-md.mjs 的 CODE_REF_RE 识别为代码引用
+  const fakeContractRef = '契' + '约 999';
+  expectInvalid('contract-in-zh-main', validZhTop.replace('缩短冷启动耗时', `见${fakeContractRef}`), '内部契约编号');
+  expectInvalid('contract-in-en-fold', validZhTop.replace('trims initial load latency', `see ${fakeContractRef}`), '内部契约编号');
+  expectInvalid('dup-whats-changed', `${validZhTop}\n## 📋 What's Changed\n\n- foo\n`, "What's Changed");
+  expectInvalid('dup-cn-changelog-heading', `${validZhTop}\n## 📋 更新内容\n\n- 甲\n`, '更新内容');
+  expectInvalid('dup-os-table', `${validZhTop}\n### Download based on your OS:\n`, 'Download based on your OS');
+  expectInvalid('dup-cn-os-table', `${validZhTop}\n### 按系统下载\n`, '按系统下载');
+  expectInvalid(
+    'dup-commit-log',
+    `${validZhTop}\n<details>\n<summary>📋 Commit Log · 完整变更记录 (3 条)</summary>\n\n- a\n\n</details>\n`,
+    'Commit Log',
+  );
+  expectInvalid(
+    'dup-cn-commit-log',
+    `${validZhTop}\n<details>\n<summary>📋 完整变更记录 (3 条)</summary>\n\n- 甲\n\n</details>\n`,
+    '完整变更记录',
+  );
+  expectInvalid(
+    'dup-maintenance',
+    `${validZhTop}\n<details>\n<summary>Maintenance (2)</summary>\n\n- chore\n\n</details>\n`,
+    'Maintenance',
+  );
+  expectInvalid(
+    'dup-dl-badge',
+    `${validZhTop}\n![dl](https://img.shields.io/github/downloads/a/b/v1.0.0/total)\n`,
+    '下载量徽章',
+  );
+  expectInvalid(
+    'dup-changelog',
+    `${validZhTop}\n**List of all changes**: [ChangeLog](https://github.com/a/b/compare/v1.0.0...v1.0.1)\n`,
+    'ChangeLog',
+  );
+  expectInvalid(
+    'dup-cn-changelog',
+    `${validZhTop}\n**完整变更对比**: [ChangeLog](https://github.com/a/b/compare/v1.0.0...v1.0.1)\n`,
+    'ChangeLog',
+  );
+
+  // --- 历史格式（英文主面 + 中文折叠）兼容正反例 ---
+  const legacyEnTop = [
+    '## ✨ New in this release',
+    '',
+    '- ⚙️ **Faster startup** — trims initial load latency.',
     '',
     '<details>',
     '<summary>🇨🇳 中文更新说明</summary>',
@@ -684,88 +861,9 @@ function runSelftest() {
     '</details>',
     '',
   ].join('\n');
-  assert.deepEqual(validateReleaseNotesHighlight(validBilingual, 'valid.md'), []);
-
-  const validZhComment = [
-    '## ✨ New in this release',
-    '',
-    '- ⚙️ **Feature** — user summary.',
-    '',
-    '<details>',
-    '<summary>Localized Notes</summary>',
-    '<!-- release-notes:zh -->',
-    '',
-    '- ⚙️ **功能** — 用户向说明。',
-    '',
-    '</details>',
-  ].join('\n');
-  assert.deepEqual(validateReleaseNotesHighlight(validZhComment, 'zh-comment.md'), []);
-
-  const validWithFence = [
-    '## ✨ New in this release',
-    '',
-    '- ⚙️ **Markdown rendering** — preserves fenced tags:',
-    '',
-    '```html',
-    '<details><summary>literal sample</summary></details>',
-    '```',
-    '',
-    '<details>',
-    '<summary>🇨🇳 中文更新说明</summary>',
-    '',
-    '- ⚙️ **渲染优化** — 围栏内的折叠标签字面量不会误触折叠。',
-    '',
-    '</details>',
-  ].join('\n');
-  assert.deepEqual(validateReleaseNotesHighlight(validWithFence, 'fenced.md'), []);
-
-  const expectInvalid = (label, text, needle) => {
-    const errs = validateReleaseNotesHighlight(text, `${label}.md`);
-    assert.ok(
-      errs.some((e) => e.includes(needle)),
-      `${label} 应检出「${needle}」，实际：${errs.join('；') || '（空）'}`,
-    );
-  };
-  expectInvalid('empty', '   \n', '内容为空');
-  expectInvalid('unclosed-fence', '## ✨ New\n\n```ts\nconst x = 1;\n', '未闭合的代码围栏');
-  expectInvalid('unclosed-details', '## ✨ New\n\n- A\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n- 甲\n', '未闭合的 <details>');
-  expectInvalid('extra-close', '## ✨ New\n\n- A\n</details>\n', '多余的 </details>');
-  expectInvalid('stray-summary', '## ✨ New\n\n<summary>🇨🇳 中文更新说明</summary>\n', '必须位于 <details> 折叠块内部');
-  expectInvalid('missing-en-main', '<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n- 甲\n</details>', '缺少英文主屏');
-  expectInvalid('cjk-in-en', validBilingual.replace('trims initial load latency', '缩短加载耗时'), '禁止出现中文');
-  expectInvalid('fullwidth-in-en', validBilingual.replace('load latency.', 'load latency，'), '禁止出现中文');
-  expectInvalid('missing-zh-fold', '## ✨ New in this release\n\n- ⚙️ **Feature** — summary.', '缺少中文折叠块');
-  expectInvalid(
-    'empty-zh-fold',
-    '## ✨ New\n\n- A\n\n<details>\n<summary>🇨🇳 中文更新说明</summary>\n\n</details>',
-    '中文折叠块正文为空',
-  );
-  // 动态拼接占位编号，避免被 scripts/agents-md.mjs 的 CODE_REF_RE 识别为代码引用
-  const fakeContractRef = '契' + '约 999';
-  expectInvalid('contract-in-en', validBilingual.replace('trims initial load latency', `see ${fakeContractRef}`), '内部契约编号');
-  expectInvalid('contract-in-zh', validBilingual.replace('缩短冷启动耗时', `见${fakeContractRef}`), '内部契约编号');
-  expectInvalid('dup-whats-changed', `${validBilingual}\n## 📋 What's Changed\n\n- foo\n`, "What's Changed");
-  expectInvalid('dup-os-table', `${validBilingual}\n### Download based on your OS:\n`, 'Download based on your OS');
-  expectInvalid(
-    'dup-commit-log',
-    `${validBilingual}\n<details>\n<summary>📋 Commit Log (3 commits)</summary>\n\n- a\n\n</details>\n`,
-    'Commit Log',
-  );
-  expectInvalid(
-    'dup-maintenance',
-    `${validBilingual}\n<details>\n<summary>Maintenance (2)</summary>\n\n- chore\n\n</details>\n`,
-    'Maintenance',
-  );
-  expectInvalid(
-    'dup-dl-badge',
-    `${validBilingual}\n![dl](https://img.shields.io/github/downloads/a/b/v1.0.0/total)\n`,
-    '下载量徽章',
-  );
-  expectInvalid(
-    'dup-changelog',
-    `${validBilingual}\n**List of all changes**: [ChangeLog](https://github.com/a/b/compare/v1.0.0...v1.0.1)\n`,
-    'ChangeLog',
-  );
+  assert.deepEqual(validateReleaseNotesHighlight(legacyEnTop, 'v1.2.1.md', { mode: 'en-top' }), []);
+  expectInvalid('legacy-cjk-in-en', legacyEnTop.replace('trims initial load latency', '缩短加载耗时'), '英文主屏', { mode: 'en-top' });
+  expectInvalid('legacy-missing-zh-fold', '## ✨ New in this release\n\n- Feature.', '缺少中文折叠块', { mode: 'en-top' });
 
   // --- 目录扫描正反例 ---
   const tmpRoot = mkdtempSync(join(tmpdir(), 'cs-release-notes-'));
@@ -778,16 +876,25 @@ function runSelftest() {
     const emptyDirRes = checkReleaseNotesDir(tmpRoot);
     assert.ok(emptyDirRes.problems.some((p) => p.includes('空扫描拒绝')));
 
-    writeFileSync(join(notesDir, '1.1.4.md'), validBilingual, 'utf8');
+    writeFileSync(join(notesDir, '1.2.2.md'), validZhTop, 'utf8');
     const badNameRes = checkReleaseNotesDir(tmpRoot);
     assert.ok(badNameRes.problems.some((p) => p.includes('必须带 v 前缀')));
 
-    rmSync(join(notesDir, '1.1.4.md'));
-    writeFileSync(join(notesDir, 'v1.1.4.md'), validBilingual, 'utf8');
+    rmSync(join(notesDir, '1.2.2.md'));
+    // 新版本若仍沿用英文主面必须被拦
+    writeFileSync(join(notesDir, 'v1.2.2.md'), legacyEnTop, 'utf8');
+    const legacyOnNewRes = checkReleaseNotesDir(tmpRoot);
+    assert.ok(legacyOnNewRes.problems.some((p) => p.includes('未检测到中文内容') || p.includes('缺少英文折叠块')));
+
+    // 历史版本 + 新版本混存时各按对应规则通过
+    writeFileSync(join(notesDir, 'v1.2.1.md'), legacyEnTop, 'utf8');
+    writeFileSync(join(notesDir, 'v1.2.2.md'), validZhTop, 'utf8');
     writeFileSync(join(notesDir, 'README.md'), '# Release notes\n', 'utf8');
     const goodDirRes = checkReleaseNotesDir(tmpRoot);
     assert.deepEqual(goodDirRes.problems, []);
-    assert.equal(goodDirRes.checkedCount, 1);
+    assert.equal(goodDirRes.checkedCount, 2);
+    assert.equal(goodDirRes.zhTopCount, 1);
+    assert.equal(goodDirRes.legacyCount, 1);
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
