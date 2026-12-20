@@ -34,7 +34,12 @@ import { useT } from '../i18n';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useDesktopPlanAnnotation } from '../hooks/usePlanAnnotation';
 import { isPlanWorktreeIsolateBusy, usePlanWorktreeIsolate } from '../hooks/usePlanWorktreeIsolate';
-import { downloadMarkdown, extractPlanTitle } from '../planDoc';
+import {
+  downloadMarkdown,
+  extractPlanTitle,
+  resolvePlanImplementState,
+  resolvePlanImplementTipKey,
+} from '../planDoc';
 import { BrandSpinner } from './brand';
 import MdLink from './MdLink';
 import { MdRender } from './MdRender';
@@ -85,15 +90,38 @@ export default function PlanDocPanel({
   const isRaceRole = useRaceStore((s) =>
     Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
   );
-  const busy = useChatStore((s) => {
-    const st = s.sessions.find((m) => m.id === sessionId)?.status;
-    if (st === 'awaiting') {
-      return (s.ui[sessionId]?.messages ?? []).some(
-        (m) => (m.kind === 'permission' || m.kind === 'ask_user') && !m.answeredOptionId,
-      );
-    }
-    return st === 'running' || !!s.sending[sessionId] || !!s.dispatching[sessionId];
-  });
+  // 会话在途（running/sending/dispatching）时禁用「按此计划实施」。
+  // awaiting 态分流（见 resolvePlanImplementState，与 PlanDocCard 同源）：
+  //   - 无未答卡（opencode plan_exit）：放行答 Yes 解铃；
+  //   - 唯一未答卡正是本计划的 planReview 卡且恰有一个 allow_once 选项：放行并直接代理批准；
+  //   - 多个 allow_once 选项 / 其他未答卡：保持禁用并给出准确提示（不再一律误写「执行中」）。
+  const blockReason = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: text,
+    }).blockReason,
+  );
+  const proxyRequestId = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: text,
+    }).proxyRequestId,
+  );
+  const proxyOptionId = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: text,
+    }).proxyOptionId,
+  );
   // 「在 Worktree 中实施」专门用于替代源会话的 awaiting 计划审批，仅在运行/启动/投递或隔离在途时禁用。
   const isolateActionBusy = useChatStore((s) => {
     const st = s.sessions.find((m) => m.id === sessionId)?.status;
@@ -133,7 +161,12 @@ export default function PlanDocPanel({
       mountedRef.current = false;
     };
   }, []);
-  const implementBusy = busy || planWt.busy || implementing;
+  const implementBusy = blockReason !== 'none' || planWt.busy || implementing;
+  const implementTipKey = resolvePlanImplementTipKey({
+    worktreeBusy: planWt.busy,
+    blockReason,
+    implementing,
+  });
   const isolateBusy = isolateActionBusy || planWt.busy || implementing;
   // 复制反馈统一走 useCopyFeedback（成功才变对勾、定时器随卸载清理）。
   const { isCopied, copy: copyText } = useCopyFeedback();
@@ -282,9 +315,11 @@ export default function PlanDocPanel({
     const planGen = coord ? ++coord.planGen : 0;
     void runPlanImplementSingleFlight(startedSession, async () => {
       try {
-        if (planExitRequestId) {
-          // opencode plan_exit 原生通道：等待应答成功后再落已实施标记并关闭面板，失败保留可重试。
-          await useChatStore.getState().answerPermissionTo(startedSession, planExitRequestId, 'Yes');
+        const targetRequestId = proxyRequestId && proxyOptionId ? proxyRequestId : planExitRequestId;
+        const targetOptionId = proxyRequestId && proxyOptionId ? proxyOptionId : 'Yes';
+        if (targetRequestId) {
+          // 计划审批卡直通代理或 opencode plan_exit 原生通道：等待应答成功后再落已实施标记并关闭面板，失败保留可重试。
+          await useChatStore.getState().answerPermissionTo(startedSession, targetRequestId, targetOptionId);
           if (isSessionMemoryDeleted(startedSession)) return;
           if (coord && coord.planGen !== planGen) return;
           if (startedMsgId) useChatStore.getState().markPlanImplemented(startedSession, startedMsgId);
@@ -632,11 +667,11 @@ export default function PlanDocPanel({
                 {planWt.busy ? t('worktreeIsolatePlanBusy') : t('worktreeIsolatePlanBtn')}
               </button>
             )}
-            <Tip content={planWt.busy ? t('worktreeIsolatePlanBusy') : busy ? t('running') : undefined}>
+            <Tip content={implementTipKey ? t(implementTipKey) : undefined} disabled={!implementTipKey}>
             <button
               onClick={implement}
               disabled={implementBusy}
-              className={`flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line px-3 py-2 text-ui font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line px-3 py-2 text-ui font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:cursor-default disabled:opacity-40 ${
                 planWt.eligible ? 'min-w-[172px] flex-1' : 'w-full'
               }`}
             >

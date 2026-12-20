@@ -21,6 +21,7 @@ import { resetPlanImplementForTest } from '../../../store/promptDelivery';
 import { useRaceStore } from '../../../store/raceStore';
 import { useToastStore } from '../../../store/toastStore';
 import PlanDocPanel from '../../PlanDocPanel';
+import { resolvePlanImplementState, resolvePlanImplementTipKey } from '../../../planDoc';
 import { PlanDocCard } from './PlanDocCard';
 
 const roots: Root[] = [];
@@ -302,8 +303,10 @@ describe('PlanDocCard 1A 并排按钮', () => {
     expect(toast?.message).toContain('cs/plan-9');
   });
 
-  it('awaiting 计划审批挂起期：Card 与 Panel 的「在 Worktree 中实施」保持可点击，同时「按此计划实施」保持禁用（P1-1）', async () => {
-    const msg = makePlanMsg();
+  it('awaiting 匹配的单方案计划审批挂起期：Card 与 Panel 的「按此计划实施」可直接代理批准，且其他/多方案待答卡按真实原因禁用并提示', async () => {
+    const origAnswer = useChatStore.getState().answerPermissionTo;
+    const origMark = useChatStore.getState().markPlanImplemented;
+    const msg = makePlanMsg({ id: 'msg-proxy-1' });
     const permMsg: UnifiedMessage = {
       id: 'perm-plan-awaiting',
       kind: 'permission',
@@ -319,59 +322,129 @@ describe('PlanDocCard 1A 并排按钮', () => {
       ],
     };
     const sid = 's-awaiting-plan';
-    useChatStore.setState({
-      sessions: [
-        {
-          id: sid,
-          engine: 'claude',
-          cwd: '/repo',
-          title: 'Plan awaiting',
-          modelId: 'claude-sonnet-4-6',
-          permissionMode: 'default',
-          pinned: false,
-          status: 'awaiting',
-          createdAt: 1,
-          updatedAt: 2,
-          chatMode: 'work',
-          planMode: true,
+    const answerSpy = vi.fn(async () => undefined);
+    const markSpy = vi.fn();
+    try {
+      useChatStore.setState({
+        sessions: [
+          {
+            id: sid,
+            engine: 'claude',
+            cwd: '/repo',
+            title: 'Plan awaiting',
+            modelId: 'claude-sonnet-4-6',
+            permissionMode: 'default',
+            pinned: false,
+            status: 'awaiting',
+            createdAt: 1,
+            updatedAt: 2,
+            chatMode: 'work',
+            planMode: true,
+          },
+        ],
+        activeSessionId: sid,
+        planPreview: {},
+        answerPermissionTo: answerSpy as never,
+        markPlanImplemented: markSpy as never,
+        ui: {
+          [sid]: {
+            messages: [msg, permMsg],
+            models: { current: 'claude-sonnet-4-6', available: [] },
+            modes: { current: 'default', available: ['default'], planMode: true },
+            commands: [],
+          },
         },
-      ],
-      activeSessionId: sid,
-      planPreview: {},
-      ui: {
-        [sid]: {
-          messages: [msg, permMsg],
-          models: { current: 'claude-sonnet-4-6', available: [] },
-          modes: { current: 'default', available: ['default'], planMode: true },
-          commands: [],
-        },
-      },
-    });
-    mockPrecheck.mockResolvedValue(makePrecheck(true));
+      });
+      mockPrecheck.mockResolvedValue(makePrecheck(true));
 
-    const cardHost = document.createElement('div');
-    const panelHost = document.createElement('div');
-    document.body.append(cardHost, panelHost);
-    containers.push(cardHost, panelHost);
-    const cardRoot = createRoot(cardHost);
-    const panelRoot = createRoot(panelHost);
-    roots.push(cardRoot, panelRoot);
+      const cardHost = document.createElement('div');
+      const panelHost = document.createElement('div');
+      document.body.append(cardHost, panelHost);
+      containers.push(cardHost, panelHost);
+      const cardRoot = createRoot(cardHost);
+      const panelRoot = createRoot(panelHost);
+      roots.push(cardRoot, panelRoot);
 
-    await act(async () => {
-      cardRoot.render(<PlanDocCard msg={msg} sessionId={sid} />);
-      panelRoot.render(<PlanDocPanel sessionId={sid} text={msg.text} width={360} onClose={vi.fn()} />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        cardRoot.render(<PlanDocCard msg={msg} sessionId={sid} />);
+        panelRoot.render(<PlanDocPanel sessionId={sid} text={msg.text} width={360} onClose={vi.fn()} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
-    const cardIso = findButton(cardHost, '在 Worktree 中实施');
-    const cardImpl = findButton(cardHost, '按此计划实施');
-    const panelIso = findButton(panelHost, '在 Worktree 中实施');
-    const panelImpl = findButton(panelHost, '按此计划实施');
-    expect(cardIso?.disabled).toBe(false);
-    expect(cardImpl?.disabled).toBe(true);
-    expect(panelIso?.disabled).toBe(false);
-    expect(panelImpl?.disabled).toBe(true);
+      const cardIso = findButton(cardHost, '在 Worktree 中实施');
+      const cardImpl = findButton(cardHost, '按此计划实施');
+      const panelIso = findButton(panelHost, '在 Worktree 中实施');
+      const panelImpl = findButton(panelHost, '按此计划实施');
+      expect(cardIso?.disabled).toBe(false);
+      expect(cardImpl?.disabled).toBe(false);
+      expect(panelIso?.disabled).toBe(false);
+      expect(panelImpl?.disabled).toBe(false);
+      expect(panelImpl?.className).not.toContain('cursor-not-allowed');
+      expect(panelImpl?.className).toContain('disabled:cursor-default');
+
+      // 点击右侧「按此计划实施」应直接代理应答该单方案计划审批卡
+      await act(async () => {
+        useChatStore.setState({ planPreview: { [sid]: msg.id } });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        panelImpl!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(answerSpy).toHaveBeenCalledWith(sid, 'req-plan-awaiting', 'approve');
+      expect(markSpy).toHaveBeenCalledWith(sid, msg.id);
+
+      // 纯状态分流：多方案 planReview → choose-approval-option；其他审批/提问 → pending-approval；running → running
+      const multiState = resolvePlanImplementState({
+        status: 'awaiting',
+        sending: false,
+        dispatching: false,
+        planText: msg.text,
+        messages: [
+          msg,
+          {
+            ...permMsg,
+            options: [
+              { optionId: 'plan:0', name: 'A', kind: 'allow_once' },
+              { optionId: 'plan:1', name: 'B', kind: 'allow_once' },
+              { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+            ],
+          },
+        ],
+      });
+      expect(multiState.blockReason).toBe('choose-approval-option');
+      expect(resolvePlanImplementTipKey({ worktreeBusy: false, blockReason: multiState.blockReason, implementing: false })).toBe(
+        'planChooseApprovalOptionFirst',
+      );
+
+      const otherState = resolvePlanImplementState({
+        status: 'awaiting',
+        sending: false,
+        dispatching: false,
+        planText: msg.text,
+        messages: [msg, { ...permMsg, planReview: false }],
+      });
+      expect(otherState.blockReason).toBe('pending-approval');
+      expect(resolvePlanImplementTipKey({ worktreeBusy: false, blockReason: otherState.blockReason, implementing: false })).toBe(
+        'planResolvePendingFirst',
+      );
+
+      const runningState = resolvePlanImplementState({
+        status: 'running',
+        sending: false,
+        dispatching: false,
+        planText: msg.text,
+        messages: [msg, permMsg],
+      });
+      expect(runningState.blockReason).toBe('running');
+      expect(resolvePlanImplementTipKey({ worktreeBusy: false, blockReason: runningState.blockReason, implementing: false })).toBe(
+        'running',
+      );
+    } finally {
+      useChatStore.setState({ answerPermissionTo: origAnswer, markPlanImplemented: origMark });
+    }
   });
 
   it('PlanDocPanel 批注重审（非 noteCarrier 引擎）：应答后若会话仍在收尾则走有界忙等重试，非忙错立即还原草稿', async () => {

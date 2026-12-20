@@ -11,7 +11,12 @@ import { sessionPolicyFor } from '@shared/sessionPolicy';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { isPlanWorktreeIsolateBusy, usePlanWorktreeIsolate } from '../../../hooks/usePlanWorktreeIsolate';
 import { useT } from '../../../i18n';
-import { downloadMarkdown, extractPlanTitle } from '../../../planDoc';
+import {
+  downloadMarkdown,
+  extractPlanTitle,
+  resolvePlanImplementState,
+  resolvePlanImplementTipKey,
+} from '../../../planDoc';
 import { useChatStore } from '../../../store/chatStore';
 import {
   isPlanImplementing,
@@ -39,15 +44,35 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   // （plan_exit 不出普通审批卡，靠它答 Yes 才能进 build），若因 awaiting 禁用会永久
   // 死锁（按钮永远悬浮「执行中」）。判据：awaiting 且没有任何未答 permission/ask_user
   // 卡时放行；running / 在途投递 / 仍有别的待答卡时保持禁用。
-  const busy = useChatStore((s) => {
-    const st = s.sessions.find((m) => m.id === sessionId)?.status;
-    if (st === 'awaiting') {
-      return (s.ui[sessionId]?.messages ?? []).some(
-        (m) => (m.kind === 'permission' || m.kind === 'ask_user') && !m.answeredOptionId,
-      );
-    }
-    return st === 'running' || !!s.sending[sessionId] || !!s.dispatching[sessionId];
-  });
+  // 与 PlanDocPanel 同源：awaiting 且唯一未答卡正是本计划的 planReview 单方案审批卡时直接代理批准，
+  // 其余禁用场景按真实原因展示准确 Tip（不再把待授权误写为「执行中」）。
+  const blockReason = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: msg.text,
+    }).blockReason,
+  );
+  const proxyRequestId = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: msg.text,
+    }).proxyRequestId,
+  );
+  const proxyOptionId = useChatStore((s) =>
+    resolvePlanImplementState({
+      status: s.sessions.find((m) => m.id === sessionId)?.status,
+      sending: !!s.sending[sessionId],
+      dispatching: !!s.dispatching[sessionId],
+      messages: s.ui[sessionId]?.messages,
+      planText: msg.text,
+    }).proxyOptionId,
+  );
   // 「在 Worktree 中实施」专门用于替代源会话的 awaiting 计划审批，仅在运行/启动/投递或隔离在途时禁用。
   const isolateActionBusy = useChatStore((s) => {
     const st = s.sessions.find((m) => m.id === sessionId)?.status;
@@ -95,9 +120,11 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
     if (isPlanWorktreeIsolateBusy(sessionId) || isPlanImplementing(sessionId)) return;
     void runPlanImplementSingleFlight(sessionId, async () => {
       try {
-        if (msg.planExitRequestId) {
-          // opencode plan_exit 原生通道：等待应答成功后再落已实施标记，失败保留按钮可重试。
-          await useChatStore.getState().answerPermissionTo(sessionId, msg.planExitRequestId, 'Yes');
+        const targetRequestId = proxyRequestId && proxyOptionId ? proxyRequestId : msg.planExitRequestId;
+        const targetOptionId = proxyRequestId && proxyOptionId ? proxyOptionId : 'Yes';
+        if (targetRequestId) {
+          // 计划审批卡直通代理或 opencode plan_exit 原生通道：等待应答成功后再落已实施标记，失败保留按钮可重试。
+          await useChatStore.getState().answerPermissionTo(sessionId, targetRequestId, targetOptionId);
           useChatStore.getState().markPlanImplemented(sessionId, msg.id);
           return;
         }
@@ -122,14 +149,19 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
 
   // 「按此计划实施」按钮本体：完整卡片态放进卡片内部底部；预览收起态（单行小条）放进小条内。
   // 描边胶囊低调样式（对齐 PermissionSheet 次级按钮），不用明黄 accent 实心；planImplemented 后永久隐藏。
-  const implementBusy = busy || planWt.busy || implementing;
+  const implementBusy = blockReason !== 'none' || planWt.busy || implementing;
+  const implementTipKey = resolvePlanImplementTipKey({
+    worktreeBusy: planWt.busy,
+    blockReason,
+    implementing,
+  });
   const isolateBusy = isolateActionBusy || planWt.busy || implementing;
   const implementButton = allowWriteOps && !msg.streaming && !isRaceRole && !msg.planImplemented && (
-    <Tip content={planWt.busy ? t('worktreeIsolatePlanBusy') : t('running')} disabled={!implementBusy}>
+    <Tip content={implementTipKey ? t(implementTipKey) : undefined} disabled={!implementTipKey}>
     <button
       onClick={implement}
       disabled={implementBusy}
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3.5 py-1 text-[12px] font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3.5 py-1 text-[12px] font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:cursor-default disabled:opacity-40"
     >
       <Play size={12} className="shrink-0" />
       {t('planImplement')}
