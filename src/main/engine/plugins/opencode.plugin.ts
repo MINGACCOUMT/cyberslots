@@ -98,12 +98,29 @@ export const OPENCODE_PLUGIN: MainEnginePlugin<'opencode'> = {
     return hit.entry.contextWindow === undefined ? 'window-not-declared' : undefined;
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, sink, hosts, effectiveResumeSessionId, quietResumeFallback, extraRoots, builtinMcp, runtimeWire, readOnly } = ctx;
+    const {
+      meta,
+      settings,
+      sink,
+      hosts,
+      adapterEpoch = 0,
+      resolveLiveMcpAccess,
+      effectiveResumeSessionId,
+      quietResumeFallback,
+      extraRoots,
+      builtinMcp,
+      runtimeWire,
+      readOnly,
+    } = ctx;
     const [{ createOpencodeRuntimeTap }, { OpencodeAdapter }] = await Promise.all([
       import('../runtimeWire/opencodeTap'),
       import('../opencode/OpencodeAdapter'),
     ]);
-    if (!readOnly) builtinMcp.logDegraded('opencode');
+    const hasSharedMcp = Boolean(hosts.sharedMcpRouter && hosts.builtinMcpGateway && resolveLiveMcpAccess);
+    if (!readOnly) {
+      if (hasSharedMcp) builtinMcp.prewarm();
+      else builtinMcp.logDegraded('opencode');
+    }
     return new OpencodeAdapter(
       {
         cwd: meta.cwd,
@@ -118,6 +135,17 @@ export const OPENCODE_PLUGIN: MainEnginePlugin<'opencode'> = {
         turnTimeoutMin: settings.engineTurnTimeoutMin,
         extraDirs: extraRoots,
         subagentConfig: buildOpencodeGlobalSubagentConfig(settings),
+        ...(hasSharedMcp
+          ? {
+              mcpSession: {
+                cyberslotsSessionId: meta.id,
+                adapterEpoch,
+                router: hosts.sharedMcpRouter!,
+                resolveAccess: resolveLiveMcpAccess!,
+                hostMcpInventory: () => hosts.opencodeHost.mcpInventory(),
+              },
+            }
+          : {}),
         protocolProfile: resolveProtocolProfile(OPENCODE_PLUGIN.protocolProfile),
       },
       hosts.opencodeHost,

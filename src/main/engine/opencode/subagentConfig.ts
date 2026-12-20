@@ -133,6 +133,13 @@ export interface OpencodeContentMerge {
   content?: string;
   /** 父环境 content 不是合法 JSON：调用方保留父值、不注入、只记日志 */
   error?: 'parent-invalid';
+  /** 与父环境 `mcp.servers` 重名冲突的内置 MCP server 名（保留用户项，绝不生成 allow，P0-3）。 */
+  conflictedBuiltinServers?: string[];
+}
+
+export interface OpencodeMcpMergeInput {
+  readonly servers: Record<string, Record<string, unknown>>;
+  readonly builtinServerNames: ReadonlySet<string>;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -206,6 +213,7 @@ export function mergeOpencodeContent(
   parentText: string | undefined,
   baseContent: string | undefined,
   experimental?: Record<string, unknown>,
+  mcpOverlay?: OpencodeMcpMergeInput,
 ): OpencodeContentMerge {
   const parent = parseContentObject(parentText);
   if (parent === 'invalid') return { error: 'parent-invalid' };
@@ -213,7 +221,8 @@ export function mergeOpencodeContent(
   // 本端 content 由 `buildOpencodeSubagentConfig` 生成，理应合法；万一非法按
   // 「无本端」处理 —— 绝不把非法 JSON 注入 serve，父值仍原样保留。
   const baseObj = base === 'invalid' ? undefined : base;
-  if (!parent && !baseObj && !experimental) return {};
+  const hasMcpOverlay = Boolean(mcpOverlay && Object.keys(mcpOverlay.servers).length > 0);
+  if (!parent && !baseObj && !experimental && !hasMcpOverlay) return {};
 
   const merged: Record<string, unknown> = { ...(parent ?? {}), ...(baseObj ?? {}) };
   const parentAgents = isPlainObject(parent?.agents) ? parent.agents : undefined;
@@ -224,7 +233,28 @@ export function mergeOpencodeContent(
     const baseExp = isPlainObject(baseObj?.experimental) ? baseObj.experimental : undefined;
     merged.experimental = { ...(parentExp ?? {}), ...(baseExp ?? {}), ...experimental };
   }
-  return { content: JSON.stringify(merged) };
+  const conflictedBuiltinServers: string[] = [];
+  if (hasMcpOverlay && mcpOverlay) {
+    const parentMcp = isPlainObject(parent?.mcp) ? parent.mcp : undefined;
+    const baseMcp = isPlainObject(baseObj?.mcp) ? baseObj.mcp : undefined;
+    const parentServers = isPlainObject(parentMcp?.servers) ? parentMcp.servers : undefined;
+    const baseServers = isPlainObject(baseMcp?.servers) ? baseMcp.servers : undefined;
+    const mergedServers: Record<string, unknown> = { ...(parentServers ?? {}), ...(baseServers ?? {}) };
+    for (const [serverName, spec] of Object.entries(mcpOverlay.servers)) {
+      if (Object.prototype.hasOwnProperty.call(mergedServers, serverName)) {
+        if (mcpOverlay.builtinServerNames.has(serverName)) {
+          conflictedBuiltinServers.push(serverName);
+        }
+        continue;
+      }
+      mergedServers[serverName] = spec;
+    }
+    merged.mcp = { ...(parentMcp ?? {}), ...(baseMcp ?? {}), servers: mergedServers };
+  }
+  return {
+    content: JSON.stringify(merged),
+    ...(conflictedBuiltinServers.length ? { conflictedBuiltinServers } : {}),
+  };
 }
 
 /**

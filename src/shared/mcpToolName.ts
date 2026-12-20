@@ -30,8 +30,8 @@ export interface ParsedMcpToolName {
   tool: string;
 }
 
-const BUILTIN_SERVER_PREFIX = /^(cyberslots[-_](?:agents|browser|computer))$/i;
-const MCP_RUN_PREFIX_RE = /^(?:mcp__|mcp_|mcp:|cyberslots[-_](?:agents|browser|computer)[:/._])/i;
+const BUILTIN_SERVER_PREFIX = /^(cyberslots[-_](?:agents|browser|computer|sessions))$/i;
+const MCP_RUN_PREFIX_RE = /^(?:mcp__|mcp_|mcp:|cyberslots[-_](?:agents|browser|computer|sessions)[:/._])/i;
 
 export function isBuiltinAgentsServerName(server: string | undefined): boolean {
   if (!server) return false;
@@ -76,7 +76,7 @@ export function parseMcpToolName(rawName: string | undefined): ParsedMcpToolName
   }
 
   // 3. Flattened builtin prefix `mcp__cyberslots_agents_agent_spawn` or `mcp_cyberslots-agents_agent_spawn`
-  const flatBuiltin = /^mcp__?(cyberslots[-_](?:agents|browser|computer))_(.+)$/i.exec(name);
+  const flatBuiltin = /^mcp__?(cyberslots[-_](?:agents|browser|computer|sessions))_(.+)$/i.exec(name);
   if (flatBuiltin && flatBuiltin[1] && flatBuiltin[2] && BUILTIN_SERVER_PREFIX.test(flatBuiltin[1])) {
     return { server: flatBuiltin[1], tool: flatBuiltin[2] };
   }
@@ -88,7 +88,7 @@ export function parseMcpToolName(rawName: string | undefined): ParsedMcpToolName
   }
 
   // 5. Direct builtin server prefix: `cyberslots-agents/agent_spawn`, `cyberslots-agents.agent_wait`, `cyberslots-agents_agent_send`
-  const directServer = /^(cyberslots[-_](?:agents|browser|computer))[:/._](.+)$/i.exec(name);
+  const directServer = /^(cyberslots[-_](?:agents|browser|computer|sessions))[:/._](.+)$/i.exec(name);
   if (directServer && directServer[1] && directServer[2]) {
     return { server: directServer[1], tool: directServer[2] };
   }

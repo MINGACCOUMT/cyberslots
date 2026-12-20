@@ -77,6 +77,8 @@ export class OpencodeCompactionUsage {
   private stepSeq = 0;
   readonly turnUsage: TurnUsageAccumulator;
   private hasStepUsage = false;
+  /** 本回合主会话已由 `session.step.ended|failed` 逐条入账的用量总和（不含子代理账，用于混合回合兜底补差）。 */
+  private mainStepBooked = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
   private turnCost = 0;
   private readonly compaction: CompactionKernelController;
 
@@ -115,16 +117,25 @@ export class OpencodeCompactionUsage {
     if (tid > 0) this.turnUsage.openTurn(tid);
     else this.turnUsage.reset();
     this.hasStepUsage = false;
+    this.mainStepBooked = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
     this.turnCost = 0;
   }
 
-  /** `session.step.ended`：逐步用量入回合账，刷新上下文水位与 `stepSeq` 代次。 */
+  /** `session.step.ended` / 带用量 `session.step.failed`：逐步用量入回合账，刷新上下文水位与 `stepSeq` 代次。 */
   onStepEnded(t: OpencodeTokenBucket, cost = 0): void {
     const turnId = this.activeTurnSlotId();
+    const raw = {
+      input: t.input,
+      cacheRead: t.cacheRead,
+      cacheWrite: t.cacheWrite,
+      output: t.output + t.reasoning,
+    };
     this.turnUsage.addRaw(
-      { input: t.input, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite, output: t.output + t.reasoning },
+      raw,
       { calls: 1, timing: { untimed: 'engine-no-signal' }, ...(turnId !== undefined ? { turnId } : {}) },
     );
+    const booked = bucketsToBreakdown(raw, this.host.usageProfile?.rawInputIncludesCache ?? false);
+    this.mainStepBooked = addBreakdown(this.mainStepBooked, booked);
     this.hasStepUsage = true;
     this.turnCost += cost;
     this.stepSeq++;
@@ -197,28 +208,14 @@ export class OpencodeCompactionUsage {
     const turnId = this.activeTurnSlotId();
     this.syncUsageContext(turnId);
     const base = turnId !== undefined ? this.turnUsage.snapshotTurnInFlight(turnId) : this.turnUsage.snapshot();
-    const t = this.turnTokens;
-    if (this.hasStepUsage || !t) return base;
-    const cum = this.turnBaseCumulative;
-    if (!cum) return base;
-    const baseB = bucketsToCumulative({
-      input: cum.input,
-      cacheRead: cum.cacheRead,
-      cacheWrite: cum.cacheWrite,
-      output: cum.output + cum.reasoning,
-    });
-    const curB = bucketsToCumulative({
-      input: t.input,
-      cacheRead: t.cacheRead,
-      cacheWrite: t.cacheWrite,
-      output: t.output + t.reasoning,
-    });
-    const fallback = diffCumulative(baseB, curB, this.host.usageProfile?.supportsNegativeResetDetection ?? true);
+    const fallback = this.computeFallbackResidual();
+    if (!fallback) return base;
     const cur = base ? breakdownOf(base.inputTokens, base.cachedInputTokens, base.outputTokens) : undefined;
     const mergedUntimedOut = (base?.untimedOutputTokens ?? 0) + Math.max(0, fallback.outputTokens);
+    const nextCalls = (base?.apiCalls ?? 0) + (this.hasStepUsage ? 1 : 0);
     return snapshotFromBreakdown(
       addBreakdown(cur, fallback),
-      base?.apiCalls ?? 0,
+      nextCalls,
       base?.contextUsed,
       base?.byModel,
       base?.toolCalls ?? 0,
@@ -255,6 +252,7 @@ export class OpencodeCompactionUsage {
     this.turnBaseCumulative = undefined;
     this.turnUsage.reset();
     this.hasStepUsage = false;
+    this.mainStepBooked = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
     this.turnCost = 0;
   }
 
@@ -339,11 +337,18 @@ export class OpencodeCompactionUsage {
     });
   }
 
-  private feedFallbackUsage(turnId?: number): void {
+  /**
+   * 计算本回合累计差分相对「已闭环主会话逐步账」的非负残差：
+   *   · 无基准（如首回合或上轮缺 `session.usage.updated`）一律返回 undefined（少计不虚高，契约 213）；
+   *   · 全部逐步已入账（含带用量 `session.step.failed`）时残差为 0，绝不双计；
+   *   · 前 N 步闭环 + 最后一步中断仅推了 `session.usage.updated` 的混合态，只补缺失的正残差。
+   */
+  private computeFallbackResidual():
+    | { inputTokens: number; cachedInputTokens: number; outputTokens: number }
+    | undefined {
     const t = this.turnTokens;
-    if (this.hasStepUsage || !t) return;
     const base = this.turnBaseCumulative;
-    if (!base) return;
+    if (!t || !base) return undefined;
     const baseB = bucketsToCumulative({
       input: base.input,
       cacheRead: base.cacheRead,
@@ -356,13 +361,30 @@ export class OpencodeCompactionUsage {
       cacheWrite: t.cacheWrite,
       output: t.output + t.reasoning,
     });
-    const delta = diffCumulative(baseB, curB, this.host.usageProfile?.supportsNegativeResetDetection ?? true);
-    if (delta.inputTokens || delta.outputTokens || delta.cachedInputTokens) {
-      this.turnUsage.add(delta, {
-        timing: { untimed: 'engine-no-signal' },
-        ...(turnId !== undefined ? { turnId } : {}),
-      });
+    const cumDelta = diffCumulative(baseB, curB, this.host.usageProfile?.supportsNegativeResetDetection ?? true);
+    if (!this.hasStepUsage) {
+      return cumDelta.inputTokens || cumDelta.outputTokens || cumDelta.cachedInputTokens ? cumDelta : undefined;
     }
+    const inputTokens = Math.max(0, cumDelta.inputTokens - this.mainStepBooked.inputTokens);
+    const cachedInputTokens = Math.min(
+      inputTokens,
+      Math.max(0, cumDelta.cachedInputTokens - this.mainStepBooked.cachedInputTokens),
+    );
+    const outputTokens = Math.max(0, cumDelta.outputTokens - this.mainStepBooked.outputTokens);
+    if (!inputTokens && !cachedInputTokens && !outputTokens) return undefined;
+    return { inputTokens, cachedInputTokens, outputTokens };
+  }
+
+  private feedFallbackUsage(turnId?: number): void {
+    const delta = this.computeFallbackResidual();
+    if (!delta) return;
+    const wasMixedStep = this.hasStepUsage;
+    this.turnUsage.add(delta, {
+      ...(wasMixedStep ? { calls: 1 } : {}),
+      timing: { untimed: 'engine-no-signal' },
+      ...(turnId !== undefined ? { turnId } : {}),
+    });
+    this.mainStepBooked = addBreakdown(this.mainStepBooked, delta);
     this.hasStepUsage = true;
   }
 

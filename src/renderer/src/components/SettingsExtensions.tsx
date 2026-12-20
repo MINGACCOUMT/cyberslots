@@ -3,14 +3,15 @@
  *
  * MCP：settings.mcpServers 注册表是 SSOT，UI 直接 commit 编辑；内置
  *   browser/computer 条目由 builtinMcpEntries 按 flag 现合成（只读展示，
- *   开关即 browserUse/computerUse）。注册表变更对进行中会话不生效。
+ *   开关即 browserUse/computerUse）。DSH 全量热同步，OpenCode 的内置开关、
+ *   外部停用与 disabledTools 即时热同步、连接参数在空闲后自动重载；其余引擎新会话生效。
  * 技能：写操作（安装/接管/投影/删除/清理）全部走主进程 skill* IPC（主进程
  *   直写 settings + 维护磁盘投影），渲染层每次 op 成功后 refreshSettings +
  *   重拉 skillState/skillDiscovered。
  * Section/Segmented/Toggle 复用 SettingsView 的导出（双向 import，render 期引用）。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, FileJson, FolderInput, Import, Pencil, Plus, RefreshCw, Trash2, TriangleAlert, Wrench, X } from 'lucide-react';
 
 import type { AppSettings, EngineId, ManagedSkillEntry, McpEngineId, McpServerEntry, McpTransport, SkillTargetId } from '@shared/types';
@@ -68,7 +69,7 @@ function emptyDraft(): McpFormDraft {
     env: [],
     url: '',
     headers: [],
-    engines: { codex: true, kimi: true, 'omp': true, antigravity: false, claude: true, pi: true },
+    engines: { codex: true, kimi: true, opencode: true, 'omp': true, antigravity: false, claude: true, dsh: true, pi: true },
     disabledTools: '',
   };
 }
@@ -106,7 +107,10 @@ function draftToEntry(draft: McpFormDraft): { entry: McpServerEntry } | { errorK
       ? { type: 'stdio', command: draft.command.trim(), args: draft.args.split(/\s+/).filter(Boolean), env: kvRecord(draft.env) }
       : { type: draft.type, url: draft.url.trim(), headers: kvRecord(draft.headers) };
   const engines: McpServerEntry['engines'] = {};
-  for (const id of MCP_ENGINE_IDS) if (draft.engines[id]) engines[id] = true;
+  for (const id of MCP_ENGINE_IDS) {
+    if ((id === 'opencode' || id === 'dsh') && draft.type === 'sse') continue;
+    if (draft.engines[id]) engines[id] = true;
+  }
   const disabledTools = draft.disabledTools.split(',').map((s) => s.trim()).filter(Boolean);
   const entry = validateMcpEntry({
     id: draft.id || crypto.randomUUID(),
@@ -129,7 +133,7 @@ function mapJsonTransport(raw: unknown): unknown {
     return { type: 'stdio', command: v.command, args: Array.isArray(v.args) ? v.args : [], env: v.env };
   }
   if (type === 'sse') return { type: 'sse', url: v.url, headers: v.headers };
-  if (type === 'streamableHttp' || type === 'http' || (!type && typeof v.url === 'string')) {
+  if (type === 'streamableHttp' || type === 'streamable-http' || type === 'http' || (!type && typeof v.url === 'string')) {
     return { type: 'streamableHttp', url: v.url, headers: v.headers };
   }
   return undefined;
@@ -171,6 +175,7 @@ function McpEntryForm({ initial, existingNames, onSave, onCancel }: {
 }): JSX.Element {
   const t = useT();
   const [draft, setDraft] = useState(initial);
+  const preSseEnginesRef = useRef<{ opencode: boolean; dsh: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const patch = (p: Partial<McpFormDraft>): void => setDraft((d) => ({ ...d, ...p }));
   const save = (): void => {
@@ -198,7 +203,23 @@ function McpEntryForm({ initial, existingNames, onSave, onCancel }: {
             { id: 'sse', label: 'sse' },
             { id: 'streamableHttp', label: 'streamableHttp' },
           ]}
-          onChange={(id) => patch({ type: id as McpFormDraft['type'] })}
+          onChange={(id) => {
+            const nextType = id as McpFormDraft['type'];
+            if (nextType === 'sse' && draft.type !== 'sse') {
+              preSseEnginesRef.current = { opencode: draft.engines.opencode, dsh: draft.engines.dsh };
+              setDraft((d) => ({ ...d, type: nextType, engines: { ...d.engines, opencode: false, dsh: false } }));
+            } else if (nextType !== 'sse' && draft.type === 'sse') {
+              const restore = preSseEnginesRef.current;
+              preSseEnginesRef.current = null;
+              setDraft((d) => ({
+                ...d,
+                type: nextType,
+                engines: restore ? { ...d.engines, ...restore } : { ...d.engines, opencode: false, dsh: false },
+              }));
+            } else {
+              setDraft((d) => ({ ...d, type: nextType }));
+            }
+          }}
         />
       </div>
       {draft.type === 'stdio' ? (
@@ -216,13 +237,22 @@ function McpEntryForm({ initial, existingNames, onSave, onCancel }: {
       <div>
         <div className="mb-1 text-[11px] text-ink-faint">{t('mcpEngines')}</div>
         <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-          {MCP_ENGINE_IDS.map((id) => (
-            <label key={id} className="flex cursor-pointer items-center gap-1.5">
-              <input type="checkbox" checked={draft.engines[id]} onChange={(e) => patch({ engines: { ...draft.engines, [id]: e.target.checked } })} />
-              <span className="text-[12px]">{ENGINE_LABELS[id]}</span>
-              {id === 'kimi' && <span className="text-[10px] text-ink-faint">{t('mcpKimiAcpOnly')}</span>}
-            </label>
-          ))}
+          {MCP_ENGINE_IDS.map((id) => {
+            const sseUnsupported = (id === 'opencode' || id === 'dsh') && draft.type === 'sse';
+            return (
+              <label key={id} className={`flex items-center gap-1.5 ${sseUnsupported ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'}`}>
+                <input
+                  type="checkbox"
+                  disabled={sseUnsupported}
+                  checked={sseUnsupported ? false : draft.engines[id]}
+                  onChange={(e) => patch({ engines: { ...draft.engines, [id]: e.target.checked } })}
+                />
+                <span className="text-[12px]">{ENGINE_LABELS[id]}</span>
+                {id === 'kimi' && <span className="text-[10px] text-ink-faint">{t('mcpKimiAcpOnly')}</span>}
+                {sseUnsupported && <span className="text-[10px] text-ink-faint">{t('mcpOpencodeSseUnsupported')}</span>}
+              </label>
+            );
+          })}
         </div>
       </div>
       <input value={draft.disabledTools} placeholder={t('mcpDisabledTools')} onChange={(e) => patch({ disabledTools: e.target.value })} className={`${INPUT_CLS} w-full font-mono`} />
@@ -261,11 +291,26 @@ function JsonImportPanel({ existingNames, onImport, onClose }: {
       let skip = 0;
       const taken = new Set(existingNames);
       for (const [name, val] of Object.entries(servers)) {
+        const transport = mapJsonTransport(val);
+        const supportsStreamOnly = !(
+          typeof transport === 'object' &&
+          transport !== null &&
+          'type' in transport &&
+          transport.type === 'sse'
+        );
         const entry = validateMcpEntry({
           id: crypto.randomUUID(),
           name,
-          transport: mapJsonTransport(val),
-          engines: { codex: true, kimi: true, 'omp': true, claude: true, pi: true },
+          transport,
+          engines: {
+            codex: true,
+            kimi: true,
+            opencode: supportsStreamOnly,
+            omp: true,
+            claude: true,
+            dsh: supportsStreamOnly,
+            pi: true,
+          },
         });
         if (entry && !taken.has(entry.name)) {
           ok.push(entry);
@@ -378,6 +423,27 @@ function McpServerRow({ entry, settings, commit, onEdit, onDelete }: {
     }
   };
   const tools = entry.tools ?? [];
+  const opencodeSseUnsupported = !entry.builtin && entry.transport.type === 'sse' && entry.engines?.opencode === true;
+  const dshSseUnsupported = !entry.builtin && entry.transport.type === 'sse' && entry.engines?.dsh === true;
+  const sseUnsupportedChip =
+    opencodeSseUnsupported && dshSseUnsupported
+      ? t('mcpSharedSseUnsupportedChip')
+      : opencodeSseUnsupported
+        ? t('mcpOpencodeSseUnsupportedChip')
+        : dshSseUnsupported
+          ? t('mcpDshSseUnsupportedChip')
+          : null;
+  const opencodeHot = !entry.builtin && entry.engines?.opencode === true && entry.transport.type !== 'sse';
+  const dshHot = !entry.builtin && entry.engines?.dsh === true && entry.transport.type !== 'sse';
+  const effectHint = entry.builtin
+    ? t('mcpEffectBuiltinHint')
+    : opencodeHot && dshHot
+      ? t('mcpEffectSharedHotHint')
+      : dshHot
+        ? t('mcpEffectDshHotHint')
+        : opencodeHot
+          ? t('mcpEffectOpencodeHotHint')
+          : t('extNewSession');
   return (
     <div className="px-4 py-2.5">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -387,6 +453,7 @@ function McpServerRow({ entry, settings, commit, onEdit, onDelete }: {
           <span key={id} className={CHIP_CLS}>{ENGINE_LABELS[id]}</span>
         ))}
         {entry.builtin && <span className="self-center rounded bg-accent/15 px-1.5 py-px text-[10px] text-accent">{t('mcpBuiltinChip')}</span>}
+        {sseUnsupportedChip && <span className={WARN_CHIP_CLS}>{sseUnsupportedChip}</span>}
         <span className="flex-1" />
         {statusLabel && (
           <span title={entry.lastTestError} className={'self-center rounded px-1.5 py-px text-[10px] ' + statusCls}>{statusLabel}</span>
@@ -401,7 +468,7 @@ function McpServerRow({ entry, settings, commit, onEdit, onDelete }: {
             <Wrench size={11} /> {tools.length} {t('mcpTools')}
           </IconButton>
         )}
-        <span className="text-[10.5px] text-ink-faint">{t('extNewSession')}</span>
+        <span className="text-[10.5px] text-ink-faint">{effectHint}</span>
         {builtinFlag !== null ? (
           <span className="self-center">
             <Toggle

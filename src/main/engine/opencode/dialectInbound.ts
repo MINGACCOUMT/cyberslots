@@ -16,10 +16,11 @@ import { OPENCODE_CHILD_SSE_EXTRA_HANDLED, OPENCODE_SSE_CATALOG } from './dialec
 import {
   SUBAGENT_TOOL,
   firstString,
+  isOpencodeMcpLikeTool,
   mapToolKind,
   num,
   tokensOf,
-  toolResultText,
+  toolResultMedia,
 } from './opencodeFrames';
 import { TODO_TOOL, todoSnapshot, type TodoSnapshot } from './opencodeProtocol';
 type Json = Record<string, unknown>;
@@ -118,6 +119,7 @@ export type OpencodeDecodedToolEvent =
       readonly failed: boolean;
       readonly sessionID: string;
       readonly output: string;
+      readonly images?: string[];
       readonly errorMessage?: string;
       readonly todoSnap?: TodoSnapshot;
       readonly subagentStatus: ToolCallStatus;
@@ -154,6 +156,7 @@ export type OpencodeDecodedSseEvent =
   | { readonly kind: 'session.inbox.cancelled'; readonly inboxId?: string }
   | { readonly kind: 'tool'; readonly event: OpencodeDecodedToolEvent }
   | { readonly kind: 'session.step.ended'; readonly tokens: OpencodeTokenBucket; readonly cost: number }
+  | { readonly kind: 'session.step.failed'; readonly tokens?: OpencodeTokenBucket; readonly cost: number }
   | { readonly kind: 'session.usage.updated'; readonly tokens: OpencodeTokenBucket }
   | { readonly kind: 'session.compaction.started' }
   | { readonly kind: 'session.compaction.ended' }
@@ -413,13 +416,15 @@ function decodeToolSse(type: OpencodeDecodedToolEvent['kind'], d: Json): Opencod
             : rawStatus === 'canceled' || rawStatus === 'cancelled'
               ? 'canceled'
               : 'completed';
+      const media = toolResultMedia(d);
       return {
         kind: type,
         callId,
         rawName,
         failed,
         sessionID: String(d.sessionID ?? ''),
-        output: toolResultText(d),
+        output: media.text,
+        ...(media.images.length ? { images: media.images } : {}),
         errorMessage: errObj?.message == null ? undefined : String(errObj.message),
         todoSnap: !failed && (rawName === TODO_TOOL || !rawName) ? todoSnapshot(meta.todos) : undefined,
         subagentStatus,
@@ -522,6 +527,19 @@ export function decodeOpencodeInboundSse(
         cost: num(d.cost),
       };
       break;
+    case 'session.step.failed': {
+      const tokRec = asRecord(d.tokens);
+      const tokens = tokRec ? tokensOf(tokRec) : undefined;
+      const hasTokens =
+        tokens !== undefined &&
+        (tokens.input > 0 || tokens.output > 0 || tokens.reasoning > 0 || tokens.cacheRead > 0 || tokens.cacheWrite > 0);
+      event = {
+        kind: 'session.step.failed',
+        ...(hasTokens ? { tokens } : {}),
+        cost: num(d.cost),
+      };
+      break;
+    }
     case 'session.usage.updated':
       event = {
         kind: 'session.usage.updated',
@@ -635,13 +653,17 @@ export function calledToolContent(
   tool: string,
   evt: Pick<
     Extract<OpencodeDecodedToolEvent, { kind: 'session.tool.called' }>,
-    'inputCommand' | 'inputText' | 'inputMatches'
+    'inputCommand' | 'inputText' | 'inputMatches' | 'serializedInput'
   >,
+  opts?: { readonly isMcpTool?: (name: string) => boolean },
 ): ToolCallContent | undefined {
   const c: ToolCallContent = {};
   if (evt.inputCommand !== undefined) c.text = evt.inputCommand;
   else if (evt.inputText !== undefined && /write/i.test(tool)) c.text = evt.inputText;
   if (evt.inputMatches !== undefined) c.matches = evt.inputMatches;
+  if (isOpencodeMcpLikeTool(tool, opts?.isMcpTool) && evt.serializedInput) {
+    c.input = evt.serializedInput;
+  }
   return Object.keys(c).length ? c : undefined;
 }
 export { mapToolKind, SUBAGENT_TOOL, buildToolContent, type PlanEntry };

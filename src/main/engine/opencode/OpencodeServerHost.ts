@@ -52,6 +52,7 @@ import {
   parseOpencodePluginRegistryRows,
 } from './dialect/wireParse';
 import { decideOpencodeExperimental, mergeOpencodeContent } from './subagentConfig';
+import type { OpencodeMcpConfigOverlay } from './opencodeMcpConfig';
 
 const READY_TIMEOUT_MS = 30_000;
 
@@ -108,6 +109,7 @@ export class OpencodeServerHost {
   private readonly catalogRetryByDir = new Map<string, { gen: number; at: number }>();
   private readonly exitListeners = new Set<() => void>();
   private readonly readyListeners = new Set<() => void>();
+  private readonly hostRetiredListeners = new Set<(retiredGen: number) => void>();
   private readonly globalFormOwners = new Map<string, string>();
   private defaultDirectoryProvider: (() => string | undefined) | undefined;
   private integrationsProvider: ((refresh?: boolean) => Promise<OpencodeIntegrationsSnapshot>) | undefined;
@@ -135,6 +137,12 @@ export class OpencodeServerHost {
   /** 全局子代理配置的实时来源（SessionManager 注入）：每次 spawn 现取，
    *  避免 host 长期持有「打开设置页那一刻」的旧快照。 */
   private subagentConfigProvider: (() => { content: string; key: string } | undefined) | undefined;
+  /** 共享宿主 MCP 覆盖提供者（每次 spawn 按当次 generation 异步拉起网关并签发代次 token）。 */
+  private mcpConfigProvider:
+    | ((hostGen: number) => Promise<OpencodeMcpConfigOverlay | undefined> | OpencodeMcpConfigOverlay | undefined)
+    | undefined;
+  private lastMcpOverlay: OpencodeMcpConfigOverlay | undefined;
+  private conflictedBuiltinMcp = new Set<string>();
 
   /** @param settleDeadlineMs 目录就绪轮询预算（测试注入用；生产走常量默认值）。
    *  @param settleRetryMs    未就绪目录的重拉节流窗（同上）。 */
@@ -145,6 +153,35 @@ export class OpencodeServerHost {
 
   setSubagentConfigProvider(fn: () => { content: string; key: string } | undefined): void {
     this.subagentConfigProvider = fn;
+  }
+
+  /** 注册 MCP 配置覆盖提供者（每次 spawn 按当次 generation 现取，保证网关先就绪、无 port=0 竞态）。 */
+  setMcpConfigProvider(
+    fn:
+      | ((hostGen: number) => Promise<OpencodeMcpConfigOverlay | undefined> | OpencodeMcpConfigOverlay | undefined)
+      | undefined,
+  ): void {
+    this.mcpConfigProvider = fn;
+  }
+
+  /** 当前代次宿主托管的 MCP 清单与父环境冲突集（供适配器构造会话权限规则）。 */
+  mcpInventory(): {
+    readonly builtinServerNames: readonly string[];
+    readonly externalServerNames: readonly string[];
+    readonly conflictedBuiltinServers: ReadonlySet<string>;
+  } {
+    const overlay = this.lastMcpOverlay;
+    return {
+      builtinServerNames: overlay ? [...overlay.builtinServerNames] : [],
+      externalServerNames: overlay ? overlay.externalServerNames : [],
+      conflictedBuiltinServers: this.conflictedBuiltinMcp,
+    };
+  }
+
+  /** 宿主换代/退出前通知监听者（吊销旧代 MCP token 与在途调用）。 */
+  onHostRetired(fn: (retiredGen: number) => void): () => void {
+    this.hostRetiredListeners.add(fn);
+    return () => this.hostRetiredListeners.delete(fn);
   }
 
   /** 注册默认工作目录提供者（用于无显式会话目录时路由 `/api/model` 与 `/api/integration`）。 */
@@ -348,7 +385,18 @@ export class OpencodeServerHost {
     }
     // B 案：首启（depth 0）**不带**本端 experimental；递归 retry（depth 1）才叠加。
     // 父环境 content 参与合并（绝不整份覆盖），非法父值保留原样、不注入。
-    const sourceContent = this.contentForSpawn(depth);
+    // 启动前先解析当次 generation 的 MCP 覆盖（确保网关已监听、不注入 port=0）。
+    let mcpOverlay: OpencodeMcpConfigOverlay | undefined;
+    if (this.mcpConfigProvider) {
+      try {
+        mcpOverlay = await this.mcpConfigProvider(this.generation);
+      } catch (err) {
+        log.warn('host.opencode', 'opencode MCP config overlay provider failed — spawning without managed MCP', {}, err);
+      }
+      assertCurrent();
+    }
+    this.lastMcpOverlay = mcpOverlay;
+    const sourceContent = this.contentForSpawn(depth, mcpOverlay);
     const child = spawn(spec.command, spec.args, {
       cwd: app.getPath('userData'),
       detached: process.platform === 'darwin',
@@ -409,10 +457,18 @@ export class OpencodeServerHost {
       if (child.pid) unregisterDarwinManagedChild(child.pid);
       log.warn('host.opencode', 'serve exited', { code, stderrTail: this.stderrTail.slice(-6).join(' | ') });
       if (this.child === child) {
+        const retiredGen = this.generation;
         this.child = undefined;
         this.baseUrl = '';
         this.generation++;
         this.globalFormOwners.clear();
+        for (const fn of [...this.hostRetiredListeners]) {
+          try {
+            fn(retiredGen);
+          } catch {
+            /* ignore */
+          }
+        }
         for (const fn of [...this.exitListeners]) fn();
         // 目标已死：放走看门狗（否则它要等 5s 轮询才发现，白占一个进程）。
         this.endWatchdog('exit');
@@ -575,14 +631,15 @@ export class OpencodeServerHost {
     return { ok: true, entries: projectConfigEntries(decoded.value) };
   }
 
-  /** B 案的 content 来源：父 env + 本端角色 + （仅 depth>0 的）todo experimental。 */
-  private contentForSpawn(depth: number): string | undefined {
+  /** B 案的 content 来源：父 env + 本端角色 + （仅 depth>0 的）todo experimental + 本端 MCP 覆盖。 */
+  private contentForSpawn(depth: number, mcpOverlay?: OpencodeMcpConfigOverlay): string | undefined {
     const parent = process.env.OPENCODE_CONFIG_CONTENT;
     const experimental = depth > 0 ? this.todoExperimental : undefined;
-    const merged = mergeOpencodeContent(parent, this.subagentConfig?.content, experimental);
+    const merged = mergeOpencodeContent(parent, this.subagentConfig?.content, experimental, mcpOverlay);
     if (merged.error) {
       // 父值未知：env 已展开父环境，保持原样即可（绝不写本端 content 覆盖）。
       this.parentContentInvalid = true;
+      this.conflictedBuiltinMcp = new Set();
       if (!this.parentInvalidLogged) {
         this.parentInvalidLogged = true;
         log.warn('host.opencode', 'parent OPENCODE_CONFIG_CONTENT is not a JSON object — keeping parent value', {
@@ -590,6 +647,14 @@ export class OpencodeServerHost {
         });
       }
       return undefined;
+    }
+    this.conflictedBuiltinMcp = new Set(merged.conflictedBuiltinServers ?? []);
+    if (this.conflictedBuiltinMcp.size > 0) {
+      log.warn(
+        'host.opencode',
+        'builtin MCP server name conflicted with parent OPENCODE_CONFIG_CONTENT — preserving user entry without allow',
+        { conflicted: [...this.conflictedBuiltinMcp] },
+      );
     }
     return merged.content;
   }
@@ -1077,6 +1142,7 @@ export class OpencodeServerHost {
   stop(): void {
     this.lifecycleGen++;
     const child = this.child;
+    const retiredGen = this.generation;
     // 先停自有 server，再放走看门狗（顺序不可交换，见 disposeChild）。
     if (child) {
       if (child.pid && (child.exitCode !== null || child.signalCode !== null)) {
@@ -1090,6 +1156,13 @@ export class OpencodeServerHost {
     this.catalogCacheByDir.clear();
     this.catalogRetryByDir.clear();
     this.globalFormOwners.clear();
+    for (const fn of [...this.hostRetiredListeners]) {
+      try {
+        fn(retiredGen);
+      } catch {
+        /* ignore */
+      }
+    }
 
     if (child) {
       // 主动停机也通知监听者（后续 child exit 事件因 child 已换不会重复

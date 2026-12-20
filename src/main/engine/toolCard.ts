@@ -94,6 +94,8 @@ export interface ToolCardContentInput {
   bgWait?: boolean;
   bgTracking?: 'live' | 'detached';
   images?: string[];
+  /** 工具调用入参的序列化文本（见 `ToolCallContent.input`）。 */
+  input?: string;
   workflow?: ToolCallContent['workflow'];
   /** Monitor 监控任务视图（见 `ToolCallContent.monitor`）。 */
   monitor?: ToolCallContent['monitor'];
@@ -139,6 +141,7 @@ export function buildToolContent(input: ToolCardContentInput): ToolCallContent |
   put('bgWait', input.bgWait);
   put('bgTracking', input.bgTracking);
   put('images', input.images);
+  put('input', input.input);
   put('workflow', input.workflow);
   put('monitor', input.monitor);
   put('findings', input.findings);

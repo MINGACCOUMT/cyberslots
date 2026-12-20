@@ -21,11 +21,11 @@ import type {
 } from './types';
 import { LEGACY_ENGINE_ID_OMP_RPC } from './types';
 
-/** MCP 可投影引擎（opencode 无注入面，不入集；kimi 仅 ACP 通道）。
+/** MCP 可投影引擎（opencode 经 OPENCODE_CONFIG_CONTENT mcp.servers 投影；dsh 经 Cordis 插件按会话热挂载；kimi 仅 ACP 通道）。
  *  omp 经 **host tools 桥**（`set_host_tools`）注入，注入面成立故入集。 */
 // pi 的注入面 = 官方扩展 API `pi.registerMcpServer`（per-session、不落盘），
-// 与 codex/claude/kimi/omp 同属「本程序可投影 MCP 注册表条目」的引擎。
-export const MCP_ENGINE_IDS: McpEngineId[] = ['codex', 'kimi', 'omp', 'antigravity', 'claude', 'pi'];
+// 与 codex/claude/kimi/opencode/dsh/omp 同属「本程序可投影 MCP 注册表条目」的引擎。
+export const MCP_ENGINE_IDS: McpEngineId[] = ['codex', 'kimi', 'opencode', 'omp', 'antigravity', 'claude', 'dsh', 'pi'];
 
 /** skill 投影目标（omp 暂不开放 —— 聚合引擎无本引擎目录，generic 通道待实测）。 */
 export const SKILL_TARGET_IDS: SkillTargetId[] = ['codex', 'kimi', 'claude', 'opencode', 'generic'];
@@ -245,7 +245,7 @@ export function sanitizeManagedSkillEntries(raw: unknown): SanitizeResult<Manage
  *  （实际注入面与 MCP_TOOL_SUPPORT 一致；kimi 仅 ACP 通道，omp 走 host
  *  tools 桥）。 */
 export function builtinMcpEntries(): McpServerEntry[] {
-  const engines: McpEngineFlags = { codex: true, kimi: true, 'omp': true, claude: true };
+  const engines: McpEngineFlags = { codex: true, kimi: true, opencode: true, 'omp': true, antigravity: true, claude: true, dsh: true, pi: true };
   const mk = (kind: 'browser' | 'computer', name: string): McpServerEntry => ({
     id: `builtin-${kind}`,
     name,

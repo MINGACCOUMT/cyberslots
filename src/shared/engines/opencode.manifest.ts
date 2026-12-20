@@ -9,7 +9,7 @@ export const OPENCODE_MANIFEST = {
   pseudoWsKey: 'enginePseudoWsOpencode',
   permissionEffectKey: 'settingEffectPermOpencode',
   trustConsequenceKey: 'trustConsequenceOpencode',
-  mcpToolSupport: 'unsupported',
+  mcpToolSupport: 'supported',
   planModeSupport: true,
   supportsAgentPreset: false,
   planStreamsAsText: true,

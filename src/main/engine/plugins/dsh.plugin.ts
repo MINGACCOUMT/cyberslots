@@ -116,9 +116,25 @@ export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
     };
   },
   createAdapter: async (ctx) => {
-    const { meta, settings, userDataDir, sink, hosts, effectiveResumeSessionId, quietResumeFallback, builtinMcp, readOnly } = ctx;
+    const {
+      meta,
+      settings,
+      userDataDir,
+      sink,
+      hosts,
+      adapterEpoch = 0,
+      resolveLiveMcpAccess,
+      effectiveResumeSessionId,
+      quietResumeFallback,
+      builtinMcp,
+      readOnly,
+    } = ctx;
     const { DshAdapter } = await import('../dsh/DshAdapter');
-    if (!readOnly) builtinMcp.logDegraded('dsh');
+    const hasSharedMcp = Boolean(hosts.sharedMcpRouter && hosts.builtinMcpGateway && resolveLiveMcpAccess);
+    if (!readOnly) {
+      if (hasSharedMcp) builtinMcp.prewarm();
+      else builtinMcp.logDegraded('dsh');
+    }
     await hosts.dshHost.ensure(dshResolveInput(settings, userDataDir));
     return new DshAdapter({
       cwd: meta.cwd,
@@ -132,6 +148,18 @@ export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
       unattended: sessionPolicyFor(meta).unattended,
       readOnly,
       turnTimeoutMin: settings.engineTurnTimeoutMin,
+      ...(hasSharedMcp
+        ? {
+            mcpSession: {
+              cyberslotsSessionId: meta.id,
+              adapterEpoch,
+              router: hosts.sharedMcpRouter!,
+              gateway: hosts.builtinMcpGateway!,
+              resolveAccess: resolveLiveMcpAccess!,
+              isBridgeReady: () => hosts.dshHost.isMcpBridgeReady(),
+            },
+          }
+        : {}),
       protocolProfile: resolveProtocolProfile(DSH_PLUGIN.protocolProfile),
     }, hosts.dshHost, sink, hosts.dshCatalog);
   },

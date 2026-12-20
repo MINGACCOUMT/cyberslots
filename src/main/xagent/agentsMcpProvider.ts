@@ -15,7 +15,7 @@ import type { EngineId } from '@shared/types';
 import { DEFAULT_XAGENT_SETTINGS } from '@shared/xagent';
 import { isCallerEngineSupportedForXAgent } from '@shared/xagentResolve';
 import type { BuiltinMcpContext, BuiltinMcpProvider } from '../engine/builtinMcp';
-import { MCP_CALL_BODY_MAX, McpLoopback } from '../infra/mcpLoopback';
+import { MCP_CALL_BODY_MAX, McpLoopback, type BuiltinMcpGatewayServer } from '../infra/mcpLoopback';
 import { buildMcpServerScript } from '../infra/mcpServerScript';
 import { log } from '../log/logger';
 import type { XAgentSettingsPort } from './ports';
@@ -69,6 +69,11 @@ export class AgentsMcpProvider implements BuiltinMcpProvider {
   /** OMP host tools 进程内直调规格（免派生 CyberSlots 子进程与 loopback 回环）。 */
   ompHostMcpServers(sessionId: string): ReturnType<McpLoopback['inProcessHostServer']>[] {
     return [this.mcp.inProcessHostServer(sessionId)];
+  }
+
+  /** 共享宿主 Streamable HTTP 网关服务句柄（不自结算 DeliveryLatch）。 */
+  gatewayMcpServer(): BuiltinMcpGatewayServer {
+    return this.mcp.gatewayServer(this.id, 3_660_000);
   }
 
   claudeMcpConfigPath(sessionId: string): string {

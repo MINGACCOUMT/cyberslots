@@ -25,6 +25,8 @@ export interface OpencodeToolEventsHost {
   emitPlanUpdate: (turnId: number, entries: PlanEntry[]) => void;
   captureSubagentPrompt: (prompt: unknown) => { taskPrompt?: string } | undefined;
   isBgSettled: (callId: string) => boolean;
+  /** 可选：判断工具名是否属于当前宿主托管的外部 MCP server（使外部 MCP 也完整保留入参）。 */
+  isMcpTool?: (toolName: string) => boolean;
   onSubagentProgress: (
     callId: string,
     name: string,
@@ -52,12 +54,14 @@ export interface OpencodeToolEventsHost {
 export class OpencodeToolEvents {
   readonly toolNames = new Map<string, string>();
   readonly toolTitles = new Map<string, string>();
+  readonly toolInputs = new Map<string, string>();
 
   constructor(private readonly host: OpencodeToolEventsHost) {}
 
   clear(): void {
     this.toolNames.clear();
     this.toolTitles.clear();
+    this.toolInputs.clear();
   }
 
   /** 处理一条已解码的 v2 `session.tool.*` 事件。 */
@@ -98,7 +102,8 @@ export class OpencodeToolEvents {
       }
       case 'session.tool.called': {
         if (isTodo) return;
-        let content = calledToolContent(name, evt);
+        let content = calledToolContent(name, evt, { isMcpTool: this.host.isMcpTool });
+        if (content?.input !== undefined) this.toolInputs.set(callId, content.input);
         if (name === SUBAGENT_TOOL) {
           const captured = this.host.captureSubagentPrompt(evt.prompt);
           if (captured) content = { ...(content ?? {}), ...captured };
@@ -149,8 +154,12 @@ export class OpencodeToolEvents {
           );
           return;
         }
+        const text = evt.failed ? (evt.errorMessage ?? evt.output) : evt.output;
+        const savedInput = this.toolInputs.get(callId);
         const resultContent = buildToolContent({
-          text: evt.failed ? (evt.errorMessage ?? evt.output) : evt.output,
+          ...(savedInput !== undefined ? { input: savedInput } : {}),
+          ...(text || !evt.images?.length ? { text } : {}),
+          ...(evt.images?.length ? { images: evt.images } : {}),
         });
         this.host.toolCards.emitSettle({
           turnId,

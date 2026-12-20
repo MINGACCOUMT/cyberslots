@@ -11,6 +11,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EngineEvent } from '@shared/types';
+import { BUILTIN_MCP_SERVER_NAMES } from '@shared/extensionRegistry';
+import { SessionMcpRouter } from '../mcp/SessionMcpRouter';
 import { DshAdapter } from './DshAdapter';
 import { createDshFreshSession, formatDshCreateSessionError } from './dshSessionCreate';
 import { FakeDshHost, dshAdapterSeam } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
@@ -520,5 +522,583 @@ describe('DshAdapter 会话创建超时重试与错误详情透传', () => {
         expect(createAttempts).toBe(0);
       },
     );
+  });
+});
+
+describe('DshAdapter 共享 MCP 生命周期（conflict 清理、热同步、cancel 撤在途保绑定、dispose 退役）', () => {
+  it('session/conflict 换 UUID 时清理旧候选并绑定新会话，cancel 仅撤在途保绑定，setMode 热同步，dispose 退役', async () => {
+    const syncCalls: Array<{ sessionId: string; servers: Array<{ serverName: string; approvalMode?: string }> }> = [];
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as {
+        rpcId: string;
+        method: string;
+        payload: { args: Record<string, unknown> };
+      };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        if (request.sessionId === 'app-ses-conflict') {
+          return fail(req, 'session/conflict', 'belongs elsewhere');
+        }
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'standard' });
+      }
+      if (req.method === 'csMcp/syncSession') {
+        const args = req.payload.args as {
+          sessionId: string;
+          servers: Array<{ serverName: string; approvalMode?: string }>;
+        };
+        syncCalls.push({ sessionId: args.sessionId, servers: args.servers });
+        return ok(req, {
+          ok: true,
+          deferred: false,
+          revision: 'r',
+          mounted: args.servers.map((s) => s.serverName),
+          pending: [],
+          failed: [],
+          conflicts: [],
+          negativeAssertions: { managedCount: args.servers.length, mountedServers: args.servers.map((s) => s.serverName), isEngineChild: false },
+        });
+      }
+      if (req.method === 'commands/execute') {
+        return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      }
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'standard' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+
+    const router = new SessionMcpRouter();
+    const host = new FakeDshHost();
+    const token = router.issueHostToken('dsh', host.gen);
+    const events: EngineEvent[] = [];
+    const adapter = new DshAdapter(
+      {
+        sessionId: 'app-ses-conflict',
+        cwd: '/repo',
+        modelId: 'deepseek/chat',
+        mcpSession: {
+          cyberslotsSessionId: 'cs-dsh-1',
+          adapterEpoch: 0,
+          router,
+          gateway: {
+            origin: 'http://127.0.0.1:41234',
+            ensure: async () => 'http://127.0.0.1:41234',
+            listRegisteredServers: () => [
+              {
+                id: 'browser',
+                serverName: BUILTIN_MCP_SERVER_NAMES.browser,
+                scope: 'browser',
+                callTimeoutMs: 120_000,
+                maxBodyBytes: 1024 * 1024,
+                listTools: () => [],
+                execute: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+              },
+            ],
+          },
+          resolveAccess: () => ({
+            role: 'root',
+            readOnly: false,
+            allowedBuiltinIds: new Set(['browser']),
+            allowedBuiltinServers: new Set([BUILTIN_MCP_SERVER_NAMES.browser]),
+            externalEntries: [
+              {
+                id: 'ext1',
+                name: 'my-ext',
+                transport: { type: 'stdio', command: 'npx', args: [], env: {} },
+                engines: { dsh: true },
+              },
+            ],
+            language: 'zh',
+            revision: 'rev-1',
+          }),
+          isBridgeReady: () => true,
+        },
+      },
+      host,
+      (e) => events.push(e),
+    );
+
+    const started = await adapter.start();
+    expect(started.engineSessionId).not.toBe('app-ses-conflict');
+    // 旧冲突候选必须已从 Router 撤除，新 UUID 已权威登记
+    expect(router.bindingFor('dsh', host.gen, 'app-ses-conflict')).toBeUndefined();
+    expect(router.bindingFor('dsh', host.gen, started.engineSessionId)?.cyberslotsSessionId).toBe('cs-dsh-1');
+
+    // cancel() 仅 abort 在途调用、保留绑定（后续回合可继续调用内置 MCP）
+    const call = router.beginCall({
+      engine: 'dsh',
+      token,
+      claimedEngineSessionId: started.engineSessionId,
+      serverName: BUILTIN_MCP_SERVER_NAMES.browser,
+    });
+    expect(call.ok).toBe(true);
+    await adapter.cancel();
+    expect(call.ok && call.controller.signal.aborted).toBe(true);
+    expect(router.bindingFor('dsh', host.gen, started.engineSessionId)).toBeDefined();
+
+    // setMode('yolo') 同步等待热同步完成，外部服务器 approvalMode 更新为 allow
+    await adapter.setMode('yolo');
+    const lastSync = syncCalls.at(-1);
+    expect(lastSync?.sessionId).toBe(started.engineSessionId);
+    expect(lastSync?.servers.find((s) => s.serverName === 'my-ext')?.approvalMode).toBe('allow');
+
+    await adapter.dispose();
+    expect(router.bindingFor('dsh', host.gen, started.engineSessionId)).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(syncCalls.at(-1)).toEqual({ sessionId: started.engineSessionId, servers: [] });
+    });
+  });
+
+  it('只读 DSH 会话在宿主换代（gen 1→2）后调用 prompt()：先 ensureLive 刷新 boundGen，再用 gen=2 通过负向断言并正常发送', async () => {
+    const syncGens: number[] = [];
+    let promptSent = false;
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as {
+        rpcId: string;
+        method: string;
+        payload: { args: Record<string, unknown> };
+      };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'read-only' });
+      }
+      if (req.method === 'session/projections') {
+        return ok(req, {
+          kind: 'sequenced',
+          asOfSeq: 1,
+          values: {
+            permissions: { currentValue: 'read-only' },
+            plan: { active: false },
+          },
+        });
+      }
+      if (req.method === 'csMcp/syncSession') {
+        const args = req.payload.args as { hostGen: number; revision: string; servers: unknown[] };
+        syncGens.push(args.hostGen);
+        if (args.hostGen !== host.gen) {
+          return ok(req, {
+            ok: false,
+            error: 'host-gen-mismatch',
+            deferred: false,
+            revision: args.revision,
+            mounted: [],
+            pending: [],
+            failed: [],
+            conflicts: [],
+            negativeAssertions: { managedCount: 0, mountedServers: [], isEngineChild: false },
+          });
+        }
+        return ok(req, {
+          ok: true,
+          deferred: false,
+          revision: args.revision,
+          mounted: [],
+          pending: [],
+          failed: [],
+          conflicts: [],
+          negativeAssertions: { managedCount: 0, mountedServers: [], isEngineChild: false },
+        });
+      }
+      if (req.method === 'commands/execute') {
+        return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      }
+      if (req.method === 'session/prompt') {
+        promptSent = true;
+        return ok(req, { accepted: true });
+      }
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'read-only' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+
+    const router = new SessionMcpRouter();
+    const host = new FakeDshHost();
+    host.setGen(1);
+    const adapter = new DshAdapter(
+      {
+        sessionId: 'ro-gen-test',
+        cwd: '/repo',
+        modelId: 'deepseek/chat',
+        readOnly: true,
+        mcpSession: {
+          cyberslotsSessionId: 'cs-dsh-ro',
+          adapterEpoch: 0,
+          router,
+          gateway: {
+            origin: 'http://127.0.0.1:41234',
+            ensure: async () => 'http://127.0.0.1:41234',
+            listRegisteredServers: () => [],
+          },
+          resolveAccess: () => ({
+            role: 'sidechat',
+            readOnly: true,
+            allowedBuiltinIds: new Set(),
+            allowedBuiltinServers: new Set(),
+            externalEntries: [],
+            language: 'zh',
+            revision: 'ro-rev',
+          }),
+          isBridgeReady: () => true,
+        },
+      },
+      host,
+      () => undefined,
+    );
+
+    const started = await adapter.start();
+    expect(started.engineSessionId).toBe('ro-gen-test');
+    syncGens.length = 0;
+
+    // 模拟宿主重启换代 1→2，旧代曾完成只读断言且随后出现 readOnlyDriftSeen，旧代路由绑定已被 onHostRetired(1) 清除
+    Reflect.set(adapter, 'readOnlyAttestedOnce', true);
+    Reflect.set(adapter, 'readOnlyDriftSeen', true);
+    Reflect.set(adapter, 'readOnlyDriftReason', 'permission-preset-drift');
+    host.setGen(2);
+    router.retireHost('dsh', 1);
+
+    // 并发两条 prompt()：p2 在 gen-2 syncMcpBeforeSubscribe 期间（boundGen 已为 2）发起，
+    // 直接验证 ensureLiveInner() 已提前清除旧代 drift/attested 标记且不会误报 stale drift
+    let p2: Promise<void> | undefined;
+    let midSyncChecked = false;
+    const origSyncFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as {
+        method: string;
+        payload: { args: Record<string, unknown> };
+      };
+      if (req.method === 'csMcp/syncSession' && req.payload.args.hostGen === 2 && !midSyncChecked) {
+        midSyncChecked = true;
+        expect(Reflect.get(adapter, 'boundGen')).toBe(2);
+        expect(Reflect.get(adapter, 'readOnlyDriftSeen')).toBe(false);
+        expect(Reflect.get(adapter, 'readOnlyAttestedOnce')).toBe(false);
+        p2 = adapter.prompt('read-only check 2');
+      }
+      return origSyncFetch(url as Parameters<typeof fetch>[0], init as Parameters<typeof fetch>[1]);
+    });
+    const p1 = adapter.prompt('read-only check 1');
+    await vi.waitFor(() => {
+      expect(promptSent).toBe(true);
+    });
+    expect(midSyncChecked).toBe(true);
+    expect(p2).toBeDefined();
+    expect(syncGens.length).toBeGreaterThan(0);
+    expect(syncGens.every((g) => g === 2)).toBe(true);
+    await Promise.all([p1, p2!]);
+    await adapter.dispose();
+  });
+
+  it('只读 DSH 会话在终态 disposed 下 prompt()/continueTurn() 立即拒绝且不调用 ensureLive/RPC；verifyReadOnlyZeroManaged 失败时不置 readOnlyAttestedOnce', async () => {
+    let rpcCount = 0;
+    vi.stubGlobal('fetch', async () => {
+      rpcCount += 1;
+      return new Response('{}', { status: 200 });
+    });
+    const host = new FakeDshHost();
+    const ensureSpy = vi.spyOn(host, 'ensure');
+    const adapter = new DshAdapter(
+      { sessionId: 'ro-term', cwd: '/repo', modelId: 'deepseek/chat', readOnly: true },
+      host,
+      () => undefined,
+    );
+    await adapter.dispose();
+    await expect(adapter.prompt('should fail')).rejects.toThrow(/not-live/);
+    await expect(adapter.continueTurn()).rejects.toThrow(/not-live/);
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(rpcCount).toBe(0);
+
+    // P1-6: MCP 负向断言失败不得提前把 readOnlyAttestedOnce 置真
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as { rpcId: string; method: string; payload: { args: Record<string, unknown> } };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'read-only' });
+      }
+      if (req.method === 'session/projections') {
+        return ok(req, { kind: 'sequenced', asOfSeq: 1, values: { permissions: { currentValue: 'read-only' }, plan: { active: false } } });
+      }
+      if (req.method === 'csMcp/syncSession') {
+        return ok(req, { ok: true, deferred: false, revision: 'read-only-assert', mounted: ['leak'], pending: [], failed: [], conflicts: [], negativeAssertions: { managedCount: 1, mountedServers: ['leak'], isEngineChild: false } });
+      }
+      if (req.method === 'commands/execute') return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'read-only' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+    const host2 = new FakeDshHost();
+    host2.setGen(1);
+    const router2 = new SessionMcpRouter();
+    const adapter2 = new DshAdapter(
+      {
+        sessionId: 'ro-mcp-fail',
+        cwd: '/repo',
+        modelId: 'deepseek/chat',
+        readOnly: true,
+        mcpSession: {
+          cyberslotsSessionId: 'cs-ro-fail',
+          adapterEpoch: 0,
+          router: router2,
+          gateway: { origin: 'http://127.0.0.1:41234', ensure: async () => 'http://127.0.0.1:41234', listRegisteredServers: () => [] },
+          resolveAccess: () => ({ role: 'sidechat', readOnly: true, allowedBuiltinIds: new Set(), allowedBuiltinServers: new Set(), externalEntries: [], revision: 'ro' }),
+          isBridgeReady: () => true,
+        },
+      },
+      host2,
+      () => undefined,
+    );
+    await adapter2.start();
+    const att = await adapter2.assertReadOnlyEnforced();
+    expect(att.active).toBe(false);
+    expect(Reflect.get(adapter2, 'readOnlyAttestedOnce')).toBe(false);
+    await adapter2.dispose();
+
+    // P1-1: assertReadOnlyEnforced() 等待 projections/MCP 期间 readOnlySettlementFailed 置真时必须 fail-closed
+    let blockProjections = false;
+    let releaseProj!: () => void;
+    let markProjStarted!: () => void;
+    const projStarted = new Promise<void>((resolve) => {
+      markProjStarted = resolve;
+    });
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as { rpcId: string; method: string; payload: { args: Record<string, unknown> } };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'read-only' });
+      }
+      if (req.method === 'session/projections') {
+        if (blockProjections) {
+          blockProjections = false;
+          markProjStarted();
+          await new Promise<void>((r) => {
+            releaseProj = r;
+          });
+        }
+        return ok(req, { kind: 'sequenced', asOfSeq: 1, values: { permissions: { currentValue: 'read-only' }, plan: { active: false } } });
+      }
+      if (req.method === 'commands/execute') return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'read-only' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+    const host3 = new FakeDshHost();
+    host3.setGen(1);
+    const adapter3 = new DshAdapter(
+      { sessionId: 'ro-toctou', cwd: '/repo', modelId: 'deepseek/chat', readOnly: true },
+      host3,
+      () => undefined,
+    );
+    await adapter3.start();
+    blockProjections = true;
+    const attP = adapter3.assertReadOnlyEnforced();
+    await projStarted;
+    Reflect.set(adapter3, 'readOnlySettlementFailed', true);
+    releaseProj();
+    await expect(attP).resolves.toMatchObject({ active: false, detail: 'interaction-settlement-failed' });
+    await adapter3.dispose();
+  });
+
+  it('Kimi P1-1/P1-2/P1-3：只读启动与跨代恢复严格先锁只读再订阅/选模型；断言后 effort 或 continuation 等待期换代阻断发往新代；外部 MCP 同步失败阻断 prompt', async () => {
+    const order: string[] = [];
+    let holdEffort = false;
+    let effortStarted!: () => void;
+    const effortStartedP = new Promise<void>((r) => {
+      effortStarted = r;
+    });
+    let releaseEffort!: () => void;
+    let armContinuationHold = false;
+    let holdContinuationProj = false;
+    let contProjStarted!: () => void;
+    const contProjStartedP = new Promise<void>((r) => {
+      contProjStarted = r;
+    });
+    let releaseContProj!: () => void;
+    let promptCalls = 0;
+
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as {
+        rpcId: string;
+        method: string;
+        payload: { args: Record<string, unknown> };
+      };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'read-only' });
+      }
+      if (req.method === 'commands/execute') {
+        const cmd = String(req.payload.args.line ?? req.payload.args.command ?? req.payload.args.input ?? '');
+        order.push(`cmd:${cmd}`);
+        return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      }
+      if (req.method === 'session/selectModel') {
+        order.push('selectModel');
+        if (holdEffort) {
+          holdEffort = false;
+          effortStarted();
+          await new Promise<void>((r) => {
+            releaseEffort = r;
+          });
+        }
+        return ok(req, {});
+      }
+      if (req.method === 'session/projections') {
+        if (holdContinuationProj) {
+          holdContinuationProj = false;
+          contProjStarted();
+          await new Promise<void>((r) => {
+            releaseContProj = r;
+          });
+          return ok(req, { kind: 'sequenced', asOfSeq: 1, values: { permissions: { currentValue: 'read-only' }, plan: { active: false }, conversationContinuation: 1 } });
+        }
+        return ok(req, { kind: 'sequenced', asOfSeq: 1, values: { permissions: { currentValue: 'read-only' }, plan: { active: false }, conversationContinuation: 1 } });
+      }
+      if (req.method === 'csMcp/syncSession') {
+        order.push('mcpSync');
+        const rev = String(req.payload.args.revision ?? '');
+        if (armContinuationHold && rev === 'read-only-assert') {
+          armContinuationHold = false;
+          holdContinuationProj = true;
+        }
+        return ok(req, {
+          ok: true,
+          deferred: false,
+          revision: rev,
+          mounted: [],
+          pending: [],
+          failed: [],
+          conflicts: [],
+          negativeAssertions: { managedCount: 0, mountedServers: [], isEngineChild: false },
+        });
+      }
+      if (req.method === 'session/prompt') {
+        promptCalls += 1;
+        return ok(req, { accepted: true });
+      }
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'read-only' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+
+    const host = new FakeDshHost();
+    host.setGen(1);
+    const origSubscribe = host.subscribeSession.bind(host);
+    vi.spyOn(host, 'subscribeSession').mockImplementation((sid, fn) => {
+      order.push('subscribe');
+      return origSubscribe(sid, fn);
+    });
+
+    const router = new SessionMcpRouter();
+    const adapter = new DshAdapter(
+      {
+        sessionId: 'ro-lock-order',
+        cwd: '/repo',
+        modelId: 'deepseek/chat',
+        readOnly: true,
+        mcpSession: {
+          cyberslotsSessionId: 'cs-ro-order',
+          adapterEpoch: 0,
+          router,
+          gateway: { origin: 'http://127.0.0.1:41234', ensure: async () => 'http://127.0.0.1:41234', listRegisteredServers: () => [] },
+          resolveAccess: () => ({ role: 'sidechat', readOnly: true, allowedBuiltinIds: new Set(), allowedBuiltinServers: new Set(), externalEntries: [], revision: 'ro' }),
+          isBridgeReady: () => true,
+        },
+      },
+      host,
+      () => undefined,
+    );
+
+    // 1) 首启动锁序：/permission read-only 与 /plan off 必须严格早于 subscribe 与 selectModel
+    await adapter.start();
+    const permIdx = order.indexOf('cmd:/permission read-only');
+    const planIdx = order.indexOf('cmd:/plan off');
+    const subIdx = order.indexOf('subscribe');
+    const modelIdx = order.indexOf('selectModel');
+    expect(permIdx).toBeGreaterThanOrEqual(0);
+    expect(planIdx).toBeGreaterThan(permIdx);
+    expect(subIdx).toBeGreaterThan(planIdx);
+    expect(modelIdx).toBeGreaterThan(subIdx);
+
+    // 2) 断言后 applyEffort 等待期宿主换代 1 → 2 → 阻断发往 gen 2
+    holdEffort = true;
+    const pEffort = adapter.prompt('hi', undefined, 'high');
+    await effortStartedP;
+    host.setGen(2);
+    releaseEffort();
+    await expect(pEffort).rejects.toThrow(/stale-attestation|断言失败|attestation failed/i);
+    expect(promptCalls).toBe(0);
+
+    // 3) 跨代恢复锁序：再次验证 /permission read-only 与 /plan off 严格早于 subscribe 与 selectModel，
+    // 且等到 assertReadOnlyEnforced 的 read-only-assert 完成后才拦住 requestDshContinuation 的 session/projections
+    order.length = 0;
+    armContinuationHold = true;
+    const pCont = adapter.continueTurn();
+    await contProjStartedP;
+    // 在 continuation 投影等待期间换代 2 → 3 → 阻断续跑并返 false
+    host.setGen(3);
+    releaseContProj();
+    await expect(pCont).resolves.toBe(false);
+    expect(promptCalls).toBe(0);
+    const rPermIdx = order.indexOf('cmd:/permission read-only');
+    const rPlanIdx = order.indexOf('cmd:/plan off');
+    const rSubIdx = order.indexOf('subscribe');
+    const rModelIdx = order.indexOf('selectModel');
+    expect(rPermIdx).toBeGreaterThanOrEqual(0);
+    expect(rPlanIdx).toBeGreaterThan(rPermIdx);
+    expect(rSubIdx).toBeGreaterThan(rPlanIdx);
+    expect(rModelIdx).toBeGreaterThan(rSubIdx);
+    await adapter.dispose();
+
+    // 4) P1-1: 非只读会话有 pendingLiveSync 且桥接活跃时，sync RPC 失败必须阻断 prompt()
+    let extPrompts = 0;
+    vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: unknown }) => {
+      const req = JSON.parse(String((init as { body: string }).body)) as { rpcId: string; method: string; payload: { args: Record<string, unknown> } };
+      if (req.method === 'session/create') {
+        const request = req.payload.args.request as { sessionId: string };
+        return ok(req, { sessionId: request.sessionId, agentPreset: 'standard' });
+      }
+      if (req.method === 'csMcp/syncSession') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ type: 'server-response', rpcId: req.rpcId, result: { ok: false, error: { code: 'internal', message: 'bridge down' } } }),
+          text: async () => JSON.stringify({ type: 'server-response', rpcId: req.rpcId, result: { ok: false, error: { code: 'internal', message: 'bridge down' } } }),
+        } as unknown as Response;
+      }
+      if (req.method === 'session/prompt') {
+        extPrompts += 1;
+        return ok(req, { accepted: true });
+      }
+      if (req.method === 'commands/execute') return ok(req, { commandId: 'c1', result: { kind: 'success', text: 'ok' } });
+      if (req.method === 'session/modelCatalog') return ok(req, { groups: [] });
+      if (req.method === 'agentPresets/list') return ok(req, { presets: [{ id: 'standard' }] });
+      if (req.method === 'commands/list' || req.method === 'pluginManager/listBundles') return ok(req, []);
+      return ok(req, {});
+    });
+    const hostExt = new FakeDshHost();
+    hostExt.setGen(1);
+    const routerExt = new SessionMcpRouter();
+    const adapterExt = new DshAdapter(
+      {
+        sessionId: 'rw-ext-fail',
+        cwd: '/repo',
+        modelId: 'deepseek/chat',
+        mcpSession: {
+          cyberslotsSessionId: 'cs-rw-ext',
+          adapterEpoch: 0,
+          router: routerExt,
+          gateway: { origin: 'http://127.0.0.1:41234', ensure: async () => 'http://127.0.0.1:41234', listRegisteredServers: () => [] },
+          resolveAccess: () => ({ role: 'root', readOnly: false, allowedBuiltinIds: new Set(), allowedBuiltinServers: new Set(), externalEntries: [], revision: 'rw' }),
+          isBridgeReady: () => true,
+        },
+      },
+      hostExt,
+      () => undefined,
+    );
+    await adapterExt.start();
+    await expect(adapterExt.prompt('must be blocked')).rejects.toThrow(/bridge down|csMcp\/syncSession/i);
+    expect(extPrompts).toBe(0);
+    await adapterExt.dispose();
   });
 });

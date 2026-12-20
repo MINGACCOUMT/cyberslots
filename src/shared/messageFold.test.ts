@@ -1783,4 +1783,35 @@ describe('★ text.continued —— 已 stop 正文在 todo_reminder 续跑时�
     const te = afterReset.find((m) => m.kind === 'turn_end') as Extract<UnifiedMessage, { kind: 'turn_end' }>;
     expect(te.usage?.contextUsed).toBeUndefined();
   });
+
+  it('mergeToolContent：终态 tool.upsert 仅带结果 text/images 时保留开卡时的 content.input', () => {
+    let msgs = fold(
+      [],
+      {
+        type: 'tool.upsert',
+        turnId: 1,
+        toolCallId: 'call-mcp-1',
+        toolName: 'cyberslots-browser_verify_page',
+        toolKind: 'other',
+        title: 'verify_page',
+        status: 'in_progress',
+        content: { input: '{"timeoutMs":10000}' },
+      },
+      ctx,
+    );
+    msgs = fold(
+      msgs,
+      {
+        type: 'tool.upsert',
+        turnId: 1,
+        toolCallId: 'call-mcp-1',
+        status: 'completed',
+        content: { text: '{"passed":true}' },
+      },
+      ctx,
+    );
+    const card = msgs[0] as Extract<UnifiedMessage, { kind: 'tool_call' }>;
+    expect(card.content?.input).toBe('{"timeoutMs":10000}');
+    expect(card.content?.text).toBe('{"passed":true}');
+  });
 });

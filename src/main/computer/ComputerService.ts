@@ -62,8 +62,8 @@ import { sleep } from '../util/async';
 import { findFreePort } from '../util/net';
 import { ActingLedger, InFlightSummaryTracker } from '../actingLedger';
 import { ALLOW_SESSION_ALL_OPTION_ID, ApprovalBroker, ApprovalEnvelopeRouter } from '../infra/approvalBroker';
-import { MCP_CALL_BODY_MAX, McpLoopback } from '../infra/mcpLoopback';
-import { COMPUTER_MCP as MCP_SERVER } from '../infra/mcpServerScript';
+import { MCP_CALL_BODY_MAX, McpLoopback, type BuiltinMcpGatewayServer } from '../infra/mcpLoopback';
+import { COMPUTER_MCP as MCP_SERVER, MCP_SCRIPT_TIMEOUT_MS } from '../infra/mcpServerScript';
 import { ComputerHost } from './ComputerHost';
 import { assertSupportedComputerPlatform } from './platform';
 import { diffPercent, hasVisualChange, isBlankSample, sampleBitmap } from './screenDiff';
@@ -916,6 +916,11 @@ export class ComputerService {
   /** OMP host tools 进程内直调规格（免派生 CyberSlots 子进程与 loopback 回环）。 */
   ompHostMcpServers(sessionId: string): ReturnType<McpLoopback['inProcessHostServer']>[] {
     return [this.mcp.inProcessHostServer(sessionId)];
+  }
+
+  /** 共享宿主 Streamable HTTP 网关服务句柄（不自结算 DeliveryLatch）。 */
+  gatewayMcpServer(): BuiltinMcpGatewayServer {
+    return this.mcp.gatewayServer('computer', MCP_SCRIPT_TIMEOUT_MS);
   }
 
   /** claude --mcp-config 配置文件路径：与用户 claudeMcpConfig 合并后按会话物化

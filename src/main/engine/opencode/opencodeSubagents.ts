@@ -283,6 +283,10 @@ export class OpencodeSubagents {
         this.addChildStepUsage(view, e.tokens);
         return;
       }
+      case 'session.step.failed': {
+        if (e.tokens) this.addChildStepUsage(view, e.tokens);
+        return;
+      }
       case 'session.usage.updated': {
         this.addChildCumulativeUsage(view, e.tokens, childSessionId);
         return;

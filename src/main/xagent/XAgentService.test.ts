@@ -4264,6 +4264,92 @@ describe('XAgentService real McpLoopback delivery settlement', () => {
     }
   });
 
+  it('cancels only the agent_wait waiter on AbortSignal / cancelWaiter without cancelling child task or suppressing Auto-Return', async () => {
+    vi.useRealTimers();
+    const realTmp = mkdtempSync(join(tmpdir(), 'xagent-wait-abort-'));
+    const harness = new FakeSessionHarness();
+    const store = new XAgentTaskStore(() => join(realTmp, 'xagent-tasks.json'));
+    const settingsState: XAgentSettings = { ...DEFAULT_XAGENT_SETTINGS };
+    const service = new XAgentService({
+      sessions: harness,
+      catalog: {
+        getCatalog: () => [{ id: 'kimi', available: true, defaultModelId: 'kimi-k2.5', models: [{ id: 'kimi-k2.5' }] }],
+      },
+      settings: { getSettings: () => ({ xagent: settingsState }) },
+      store,
+      notify: { onTasksChanged: () => undefined, onAskReturnReady: () => undefined },
+      returnDebounceMs: 120,
+      settleOverrides: { settleMs: 10, verifyMs: 20, busyMaxWaitMs: 100, bgDrainMaxWaitMs: 100 },
+    });
+
+    try {
+      harness.addParent('p-wait-abort', 'opencode', 'yolo');
+      harness.turnIds.set('p-wait-abort', 1);
+
+      const spawnRes = JSON.parse(
+        (await service.handleToolCall('p-wait-abort', 'agent_spawn', { engine: 'kimi', prompt: 'waiter abort test' })).content[0]!.text,
+      ) as { taskId: string };
+      await new Promise((r) => setTimeout(r, 20));
+      const childId = store.get(spawnRes.taskId)!.childSessionId!;
+
+      // 1) Pre-aborted signal returns cancelled immediately without cancelling child
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const preRes = JSON.parse(
+        (
+          await service.handleToolCall(
+            'p-wait-abort',
+            'agent_wait',
+            { task_id: spawnRes.taskId, timeout_sec: 30 },
+            { callId: 'wait-pre-aborted', signal: preAborted.signal },
+          )
+        ).content[0]!.text,
+      ) as { ok: boolean; settled: boolean; timedOut: boolean; reason: string };
+      expect(preRes).toMatchObject({ ok: true, settled: false, timedOut: false, reason: 'cancelled' });
+      expect(store.get(spawnRes.taskId)?.status).toBe('running');
+
+      // 2) Active waiter aborted via AbortSignal cancels ONLY the waiter (never child task)
+      const ac = new AbortController();
+      const waitPromise = service.handleToolCall(
+        'p-wait-abort',
+        'agent_wait',
+        { task_id: spawnRes.taskId, timeout_sec: 30 },
+        { callId: 'wait-active-1', signal: ac.signal },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      ac.abort();
+
+      const waitBody = JSON.parse((await waitPromise).content[0]!.text) as {
+        ok: boolean;
+        settled: boolean;
+        timedOut: boolean;
+        reason: string;
+      };
+      expect(waitBody).toMatchObject({ ok: true, settled: false, timedOut: false, reason: 'cancelled' });
+      expect(service.cancelWaiter('wait-active-1')).toBe(false);
+      expect(store.get(spawnRes.taskId)?.status).toBe('running');
+      expect(store.get(spawnRes.taskId)?.returnedToParent).toBeFalsy();
+      expect(harness.cancelledIds).not.toContain(childId);
+
+      // 3) Child finishes later -> Auto-Return still delivers full conclusion
+      const conclusion = 'CHILD-DONE-AFTER-WAITER-CANCEL';
+      harness.completeChildTurn(childId, conclusion);
+      await vi.waitFor(
+        () =>
+          expect(
+            harness.prompts.filter((p) => p.sessionId === 'p-wait-abort' && p.origin === 'auto'),
+          ).toHaveLength(1),
+        { timeout: 10_000 },
+      );
+      const autoPrompts = harness.prompts.filter((p) => p.sessionId === 'p-wait-abort' && p.origin === 'auto');
+      expect(autoPrompts[0]!.text).toContain(conclusion);
+      expect(store.get(spawnRes.taskId)?.returnedToParent).toBe(true);
+    } finally {
+      await service.dispose();
+      rmSync(realTmp, { recursive: true, force: true });
+    }
+  });
+
   it('forwardChildToolUpsert 在 XAgent 子会话工具增量补全与结算时无损转发 locations / diff / counts 且不重复噪推', async () => {
     const { forwardChildToolUpsert } = await import('./childToolTranscript');
     const { buildTranscriptMessages } = await import('@shared/subagentTranscript');

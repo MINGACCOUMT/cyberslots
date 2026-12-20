@@ -14,6 +14,7 @@ import { AcpSessionCore } from './acp/acpSessionCore';
 import { QuestionFlowController } from './lifecycle/questionFlowController';
 import { TurnWatchdog } from './turnWatchdog';
 import { DEFAULT_ANTIGRAVITY_FALLBACK_PROFILE } from './antigravity/AntigravityAdapter';
+import { SessionMcpRouter } from './mcp/SessionMcpRouter';
 import type { RequestPermissionRequest, SessionConfigOption } from '@agentclientprotocol/sdk';
 import {
   createFakeClaudeSession,
@@ -219,6 +220,72 @@ describe('8 引擎只读 Canary（L1/L2 独立于提示词；无审批卡/无 aw
     expect(att.detail).toBe('interaction-settlement-failed');
     expect(of(session.events, 'permission.request')).toHaveLength(0);
     cancelSpy.mockRestore();
+  });
+
+  it('DSH：只读 Sidechat 接入共享 MCP 桥接时执行零挂载负向断言（非零残留或 RPC 失败一律 fail-closed）', async () => {
+    let managedCount = 0;
+    let failSync = false;
+    const router = new SessionMcpRouter();
+    const session = createFakeDshSession({
+      readOnly: true,
+      permissionMode: 'yolo',
+      mcpSession: {
+        cyberslotsSessionId: 'cs-ro-dsh',
+        adapterEpoch: 0,
+        router,
+        gateway: {
+          origin: 'http://127.0.0.1:41234',
+          ensure: async () => 'http://127.0.0.1:41234',
+          listRegisteredServers: () => [],
+        },
+        resolveAccess: () => ({
+          role: 'sidechat',
+          readOnly: true,
+          allowedBuiltinIds: new Set(),
+          allowedBuiltinServers: new Set(),
+          externalEntries: [],
+          revision: 'ro',
+        }),
+        isBridgeReady: () => true,
+      },
+      onRpc: (endpoint, payload) => {
+        if (!endpoint.includes('csMcp/syncSession')) return undefined;
+        const args = (payload as { args?: { servers?: unknown[] } })?.args;
+        expect(args?.servers).toEqual([]);
+        if (failSync) return { ok: false, error: { code: 'internal', message: 'bridge error' } };
+        return {
+          ok: true,
+          value: {
+            ok: true,
+            deferred: false,
+            revision: 'read-only-assert',
+            mounted: managedCount > 0 ? ['leaked'] : [],
+            pending: [],
+            failed: [],
+            conflicts: [],
+            negativeAssertions: {
+              managedCount,
+              mountedServers: managedCount > 0 ? ['leaked'] : [],
+              isEngineChild: false,
+            },
+          },
+        };
+      },
+    });
+    cleanups.push(() => session.dispose());
+    await session.start();
+    expect((await session.adapter.assertReadOnlyEnforced()).active).toBe(true);
+
+    managedCount = 1;
+    const leaked = await session.adapter.assertReadOnlyEnforced();
+    expect(leaked.active).toBe(false);
+    expect(leaked.detail).toContain('leaked');
+
+    managedCount = 0;
+    failSync = true;
+    const failed = await session.adapter.assertReadOnlyEnforced();
+    expect(failed.active).toBe(false);
+    expect(failed.detail).toContain('mcp-readonly-assert-failed');
   });
 
   it('OMP：--no-tools 读白名单 + always-ask；L2 审批在 upsert 前 Deny 秒拒；工具面断言', async () => {

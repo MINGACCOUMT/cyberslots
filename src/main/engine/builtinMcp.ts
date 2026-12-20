@@ -4,6 +4,7 @@ import type { McpServer, McpServerStdio } from '@agentclientprotocol/sdk';
 
 import type { AppSettings, EngineId, McpServerEntry, SessionMeta } from '@shared/types';
 
+import type { BuiltinMcpGatewayServer } from '../infra/mcpLoopback';
 import { mergeMcpServerMaps, registryAcpServers, registryClaudeServers } from '../extension/mcpProjection';
 import { log } from '../log/logger';
 import { writeJsonAtomicSync } from '../util/atomicFile';
@@ -32,6 +33,8 @@ export interface BuiltinMcpProvider {
   acpMcpServers(sessionId: string): McpServerStdio[];
   /** 可选 OMP 宿主直调规格（优先走进程内直调，免派生 CyberSlots 子进程）。 */
   ompHostMcpServers?(sessionId: string): HostMcpServerSpec[];
+  /** 可选共享宿主 Streamable HTTP 网关服务句柄（OpenCode / DSH 等共享 server 复用）。 */
+  gatewayMcpServer?(): BuiltinMcpGatewayServer;
   claudeMcpConfigPath(sessionId: string): string;
   codexConfigArgs(sessionId: string): string[];
   logDegraded(engine: EngineId): void;
@@ -64,6 +67,7 @@ export function adaptLegacyToolProvider(
     isEnabled,
     acpMcpServers: (sessionId) => provider.acpMcpServers(sessionId),
     ...(provider.ompHostMcpServers ? { ompHostMcpServers: (sessionId) => provider.ompHostMcpServers!(sessionId) } : {}),
+    ...(provider.gatewayMcpServer ? { gatewayMcpServer: () => provider.gatewayMcpServer!() } : {}),
     claudeMcpConfigPath: (sessionId) => provider.claudeMcpConfigPath(sessionId),
     codexConfigArgs: (sessionId) => provider.codexConfigArgs(sessionId),
     logDegraded: (engine) => provider.logDegraded(engine),

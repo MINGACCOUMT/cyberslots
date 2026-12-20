@@ -13,6 +13,7 @@ import {
 import { DEFAULT_OPENCODE_FALLBACK_PROFILE } from './OpencodeAdapter';
 import { mapToolKind } from './opencodeFrames';
 import {
+  decodeOpencodeInboundSse,
   decodeOpencodeModesFrame,
   decodeOpencodeModelsFrame,
   decodeOpencodeToolUpsertFrame,
@@ -186,5 +187,47 @@ describe('opencodeWireDecoder (pure wire -> CanonicalFrame)', () => {
       pipeline.dispose({ settleOpenTurn: false });
       expect(pipeline.isDisposed()).toBe(true);
     }
+  });
+
+  it('双通道（wireDecoder + dialectInbound）均将 MCP 截图 file data:image URI 投影到 content.images 而非退化成文本', () => {
+    const imgUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+    const rawEvt = {
+      type: 'session.tool.success',
+      data: {
+        id: 'call_shot_1',
+        sessionID: 'ses_1',
+        name: 'cyberslots-browser_take_screenshot',
+        content: [
+          { type: 'text', text: 'Screenshot captured' },
+          { type: 'file', uri: imgUri, mime: 'image/png', name: 'shot.png' },
+        ],
+      },
+    };
+
+    // 路径 1：opencodeWireDecoder（replay / 诊断路径）
+    const frames = decodeOpencodeWireFrame(rawEvt, { turnId: 1 });
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({
+      kind: 'tool.upsert',
+      toolCallId: 'call_shot_1',
+      toolKind: 'other',
+      status: 'completed',
+      content: {
+        text: 'Screenshot captured',
+        images: [imgUri],
+      },
+    });
+
+    // 路径 2：dialectInbound（实时 SSE → OpencodeToolEvents 路径）
+    const inbound = decodeOpencodeInboundSse(rawEvt);
+    expect(inbound.event).toMatchObject({
+      kind: 'tool',
+      event: {
+        kind: 'session.tool.success',
+        callId: 'call_shot_1',
+        output: 'Screenshot captured',
+        images: [imgUri],
+      },
+    });
   });
 });

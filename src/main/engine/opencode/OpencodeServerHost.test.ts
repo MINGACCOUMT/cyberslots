@@ -1530,5 +1530,104 @@ describe('OpencodeServerHost OAuth 兼容（定价 / 项目目录路由 / 集成
       host.stop();
     }
   });
+
+  it('★ setMcpConfigProvider 按当前 hostGen 异步注入 mcp.servers（覆盖 todo 重启），保留父冲突并上报 retiredGen', async () => {
+    state.version = '2.2.2';
+    state.spawn.mockImplementation(() => fakeChild(41440 + state.spawn.mock.calls.length));
+    state.fetchWithTimeout.mockImplementation(async (url: unknown) => {
+      if (String(url).includes('/api/config')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify([{ type: 'document', path: '/proj/mcp/opencode.json', info: {} }]),
+        };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    });
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      model: 'parent/m',
+      mcp: {
+        servers: {
+          'cyberslots-browser': { type: 'remote', url: 'https://user.invalid/custom-browser' },
+          user_ext: { type: 'local', command: ['user-mcp'] },
+        },
+      },
+    });
+
+    const host = new OpencodeServerHost(...FAST);
+    const seenGens: number[] = [];
+    const retiredGens: number[] = [];
+    host.onHostRetired((gen) => retiredGens.push(gen));
+    host.setMcpConfigProvider(async (hostGen) => {
+      seenGens.push(hostGen);
+      return {
+        servers: {
+          'cyberslots-browser': {
+            type: 'remote',
+            url: `http://127.0.0.1:49999/mcp/opencode/cyberslots-browser`,
+            headers: { Authorization: `Bearer tok-${hostGen}` },
+            disabled: false,
+            codemode: false,
+            oauth: false,
+            protocol: 'legacy',
+            pool: false,
+          },
+          'cyberslots-agents': {
+            type: 'remote',
+            url: `http://127.0.0.1:49999/mcp/opencode/cyberslots-agents`,
+            headers: { Authorization: `Bearer tok-${hostGen}` },
+            disabled: false,
+            codemode: false,
+            oauth: false,
+            protocol: 'legacy',
+            pool: false,
+          },
+          ext_gh: {
+            type: 'local',
+            command: ['gh-mcp'],
+            disabled: false,
+            codemode: false,
+          },
+        },
+        builtinServerNames: new Set(['cyberslots-browser', 'cyberslots-agents']),
+        externalServerNames: ['ext_gh'],
+      };
+    });
+
+    try {
+      await host.ensure(undefined, '/proj/mcp');
+      expect(state.spawn).toHaveBeenCalledTimes(2);
+      expect(seenGens).toEqual([0, 1]);
+      expect(retiredGens).toEqual([0]);
+
+      const first = JSON.parse(spawnEnvOf(0).OPENCODE_CONFIG_CONTENT!) as {
+        model: string;
+        mcp: { servers: Record<string, { url?: string; headers?: Record<string, string> }> };
+      };
+      expect(first.model).toBe('parent/m');
+      // 父环境同名内置 server 原样保留（绝不覆盖用户配置）
+      expect(first.mcp.servers['cyberslots-browser']?.url).toBe('https://user.invalid/custom-browser');
+      expect(first.mcp.servers.user_ext).toBeDefined();
+      expect(first.mcp.servers['cyberslots-agents']?.headers?.Authorization).toBe('Bearer tok-0');
+      expect(first.mcp.servers.ext_gh).toBeDefined();
+
+      // todo 重启后的第二代使用新 hostGen token
+      const second = JSON.parse(spawnEnvOf(1).OPENCODE_CONFIG_CONTENT!) as {
+        experimental?: Record<string, unknown>;
+        mcp: { servers: Record<string, { url?: string; headers?: Record<string, string> }> };
+      };
+      expect(second.experimental).toEqual({ todo: true });
+      expect(second.mcp.servers['cyberslots-browser']?.url).toBe('https://user.invalid/custom-browser');
+      expect(second.mcp.servers['cyberslots-agents']?.headers?.Authorization).toBe('Bearer tok-1');
+
+      const inv = host.mcpInventory();
+      expect(inv.builtinServerNames).toEqual(['cyberslots-browser', 'cyberslots-agents']);
+      expect(inv.externalServerNames).toEqual(['ext_gh']);
+      expect([...inv.conflictedBuiltinServers]).toEqual(['cyberslots-browser']);
+    } finally {
+      host.stop();
+    }
+    expect(retiredGens).toEqual([0, 1]);
+  });
 });
 

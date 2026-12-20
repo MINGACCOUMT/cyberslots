@@ -56,6 +56,7 @@ export interface McpToolResult {
 
 export interface XAgentToolCallMeta {
   callId?: string;
+  signal?: AbortSignal;
   onDeliverySettled?: (cb: (ok: boolean) => void) => void;
 }
 
@@ -927,6 +928,19 @@ export class XAgentService {
       );
     }
 
+    if (meta?.signal?.aborted) {
+      xlog('info', 'wait.settled', { parentSessionId, callId, reason: 'cancelled', timedOut: false });
+      const latestTargets = this.collectTargets(targetIdSet);
+      return jsonResult({
+        ok: true,
+        settled: false,
+        timedOut: false,
+        reason: 'cancelled',
+        tasks: latestTargets.map((t) => this.projectTask(t)),
+        ...(missing.length > 0 ? { missing } : {}),
+      });
+    }
+
     xlog('info', 'wait.started', { parentSessionId, callId, targetCount: targetIdSet.size, mode });
 
     const outcome = await new Promise<{ settled: boolean; timedOut: boolean; reason: string }>((resolve) => {
@@ -938,14 +952,37 @@ export class XAgentService {
         resolve,
         timer: setTimeout(() => {
           this.waiters.delete(waiter);
+          meta?.signal?.removeEventListener('abort', onAbort);
           xlog('info', 'wait.settled', { parentSessionId, callId, reason: 'timeout', timedOut: true });
           resolve({ settled: false, timedOut: true, reason: 'timeout' });
         }, timeoutSec * 1_000),
       };
+      const onAbort = (): void => {
+        this.cancelWaiter(callId);
+      };
       this.waiters.add(waiter);
+      meta?.signal?.addEventListener('abort', onAbort, { once: true });
+      // 包一层 resolve 确保无论任何出口（任务完成/父会话关闭/超时）都摘除 abort 监听。
+      const origResolve = waiter.resolve;
+      waiter.resolve = (res) => {
+        meta?.signal?.removeEventListener('abort', onAbort);
+        origResolve(res);
+      };
     });
 
     const latestTargets = this.collectTargets(targetIdSet);
+    if (outcome.reason === 'cancelled') {
+      // 调用侧断连/撤销本次等待：绝不置位 returnedToParent，也不取消任何子任务，
+      // 保留 Auto-Return 补偿资格（契约 641 / 714）。
+      return jsonResult({
+        ok: true,
+        settled: false,
+        timedOut: false,
+        reason: 'cancelled',
+        tasks: latestTargets.map((t) => this.projectTask(t)),
+        ...(missing.length > 0 ? { missing } : {}),
+      });
+    }
     return this.deliverTerminalResult(
       parentSessionId,
       latestTargets.filter((t) => isXAgentTerminalStatus(t.status)),
@@ -960,6 +997,25 @@ export class XAgentService {
       meta,
       'agent_wait',
     );
+  }
+
+  /** 按 callId 撤回单次 `agent_wait` 等待项（只撤等待、绝不取消子任务）。 */
+  cancelWaiter(callId: string): boolean {
+    if (!callId) return false;
+    for (const waiter of [...this.waiters]) {
+      if (waiter.callId !== callId) continue;
+      clearTimeout(waiter.timer);
+      this.waiters.delete(waiter);
+      xlog('info', 'wait.settled', {
+        parentSessionId: waiter.parentSessionId,
+        callId: waiter.callId,
+        reason: 'cancelled',
+        timedOut: false,
+      });
+      waiter.resolve({ settled: false, timedOut: false, reason: 'cancelled' });
+      return true;
+    }
+    return false;
   }
 
   private async handleSend(parentSessionId: string, args: Record<string, unknown>): Promise<McpToolResult> {

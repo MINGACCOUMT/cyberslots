@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractXAgentToolName,
   isBuiltinAgentsServerName,
+  isBuiltinMcpTool,
   parseMcpToolName,
   readableMcpToolName,
   XAGENT_TOOL_NAMES,
@@ -92,5 +93,35 @@ describe('mcpToolName', () => {
   it('produces readable tool display name', () => {
     expect(readableMcpToolName('mcp__cyberslots-agents__agent_spawn')).toBe('agent spawn');
     expect(readableMcpToolName('Bash')).toBe('Bash');
+  });
+
+  it('recognizes cyberslots-sessions across OpenCode, DSH, flattened, and Run-prefixed forms', () => {
+    expect(parseMcpToolName('cyberslots-sessions_session_read')).toEqual({
+      server: 'cyberslots-sessions',
+      tool: 'session_read',
+    });
+    expect(parseMcpToolName('cyberslots_sessions_session_read')).toEqual({
+      server: 'cyberslots_sessions',
+      tool: 'session_read',
+    });
+    expect(parseMcpToolName('mcp__cyberslots-sessions__session_read')).toEqual({
+      server: 'cyberslots-sessions',
+      tool: 'session_read',
+    });
+    expect(parseMcpToolName('mcp__cyberslots_sessions_session_outline')).toEqual({
+      server: 'cyberslots_sessions',
+      tool: 'session_outline',
+    });
+    expect(parseMcpToolName('Run cyberslots-sessions_session_list')).toEqual({
+      server: 'cyberslots-sessions',
+      tool: 'session_list',
+    });
+    expect(isBuiltinMcpTool('cyberslots-sessions_session_read')).toBe(true);
+    expect(isBuiltinMcpTool('cyberslots_sessions_session_read')).toBe(true);
+    expect(isBuiltinMcpTool('mcp__cyberslots-sessions__session_dispatch')).toBe(true);
+    expect(isBuiltinMcpTool('cyberslots_agents_agent_wait')).toBe(true);
+    expect(isBuiltinMcpTool('cyberslots-browser_navigate_page')).toBe(true);
+    expect(extractXAgentToolName('cyberslots_agents_agent_wait')).toBe('agent_wait');
+    expect(extractXAgentToolName('cyberslots-sessions_session_read')).toBeUndefined();
   });
 });

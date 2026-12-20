@@ -137,6 +137,7 @@ import { DshCompaction, errMsg } from './dshCompaction';
 import { dshPromptErrorText, queueDshPromptWithWriterRecovery } from './dshWriterRecovery';
 import { DSH_CARD_IMAGE_CACHE_MAX_BYTES, dshImageRefToDataUrl, type DshCardImageFailure } from '../codec/dshCodec';
 import { DshCatalogService } from './DshCatalog';
+import { DshMcpSessionController, type DshMcpSessionBridge } from './dshMcpSession';
 import type { DshServerHost } from './DshServerHost';
 
 /** 既有导出名保持稳定（ir/protocolProfile.test、dshWireDecoder.test 从这里取）。 */
@@ -219,6 +220,8 @@ export interface DshAdapterOptions {
    *  工具结果里的图片实体要按**引擎真正解析的那个 home** 去读；缺省 = `dshHome()`
    *  （env `DSH_HOME` > `~/.dsh`，与宿主 spawn 引擎时继承的 env 同源）。 */
   dshHome?: string;
+  /** 共享宿主会话级 MCP 桥接上下文（内置 4 路 + 外部用户 MCP，经 `csMcp/syncSession` 热对账）。 */
+  mcpSession?: DshMcpSessionBridge;
   protocolProfile?: ResolvedProtocolProfile;
 }
 
@@ -293,6 +296,7 @@ export class DshAdapter
   private planChain: Promise<void> = Promise.resolve();
   /** server 代次绑定 — 进程更替后 prompt 前重建会话/重订阅。 */
   private boundGen = -1;
+  private ensureLivePromise: Promise<void> | undefined;
   private muxUnsub: (() => void) | undefined;
   private hostExitUnsub: (() => void) | undefined;
   private catalogUnsub: (() => void) | undefined;
@@ -392,6 +396,7 @@ export class DshAdapter
   private readonly workflow: DshWorkflowCoordinator;
   private readonly compaction: DshCompaction;
   private readonly commandsPlugins: DshCommandsPlugins;
+  private readonly mcpSession: DshMcpSessionController | undefined;
   private readonly catalog: DshCatalogService;
   private catalogModels: string[] = [];
   private catalogEfforts = new Map<string, { efforts?: string[]; defaultEffort?: string }>();
@@ -520,6 +525,79 @@ export class DshAdapter
       controlTimeoutMs: DSH_CONTROL_TIMEOUT_MS,
     });
     this.commandsReady = this.commandsPlugins.commandsReady;
+    this.mcpSession = opts.mcpSession ? new DshMcpSessionController(opts.mcpSession) : undefined;
+  }
+
+  private async lockReadOnlyBeforeSubscribe(): Promise<boolean> {
+    this.readOnlyPresetApplied = false;
+    this.readOnlyPresetEchoVerified = false;
+    this.readOnlyPlanDriftSeen = false;
+    this.readOnlyDriftSeen = false;
+    this.readOnlyDriftReason = undefined;
+    this.readOnlyAttestedOnce = false;
+    await this.assertPermissionPreset({
+      timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
+      retryOnTimeout: true,
+      throwOnFailure: true,
+    });
+    if (this.disposed) return false;
+    await this.ensureReadOnlyPlanInactive(DSH_SESSION_LIFECYCLE_TIMEOUT_MS);
+    return !this.disposed;
+  }
+
+  private mcpSyncInput() {
+    return {
+      hostGen: this.boundGen,
+      getHostGen: () => this.host.gen,
+      engineSessionId: this.sessionID,
+      getConn: () => this.host.conn(),
+      cwd: this.opts.cwd,
+      permissionMode: this.mode,
+      isDisposed: () => this.disposed,
+    };
+  }
+
+  private assertReadOnlyAttestation(attested?: { hostGen: number; sessionId: string }, preDispatch = false): void {
+    if (!this.readOnly) return;
+    let detail: string | undefined;
+    if (this.disposed || !this.sessionID) {
+      detail = 'not-live';
+    } else if (this.readOnlySettlementFailed) {
+      detail = 'interaction-settlement-failed';
+    } else if (this.readOnlyDriftSeen && (!preDispatch || this.host.gen === this.boundGen)) {
+      detail = this.readOnlyDriftReason ?? 'permission-preset-drift';
+    } else if (
+      !preDispatch &&
+      (this.permissionSyncPending ||
+        !attested ||
+        this.host.gen !== attested.hostGen ||
+        this.boundGen !== attested.hostGen ||
+        this.sessionID !== attested.sessionId)
+    ) {
+      detail = 'stale-attestation';
+    }
+    if (detail) {
+      throw new Error(
+        L(
+          `只读分支投递前断言失败（${detail}）`,
+          `Read-only attestation failed before dispatch (${detail})`,
+        ),
+      );
+    }
+  }
+
+  private async syncMcpBeforeSubscribe(mcpSession: DshMcpSessionController, markDirty: boolean): Promise<boolean> {
+    this.boundGen = this.host.gen;
+    mcpSession.registerBinding(this.boundGen, this.sessionID);
+    if (markDirty) mcpSession.markSyncPending();
+    await this.syncMcpAccess().catch(() => undefined);
+    return !this.disposed;
+  }
+
+  /** 热对账当前会话的共享 MCP 路由授权与 DSH 桥接服务清单（内置/外部/禁用工具/语言变更即时生效）。 */
+  async syncMcpAccess(): Promise<void> {
+    if (!this.mcpSession || this.disposed || !this.sessionID || this.boundGen < 0) return;
+    await this.mcpSession.syncLiveAccess(this.mcpSyncInput());
   }
 
   // ------------------------------------------------------------ lifecycle
@@ -558,6 +636,7 @@ export class DshAdapter
     // （对齐 claude/kimi/codex 的 start() 清账点；跨代迟到终态走 openAndSettle 单帧兜底）。
     this.toolCards.clear();
     await this.host.ensure();
+    if (this.disposed) return { engineSessionId: this.sessionID || this.opts.sessionId };
     this.hostExitUnsub = this.host.onExit(() => {
       if (this.disposed) return;
       // server 进程退出 = 全部在途 workflow run 陪葬（永无 run-end）：账本归零广播，
@@ -596,7 +675,9 @@ export class DshAdapter
     const resumeId = this.opts.resumeSessionId;
     let created: DshSessionCreateResult;
     if (resumeId) {
-      if (await this.sessionExists(resumeId)) {
+      const exists = await this.sessionExists(resumeId);
+      if (this.disposed) return { engineSessionId: this.sessionID || resumeId };
+      if (exists) {
         log.info('dsh', 'resume target exists — reusing without session/create', { sessionId: resumeId });
         created = { sid: resumeId };
       } else {
@@ -621,7 +702,15 @@ export class DshAdapter
       created = await this.createFreshSessionOutcome(this.opts.sessionId, true);
     }
     if (!created.sid) throw formatDshCreateSessionError(resumeId ? 'resume' : 'fresh', created);
+    if (this.disposed) {
+      this.mcpSession?.cleanupTrackedCandidate(created.sid, this.host.gen, this.host.conn());
+      return { engineSessionId: created.sid };
+    }
+    this.mcpSession?.acceptTrackedCandidate(created.sid);
     this.sessionID = created.sid;
+    // 契约 835：只读分支必须先锁死只读档与关闭 Plan 并完成投影回执，再建立订阅与模型配置。
+    if (this.readOnly && !(await this.lockReadOnlyBeforeSubscribe())) return { engineSessionId: this.sessionID };
+    if (this.mcpSession && !(await this.syncMcpBeforeSubscribe(this.mcpSession, false))) return { engineSessionId: this.sessionID };
     this.subscribe();
     // 首订建立即广播归零：清掉 SessionManager 镜像里上一代适配器的残留计数
     //（本实例账本计数为零，但镜像只认事件流、不认实例更替）。同代 follow 重连
@@ -640,22 +729,25 @@ export class DshAdapter
     } else {
       await this.adoptCurrentModel().catch(() => undefined);
     }
+    if (this.disposed) return { engineSessionId: this.sessionID };
     this.emitModels();
 
-    // 权限档断言：冷恢复/重 I/O 下允许 30s×2；`yolo`（danger-full-access）失败必须
-    // fail-closed 上抛，绝不让「全放行」静默掉进 workspace-write 沙箱（非 yolo 保留兜底）。
-    await this.assertPermissionPreset({
-      timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
-      retryOnTimeout: true,
-      throwOnFailure: this.readOnly || this.mode === 'yolo',
-    });
-    if (this.readOnly) await this.ensureReadOnlyPlanInactive(DSH_SESSION_LIFECYCLE_TIMEOUT_MS);
+    // 非只读会话保持既有权限档断言位置（`yolo` 失败仍 fail-closed 上抛）；只读已在订阅前锁死。
+    if (!this.readOnly) {
+      await this.assertPermissionPreset({
+        timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
+        retryOnTimeout: true,
+        throwOnFailure: this.mode === 'yolo',
+      });
+      if (this.disposed) return { engineSessionId: this.sessionID };
+    }
 
     // 初始 Plan 态：SessionMeta.planMode 经 opts 带到这里 —— 引擎侧尚未进 Plan，
     // 缺一条 /plan 就会「UI 显示 plan、模型实际未在计划态」。失败只剥离态不阻断
     //（runSlashCommand 已记 compatAudit；minimal 不会到手这一路，见闸口）。
     if (this.planMode && !this.readOnly) {
       const ok = await this.applyPlanMode(true).catch(() => false);
+      if (this.disposed) return { engineSessionId: this.sessionID };
       if (!ok) this.planMode = false;
     }
 
@@ -663,6 +755,7 @@ export class DshAdapter
 
     // 命令与插件目录订阅 + 首轮健康检查（收口在 DshCommandsPlugins）。
     await this.commandsPlugins.startSignals();
+    if (this.disposed) return { engineSessionId: this.sessionID };
 
     this.kernel.applyIntent(decodeDshSessionStatusFrame('idle'));
     return { engineSessionId: this.sessionID };
@@ -678,6 +771,12 @@ export class DshAdapter
       this.finishTurn('cancelled');
     }
     this.disposed = true;
+    this.mcpSession?.retireWithCandidates({
+      boundGen: this.boundGen,
+      currentHostGen: this.host.gen,
+      sessionId: this.sessionID,
+      conn: this.host.conn(),
+    });
     this.blockedRetries.clear();
     // 携带池残留（workflow 成员用量未被任何冲账口取走）—— 如实记审计，绝不静默消失：
     // SessionManager 的 close/rehome/退出路径都会在 dispose 前 `takeBackgroundUsage()`，
@@ -725,7 +824,13 @@ export class DshAdapter
 
   // ------------------------------------------------------------- actions
 
-  async prompt(text: string, attachments?: string[], effort?: string): Promise<void> {
+  private async prepareDispatch(): Promise<{ hostGen: number; sessionId: string } | undefined> {
+    this.assertReadOnlyAttestation(undefined, true);
+    if (this.disposed) return undefined;
+    await this.ensureLive();
+    if (this.disposed) return undefined;
+    await this.ensurePermissionSynced();
+    if (this.disposed) return undefined;
     if (this.readOnly) {
       const att = await this.assertReadOnlyEnforced();
       if (!att.active) {
@@ -736,16 +841,26 @@ export class DshAdapter
           ),
         );
       }
+      this.assertReadOnlyAttestation({ hostGen: this.boundGen, sessionId: this.sessionID });
+    } else if (this.mcpSession) {
+      await this.mcpSession.syncIfDirty(this.mcpSyncInput());
     }
-    await this.ensureLive();
-    await this.ensurePermissionSynced();
+    if (this.disposed) return undefined;
+    return { hostGen: this.host.gen, sessionId: this.sessionID };
+  }
+
+  async prompt(text: string, attachments?: string[], effort?: string): Promise<void> {
+    const attested = await this.prepareDispatch();
+    if (!attested) return;
     if (effort && effort !== this.effort) {
       // effort 是 DSH 的 selectModel 独立轴：先热切换再发（失败不阻断 ——
       // 适配器按旧档继续，引擎侧会用路由默认档）。
       await this.applyEffort(effort).catch(() => undefined);
+      if (this.disposed) return;
     }
+    this.assertReadOnlyAttestation(attested);
     const content = this.buildContent(text, attachments);
-    await this.runTurn(content);
+    await this.runTurn(content, attested);
   }
 
   /**
@@ -762,16 +877,27 @@ export class DshAdapter
    * 不复制那套业务规则。
    */
   async continueTurn(): Promise<boolean> {
-    await this.ensureLive();
-    await this.ensurePermissionSynced();
-    return requestDshContinuation({
+    const attested = await this.prepareDispatch();
+    if (!attested) return false;
+    let blockedStale = false;
+    const started = await requestDshContinuation({
       conn: () => this.host.conn(),
-      sessionId: this.sessionID,
+      sessionId: attested.sessionId,
       turnRunning: () => this.turnActive,
-      runTurn: (content) => this.runTurn(content),
+      runTurn: (content) => {
+        try {
+          if (this.disposed) throw new Error('disposed');
+          this.assertReadOnlyAttestation(attested);
+        } catch (err) {
+          blockedStale = true;
+          return Promise.reject(err);
+        }
+        return this.runTurn(content, attested);
+      },
       timeoutMs: DSH_CONTROL_TIMEOUT_MS,
       onError: (err) => log.warn('dsh', 'continueTurn failed', { sessionId: this.sessionID, err: errMsg(err) }),
     });
+    return started && !blockedStale;
   }
 
   /** steer 注入在途回合；无在途回合返回 false（SessionManager 改走排队）。 */
@@ -946,6 +1072,7 @@ export class DshAdapter
 
   async cancel(): Promise<void> {
     if (!this.sessionID) return;
+    this.mcpSession?.abortInFlight(this.boundGen, this.sessionID);
     this.turnSettlement.submit({ kind: 'turn.settlement', op: 'cancel-requested' });
     // 挂起审批/提问先拒掉：取消后引擎不再等待应答（opencode 先例）。
     for (const eventId of [...this.pendingApprovals]) this.answerPermission(eventId);
@@ -1005,6 +1132,7 @@ export class DshAdapter
     }
     this.mode = mode;
     this.kernel.applyIntent(decodeDshModesFrame(mode, this.planMode));
+    await this.syncMcpAccess().catch(() => undefined);
     // auto/yolo 自动应答全部挂起审批（yolo 的 never 策略下本不会有新审批帧）。
     if (mode === 'auto' || mode === 'yolo') {
       for (const id of [...this.pendingApprovals]) this.answerPermission(id, 'once');
@@ -1070,14 +1198,21 @@ export class DshAdapter
     answerDshPermission(this.questionHost(), requestId, optionId, note);
   }
 
+  private readOnlyAbortedResult(): { enforcement: 'os-sandbox'; active: false; toolMode: 'read-only-tools'; detail: string } | undefined {
+    if (this.disposed) return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: 'not-live' };
+    if (this.readOnlySettlementFailed) {
+      return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: 'interaction-settlement-failed' };
+    }
+    return undefined;
+  }
+
   async assertReadOnlyEnforced(): Promise<{ enforcement: 'os-sandbox'; active: boolean; toolMode?: 'read-only-tools'; detail?: string }> {
     if (!this.readOnly) return { enforcement: 'os-sandbox', active: false, detail: 'not-read-only' };
     if (this.disposed || !this.sessionID || !this.host.conn()) {
       return { enforcement: 'os-sandbox', active: false, detail: 'not-live' };
     }
-    if (this.readOnlySettlementFailed) {
-      return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: 'interaction-settlement-failed' };
-    }
+    const initAborted = this.readOnlyAbortedResult();
+    if (initAborted) return initAborted;
     if (this.readOnlyDriftSeen) {
       return {
         enforcement: 'os-sandbox',
@@ -1088,6 +1223,8 @@ export class DshAdapter
     }
     // 每次投递前重新读取权威 session/projections，绝不信任启动期缓存布尔。
     const projections = await this.readSessionReadOnlyProjection(DSH_CONTROL_TIMEOUT_MS);
+    const projAborted = this.readOnlyAbortedResult();
+    if (projAborted) return projAborted;
     if (!projections || projections.permissionPreset === undefined) {
       this.readOnlyPresetApplied = false;
       this.readOnlyPresetEchoVerified = false;
@@ -1116,11 +1253,32 @@ export class DshAdapter
       }
       return { enforcement: 'os-sandbox', active: false, toolMode: 'read-only-tools', detail: reason };
     }
-    this.readOnlyPresetEchoVerified = true;
-    this.readOnlyPresetApplied = true;
-    this.readOnlyPlanDriftSeen = false;
-    this.readOnlyAttestedOnce = true;
+    if (this.mcpSession) {
+      const mcpCheck = await this.mcpSession.verifyReadOnlyZeroManaged({
+        hostGen: this.boundGen,
+        getHostGen: () => this.host.gen,
+        engineSessionId: this.sessionID,
+        getConn: () => this.host.conn(),
+        isDisposed: () => this.disposed,
+      });
+      if (!mcpCheck.ok) {
+        return {
+          enforcement: 'os-sandbox',
+          active: false,
+          toolMode: 'read-only-tools',
+          detail: mcpCheck.detail,
+        };
+      }
+    }
+    const finalAborted = this.readOnlyAbortedResult();
+    if (finalAborted) return finalAborted;
     const active = !this.permissionSyncPending && !this.readOnlyDriftSeen;
+    if (active) {
+      this.readOnlyPresetEchoVerified = true;
+      this.readOnlyPresetApplied = true;
+      this.readOnlyPlanDriftSeen = false;
+      this.readOnlyAttestedOnce = true;
+    }
     return {
       enforcement: 'os-sandbox',
       active,
@@ -1274,18 +1432,38 @@ export class DshAdapter
     this.boundGen = this.host.gen;
   }
 
-  /** prompt 前置：server 代次变了（崩溃重启）→ 重建会话 + 重订阅 + 重断言。 */
-  private async ensureLive(): Promise<void> {
+  /** prompt 前置：server 代次变了（崩溃重启）→ 重建会话 + 重订阅 + 重断言（单飞合并并发调用）。 */
+  private ensureLive(): Promise<void> {
+    if (this.ensureLivePromise) return this.ensureLivePromise;
+    const p = this.ensureLiveInner().finally(() => {
+      if (this.ensureLivePromise === p) this.ensureLivePromise = undefined;
+    });
+    this.ensureLivePromise = p;
+    return p;
+  }
+
+  private async ensureLiveInner(): Promise<void> {
     await this.host.ensure();
+    if (this.disposed) return;
     if (this.host.gen === this.boundGen) return;
-    if (this.boundGen !== -1) this.kernel.advanceEpoch();
+    if (this.boundGen !== -1) {
+      this.mcpSession?.retire(this.boundGen);
+      this.kernel.advanceEpoch();
+    }
     // 同一会话在新 server 进程中仍存在时，**只重订阅**，绝不 session/create。
     // 确实不存在才换全新 id，并显式告知 SessionManager“引擎侧历史已丢、需补种”。
     const previousSessionId = this.sessionID;
-    if (!(await this.sessionExists(previousSessionId))) {
+    const exists = await this.sessionExists(previousSessionId);
+    if (this.disposed) return;
+    if (!exists) {
       const created = await this.createReplacementSessionOutcome(true);
       if (!created.sid) throw formatDshCreateSessionError('resume', created);
       const sid = created.sid;
+      if (this.disposed) {
+        this.mcpSession?.cleanupTrackedCandidate(sid, this.host.gen, this.host.conn());
+        return;
+      }
+      this.mcpSession?.acceptTrackedCandidate(sid);
       this.sessionID = sid;
       log.warn('dsh', 'session disappeared across server generations — created a fresh session with seeded history pending', {
         staleSessionId: previousSessionId,
@@ -1293,27 +1471,25 @@ export class DshAdapter
       });
       this.kernel.applyIntent(decodeDshSessionMetaFrame({ engineSessionId: sid, resumeDowngraded: true }));
     }
+    // 契约 835：跨代恢复同样先重置并锁死只读档与零 MCP，再订阅与配置模型。
+    if (this.readOnly && !(await this.lockReadOnlyBeforeSubscribe())) return;
+    if (this.mcpSession && !(await this.syncMcpBeforeSubscribe(this.mcpSession, exists))) return;
     this.subscribe();
     if (this.explicitModel) {
       await this.applySelectModel(this.modelId, this.effort, {
         timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
         retryOnTimeout: true,
       }).catch(() => undefined);
+      if (this.disposed) return;
     }
-    if (this.readOnly) {
-      this.readOnlyPresetApplied = false;
-      this.readOnlyPresetEchoVerified = false;
-      this.readOnlyPlanDriftSeen = false;
-      this.readOnlyDriftSeen = false;
-      this.readOnlyDriftReason = undefined;
-      this.readOnlyAttestedOnce = false;
+    if (!this.readOnly) {
+      await this.assertPermissionPreset({
+        timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
+        retryOnTimeout: true,
+        throwOnFailure: this.mode === 'yolo',
+      });
+      if (this.disposed) return;
     }
-    await this.assertPermissionPreset({
-      timeoutMs: DSH_SESSION_LIFECYCLE_TIMEOUT_MS,
-      retryOnTimeout: true,
-      throwOnFailure: this.readOnly || this.mode === 'yolo',
-    });
-    if (this.readOnly) await this.ensureReadOnlyPlanInactive(DSH_SESSION_LIFECYCLE_TIMEOUT_MS);
     // 新代 = 新 agent / 新进程拓扑：best-effort 重拉命令目录与插件加载状态（不阻断投递）。
     this.commandsPlugins.refreshAfterReconnect();
   }
@@ -1540,7 +1716,11 @@ export class DshAdapter
 
   /** 共享回合生命周期：RPC 响应只作准入/错误通道 — resolve 以 follow 流的
    *  turn/end 为准（防时序卡死队列，opencode 同构）。 */
-  private async runTurn(content: Array<Record<string, unknown>>): Promise<void> {
+  private async runTurn(
+    content: Array<Record<string, unknown>>,
+    expectedAttestation?: { hostGen: number; sessionId: string },
+  ): Promise<void> {
+    this.assertReadOnlyAttestation(expectedAttestation);
     if (this.turnSettlement.isSpontaneous()) this.finishTurn('background', 'task');
     this.engineTurn = undefined;
     this.retryKernel.submit({ kind: 'retry.control', op: 'turn-started', clearActive: true });
@@ -1836,6 +2016,7 @@ export class DshAdapter
 
   private finishTurn(stopReason: string, backgroundKind?: 'compact' | 'goal-idle' | 'task'): void {
     if (!this.turnSettlement.isTurnActive()) return;
+    this.mcpSession?.abortInFlight(this.boundGen, this.sessionID);
     this.turnWatchdog.disarm();
     this.settleQuestionsForTurn(stopReason);
     this.blockedRetries.delete(this.turnId);
@@ -1862,6 +2043,9 @@ export class DshAdapter
       resolvedModel: this.routed ? `${this.routed.provider}/${this.routed.model}` : undefined,
       emitIdle: false,
     });
+    if (!this.readOnly && this.mcpSession?.hasPendingSync() && !this.disposed) {
+      void this.syncMcpAccess().catch(() => undefined);
+    }
   }
   /**
    * DSH 会话存在性探针。**只有服务端明确返回 null 才算不存在**。
@@ -1917,6 +2101,21 @@ export class DshAdapter
           this.kernel.applyIntent(decodeDshSessionMetaFrame({ agentPreset }));
         }
       },
+      ...(this.mcpSession
+        ? {
+            onAttempt: (candidateSessionId: string) =>
+              this.mcpSession!.prebindTrackedCandidate({
+                hostGen: this.host.gen,
+                getHostGen: () => this.host.gen,
+                candidateSessionId,
+                conn: this.host.conn(),
+                cwd: this.opts.cwd,
+                permissionMode: this.mode,
+              }),
+            onAttemptFailed: (candidateSessionId: string) =>
+              this.mcpSession!.cleanupTrackedCandidate(candidateSessionId, this.host.gen, this.host.conn()),
+          }
+        : {}),
     };
   }
 

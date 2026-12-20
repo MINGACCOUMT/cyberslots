@@ -28,7 +28,7 @@ import { asRecord } from '@shared/jsonNarrow';
 import { normalizeErrorRaw, normalizeErrorStatus } from '@shared/errorDetail';
 import { buildToolContent, syntheticCardId, type ToolCardFrame } from '../toolCard';
 import { OPENCODE_SSE_CATALOG } from './dialect';
-import { firstString, mapToolKind, tokensOf, toolInputContent, toolResultText } from './opencodeFrames';
+import { firstString, mapToolKind, tokensOf, toolInputContent, toolResultMedia } from './opencodeFrames';
 
 type Json = Record<string, unknown>;
 
@@ -201,6 +201,14 @@ export function decodeOpencodeWireFrame(
       return [{ kind: 'usage.update', used, size: contextWindow }];
     }
 
+    case 'session.step.failed': {
+      const tokens = asRecord(d.tokens);
+      if (!tokens) return [];
+      const b = tokensOf(tokens);
+      const used = b.input + b.output + b.reasoning + b.cacheRead + b.cacheWrite;
+      return used > 0 ? [{ kind: 'usage.update', used, size: contextWindow }] : [];
+    }
+
     case 'session.renamed': {
       const title = firstString(d.title);
       return title ? [{ kind: 'session.meta', patch: { title } }] : [];
@@ -263,10 +271,12 @@ export function decodeOpencodeWireFrame(
       const callId = typeof d.id === 'string' ? d.id : String(d.id ?? '');
       const name = firstString(d.name, ctx.toolNames?.get(callId));
       if (!callId || !name || name === 'todowrite') return [];
-      const output = toolResultText(d);
+      const media = toolResultMedia(d);
       const errObj = asRecord(d.error);
+      const text = failed ? String(errObj?.message ?? media.text) : media.text;
       const content: ToolCallContent | undefined = buildToolContent({
-        text: failed ? String(errObj?.message ?? output) : output,
+        ...(text || media.images.length === 0 ? { text } : {}),
+        ...(media.images.length ? { images: media.images } : {}),
       });
       return [
         decodeOpencodeToolUpsertFrame(

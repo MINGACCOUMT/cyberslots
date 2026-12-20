@@ -109,7 +109,8 @@ import { OpencodeSteerController } from './opencodeSteer';
 import { OpencodeSubagents } from './opencodeSubagents';
 import { OpencodeToolEvents } from './opencodeToolEvents';
 import { splitOpencodeAttachments } from './opencodeAttachments';
-import { buildOpencodeReadOnlyRules } from './subagentConfig';
+import { buildOpencodeReadOnlyRules, type OpencodePermissionRule } from './subagentConfig';
+import { OpencodeMcpSessionController, type OpencodeMcpSessionBridge } from './opencodeMcpSession';
 import { readOnlyDenyMessage } from '../readOnlyPolicy';
 import { buildPermissionAskedFrameFromDecoded } from './opencodePermissionCard';
 import { opencodeFetchWithTimeoutBody } from './opencodeHttp';
@@ -173,6 +174,7 @@ export interface OpencodeAdapterOptions {
   /** 多根工作区的其余根目录（走会话级 permission ruleset 预放行）。 */
   extraDirs?: string[];
   subagentConfig?: { content: string; key: string };
+  mcpSession?: OpencodeMcpSessionBridge;
   protocolProfile?: ResolvedProtocolProfile;
 }
 
@@ -317,6 +319,7 @@ export class OpencodeAdapter
     this.usage.lastStepTokens = v;
   }
   private readonly readOnly: boolean;
+  private readonly mcpSession: OpencodeMcpSessionController | undefined;
   private readOnlyRulesApplied = false;
   private readOnlyRulesInFlight: Promise<void> | undefined;
   private readOnlySettlementFailed = false;
@@ -464,6 +467,7 @@ export class OpencodeAdapter
     this.currentDirectory = opts.cwd;
     this.modelId = opts.modelId ?? '';
     this.readOnly = opts.readOnly === true;
+    this.mcpSession = opts.mcpSession ? new OpencodeMcpSessionController(opts.mcpSession) : undefined;
     this.mode = this.readOnly ? 'default' : (opts.permissionMode ?? 'default');
     this.plan = this.readOnly ? false : opts.planMode === true;
     this.usage = new OpencodeCompactionUsage({
@@ -532,6 +536,7 @@ export class OpencodeAdapter
       emitPlanUpdate: (turnId, entries) => this.kernel.applyIntent({ kind: 'plan.update', turnId, entries }),
       captureSubagentPrompt: (prompt) => captureTaskPrompt(prompt),
       isBgSettled: (callId) => this.subagents.bgTaskCards.get(callId)?.settled === true,
+      isMcpTool: (toolName) => this.mcpSession?.isManagedMcpTool(toolName) ?? false,
       onSubagentProgress: (callId, name, childId, desc, agent) => {
         this.openChildCard(callId, name, desc, {});
         this.subagents.subscribeChild(childId, callId, agent);
@@ -673,6 +678,7 @@ export class OpencodeAdapter
   /** server 进程更替的统一处置（启动后与运行期共用）。 */
   private handleHostExit(): void {
     if (this.disposed) return;
+    this.mcpSession?.retire(this.boundGen);
     // server 进程更替 = 后台 job 全灭（job 是 server 进程内 fiber）。
     if (this.bg.alive > 0) this.bg.rollback();
     this.subagents.interruptBackgroundOnExit();
@@ -696,6 +702,7 @@ export class OpencodeAdapter
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.mcpSession?.retire();
     this.engineRetry.clear();
     // 携带池里若还有未冲账的后台子代理用量 → **如实记审计 + 告警**（绝不静默）：
     // 调用方应在 dispose 前 `takeBackgroundUsage()` 冲进台账（SessionManager 的
@@ -742,6 +749,9 @@ export class OpencodeAdapter
       }
     }
     await this.ensureLive();
+    if (!this.readOnly && this.mcpSession?.hasPendingSync()) {
+      await this.syncMcpAccess().catch(() => undefined);
+    }
     // 服务端已知命令拦截：server 不解析 prompt 文本里的斜杠（TUI 职责），
     // 命中清单即改走原生命令端点（命令名回贴清单原始名 — 服务端精确匹配）。
     const slash = /^\/([A-Za-z0-9][\w:./-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -800,6 +810,9 @@ export class OpencodeAdapter
     effort?: string,
   ): Promise<void> {
     await this.ensureLive();
+    if (!this.readOnly && this.mcpSession?.hasPendingSync()) {
+      await this.syncMcpAccess().catch(() => undefined);
+    }
     // 服务端清单缺项（会话启动后新增的文件 / GET /command 曾失败）→ 客户端
     // 展开兜底：命令 = 模板 $ARGUMENTS 代入；技能 = 全文 + base dir 提示。
     if (!this.serverCommands.has(name.toLowerCase()) && path) {
@@ -1040,6 +1053,7 @@ export class OpencodeAdapter
     // 为空），看门狗会保持 paused → feed() 空转 → interrupt 无效时 onFire/onKill
     // 永不触发，「停止无效」的兜底被关掉、回合可无限挂。
     this.turnWatchdog.resume();
+    this.mcpSession?.abortInFlight(this.boundGen, this.sessionID);
     await this.steers.withdrawPendingOnAbort(1_500);
     return this.sendInterrupt();
   }
@@ -1351,6 +1365,47 @@ export class OpencodeAdapter
     this.dirUnsub?.();
     this.dirUnsub = this.hub.subscribeDirectory(this.currentDirectory, (evt) => this.onDirEvent(evt));
     this.boundGen = this.host.gen;
+    this.mcpSession?.registerBinding(this.boundGen, this.sessionID);
+  }
+
+  /** 热更新会话 MCP 权限（设置变化时由 SessionManager 触发，串行化 GET→merge→PATCH 并即时更新 Router）。 */
+  syncMcpAccess(): Promise<void> {
+    if (this.disposed || !this.mcpSession || !this.sessionID) return Promise.resolve();
+    return this.mcpSession.syncLiveAccess({
+      hostGen: this.boundGen,
+      engineSessionId: this.sessionID,
+      readOnly: this.readOnly,
+      baseRules: this.extraDirRules() as unknown as OpencodePermissionRule[],
+      isDisposed: () => this.disposed,
+      readSessionPermissions: async (sid) => {
+        const res = await this.api(ocV2SessionRoute(sid));
+        if (!res.ok) {
+          throw new Error(`GET /api/session/${sid} permissions failed (HTTP ${res.status})`);
+        }
+        const data = (res.json as Json | undefined)?.data;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error(`GET /api/session/${sid} returned invalid session payload`);
+        }
+        const perms = (data as Json).permissions;
+        if (Array.isArray(perms)) return perms as OpencodePermissionRule[];
+        // 仅当响应已确认为合法会话对象（带非空 id）且未设置 permissions 时视作确认空表；
+        // 其他畸形响应（HTML 200 / 非数组 permissions / 空 data）一律抛错，禁止按空表 PATCH。
+        if ((perms === undefined || perms === null) && typeof (data as Json).id === 'string' && (data as Json).id) {
+          return [];
+        }
+        throw new Error(`GET /api/session/${sid} returned invalid permissions shape`);
+      },
+      patchSessionPermissions: async (sid, rules) => {
+        const res = await this.api(ocV2SessionRoute(sid), {
+          method: 'PATCH',
+          body: JSON.stringify({ permissions: rules }),
+        });
+        if (!res.ok) {
+          compatAudit.record('opencode', 'rejected-method', 'PATCH /api/session/:id permissions', `HTTP ${res.status}`);
+          throw new Error(`PATCH /api/session/${sid} permissions failed (HTTP ${res.status})`);
+        }
+      },
+    });
   }
 
   /**
@@ -1496,6 +1551,7 @@ export class OpencodeAdapter
       const data = (res.json as Json | undefined)?.data as Json | undefined;
       const dir = firstString((data?.location as Json | undefined)?.directory);
       if (dir) this.applyDirectoryMove(dir);
+      if (!this.readOnly && this.mcpSession) await this.grantExtraDirs(this.sessionID, data?.permissions);
     }
     this.subscribe();
     if (this.readOnly) {
@@ -1617,6 +1673,15 @@ export class OpencodeAdapter
         this.usage.onStepEnded(e.tokens, e.cost);
         return;
       }
+      case 'session.step.failed': {
+        if (e.tokens || e.cost > 0) {
+          this.usage.onStepEnded(
+            e.tokens ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            e.cost,
+          );
+        }
+        return;
+      }
       case 'session.usage.updated': {
         this.usage.onUsageUpdated(e.tokens);
         return;
@@ -1658,6 +1723,9 @@ export class OpencodeAdapter
         return;
       }
       case 'session.created': {
+        if (e.sessionId && e.parentId === this.sessionID) {
+          this.mcpSession?.registerEngineChild(this.boundGen, e.sessionId);
+        }
         this.subagents.onSessionCreated(e);
         return;
       }
@@ -1740,6 +1808,7 @@ export class OpencodeAdapter
     emitIdle?: boolean,
   ): void {
     if (!this.turnSettlement.isTurnActive()) return;
+    this.mcpSession?.abortInFlight(this.boundGen, this.sessionID);
     const wasSpontaneous = this.turnSettlement.isSpontaneous();
     this.settleQuestionsForTurn(stopReason);
     this.engineRetry.settle(this.cancelRequested ? 'cancelled' : 'exhausted');
@@ -1762,6 +1831,9 @@ export class OpencodeAdapter
     });
     this.usage.resetAfterTurnEnd();
     this.toolEvents.clear();
+    if (!this.readOnly && !this.disposed && this.mcpSession?.hasPendingSync()) {
+      void this.syncMcpAccess().catch(() => undefined);
+    }
   }
 
   // ------------------------------------------------------------ 内部小件
@@ -1825,7 +1897,11 @@ export class OpencodeAdapter
    * `currentDirectory` 会跟随 `session.moved` 更新（引擎可把会话搬到 worktree）。
    */
   private async createSession(): Promise<string> {
-    const rules = this.readOnly ? buildOpencodeReadOnlyRules(this.opts.extraDirs, internalDirRules() as unknown as Parameters<typeof buildOpencodeReadOnlyRules>[1]) : this.extraDirRules();
+    const rules = this.readOnly
+      ? buildOpencodeReadOnlyRules(this.opts.extraDirs, internalDirRules() as unknown as Parameters<typeof buildOpencodeReadOnlyRules>[1])
+      : this.mcpSession
+        ? this.mcpSession.buildCreateRules(this.extraDirRules() as unknown as OpencodePermissionRule[])
+        : this.extraDirRules();
     const body = JSON.stringify({
       location: { directory: this.currentDirectory },
       ...(rules.length ? { permissions: rules } : {}),
@@ -1878,7 +1954,17 @@ export class OpencodeAdapter
       await this.applyReadOnlyRules(sid, current);
       return;
     }
-    const rules = this.extraDirRules();
+    if (this.mcpSession && current !== undefined && current !== null && !Array.isArray(current)) {
+      this.mcpSession.markSyncPending();
+      log.warn('engine.opencode', 'skipping resume MCP permission patch due to non-array permissions payload', {
+        sessionId: sid,
+      });
+      return;
+    }
+    const baseRules = this.extraDirRules();
+    const rules = this.mcpSession
+      ? this.mcpSession.buildPatchRules(current, baseRules as unknown as OpencodePermissionRule[])
+      : baseRules;
     if (!rules.length) return;
     // 引擎 `setPermissions` 是**整表替换**：已是同一份规则时不重复 PATCH，
     // 避免每次 resume 把插件/他端设置的 session 权限冲掉。
@@ -1887,8 +1973,11 @@ export class OpencodeAdapter
       method: 'PATCH',
       body: JSON.stringify({ permissions: rules }),
     }).catch(() => undefined);
-    if (res && !res.ok) {
-      compatAudit.record('opencode', 'rejected-method', 'PATCH /api/session/:id permissions', `HTTP ${res.status}`);
+    if (!res || !res.ok) {
+      if (res) {
+        compatAudit.record('opencode', 'rejected-method', 'PATCH /api/session/:id permissions', `HTTP ${res.status}`);
+      }
+      this.mcpSession?.markSyncPending();
     }
   }
 

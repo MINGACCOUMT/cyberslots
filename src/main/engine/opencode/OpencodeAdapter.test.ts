@@ -12,11 +12,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { EngineEvent, OpencodeCatalog, UnifiedMessage } from '@shared/types';
+import type { EngineEvent, McpServerEntry, OpencodeCatalog, UnifiedMessage } from '@shared/types';
 import { ASK_BACK_OPTION_ID } from '@shared/types';
 import { foldMessages } from '@shared/messageFold';
 import { resolveVisiblePlan } from '@shared/planVisibility';
+import { SessionMcpRouter } from '../mcp/SessionMcpRouter';
 import { OpencodeAdapter, type OpencodeEventHubLike } from './OpencodeAdapter';
+import { buildOpencodeReadOnlyRules, type OpencodePermissionRule } from './subagentConfig';
 import { resolveNativeDocumentExtensions } from '../documentPolicy';
 import type { OpencodeSseEvent } from './OpencodeEventHub';
 import {
@@ -4219,6 +4221,495 @@ describe('OpencodeAdapter OAuth 兼容（免费模型兜底 / 目录传递 / glo
     await t2Done;
     expect(of(a2.events, 'turn.ended').at(-1)).toMatchObject({ turnId: 2, stopReason: 'end_turn' });
     await a2.adapter.dispose();
+  });
+});
+
+describe('OpencodeAdapter 会话级 MCP 路由、权限与热对账', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const makeExternalEntry = (name: string, disabledTools?: string[]): McpServerEntry => ({
+    id: `ext-${name}`,
+    name,
+    transport: { type: 'stdio', command: `${name}-mcp`, args: [], env: {} },
+    engines: { opencode: true },
+    ...(disabledTools ? { disabledTools } : {}),
+  });
+
+  it('★ start() 登记 Router 绑定并向 POST /api/session 注入受管 MCP 权限（冲突内置不 allow，外部仅 deny disabledTools）', async () => {
+    const router = new SessionMcpRouter();
+    const hostToken = router.issueHostToken('opencode', 1);
+    const session = createFakeOpencodeSession({
+      sessionID: S,
+      mcpSession: {
+        cyberslotsSessionId: 'cs-root',
+        adapterEpoch: 1,
+        router,
+        hostMcpInventory: () => ({
+          builtinServerNames: ['cyberslots-browser', 'cyberslots-computer', 'cyberslots-agents'],
+          externalServerNames: ['github', 'blocked-ext'],
+          conflictedBuiltinServers: new Set(['cyberslots-browser']),
+        }),
+        resolveAccess: () => ({
+          role: 'root',
+          readOnly: false,
+          allowedBuiltinIds: new Set(['browser', 'agents']),
+          allowedBuiltinServers: new Set(['cyberslots-browser', 'cyberslots-agents']),
+          externalEntries: [makeExternalEntry('github', ['delete_repo'])],
+          revision: 'rev-1',
+        }),
+      },
+    });
+    await session.start();
+
+    const createCall = session.calls.find((c) => c.method === 'POST' && c.path === '/api/session');
+    const permsList = (JSON.parse(createCall!.body!) as { permissions: OpencodePermissionRule[] }).permissions;
+    // 冲突内置绝不生成 allow（P0-3）
+    expect(permsList.some((r) => r.action === 'cyberslots-browser_*' && r.effect === 'allow')).toBe(false);
+    // 已授权内置生成 allow；未授权内置生成 deny
+    expect(permsList).toContainEqual({ action: 'cyberslots-agents_*', resource: '*', effect: 'allow' });
+    expect(permsList).toContainEqual({ action: 'cyberslots-computer_*', resource: '*', effect: 'deny' });
+    // 允许的外部 MCP 不写 allow（保留原生审批），仅对 disabledTools 写 deny；未授权外部写 deny
+    expect(permsList.some((r) => r.action === 'github_*' && r.effect === 'allow')).toBe(false);
+    expect(permsList).toContainEqual({ action: 'github_delete_repo', resource: '*', effect: 'deny' });
+    expect(permsList).toContainEqual({ action: 'blocked-ext_*', resource: '*', effect: 'deny' });
+
+    // Router 授权同步：允许 agents，拒绝未授权 computer
+    const okCall = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-agents',
+    });
+    expect(okCall.ok).toBe(true);
+    if (okCall.ok) okCall.release();
+
+    const deniedCall = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-computer',
+    });
+    expect(deniedCall).toMatchObject({ ok: false, code: 'server_denied' });
+
+    await session.adapter.dispose();
+  });
+
+  it('★ readOnly sidechat 保持只读 ruleset 零污染且 Router 拒绝所有内置 MCP 调用', async () => {
+    const router = new SessionMcpRouter();
+    const hostToken = router.issueHostToken('opencode', 1);
+    const session = createFakeOpencodeSession({
+      sessionID: S,
+      readOnly: true,
+      mcpSession: {
+        cyberslotsSessionId: 'cs-sidechat',
+        adapterEpoch: 1,
+        router,
+        hostMcpInventory: () => ({
+          builtinServerNames: ['cyberslots-browser', 'cyberslots-agents'],
+          externalServerNames: ['github'],
+          conflictedBuiltinServers: new Set(),
+        }),
+        resolveAccess: () => ({
+          role: 'sidechat',
+          readOnly: true,
+          allowedBuiltinIds: new Set(),
+          allowedBuiltinServers: new Set(),
+          externalEntries: [],
+          revision: 'rev-ro',
+        }),
+      },
+    });
+    await session.start();
+
+    const createCall = session.calls.find((c) => c.method === 'POST' && c.path === '/api/session');
+    const permsList = (JSON.parse(createCall!.body!) as { permissions: OpencodePermissionRule[] }).permissions;
+    // 只读规则首条为 `*` deny，绝不混入任何受管 MCP allow/deny（保持 attestation 指纹不变）
+    expect(permsList[0]).toEqual(buildOpencodeReadOnlyRules()[0]);
+    expect(permsList.some((r) => r.action.startsWith('cyberslots-'))).toBe(false);
+
+    const denied = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-browser',
+    });
+    expect(denied).toMatchObject({ ok: false, code: 'server_denied' });
+
+    await session.adapter.dispose();
+  });
+
+  it('★ session.created 子会话登记为 engine-child（零权限）；syncMcpAccess 即时 abort 被撤在途调用并串行 PATCH 保留第三方规则；dispose 退役绑定', async () => {
+    const router = new SessionMcpRouter();
+    const hostToken = router.issueHostToken('opencode', 1);
+    let allowAgents = true;
+    let ghDisabled: string[] = [];
+
+    const session = createFakeOpencodeSession({
+      sessionID: S,
+      mcpSession: {
+        cyberslotsSessionId: 'cs-live',
+        adapterEpoch: 1,
+        router,
+        hostMcpInventory: () => ({
+          builtinServerNames: ['cyberslots-browser', 'cyberslots-agents'],
+          externalServerNames: ['github'],
+          conflictedBuiltinServers: new Set(),
+        }),
+        resolveAccess: () => ({
+          role: 'root',
+          readOnly: false,
+          allowedBuiltinIds: new Set(allowAgents ? ['browser', 'agents'] : ['browser']),
+          allowedBuiltinServers: new Set(
+            allowAgents ? ['cyberslots-browser', 'cyberslots-agents'] : ['cyberslots-browser'],
+          ),
+          externalEntries: [makeExternalEntry('github', ghDisabled)],
+          revision: `rev-${allowAgents}-${ghDisabled.join(',')}`,
+        }),
+      },
+    });
+    await session.start();
+
+    // 1) OpenCode 内部子会话（session.created.parentID === S）登记为 engine-child，零内置 MCP 权限
+    session.pushSse('session.created', { sessionID: 'ses_child_1', parentID: S }, S);
+    const childCall = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: 'ses_child_1',
+      serverName: 'cyberslots-browser',
+    });
+    expect(childCall).toMatchObject({ ok: false, code: 'server_denied' });
+
+    // 2) 发起在途 agents 调用 + 注入第三方规则，随后热撤销 agents 并新增 github.disabledTools
+    const agentsInFlight = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-agents',
+    });
+    expect(agentsInFlight.ok).toBe(true);
+    const createCall = session.calls.find((c) => c.method === 'POST' && c.path === '/api/session');
+    const createdPerms = (JSON.parse(createCall!.body!) as { permissions: Json[] }).permissions;
+    session.setSessionPermissions([
+      ...createdPerms,
+      { action: 'custom_plugin', resource: '*', effect: 'allow' },
+    ]);
+    session.calls.length = 0;
+
+    allowAgents = false;
+    ghDisabled = ['force_push'];
+    await session.adapter.syncMcpAccess();
+
+    // 撤销立即 abort 该 server 的在途调用
+    expect(agentsInFlight.ok && agentsInFlight.controller.signal.aborted).toBe(true);
+    if (agentsInFlight.ok) agentsInFlight.release();
+
+    // GET → merge → PATCH 保留第三方规则并更新受管 MCP 规则
+    const patchCall = session.calls.find((c) => c.method === 'PATCH' && c.path === `/api/session/${S}`);
+    expect(patchCall).toBeDefined();
+    const patchedPerms = (JSON.parse(patchCall!.body!) as { permissions: OpencodePermissionRule[] }).permissions;
+    expect(patchedPerms).toContainEqual({ action: 'custom_plugin', resource: '*', effect: 'allow' });
+    expect(patchedPerms).toContainEqual({ action: 'cyberslots-agents_*', resource: '*', effect: 'deny' });
+    expect(patchedPerms).toContainEqual({ action: 'cyberslots-browser_*', resource: '*', effect: 'allow' });
+    expect(patchedPerms).toContainEqual({ action: 'github_force_push', resource: '*', effect: 'deny' });
+
+    // 3) dispose 退役绑定并 abort 剩余在途调用
+    const browserInFlight = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-browser',
+    });
+    expect(browserInFlight.ok).toBe(true);
+    await session.adapter.dispose();
+    expect(browserInFlight.ok && browserInFlight.controller.signal.aborted).toBe(true);
+    if (browserInFlight.ok) browserInFlight.release();
+
+    const afterDispose = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-browser',
+    });
+    expect(afterDispose).toMatchObject({ ok: false, code: 'session_not_registered' });
+  });
+
+  it('★ 真机回归：cancel() 与普通回合 end_turn 收尾均立即 abort 在途 MCP 调用，同时保留会话绑定供下一回合继续使用', async () => {
+    const router = new SessionMcpRouter();
+    const hostToken = router.issueHostToken('opencode', 1);
+    const session = createFakeOpencodeSession({
+      sessionID: S,
+      mcpSession: {
+        cyberslotsSessionId: 'cs-cancel-wait',
+        adapterEpoch: 1,
+        router,
+        hostMcpInventory: () => ({
+          builtinServerNames: ['cyberslots-agents'],
+          externalServerNames: [],
+          conflictedBuiltinServers: new Set(),
+        }),
+        resolveAccess: () => ({
+          role: 'root',
+          readOnly: false,
+          allowedBuiltinIds: new Set(['agents']),
+          allowedBuiltinServers: new Set(['cyberslots-agents']),
+          externalEntries: [],
+          revision: 'rev-1',
+        }),
+      },
+    });
+    await session.start();
+
+    const startSessionTurn = async (
+      sess: ReturnType<typeof createFakeOpencodeSession>,
+      text: string,
+    ): Promise<{ done: Promise<void> }> => {
+      const before = sess.events.filter((e) => e.type === 'turn.started').length;
+      const done = sess.adapter.prompt(text);
+      for (let i = 0; i < 60; i++) {
+        if (sess.events.filter((e) => e.type === 'turn.started').length > before) break;
+        await Promise.resolve();
+      }
+      return { done };
+    };
+
+    // 1) 用户主动 cancel()：立即 abort 孤儿调用
+    const { done: turn1 } = await startSessionTurn(session, 'spawn and wait');
+    const inFlightCancel = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-agents',
+    });
+    expect(inFlightCancel.ok).toBe(true);
+
+    await session.adapter.cancel();
+    expect(inFlightCancel.ok && inFlightCancel.controller.signal.aborted).toBe(true);
+    if (inFlightCancel.ok) inFlightCancel.release();
+    session.pushSse('session.execution.interrupted', { reason: 'user' }, S);
+    await turn1;
+
+    // 2) 普通回合正常 end_turn（不调用 cancel、也不手动 release）：settleCurrentTurn() 必须真实 abort 残留在途调用
+    const { done: turn2 } = await startSessionTurn(session, 'normal turn with trailing orphan call');
+    const inFlightNormal = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-agents',
+    });
+    expect(inFlightNormal.ok).toBe(true);
+    expect(inFlightNormal.ok && inFlightNormal.controller.signal.aborted).toBe(false);
+
+    session.pushSse('session.execution.succeeded', {}, S);
+    await turn2;
+    expect(inFlightNormal.ok && inFlightNormal.controller.signal.aborted).toBe(true);
+    if (inFlightNormal.ok) inFlightNormal.release();
+
+    // 3) 下一回合仍可正常发起 MCP 调用（会话绑定未被退役）
+    const nextTurnCall = router.beginCall({
+      engine: 'opencode',
+      token: hostToken,
+      claimedEngineSessionId: S,
+      serverName: 'cyberslots-agents',
+    });
+    expect(nextTurnCall.ok).toBe(true);
+    if (nextTurnCall.ok) nextTurnCall.release();
+
+    await session.adapter.dispose();
+  });
+
+  it('★ 审查 P1-1 / P1-2：syncMcpAccess 在 GET 500/HTML/畸形 JSON 时绝不发 PATCH；PATCH 500 后下次 prompt 自动重试', async () => {
+    const router = new SessionMcpRouter();
+    router.issueHostToken('opencode', 1);
+    const session = createFakeOpencodeSession({
+      sessionID: S,
+      mcpSession: {
+        cyberslotsSessionId: 'cs-sync-failclosed',
+        adapterEpoch: 1,
+        router,
+        hostMcpInventory: () => ({
+          builtinServerNames: ['cyberslots-browser'],
+          externalServerNames: ['gh'],
+          conflictedBuiltinServers: new Set(),
+        }),
+        resolveAccess: () => ({
+          role: 'root',
+          readOnly: false,
+          allowedBuiltinIds: new Set(['browser']),
+          allowedBuiltinServers: new Set(['cyberslots-browser']),
+          externalEntries: [
+            {
+              id: 'e1',
+              name: 'gh',
+              transport: { type: 'stdio', command: 'gh-mcp', args: [], env: {} },
+              engines: { opencode: true },
+              disabledTools: ['delete_repo'],
+            },
+          ],
+          revision: 'rev-1',
+        }),
+      },
+    });
+    await session.start();
+
+    let getMode: 'http500' | 'html200' | 'badShape' | 'ok' = 'http500';
+    let patchFailOnce = true;
+    let patchAttempts = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith(`/api/session/${S}`) && method === 'GET') {
+        if (getMode === 'http500') return new Response('Internal Error', { status: 500 });
+        if (getMode === 'html200') return new Response('<html>proxy login</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        if (getMode === 'badShape') return new Response(JSON.stringify({ data: { permissions: 'not-an-array' } }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            data: { id: S, permissions: [{ action: 'third_party_*', resource: '*', effect: 'deny' }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/api/session/${S}`) && method === 'PATCH') {
+        patchAttempts++;
+        if (patchFailOnce) {
+          patchFailOnce = false;
+          return new Response('busy', { status: 500 });
+        }
+        return new Response(JSON.stringify({ data: { id: S } }), { status: 200 });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // GET 500 / 200 HTML / 畸形 permissions 一律抛错且零 PATCH
+      getMode = 'http500';
+      await expect(session.adapter.syncMcpAccess()).rejects.toThrow(/HTTP 500/);
+      getMode = 'html200';
+      await expect(session.adapter.syncMcpAccess()).rejects.toThrow(/HTTP 200|invalid session payload/i);
+      getMode = 'badShape';
+      await expect(session.adapter.syncMcpAccess()).rejects.toThrow(/invalid permissions shape/i);
+      expect(patchAttempts).toBe(0);
+
+      // GET 恢复正常但首次 PATCH 500：syncMcpAccess 抛错并保留待重试脏标记
+      getMode = 'ok';
+      await expect(session.adapter.syncMcpAccess()).rejects.toThrow(/PATCH .*HTTP 500/);
+      expect(patchAttempts).toBe(1);
+
+      // 下一次 prompt 发送前自动重试 PATCH 并成功应用
+      const beforeStarts = session.events.filter((e) => e.type === 'turn.started').length;
+      const p = session.adapter.prompt('retry sync');
+      for (let i = 0; i < 60; i++) {
+        if (session.events.filter((e) => e.type === 'turn.started').length > beforeStarts) break;
+        await Promise.resolve();
+      }
+      expect(patchAttempts).toBe(2);
+      session.pushSse('session.execution.succeeded', {}, S);
+      await p;
+    } finally {
+      globalThis.fetch = origFetch;
+      await session.adapter.dispose();
+    }
+  });
+
+  it('★ 日志审计回归：取消回合带用量的 session.step.failed 完整入账不漏第 3 次调用，且 MCP 工具入参持久化至终态', async () => {
+    const session = createFakeOpencodeSession({ sessionID: S });
+    await session.start();
+
+    const startSessionTurn = async (text: string): Promise<{ done: Promise<void> }> => {
+      const before = session.events.filter((e) => e.type === 'turn.started').length;
+      const done = session.adapter.prompt(text);
+      for (let i = 0; i < 60; i++) {
+        if (session.events.filter((e) => e.type === 'turn.started').length > before) break;
+        await Promise.resolve();
+      }
+      return { done };
+    };
+
+    // 回合 1 建立会话累计基线
+    const { done: p1 } = await startSessionTurn('warmup');
+    session.pushSse(
+      'session.usage.updated',
+      { tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 10_000, write: 0 } } },
+      S,
+    );
+    session.pushSse('session.execution.succeeded', {}, S);
+    await p1;
+
+    // 回合 2：2 步正常 step.ended + MCP 工具调用（含结构化入参）+ 第 3 步被取消发 session.step.failed(tokens)
+    const { done: p2 } = await startSessionTurn('bing and xagent');
+    session.pushSse(
+      'session.step.ended',
+      { tokens: { input: 34, output: 28, reasoning: 90, cache: { read: 36_224, write: 0 } }, cost: 0.00018 },
+      S,
+    );
+    session.pushSse(
+      'session.tool.called',
+      {
+        id: 'call_mcp_verify_1',
+        name: 'cyberslots-browser_verify_page',
+        input: { checks: [{ type: 'url_matches', pattern: '/bing\\.com/' }], timeoutMs: 10_000 },
+      },
+      S,
+    );
+    session.pushSse(
+      'session.tool.success',
+      {
+        id: 'call_mcp_verify_1',
+        name: 'cyberslots-browser_verify_page',
+        content: [{ type: 'text', text: '{"passed":true}' }],
+      },
+      S,
+    );
+    session.pushSse(
+      'session.step.ended',
+      { tokens: { input: 6_458, output: 81, reasoning: 24, cache: { read: 36_352, write: 0 } }, cost: 0.00114 },
+      S,
+    );
+    session.pushSse(
+      'session.step.failed',
+      {
+        error: { type: 'aborted', message: 'Aborted' },
+        tokens: { input: 115, output: 73, reasoning: 0, cache: { read: 42_880, write: 0 } },
+        cost: 0.00019,
+      },
+      S,
+    );
+    session.pushSse(
+      'session.usage.updated',
+      {
+        tokens: {
+          input: 1000 + 34 + 6_458 + 115,
+          output: 200 + 28 + 81 + 73,
+          reasoning: 90 + 24,
+          cache: { read: 10_000 + 36_224 + 36_352 + 42_880, write: 0 },
+        },
+      },
+      S,
+    );
+    session.pushSse('session.execution.interrupted', { reason: 'user' }, S);
+    await p2;
+
+    const lastTurn = turnEnded(session.events).at(-1)!;
+    expect(lastTurn.usage).toMatchObject({
+      inputTokens: 122_063,
+      cachedInputTokens: 115_456,
+      outputTokens: 296,
+      apiCalls: 3,
+      contextUsed: 43_068,
+    });
+
+    const settledTool = session.events
+      .filter(
+        (e): e is Extract<EngineEvent, { type: 'tool.upsert' }> =>
+          e.type === 'tool.upsert' && e.toolCallId === 'call_mcp_verify_1' && e.status === 'completed',
+      )
+      .at(-1);
+    expect(settledTool?.content?.text).toBe('{"passed":true}');
+    expect(settledTool?.content?.input).toBe(
+      JSON.stringify({ checks: [{ type: 'url_matches', pattern: '/bing\\.com/' }], timeoutMs: 10_000 }),
+    );
+
+    await session.adapter.dispose();
   });
 });
 

@@ -114,6 +114,14 @@ import { createXAgentCatalogPort, createXAgentSessionPort, createXAgentSettingsP
 import { SessionLinkStore } from './sessionLink/SessionLinkStore';
 import { SessionLinkService } from './sessionLink/SessionLinkService';
 import { SessionsMcpProvider } from './sessionLink/sessionsMcpProvider';
+import { BuiltinMcpHttpGateway } from './infra/builtinMcpHttpGateway';
+import { SessionMcpRouter, type SharedMcpEngineId } from './engine/mcp/SessionMcpRouter';
+import { renderMcpServerInstructions, type McpHintNamingStyle } from './engine/mcpToolHints';
+import {
+  buildOpencodeMcpOverlay,
+  OpencodeMcpHostSyncState,
+  opencodeMcpStructuralKey,
+} from './engine/opencode/opencodeMcpConfig';
 import {
   createSessionLinkSessionPort,
   createSessionLinkSettingsPort,
@@ -229,6 +237,8 @@ let sessions: SessionManager | undefined;
 let cron: CronService | undefined;
 let opencodeHost: OpencodeServerHost | undefined;
 let opencodeWatcher: OpencodeCatalogWatcher | undefined;
+let sharedMcpRouter: SessionMcpRouter | undefined;
+let builtinMcpGateway: BuiltinMcpHttpGateway | undefined;
 let kapHost: KapServerHost | undefined;
 let dshHost: DshServerHost | undefined;
 let terminal: TerminalService | undefined;
@@ -1104,6 +1114,74 @@ function startApp(): void {
     // 直连 API 用量台账（标题生成）—— 单一写入者，先于使用方构造。
     const directUsage = new DirectUsageRecorder(join(app.getPath('userData'), 'usage-direct-ledger.json'));
     sessions = new SessionManager(settings, opencodeHost, opencodeHub, kapHost, dshHost, dshCatalog, directUsage);
+    const sharedMcpHintStyle: Record<SharedMcpEngineId, McpHintNamingStyle> = {
+      opencode: 'opencode_single_underscore',
+      dsh: 'mcp_double_underscore',
+    };
+    sharedMcpRouter = new SessionMcpRouter();
+    builtinMcpGateway = new BuiltinMcpHttpGateway({
+      router: sharedMcpRouter,
+      renderInstructions: (providerId, engine) =>
+        renderMcpServerInstructions(providerId, sharedMcpHintStyle[engine]),
+    });
+    sessions.setSharedMcp(sharedMcpRouter, builtinMcpGateway);
+    const opencodeMcpSync = new OpencodeMcpHostSyncState();
+    const currentBuiltinServerNames = (): string[] =>
+      builtinMcpGateway?.listRegisteredServers().map((s) => s.serverName) ?? [];
+    const triggerIdleOpencodeMcpRestart = (reason: string): void => {
+      if (
+        !opencodeHost?.running ||
+        (sessions?.engineCliUpdateBlockers('opencode') ?? 0) !== 0 ||
+        !opencodeMcpSync.consumeRestartTrigger()
+      ) {
+        return;
+      }
+      log.info('host.opencode', reason);
+      opencodeHost.stop();
+    };
+    opencodeHost.setMcpConfigProvider(async (hostGen) => {
+      if (!sharedMcpRouter || !builtinMcpGateway) return undefined;
+      let gatewayOrigin: string;
+      try {
+        gatewayOrigin = await builtinMcpGateway.ensure();
+      } catch (err) {
+        opencodeMcpSync.recordSpawnFailure(hostGen);
+        throw err;
+      }
+      // 必须在 await gateway.ensure() 之后现读设置与已注册内置服务，防等待期间设置变更漏应用（审查 P1-3）。
+      const builtinServers = builtinMcpGateway.listRegisteredServers();
+      const curSettings = settings.get();
+      const overlayKey = opencodeMcpStructuralKey(
+        curSettings,
+        builtinServers.map((s) => s.serverName),
+      );
+      opencodeMcpSync.recordSpawnOverlay(hostGen, overlayKey);
+      const hostToken = sharedMcpRouter.issueHostToken('opencode', hostGen);
+      return buildOpencodeMcpOverlay({
+        gatewayOrigin,
+        hostToken,
+        builtinServers,
+        settings: curSettings,
+      });
+    });
+    opencodeHost.onReady(() => {
+      if (opencodeHost && opencodeMcpSync.markHostReady(opencodeHost.gen)) {
+        triggerIdleOpencodeMcpRestart('restarting idle opencode host to apply MCP change queued during startup');
+      }
+    });
+    opencodeHost.onHostRetired((retiredGen) => {
+      sharedMcpRouter?.retireHost('opencode', retiredGen);
+      opencodeMcpSync.markHostRetired(retiredGen);
+    });
+    dshHost.setMcpBridgeProvider(async (hostGen) => {
+      if (!sharedMcpRouter || !builtinMcpGateway) return false;
+      await builtinMcpGateway.ensure();
+      sharedMcpRouter.issueHostToken('dsh', hostGen);
+      return true;
+    });
+    dshHost.onHostRetired((retiredGen) => {
+      sharedMcpRouter?.retireHost('dsh', retiredGen);
+    });
     opencodeHost.setDefaultDirectoryProvider(() =>
       pickRecentProjectDirectory(sessions?.list() ?? [], 'opencode'),
     );
@@ -1128,6 +1206,9 @@ function startApp(): void {
     sessions.registerEngineMaintenanceGate('opencode', () => opencodeWatcher?.hasPendingCredentialSync() === true);
     sessions.addEngineIdleListener('opencode', () => {
       void opencodeWatcher?.onEngineIdle().catch(() => undefined);
+      if (opencodeMcpSync.hasPendingRestart()) {
+        triggerIdleOpencodeMcpRestart('restarting idle opencode host to apply MCP config/language change');
+      }
     });
     // 启动影子 git 可观测性：JSONL 日志 + 性能监控（零侵入架构）。
     enableObservability();
@@ -1650,6 +1731,17 @@ function startApp(): void {
       }
       domainBus.emit({ type: 'settings.changed', next, before });
     });
+    domainBus.on('settings.changed', ({ next }) => {
+      // 共享宿主 MCP 热对账（P0-2 / 审查 P1-3）：
+      //  1) 立即同步 Router 与活跃会话（OpenCode 实时同步权限；DSH 经 `csMcp/syncSession` 全量热同步，免重启宿主）；
+      //  2) 仅当结构化连接参数或界面语言变化时在空闲边界重启 opencodeHost（启动期间变更入队待 ready 冲刷）。
+      sessions?.syncSharedMcpSessions('opencode');
+      sessions?.syncSharedMcpSessions('dsh');
+      const nextKey = opencodeMcpStructuralKey(next, currentBuiltinServerNames());
+      if (opencodeMcpSync.setDesiredKey(nextKey)) {
+        triggerIdleOpencodeMcpRestart('restarting idle opencode host after MCP structural change');
+      }
+    });
     seedRemoteInitialQueues(remote, settings, sessions.outboxSnapshot());
     antigravityWarmup.onStatusChange((status) => {
       domainBus.emit({ type: 'antigravity.warmupUpdated', status });
@@ -1908,6 +2000,7 @@ function startApp(): void {
       const xagentDispose = xagent?.dispose();
       const sessionsProviderStop = sessionsProvider?.stop();
       const sessionLinkStop = sessionLink?.stop();
+      const gatewayStop = builtinMcpGateway?.close();
       webBrowser?.dispose();
       mainPerfMonitor?.stop();
       mainPerfMonitor = undefined;
@@ -1925,6 +2018,7 @@ function startApp(): void {
             xagentDispose,
             sessionsProviderStop,
             sessionLinkStop,
+            gatewayStop,
             sessions!.disposeAll(),
             browser?.stop(),
             computer?.stop(),

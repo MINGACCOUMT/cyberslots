@@ -34,6 +34,10 @@ export interface DshSessionCreateHost {
   getAgentPreset: () => string | undefined;
   clearAgentPreset: () => void;
   applyResolvedPreset: (agentPreset: string | undefined) => void;
+  /** 建会话尝试前钩子（预登记 MCP 路由与 desired，防 `agent/created` 早于主路径返回）。 */
+  onAttempt?: (candidateSessionId: string) => Promise<void> | void;
+  /** 建会话失败或服务端改派其他 sessionId 时清理候选绑定。 */
+  onAttemptFailed?: (candidateSessionId: string) => void;
 }
 
 export interface DshSessionCreateResult {
@@ -71,8 +75,10 @@ async function createSessionOnce(
   sessionId: string,
   withPreset: boolean,
 ): Promise<CreateOnceResult> {
+  if (host.onAttempt) await host.onAttempt(sessionId);
   let call = await callCreateRpc(host, sessionId, withPreset ? host.getAgentPreset() : undefined);
   if (!call) {
+    host.onAttemptFailed?.(sessionId);
     const detail = L('dsh 未连接', 'dsh is not connected');
     log.warn('dsh', 'session/create failed', { sessionId, message: detail });
     return { sid: '', conflict: false, detail, timedOut: false };
@@ -85,12 +91,14 @@ async function createSessionOnce(
     host.clearAgentPreset();
     call = await callCreateRpc(host, sessionId, undefined);
     if (!call) {
+      host.onAttemptFailed?.(sessionId);
       const detail = L('dsh 未连接', 'dsh is not connected');
       log.warn('dsh', 'session/create failed', { sessionId, message: detail });
       return { sid: '', conflict: false, detail, timedOut: false };
     }
   }
   if (!call.ok) {
+    host.onAttemptFailed?.(sessionId);
     const message = dshRpcFailureDetail(call);
     log.warn('dsh', 'session/create failed', { sessionId, message });
     return {
@@ -102,8 +110,12 @@ async function createSessionOnce(
   }
   const created = parseSessionCreated(call.value);
   if (!created) {
+    host.onAttemptFailed?.(sessionId);
     compatAudit.record('dsh', 'parse-error', 'session/create:value', call.value);
     return { sid: '', conflict: false, detail: 'unrecognized session/create response', timedOut: false };
+  }
+  if (created.sessionId !== sessionId) {
+    host.onAttemptFailed?.(sessionId);
   }
   host.applyResolvedPreset(created.agentPreset);
   return { sid: created.sessionId, conflict: false };

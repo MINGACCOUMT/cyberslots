@@ -43,21 +43,54 @@ export function tokensOf(tokens: Json): {
   };
 }
 
+const DATA_IMAGE_URI_RE = /^data:image\/[a-z0-9.+-]+;base64,/i;
+
+function extractImageDataUri(c: Json): string | undefined {
+  if (c.type === 'file') {
+    const uri = typeof c.uri === 'string' ? c.uri.trim() : '';
+    if (DATA_IMAGE_URI_RE.test(uri)) return uri;
+    const mime = typeof c.mime === 'string' ? c.mime.trim().toLowerCase() : '';
+    if (mime.startsWith('image/') && uri.startsWith('data:')) return uri;
+    return undefined;
+  }
+  if (c.type === 'image') {
+    const data = typeof c.data === 'string' ? c.data.trim() : '';
+    const mime = typeof c.mimeType === 'string' ? c.mimeType.trim() : typeof c.mime === 'string' ? c.mime.trim() : '';
+    if (data && mime.toLowerCase().startsWith('image/')) {
+      return data.startsWith('data:') ? data : `data:${mime};base64,${data}`;
+    }
+  }
+  return undefined;
+}
+
+/** 工具结果正文与内联图片拆解：将 `data:image/...` file/image 块投影进 `images[]`，其余保持文本。 */
+export function toolResultMedia(d: Json): { text: string; images: string[] } {
+  const content = d.content;
+  if (typeof content === 'string') return { text: content, images: [] };
+  if (!Array.isArray(content)) return { text: '', images: [] };
+  const textParts: string[] = [];
+  const images: string[] = [];
+  for (const raw of content as Json[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const imgUri = extractImageDataUri(raw);
+    if (imgUri) {
+      images.push(imgUri);
+      continue;
+    }
+    if (raw.type === 'text') {
+      const s = String(raw.text ?? '');
+      if (s) textParts.push(s);
+    } else if (raw.type === 'file') {
+      const label = String(raw.uri ?? raw.name ?? '');
+      if (label) textParts.push(`${L('[文件]', '[File]')} ${label}`);
+    }
+  }
+  return { text: textParts.join('\n'), images };
+}
+
 /** 工具结果文本：v2 的 `content` 是 `[{type:'text',text} | {type:'file',uri,mime,name}]`。 */
 export function toolResultText(d: Json): string {
-  const content = d.content;
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return (content as Json[])
-    .map((c) =>
-      c.type === 'text'
-        ? String(c.text ?? '')
-        : c.type === 'file'
-          ? `${L('[文件]', '[File]')} ${String(c.uri ?? c.name ?? '')}`
-          : '',
-    )
-    .filter(Boolean)
-    .join('\n');
+  return toolResultMedia(d).text;
 }
 
 /** 剥掉 v2 子代理结果的信封 `<subagent …>…</subagent>`，只留正文。 */
@@ -66,12 +99,34 @@ export function stripSubagentEnvelope(text: string): string {
   return (m ? m[1]! : text).trim();
 }
 
+const OPENCODE_NATIVE_OTHER_TOOLS = new Set(['question', 'execute', TODO_TOOL, 'todoread']);
+
+/** 判断工具是否为 MCP / 通用扩展工具（保留序列化入参供审计与卡片展开，不改变既有原生工具快照形状）。 */
+export function isOpencodeMcpLikeTool(
+  tool: string,
+  isExternalMcp?: (name: string) => boolean,
+): boolean {
+  if (!tool) return false;
+  if (isBuiltinMcpTool(tool)) return true;
+  if (isExternalMcp?.(tool)) return true;
+  const lower = tool.toLowerCase();
+  if (OPENCODE_NATIVE_OTHER_TOOLS.has(lower)) return false;
+  return mapToolKind(tool) === 'other';
+}
+
 /** 工具入参 → 卡片内容（v2 的入参是结构化对象，没有 v1 的 state.metadata）。 */
-export function toolInputContent(tool: string, input: Json): ToolCallContent | undefined {
+export function toolInputContent(
+  tool: string,
+  input: Json,
+  opts?: { readonly isMcpTool?: (name: string) => boolean },
+): ToolCallContent | undefined {
   const c: ToolCallContent = {};
   if (typeof input.command === 'string') c.text = input.command;
   else if (typeof input.content === 'string' && /write/i.test(tool)) c.text = input.content;
   if (typeof input.matches === 'number') c.matches = input.matches;
+  if (isOpencodeMcpLikeTool(tool, opts?.isMcpTool)) {
+    c.input = JSON.stringify(input);
+  }
   return Object.keys(c).length ? c : undefined;
 }
 

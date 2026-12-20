@@ -1,10 +1,12 @@
 import type { McpServerStdio } from '@agentclientprotocol/sdk';
 import type { EngineId } from '@shared/types';
+import type { BuiltinMcpGatewayServer } from '../infra/mcpLoopback';
 import type { HostMcpServerSpec } from './omp/hostToolsBridge';
 
 export interface BrowserToolProvider {
   acpMcpServers(sessionId: string): McpServerStdio[];
   ompHostMcpServers?(sessionId: string): HostMcpServerSpec[];
+  gatewayMcpServer?(): BuiltinMcpGatewayServer;
   claudeMcpConfigPath(sessionId: string): string;
   codexConfigArgs(sessionId: string): string[];
   logDegraded(engine: EngineId): void;

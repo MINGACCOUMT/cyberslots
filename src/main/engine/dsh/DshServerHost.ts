@@ -47,6 +47,8 @@ import { reportProtocolIssue } from '../ir';
 import { awaitEngineTreeExit, killEngineTree } from '../killTree';
 import { EngineStartError } from '../engineError';
 import { DshHostRegistry } from './dshHostRegistry';
+import { writeDshMcpBridgeFiles } from './dshMcpBridgeScript';
+import { DSH_MCP_BRIDGE_VERSION, DSH_MCP_HEALTH_ENDPOINT, parseDshMcpHealthResponse } from './dshMcpConfig';
 import {
   DSH_EVENTS_ENDPOINT,
   DSH_EVENTS_OPEN_PAYLOAD,
@@ -159,6 +161,22 @@ export function attachDshWireTap(
   };
 }
 
+/** 内部哨兵错误：本次启动已被调用方显式 stop() 取代，不应再进入 overlay 降级重试。 */
+class DshHostSupersededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DshHostSupersededError';
+  }
+}
+
+/** 内部哨兵错误：环境/端口类致命错误（与 overlay 无关），不应被降级链吞掉或重试 4 次。 */
+class DshFatalStartError extends Error {
+  constructor(readonly causeError: unknown) {
+    super(causeError instanceof Error ? causeError.message : String(causeError));
+    this.name = 'DshFatalStartError';
+  }
+}
+
 export class DshServerHost {
   private child: ChildProcess | undefined;
   private info: DshServerInfo | undefined;
@@ -166,6 +184,7 @@ export class DshServerHost {
   private cookie = '';
   private generation = 0;
   private starting: Promise<DshServerInfo> | undefined;
+  private startingStopEpoch = -1;
   private watchdog: ChildProcess | undefined;
   private watchdogRespawnTimer: NodeJS.Timeout | undefined;
   private retiring: ChildProcess | undefined;
@@ -173,6 +192,10 @@ export class DshServerHost {
   private unregisterRegistry: (() => void) | undefined;
   private readonly stderrTail: string[] = [];
   private readonly exitListeners = new Set<() => void>();
+  private readonly hostRetiredListeners = new Set<(retiredGen: number) => void>();
+  private stopEpoch = 0;
+  private mcpBridgeReady = false;
+  private mcpBridgeProvider: ((upcomingGen: number) => Promise<boolean>) | undefined;
 
   /** 本次 ensure 用的解析输入（CLI/源码树变化 → 换代重启）。 */
   private inputKey = '';
@@ -238,21 +261,39 @@ export class DshServerHost {
     return this.info && this.cookie ? { origin: this.info.origin, cookie: this.cookie } : undefined;
   }
 
+  /** 当前代次 DSH Cordis MCP 桥接插件是否已通过 `csMcp/health` 握手就绪。 */
+  isMcpBridgeReady(): boolean {
+    return this.mcpBridgeReady;
+  }
+
+  /** 注册共享 MCP 网关就绪与代次 token 签发器（由组合根注入）。 */
+  setMcpBridgeProvider(provider: ((upcomingGen: number) => Promise<boolean>) | undefined): void {
+    this.mcpBridgeProvider = provider;
+  }
+
   /** server 进程/连接更替时的通知（adapter 据此推 error 态 / 结束在途回合）。 */
   onExit(fn: () => void): () => void {
     this.exitListeners.add(fn);
     return () => this.exitListeners.delete(fn);
   }
 
+  /** 宿主代次退役回调（入参为刚退役的 generation，供共享 MCP 路由即时失效旧代 token）。 */
+  onHostRetired(fn: (retiredGen: number) => void): () => void {
+    this.hostRetiredListeners.add(fn);
+    return () => this.hostRetiredListeners.delete(fn);
+  }
+
   /** 确保 server 可用（幂等；并发汇合）。解析输入变化时换代重启。
    *  调用方传入的 DshResolveInput 必须完整且同源（见 resolveDsh.dshResolveInput），
    *  否则 keyOf 抖动会在启动窗口内重启宿主并清空刚就绪的连接。 */
   ensure(input?: DshResolveInput): Promise<DshServerInfo> {
+    let inputChanged = false;
     if (input) {
       this.input = input;
       const key = keyOf(this.input);
       if (key !== this.inputKey) {
         this.inputKey = key;
+        inputChanged = true;
         this.stop();
       }
     }
@@ -262,18 +303,37 @@ export class DshServerHost {
       this.reset();
       return this.ensure();
     }
-    if (this.starting) return this.starting;
-    this.starting = (async () => {
+    const needsRestart = inputChanged || this.startingStopEpoch !== this.stopEpoch;
+    if (this.starting && !needsRestart) return this.starting;
+    const attemptStopEpoch = this.stopEpoch;
+    const startInput: DshResolveInput = { ...this.input };
+    const prior = this.starting;
+    const next = (async () => {
+      if (prior) await prior.catch(() => undefined);
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
+      if (this.info && this.child) return this.info;
       await this.awaitRetirement();
-      return this.start();
-    })().finally(() => {
-      this.starting = undefined;
-    });
-    return this.starting;
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
+      return this.start(attemptStopEpoch, startInput);
+    })();
+    this.starting = next;
+    this.startingStopEpoch = attemptStopEpoch;
+    const clearStarting = (): void => {
+      if (this.starting === next) {
+        this.starting = undefined;
+        this.startingStopEpoch = -1;
+      }
+    };
+    void next.then(clearStarting, clearStarting);
+    return next;
   }
 
-  private async writePresetPatch(): Promise<string | undefined> {
-    const dir = this.input.presetPatchDir?.trim();
+  private async writePresetPatch(input: DshResolveInput = this.input): Promise<string | undefined> {
+    const dir = input.presetPatchDir?.trim();
     if (!dir) return undefined;
     try {
       await mkdir(dir, { recursive: true });
@@ -286,12 +346,68 @@ export class DshServerHost {
     }
   }
 
-  private async start(): Promise<DshServerInfo> {
+  private async writeMcpPatch(input: DshResolveInput = this.input): Promise<string | undefined> {
+    if (!this.mcpBridgeProvider) return undefined;
+    const dir = input.presetPatchDir?.trim();
+    if (!dir) return undefined;
+    try {
+      const { patchPath } = await writeDshMcpBridgeFiles(dir);
+      return patchPath;
+    } catch (err) {
+      log.warn('dsh.host', 'failed to write MCP bridge overlay files', {
+        reason: err instanceof Error ? err.name : 'unknown',
+      });
+      return undefined;
+    }
+  }
+
+  private async verifyMcpBridgeHealth(origin: string, cookie: string, hostGen: number): Promise<boolean> {
+    const call = await dshRpc({ origin, cookie }, DSH_MCP_HEALTH_ENDPOINT, { hostGen }, 5_000).catch(() => undefined);
+    const parsed = call?.ok ? parseDshMcpHealthResponse(call.value) : undefined;
+    const ready = Boolean(
+      parsed?.ok &&
+        parsed.matched &&
+        parsed.bridgeVersion === DSH_MCP_BRIDGE_VERSION &&
+        parsed.hostGen === hostGen,
+    );
+    if (!ready) {
+      const detail = !call
+        ? 'rpc-exception'
+        : !call.ok
+          ? ('transport' in call ? call.transport : `${call.error.code}: ${call.error.message}`)
+          : !parsed
+            ? 'malformed-response'
+            : parsed.bridgeVersion !== DSH_MCP_BRIDGE_VERSION
+              ? `bridge-version-mismatch:${parsed.bridgeVersion}`
+              : parsed.hostGen !== hostGen
+                ? `host-gen-mismatch:${parsed.hostGen}`
+                : 'unmatched-or-not-ok';
+      compatAudit.record('dsh', 'rejected-method', DSH_MCP_HEALTH_ENDPOINT, detail);
+      log.warn('dsh.host', 'dsh MCP bridge health handshake failed; MCP disabled for this host gen', {
+        hostGen,
+        detail,
+      });
+    }
+    return ready;
+  }
+
+  private async start(
+    attemptStopEpoch = this.stopEpoch,
+    startInput: DshResolveInput = this.input,
+  ): Promise<DshServerInfo> {
+    const assertNotStopped = (): void => {
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
+    };
     await this.reclaimOrphanedServers(true);
-    if (!(await isDshLaunchAvailable(this.input))) {
+    assertNotStopped();
+    const launchAvailable = await isDshLaunchAvailable(startInput);
+    assertNotStopped();
+    if (!launchAvailable) {
       log.debug('dsh.host', 'dsh CLI not found; skipping server spawn', {
-        cliPath: this.input.cliPath || undefined,
-        sourceDir: this.input.sourceDir || undefined,
+        cliPath: startInput.cliPath || undefined,
+        sourceDir: startInput.sourceDir || undefined,
       });
       throw new EngineStartError(
         {
@@ -310,108 +426,265 @@ export class DshServerHost {
     // 协议版本闸口：0.1.3-alpha.1 起会话流换面（assistant-stream 实时帧、
     // assistant/message settlement、斜杠错误码、submittedAttachments）——
     // 更旧的 server 会在 follow 与 commands 上直接失败，提前给可读错误。
-    await assertDshProtocolVersion(this.input);
-    const patchPath = await this.writePresetPatch();
+    await assertDshProtocolVersion(startInput);
+    assertNotStopped();
+    const [patchPath, mcpPatchPath] = await Promise.all([
+      this.writePresetPatch(startInput),
+      this.writeMcpPatch(startInput),
+    ]);
+    assertNotStopped();
+    return this.spawnWithOverlayFallback(patchPath, mcpPatchPath, attemptStopEpoch, startInput);
+  }
+
+  /**
+   * 拆分只读预设 overlay 与 MCP 桥接 overlay 的降级链（Blocker 6）：
+   *   1. 优先双 `--patch` 共挂；
+   *   2. 双挂失败先摘除 preset patch 保 MCP 桥接（只读 sidechat 仍由 `/permission read-only` 兜底 fail-closed）；
+   *   3. MCP 桥接本身失败再回退为仅 preset（或无 patch）启动，明确置 `mcpBridgeReady = false` 不伪称可用。
+   */
+  private async spawnWithOverlayFallback(
+    patchPath: string | undefined,
+    mcpPatchPath: string | undefined,
+    attemptStopEpoch = this.stopEpoch,
+    startInput: DshResolveInput = this.input,
+  ): Promise<DshServerInfo> {
+    const ensureNotStopped = async (): Promise<void> => {
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
+      await this.awaitRetirement();
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
+    };
+    const unwrapFatal = (err: unknown): never => {
+      if (err instanceof DshFatalStartError) throw err.causeError;
+      throw err;
+    };
+    if (!patchPath && !mcpPatchPath) {
+      try {
+        return await this.spawnOnce([], false, attemptStopEpoch, startInput);
+      } catch (err) {
+        return unwrapFatal(err);
+      }
+    }
+    if (patchPath && mcpPatchPath) {
+      try {
+        return await this.spawnOnce(['--patch', patchPath, '--patch', mcpPatchPath], true, attemptStopEpoch, startInput);
+      } catch (err) {
+        if (err instanceof DshHostSupersededError) throw err;
+        if (err instanceof DshFatalStartError) throw err.causeError;
+        compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
+        log.warn('dsh.host', 'dsh web failed with preset + MCP overlays; retrying with MCP overlay only', {
+          overlayFailed: true,
+        });
+      }
+    }
+    if (mcpPatchPath) {
+      await ensureNotStopped();
+      try {
+        return await this.spawnOnce(['--patch', mcpPatchPath], true, attemptStopEpoch, startInput);
+      } catch (err) {
+        if (err instanceof DshHostSupersededError) throw err;
+        if (err instanceof DshFatalStartError) throw err.causeError;
+        compatAudit.record('dsh', 'rejected-method', 'mcp-bridge-overlay', err instanceof Error ? err.name : 'unknown');
+        log.warn('dsh.host', 'dsh web failed with MCP bridge overlay; retrying without MCP overlay', {
+          mcpOverlayFailed: true,
+        });
+      }
+    }
+    if (patchPath) {
+      await ensureNotStopped();
+      try {
+        return await this.spawnOnce(['--patch', patchPath], false, attemptStopEpoch, startInput);
+      } catch (err) {
+        if (err instanceof DshHostSupersededError) throw err;
+        if (err instanceof DshFatalStartError) throw err.causeError;
+        compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
+        log.warn('dsh.host', 'dsh web failed with read-only preset overlay; restarting without patch', {
+          overlayFailed: true,
+        });
+      }
+    }
+    await ensureNotStopped();
     try {
-      return await this.spawnOnce(patchPath ? ['--patch', patchPath] : []);
+      return await this.spawnOnce([], false, attemptStopEpoch, startInput);
     } catch (err) {
-      if (!patchPath) throw err;
-      // overlay 失败不毒害共享宿主：记 compatAudit 并无 patch 重启保普通会话；
-      // 只读 sidechat 若随后 `/permission read-only` 失败会自动 fail-closed。
-      compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
-      log.warn('dsh.host', 'dsh web failed with read-only preset overlay; restarting without patch', {
-        overlayFailed: true,
-      });
-      return await this.spawnOnce([]);
+      return unwrapFatal(err);
     }
   }
 
-  private async spawnOnce(extraLauncherArgs: string[]): Promise<DshServerInfo> {
-    // 托管 spawn：显式传自选空闲端口（不抢默认 3080），--no-open 免弹浏览器。
-    const port = await findFreePort();
-    const spec = resolveDshLaunch(this.input, ['web', ...extraLauncherArgs, '--port', String(port), '--no-open']);
-    // 源码树形态：系统 Node 版本闸口（0.2.1-rc.2 起 engines >=24.9；不达标抛可读错）。
-    if (spec.requiresNodeCheck) await assertDshNodeRuntime(spec.command, spec.env);
-    const child = spawn(spec.command, spec.args, {
-      cwd: spec.cwd,
-      shell: spec.shell ?? false,
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: spec.env ?? process.env,
-    });
-    this.child = child;
-    const childPid = child.pid;
-    if (childPid && process.platform === 'darwin') {
-      registerDarwinManagedChild({
-        pid: childPid,
-        pathHint: managedChildPathHint(spec.command, spec.args, 'dsh'),
-        kind: 'dsh-server',
-      });
-    }
-    if (childPid) {
-      void isolateLinuxChildProcess({ pid: childPid, kind: 'engine-host', tag: 'dsh' });
-    }
-    if (childPid) {
-      this.attachWatchdog(child);
-    }
-    this.stderrTail.length = 0;
-    log.info('dsh.host', 'dsh web spawned', { command: spec.label, port, pid: childPid });
-
-    child.stderr!.setEncoding('utf8');
-    child.stderr!.on('data', (d: string) => {
-      for (const line of d.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        this.stderrTail.push(line);
-        if (this.stderrTail.length > 40) this.stderrTail.shift();
-      }
-    });
-    child.once('error', () => {
-      if (childPid) unregisterDarwinManagedChild(childPid);
-    });
-    child.once('exit', (code) => {
-      if (childPid) unregisterDarwinManagedChild(childPid);
-      if (this.registryChild === child) {
-        this.unregisterRegistry?.();
-        this.unregisterRegistry = undefined;
-        this.registryChild = undefined;
-      }
-      log.warn('dsh.host', 'dsh web exited', { code, stderrTail: this.stderrHeadTail().replace(/\n/g, ' | ') });
-      if (this.child === child) this.reset();
-    });
-    if (this.registry && child.pid) {
-      try {
-        const unregister = await this.registry.register(child.pid, port);
-        if (child.exitCode !== null || child.signalCode !== null) {
-          unregister();
-        } else {
-          this.registryChild = child;
-          this.unregisterRegistry = unregister;
-        }
-      } catch (err) {
-        log.warn('dsh.host', 'dsh host registration failed', { pid: child.pid }, err);
-      }
-    }
-
-    // 就绪 = stdout 出现 `dsh web: <authenticatedUrl>` 行（官方契约）→ 取 token
-    // 换 Cookie。认证落位即就绪（provider 注册滞后由 llm/adapters-updated 信号补）。
-    const origin = `http://127.0.0.1:${port}`;
+  private async spawnOnce(
+    extraLauncherArgs: string[],
+    expectMcpBridge = false,
+    attemptStopEpoch = this.stopEpoch,
+    startInput: DshResolveInput = this.input,
+  ): Promise<DshServerInfo> {
+    const attemptGen = this.generation + 1;
+    let preparedTokenGen: number | undefined;
+    let child: ChildProcess | undefined;
     try {
-      const token = await this.waitReadyLine(child);
-      const cookie = await this.exchangeCookie(origin, token);
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped before spawn');
+      }
+      if (expectMcpBridge && this.mcpBridgeProvider) {
+        const prepared = await this.mcpBridgeProvider(attemptGen);
+        if (this.stopEpoch !== attemptStopEpoch) {
+          if (prepared) preparedTokenGen = attemptGen;
+          throw new DshHostSupersededError('dsh host stopped during MCP bridge preparation');
+        }
+        if (!prepared) {
+          throw new Error('dsh shared MCP gateway/token unavailable for this spawn attempt');
+        }
+        preparedTokenGen = attemptGen;
+      }
+      // 托管 spawn：显式传自选空闲端口（不抢默认 3080），--no-open 免弹浏览器。
+      let port: number;
+      try {
+        port = await findFreePort();
+      } catch (err) {
+        throw new DshFatalStartError(err);
+      }
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped before spawn');
+      }
+      const spec = resolveDshLaunch(startInput, ['web', ...extraLauncherArgs, '--port', String(port), '--no-open']);
+      // 源码树形态：系统 Node 版本闸口（0.2.1-rc.2 起 engines >=24.9；不达标抛可读错）。
+      if (spec.requiresNodeCheck) {
+        try {
+          await assertDshNodeRuntime(spec.command, spec.env);
+        } catch (err) {
+          throw new DshFatalStartError(err);
+        }
+      }
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped before spawn');
+      }
+      if (this.generation + 1 !== attemptGen) {
+        throw new Error('dsh host generation changed before spawn');
+      }
+      const baseEnv = spec.env ?? process.env;
+      const childEnv = expectMcpBridge ? { ...baseEnv, CS_DSH_MCP_HOST_GEN: String(attemptGen) } : baseEnv;
+      const spawned = spawn(spec.command, spec.args, {
+        cwd: spec.cwd,
+        shell: spec.shell ?? false,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+      });
+      child = spawned;
+      this.child = spawned;
+      const childPid = spawned.pid;
+      if (childPid && process.platform === 'darwin') {
+        registerDarwinManagedChild({
+          pid: childPid,
+          pathHint: managedChildPathHint(spec.command, spec.args, 'dsh'),
+          kind: 'dsh-server',
+        });
+      }
+      if (childPid) {
+        void isolateLinuxChildProcess({ pid: childPid, kind: 'engine-host', tag: 'dsh' });
+      }
+      if (childPid) {
+        this.attachWatchdog(spawned);
+      }
+      this.stderrTail.length = 0;
+      log.info('dsh.host', 'dsh web spawned', { command: spec.label, port, pid: childPid });
+
+      spawned.stderr!.setEncoding('utf8');
+      spawned.stderr!.on('data', (d: string) => {
+        for (const line of d.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          this.stderrTail.push(line);
+          if (this.stderrTail.length > 40) this.stderrTail.shift();
+        }
+      });
+      spawned.once('error', () => {
+        if (childPid) unregisterDarwinManagedChild(childPid);
+      });
+      spawned.once('exit', (code) => {
+        if (childPid) unregisterDarwinManagedChild(childPid);
+        if (this.registryChild === spawned) {
+          this.unregisterRegistry?.();
+          this.unregisterRegistry = undefined;
+          this.registryChild = undefined;
+        }
+        log.warn('dsh.host', 'dsh web exited', { code, stderrTail: this.stderrHeadTail().replace(/\n/g, ' | ') });
+        if (this.child === spawned) {
+          if (this.info) {
+            this.reset();
+          } else {
+            this.stopWatchdog();
+            this.child = undefined;
+            this.cookie = '';
+            this.mcpBridgeReady = false;
+          }
+        }
+      });
+      if (this.registry && spawned.pid) {
+        try {
+          const unregister = await this.registry.register(spawned.pid, port);
+          if (spawned.exitCode !== null || spawned.signalCode !== null) {
+            unregister();
+          } else if (this.stopEpoch !== attemptStopEpoch || this.child !== spawned) {
+            spawned.once('exit', () => unregister());
+          } else {
+            this.registryChild = spawned;
+            this.unregisterRegistry = unregister;
+          }
+        } catch (err) {
+          log.warn('dsh.host', 'dsh host registration failed', { pid: spawned.pid }, err);
+        }
+      }
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during registration');
+      }
+
+      // 就绪 = stdout 出现 `dsh web: <authenticatedUrl>` 行（官方契约）→ 取 token
+      // 换 Cookie。认证落位即就绪（provider 注册滞后由 llm/adapters-updated 信号补）。
+      const origin = `http://127.0.0.1:${port}`;
+      const token = await this.waitReadyLine(spawned);
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped while waiting for ready line');
+      }
+      const cookie = await this.exchangeCookie(origin, token, () => this.stopEpoch !== attemptStopEpoch || this.child !== spawned);
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during auth handshake');
+      }
+      if (this.child !== spawned || this.generation + 1 !== attemptGen) {
+        throw new Error('dsh web exited during auth handshake');
+      }
+      const bridgeReady = expectMcpBridge
+        ? await this.verifyMcpBridgeHealth(origin, cookie, attemptGen)
+        : false;
+      if (this.stopEpoch !== attemptStopEpoch) {
+        throw new DshHostSupersededError('dsh host stopped during MCP bridge handshake');
+      }
+      if (this.child !== spawned || this.generation + 1 !== attemptGen) {
+        throw new Error('dsh web exited during MCP bridge handshake');
+      }
+      this.generation = attemptGen;
       this.cookie = cookie;
+      this.mcpBridgeReady = bridgeReady;
+      this.info = { origin, gen: attemptGen };
+      log.info('dsh.host', 'dsh web ready', { origin, gen: this.generation, mcpBridgeReady: this.mcpBridgeReady });
+      this.openWs(); // 有订阅者时随就绪开流（懒订阅发生在 server 未起时）
+      return this.info;
     } catch (err) {
-      if (this.child === child) this.child = undefined;
-      this.stopWatchdog();
-      this.retire(child);
+      if (child) {
+        if (this.child === child) this.child = undefined;
+        this.stopWatchdog();
+        this.retire(child);
+      }
+      if (preparedTokenGen !== undefined && this.info?.gen !== preparedTokenGen) {
+        this.notifyHostRetired(preparedTokenGen);
+      }
+      if (this.stopEpoch !== attemptStopEpoch && !(err instanceof DshHostSupersededError)) {
+        throw new DshHostSupersededError('dsh host stopped during startup');
+      }
       throw err;
     }
-
-    this.generation++;
-    this.info = { origin, gen: this.generation };
-    log.info('dsh.host', 'dsh web ready', { origin });
-    this.openWs(); // 有订阅者时随就绪开流（懒订阅发生在 server 未起时）
-    return this.info;
   }
 
   /** 失败正文：保留根因首行 + 末 6 行栈尾，避免长 Node stack 把 `failed to parse overlay` 丢掉。 */
@@ -490,9 +763,15 @@ export class DshServerHost {
   }
 
   /** token 换 Cookie（小幅重试：就绪行刚打印时 / 路由挂载竟态的兜底）。 */
-  private async exchangeCookie(origin: string, token: string): Promise<string> {
+  private async exchangeCookie(origin: string, token: string, shouldAbort?: () => boolean): Promise<string> {
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (shouldAbort?.()) {
+        throw new Error('dsh web auth exchange aborted');
+      }
       const cookie = await exchangeAuthToken(origin, token);
+      if (shouldAbort?.()) {
+        throw new Error('dsh web auth exchange aborted');
+      }
       if (cookie) return cookie;
       await new Promise((r) => setTimeout(r, 300));
     }
@@ -922,13 +1201,21 @@ export class DshServerHost {
 
   // ------------------------------------------------------------ lifecycle
 
+  private notifyHostRetired(retiredGen: number): void {
+    if (!this.hostRetiredListeners) return;
+    for (const fn of [...this.hostRetiredListeners]) fn(retiredGen);
+  }
+
   private reset(): void {
+    const retiredGen = this.generation;
     this.stopWatchdog();
     this.child = undefined;
     this.info = undefined;
     this.cookie = '';
+    this.mcpBridgeReady = false;
     this.generation++;
     this.closeWs();
+    this.notifyHostRetired(retiredGen);
     for (const fn of [...this.exitListeners]) fn();
   }
 
@@ -1051,6 +1338,7 @@ export class DshServerHost {
   }
 
   stop(): void {
+    this.stopEpoch++;
     const child = this.child;
     this.reset();
     if (child) this.retire(child);

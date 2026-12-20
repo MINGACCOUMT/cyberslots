@@ -26,6 +26,9 @@ import type {
   WorkflowAgentTranscript,
 } from '@shared/types';
 import type { CollectedBuiltinMcp } from '../builtinMcp';
+import type { BuiltinMcpHttpGateway } from '../../infra/builtinMcpHttpGateway';
+import type { SessionMcpAccessSnapshot } from '../mcp/sessionMcpAccess';
+import type { SessionMcpRouter } from '../mcp/SessionMcpRouter';
 import type { CliInstallType } from '../cliInstallType';
 import type { NativeCodec } from '../codec/types';
 import type { DshCatalogService } from '../dsh/DshCatalog';
@@ -45,6 +48,8 @@ export interface EngineHostRefs {
   opencodeHub: OpencodeEventHub;
   dshHost: DshServerHost;
   dshCatalog: DshCatalogService;
+  sharedMcpRouter?: SessionMcpRouter;
+  builtinMcpGateway?: BuiltinMcpHttpGateway;
 }
 
 export interface EngineAdapterBuildContext {
@@ -53,6 +58,8 @@ export interface EngineAdapterBuildContext {
   userDataDir: string;
   sink: EmittedEventSink;
   hosts: EngineHostRefs;
+  adapterEpoch?: number;
+  resolveLiveMcpAccess?: () => SessionMcpAccessSnapshot;
   resumeSessionId?: string;
   effectiveResumeSessionId?: string;
   quietResumeFallback?: boolean;

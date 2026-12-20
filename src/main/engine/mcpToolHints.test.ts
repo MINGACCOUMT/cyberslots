@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CodexConfigSnapshot } from '@shared/types';
 import { setMainLang } from '../i18n';
 import { tomlScalar } from '../extension/mcpProjection';
-import { codexDeveloperInstructionsArgs, mcpInjectedToolHint } from './mcpToolHints';
+import { codexDeveloperInstructionsArgs, mcpGuidanceRevision, mcpInjectedToolHint, renderMcpServerInstructions } from './mcpToolHints';
 
 function snapWith(home: string): CodexConfigSnapshot {
   return { home, configPath: join(home, 'config.toml'), exists: true, authMode: 'none', providers: [], catalogRef: undefined };
@@ -81,6 +81,22 @@ describe('mcpToolHints 文案组装', () => {
     expect(merged).toContain('steer/interrupt');
     expect(merged).toContain('reserve agent_send strictly for genuine updated or additional instructions');
     expect(merged).not.toContain('for stalled tasks');
+  });
+
+  it('renderMcpServerInstructions 按引擎风格与单 server 渲染（与 contextSeed 同源）', () => {
+    const ocBrowser = renderMcpServerInstructions('browser', 'opencode_single_underscore');
+    expect(ocBrowser).toContain('cyberslots-browser_navigate_page');
+    expect(ocBrowser).toContain('【内置浏览器视口说明】');
+    expect(ocBrowser).not.toContain('mcp__cyberslots-browser__navigate_page');
+
+    const ocAgents = renderMcpServerInstructions('agents', 'opencode_single_underscore');
+    expect(ocAgents).toContain('cyberslots-agents_agent_spawn');
+
+    const ocSessions = renderMcpServerInstructions('sessions', 'opencode_single_underscore');
+    expect(ocSessions).toContain('cyberslots-sessions_session_list');
+
+    expect(renderMcpServerInstructions('unknown', 'opencode_single_underscore')).toBe('');
+    expect(mcpGuidanceRevision('zh')).not.toBe(mcpGuidanceRevision('en'));
   });
 });
 

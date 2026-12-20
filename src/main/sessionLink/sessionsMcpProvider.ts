@@ -17,7 +17,7 @@ import {
 } from '@shared/sessionLink';
 import type { EngineId } from '@shared/types';
 import type { BuiltinMcpContext, BuiltinMcpProvider } from '../engine/builtinMcp';
-import { MCP_CALL_BODY_MAX, McpLoopback } from '../infra/mcpLoopback';
+import { MCP_CALL_BODY_MAX, McpLoopback, type BuiltinMcpGatewayServer } from '../infra/mcpLoopback';
 import { buildMcpServerScript } from '../infra/mcpServerScript';
 import { log } from '../log/logger';
 import type { SessionLinkSettingsPort } from './ports';
@@ -70,6 +70,11 @@ export class SessionsMcpProvider implements BuiltinMcpProvider {
 
   ompHostMcpServers(sessionId: string): ReturnType<McpLoopback['inProcessHostServer']>[] {
     return [this.mcp.inProcessHostServer(sessionId)];
+  }
+
+  /** 共享宿主 Streamable HTTP 网关服务句柄（不自结算 DeliveryLatch）。 */
+  gatewayMcpServer(): BuiltinMcpGatewayServer {
+    return this.mcp.gatewayServer(this.id, 60_000);
   }
 
   claudeMcpConfigPath(sessionId: string): string {

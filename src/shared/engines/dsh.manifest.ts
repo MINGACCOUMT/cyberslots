@@ -9,7 +9,7 @@ export const DSH_MANIFEST = {
   pseudoWsKey: 'enginePseudoWsDsh',
   permissionEffectKey: 'settingEffectPermDsh',
   trustConsequenceKey: 'trustConsequenceDsh',
-  mcpToolSupport: 'unsupported',
+  mcpToolSupport: 'supported',
   planModeSupport: false,
   planModeWithPreset: (agentPreset: string | undefined) => agentPreset !== 'minimal' && agentPreset !== 'chat',
   supportsAgentPreset: true,

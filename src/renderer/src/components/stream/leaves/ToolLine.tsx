@@ -28,6 +28,19 @@ import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from '../../RowIconSlot';
 import { Collapsible } from './Collapsible';
 import { ToolImages } from './ToolImages';
 
+function formatToolInputPreview(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '{}') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') return JSON.stringify(parsed, null, 2);
+  } catch {
+    /* keep raw */
+  }
+  return trimmed;
+}
+
 export function ToolLine({ msg, repeat }: { msg: Extract<UnifiedMessage, { kind: 'tool_call' }>; repeat?: number }): JSX.Element {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -39,10 +52,11 @@ export function ToolLine({ msg, repeat }: { msg: Extract<UnifiedMessage, { kind:
   // 「做了什么 + 对谁做」（同源见 @shared/turnFold 的 agentMessageView）；其余工具
   // 照常展示引擎原文。解析不出时 agentMessageDetail 返回 undefined → 回退原文。
   const detail = agentMessageDetail(msg) ?? msg.content?.text;
+  const inputPreview = formatToolInputPreview(msg.content?.input);
   const matches = msg.content?.matches;
-  // 展开入口 = 文本明细 或 工具输出图片（带图行即使无文本也必须能点开看图）。
+  // 展开入口 = 文本明细 / 序列化入参 / 工具输出图片（带图或带入参行即使无文本也必须能点开）。
   const imageCount = msg.content?.images?.length ?? 0;
-  const expandable = !!detail || imageCount > 0 || msg.content?.bgFallbackSettled === true;
+  const expandable = !!detail || !!inputPreview || imageCount > 0 || msg.content?.bgFallbackSettled === true;
   return (
     <div className="text-ui">
       <button
@@ -107,6 +121,11 @@ export function ToolLine({ msg, repeat }: { msg: Extract<UnifiedMessage, { kind:
           <p className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 border-line text-[11px] leading-5 text-ink-faint`}>
             {t('subagentFallbackSettled')}
           </p>
+        )}
+        {inputPreview && (
+          <pre className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 max-h-40 overflow-auto whitespace-pre-wrap border-line font-mono text-[11px] leading-5 text-ink-faint/80`}>
+            {inputPreview}
+          </pre>
         )}
         {detail && (
           <pre className={`${ACTIVITY_RAIL_AXIS_CLASS} mt-1 max-h-56 overflow-auto whitespace-pre-wrap border-line font-mono text-[11.5px] leading-5 text-ink-faint`}>

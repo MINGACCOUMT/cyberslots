@@ -70,8 +70,11 @@ describe('validateMcpEntry', () => {
   });
 
   it('engines 只保留已知引擎布尔位，未知键静默剔除', () => {
-    const e = validateMcpEntry({ ...validMcp(), engines: { codex: true, opencode: true, kimi: 'yes' } });
-    expect(e?.engines).toEqual({ codex: true });
+    const e = validateMcpEntry({
+      ...validMcp(),
+      engines: { codex: true, opencode: true, dsh: true, unknown: true, kimi: 'yes' },
+    });
+    expect(e?.engines).toEqual({ codex: true, opencode: true, dsh: true });
   });
 });
 
@@ -143,6 +146,8 @@ describe('名字公共校验与内置条目合成', () => {
     const list = builtinMcpEntries();
     expect(list.map((e) => e.builtin)).toEqual(['browser', 'computer']);
     expect(list.map((e) => e.name)).toEqual([BUILTIN_MCP_SERVER_NAMES.browser, BUILTIN_MCP_SERVER_NAMES.computer]);
+    expect(list.every((e) => e.engines.opencode === true)).toBe(true);
+    expect(list.every((e) => e.engines.dsh === true)).toBe(true);
     // 视觉子系统已移除：绝不合成 cyberslots-vision（把 vision 条目加回 → 本断言必须红）。
     expect(list.map((e) => e.name)).not.toContain('cyberslots-vision');
   });

@@ -128,4 +128,72 @@ describe('OpencodeCompactionUsage', () => {
     });
     expect(snap?.byModel?.some((m) => m.model === 'anthropic/claude-haiku')).toBe(true);
   });
+
+  it('混合回合（前 2 步 step.ended + 第 3 步中断仅推 session.usage.updated）：在途快照与收尾账均补全非负残差且不双计', () => {
+    const h = makeHarness();
+
+    // 上一回合建立累计基准
+    h.usage.onTurnStart();
+    h.usage.onUsageUpdated({ input: 1000, output: 200, reasoning: 0, cacheRead: 10_000, cacheWrite: 0 });
+    h.usage.resetAfterTurnEnd();
+
+    // 本回合：第 1 步 + 第 2 步正常 step.ended
+    h.usage.onTurnStart();
+    h.usage.onStepEnded({ input: 34, output: 28, reasoning: 90, cacheRead: 36_224, cacheWrite: 0 }, 0.00018);
+    h.usage.onStepEnded({ input: 6_458, output: 81, reasoning: 24, cacheRead: 36_352, cacheWrite: 0 }, 0.00114);
+    // 第 3 步被取消未发 step.ended，但 session.usage.updated 推进了累计总量（增量含第 3 步 115 / 73 / 42880）
+    h.usage.onUsageUpdated({
+      input: 1000 + 34 + 6_458 + 115,
+      output: 200 + 28 + 81 + 73,
+      reasoning: 90 + 24,
+      cacheRead: 10_000 + 36_224 + 36_352 + 42_880,
+      cacheWrite: 0,
+    });
+
+    const inFlight = h.usage.snapshotInFlightUsage();
+    expect(inFlight).toMatchObject({
+      inputTokens: 122_063,
+      cachedInputTokens: 115_456,
+      outputTokens: 296,
+      apiCalls: 3,
+    });
+
+    const done = h.usage.finishTurnUsage();
+    expect(done).toMatchObject({
+      inputTokens: 122_063,
+      cachedInputTokens: 115_456,
+      outputTokens: 296,
+      apiCalls: 3,
+    });
+    h.usage.resetAfterTurnEnd();
+  });
+
+  it('第 3 步已由 session.step.failed(tokens) 入账且紧跟等值 session.usage.updated 时残差为 0，绝不双计', () => {
+    const h = makeHarness();
+
+    h.usage.onTurnStart();
+    h.usage.onUsageUpdated({ input: 1000, output: 200, reasoning: 0, cacheRead: 10_000, cacheWrite: 0 });
+    h.usage.resetAfterTurnEnd();
+
+    h.usage.onTurnStart();
+    h.usage.onStepEnded({ input: 34, output: 28, reasoning: 90, cacheRead: 36_224, cacheWrite: 0 }, 0.00018);
+    h.usage.onStepEnded({ input: 6_458, output: 81, reasoning: 24, cacheRead: 36_352, cacheWrite: 0 }, 0.00114);
+    h.usage.onStepEnded({ input: 115, output: 73, reasoning: 0, cacheRead: 42_880, cacheWrite: 0 }, 0.00019);
+    h.usage.onUsageUpdated({
+      input: 1000 + 34 + 6_458 + 115,
+      output: 200 + 28 + 81 + 73,
+      reasoning: 90 + 24,
+      cacheRead: 10_000 + 36_224 + 36_352 + 42_880,
+      cacheWrite: 0,
+    });
+
+    const done = h.usage.finishTurnUsage();
+    expect(done).toMatchObject({
+      inputTokens: 122_063,
+      cachedInputTokens: 115_456,
+      outputTokens: 296,
+      apiCalls: 3,
+      contextUsed: 43_068,
+    });
+  });
 });

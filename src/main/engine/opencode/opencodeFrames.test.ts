@@ -97,12 +97,23 @@ describe('搬出函数保真（S1 零行为变化）', () => {
     expect(stripSubagentEnvelope('  裸正文  ')).toBe('裸正文');
   });
 
-  it('toolInputContent：command 优先；write 类才取 content；无内容返回 undefined', () => {
+  it('toolInputContent：command 优先；write 类才取 content；MCP 工具保留序列化入参，原生工具保持原形', () => {
     expect(toolInputContent('bash', { command: 'ls', content: 'ignored' })).toEqual({ text: 'ls' });
     expect(toolInputContent('write', { content: 'x' })).toEqual({ text: 'x' });
     expect(toolInputContent('read', { content: 'x' })).toBeUndefined();
     expect(toolInputContent('grep', { matches: 3 })).toEqual({ matches: 3 });
     expect(toolInputContent('bash', {})).toBeUndefined();
+    expect(toolInputContent('question', { text: 'choose' })).toBeUndefined();
+    expect(
+      toolInputContent('cyberslots-browser_verify_page', { checks: [{ type: 'url_matches' }], timeoutMs: 10_000 }),
+    ).toEqual({
+      input: JSON.stringify({ checks: [{ type: 'url_matches' }], timeoutMs: 10_000 }),
+    });
+    expect(
+      toolInputContent('gh_read_issue', { id: 42 }, { isMcpTool: (name) => name.startsWith('gh_') }),
+    ).toEqual({
+      input: JSON.stringify({ id: 42 }),
+    });
   });
 
   it('num / firstString / rawOf 的小语义原样保留', () => {

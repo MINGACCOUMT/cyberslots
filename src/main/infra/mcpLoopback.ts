@@ -26,6 +26,15 @@ import type { McpServerStdio } from '@agentclientprotocol/sdk';
 import { redactErrorRaw } from '@shared/errorDetail';
 import { codexMcpOverrideArgs } from '../extension/mcpProjection';
 import { MCP_MANIFEST_FILE_ENV } from './mcpServerScript';
+import {
+  bindHttpDeliveryLifecycle,
+  createAbortError,
+  createDeliveryLatch,
+  HttpBodyTooLargeError,
+  invokeWithAbort,
+  normalizeMcpArgs,
+  readHttpBody,
+} from './mcpCallKernel';
 import { log } from '../log/logger';
 import { writeFileAtomicSync, writeJsonAtomicSync } from '../util/atomicFile';
 
@@ -45,8 +54,26 @@ export interface McpToolResult {
 export interface McpToolCallMeta {
   /** server.mjs 侧或 loopback 自动分配的调用追踪 id。 */
   callId?: string;
+  /** 可选传输层取消信号（断连 / 权限撤销 / 宿主换代时中止本次等待或调用）。 */
+  signal?: AbortSignal;
   /** 响应写回终局回调（HTTP 200 完整写完=true / 序列化失败、断连或写入异常=false）。 */
   onDeliverySettled?: (cb: (ok: boolean) => void) => void;
+}
+
+/** 供共享宿主 Streamable HTTP 网关（OpenCode / DSH）直调的内置 MCP 服务视图（不自结算 DeliveryLatch）。 */
+export interface BuiltinMcpGatewayServer {
+  readonly id: string;
+  readonly serverName: string;
+  readonly scope: McpLoopbackScope;
+  readonly callTimeoutMs: number;
+  readonly maxBodyBytes: number;
+  listTools: () => Array<{ name: string; description?: string; inputSchema?: unknown }>;
+  execute: (
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>,
+    meta: McpToolCallMeta,
+  ) => Promise<McpToolResult>;
 }
 
 /** 进程内直调 MCP 规格（结构与 `HostMcpServerInProcess` 同形，叶子层零反向依赖 engine/）。 */
@@ -207,91 +234,66 @@ export class McpLoopback {
     return {
       name: this.cfg.serverName,
       type: 'in-process',
-      listTools: () => {
-        const parsed = JSON.parse(this.cfg.manifestJson()) as unknown;
-        return Array.isArray(parsed)
-          ? (parsed as Array<{ name: string; description?: string; inputSchema?: unknown }>)
-          : [];
-      },
+      listTools: () => this.parsedManifest(),
       callTool: async (name, args, options) => {
         const signal = options?.signal;
-        if (signal?.aborted) {
-          const err = new Error(`MCP call aborted (${this.cfg.serverName}/${name})`);
-          err.name = 'AbortError';
-          throw err;
-        }
-        const normArgs = args && typeof args === 'object' ? args : {};
+        const label = `MCP call (${this.cfg.serverName}/${name})`;
+        if (signal?.aborted) throw createAbortError(`${label} aborted`);
+        const normArgs = normalizeMcpArgs(args);
         const callId = randomUUID();
-        let deliveryOutcome: boolean | undefined;
-        let deliveryListener: ((ok: boolean) => void) | undefined;
-        const notifyDelivery = (ok: boolean): void => {
-          if (deliveryOutcome !== undefined) return;
-          deliveryOutcome = ok;
-          try {
-            deliveryListener?.(ok);
-          } catch {
-            // ignore observer failures
-          }
-        };
+        const latch = createDeliveryLatch();
         const meta: McpToolCallMeta = {
           callId,
-          onDeliverySettled: (cb) => {
-            deliveryListener = cb;
-            if (deliveryOutcome !== undefined) {
-              try {
-                cb(deliveryOutcome);
-              } catch {
-                // ignore observer failures
-              }
-            }
-          },
+          ...(signal ? { signal } : {}),
+          onDeliverySettled: (cb) => latch.onDeliverySettled(cb),
         };
         const passMeta = this.cfg.scope === 'xagent.call';
         const callPromise = passMeta
           ? this.cfg.onCall(sessionId, name, normArgs, meta)
           : this.cfg.onCall(sessionId, name, normArgs);
         let result: McpToolResult;
-        if (signal) {
-          let onAbort: (() => void) | undefined;
-          const abortPromise = new Promise<never>((_, reject) => {
-            onAbort = () => {
-              const err = new Error(`MCP call aborted (${this.cfg.serverName}/${name})`);
-              err.name = 'AbortError';
-              reject(err);
-            };
-            signal.addEventListener('abort', onAbort, { once: true });
-          });
-          try {
-            result = await Promise.race([callPromise, abortPromise]);
-          } catch (err) {
-            notifyDelivery(false);
-            // 防止 abort 抢先返回后底层 callPromise 晚到拒绝对进程抛出 unhandledRejection。
-            void callPromise.catch(() => undefined);
-            throw err;
-          } finally {
-            if (onAbort) signal.removeEventListener('abort', onAbort);
-          }
-        } else {
-          try {
-            result = await callPromise;
-          } catch (err) {
-            notifyDelivery(false);
-            throw err;
-          }
-        }
-        if (signal?.aborted) {
-          notifyDelivery(false);
-          const err = new Error(`MCP call aborted (${this.cfg.serverName}/${name})`);
-          err.name = 'AbortError';
+        try {
+          result = await invokeWithAbort(callPromise, signal, label);
+        } catch (err) {
+          latch.settle(false);
           throw err;
         }
-        notifyDelivery(true);
+        latch.settle(true);
         return {
           content: result.content as Array<Record<string, unknown>>,
           ...(result.isError ? { isError: true } : {}),
         };
       },
     };
+  }
+
+  /**
+   * 供共享宿主 Streamable HTTP 网关（`BuiltinMcpHttpGateway`）使用的纯执行句柄：
+   * 内层绝不自结算 `DeliveryLatch`，由最外层 HTTP 传输独占 `onDeliverySettled` 终局写权（契约 641 / 714）。
+   */
+  gatewayServer(id: string, callTimeoutMs: number): BuiltinMcpGatewayServer {
+    return {
+      id,
+      serverName: this.cfg.serverName,
+      scope: this.cfg.scope,
+      callTimeoutMs,
+      maxBodyBytes: this.cfg.maxBodyBytes,
+      listTools: () => this.parsedManifest(),
+      execute: (sessionId, name, args, meta) => {
+        const normArgs = normalizeMcpArgs(args);
+        const passMeta = Boolean(meta.callId) || this.cfg.scope === 'xagent.call';
+        return passMeta
+          ? this.cfg.onCall(sessionId, name, normArgs, meta)
+          : this.cfg.onCall(sessionId, name, normArgs);
+      },
+    };
+  }
+
+  private parsedManifest(): Array<{ name: string; description?: string; inputSchema?: unknown }> {
+    const parsed = JSON.parse(this.cfg.manifestJson()) as unknown;
+    return Array.isArray(parsed)
+      ? (parsed as Array<{ name: string; description?: string; inputSchema?: unknown }>)
+      : [];
   }
 
   /** claude --mcp-config 配置文件路径：与用户 claudeMcpConfig（可选）合并后按会话
@@ -457,7 +459,7 @@ export class McpLoopback {
         return;
       }
       // 上限按域取（各服务传入自己的 maxBodyBytes）。
-      const body = await readBody(req, this.cfg.maxBodyBytes);
+      const body = await readHttpBody(req, this.cfg.maxBodyBytes);
       const payload = JSON.parse(body) as { sessionId?: string; callId?: string; name?: string; args?: unknown };
       if (!payload.name) throw new Error('missing tool name');
       const claimedSessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
@@ -482,42 +484,14 @@ export class McpLoopback {
           sessionId: effectiveSessionId,
         });
       }
-      const normArgs = normalizeArgs(payload.args);
-      let deliveryListener: ((ok: boolean) => void) | undefined;
-      let deliveryOutcome: boolean | undefined;
-      let clientAborted = false;
-      const notifyDelivery = (ok: boolean): void => {
-        if (deliveryOutcome !== undefined) return;
-        deliveryOutcome = ok;
-        try {
-          deliveryListener?.(ok);
-        } catch {
-          // ignore observer failures
-        }
-      };
-      req.once('aborted', () => {
-        clientAborted = true;
-        notifyDelivery(false);
-      });
-      res.once('error', () => notifyDelivery(false));
-      res.once('close', () => {
-        if (!res.writableFinished) {
-          clientAborted = true;
-          notifyDelivery(false);
-        }
-      });
+      const normArgs = normalizeMcpArgs(payload.args);
+      const latch = createDeliveryLatch();
+      const abortController = new AbortController();
+      const delivery = bindHttpDeliveryLifecycle(req, res, latch, () => abortController.abort());
       const meta: McpToolCallMeta = {
         ...(callId ? { callId } : {}),
-        onDeliverySettled: (cb) => {
-          deliveryListener = cb;
-          if (deliveryOutcome !== undefined) {
-            try {
-              cb(deliveryOutcome);
-            } catch {
-              // ignore observer failures
-            }
-          }
-        },
+        signal: abortController.signal,
+        onDeliverySettled: (cb) => latch.onDeliverySettled(cb),
       };
       try {
         const passMeta = Boolean(callId) || this.cfg.scope === 'xagent.call';
@@ -525,21 +499,26 @@ export class McpLoopback {
           ? await this.cfg.onCall(effectiveSessionId, payload.name, normArgs, meta)
           : await this.cfg.onCall(effectiveSessionId, payload.name, normArgs);
         const json = JSON.stringify(result);
-        // 注：Node Readable 默认 autoDestroy=true，readBody 读完后 req.destroyed 即变 true，不能用作断连判据。
-        if (clientAborted || res.destroyed || res.writableEnded) {
-          notifyDelivery(false);
-          if (!res.destroyed && !res.writableEnded) res.destroy();
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'application/json' }).end(json, () => {
-          notifyDelivery(!clientAborted && !res.destroyed && res.writableFinished);
-        });
+        delivery.writeJson(200, json);
       } catch (callErr) {
-        notifyDelivery(false);
+        latch.settle(false);
         throw callErr;
       }
     } catch (err) {
       const msg = redactErrorRaw(err instanceof Error ? err.message : String(err));
+      if (err instanceof HttpBodyTooLargeError) {
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(500, { 'content-type': 'application/json', connection: 'close' }).end(
+            JSON.stringify({ error: msg }),
+            () => {
+              if (!req.destroyed) req.destroy();
+            },
+          );
+        } else if (!req.destroyed) {
+          req.destroy();
+        }
+        return;
+      }
       if (res.headersSent) {
         res.end();
         return;
@@ -578,37 +557,4 @@ export class McpLoopback {
       /* 忽略 */
     }
   }
-}
-
-/** 读请求体（UTF-8）：超过 max 立刻拒绝并销毁连接。 */
-function readBody(req: IncomingMessage, max: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let buf = '';
-    req.setEncoding('utf8');
-    req.on('data', (d: string) => {
-      buf += d;
-      if (buf.length > max) {
-        reject(new Error('body too large'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => resolve(buf));
-    req.on('error', reject);
-  });
-}
-
-/** 参数容错：个别引擎的 MCP 客户端会把 arguments 双重编码成 JSON 字符串传来
- *  （对象形态才是 MCP 标准）—— 能解则解，解不开交给工具参数校验如实报错
- *  （两域统一口径，审计修正 ③）。 */
-function normalizeArgs(raw: unknown): Record<string, unknown> {
-  let value = raw;
-  if (typeof value === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) value = parsed;
-    } catch {
-      /* 保持原值，工具侧参数错误会如实反馈给模型 */
-    }
-  }
-  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
