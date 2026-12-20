@@ -8,6 +8,7 @@ import { Archive, CalendarClock, Settings } from 'lucide-react';
 
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { Ic } from './TurnParts';
 import { haptics } from '../services/haptics';
 import { useT } from '../i18n';
@@ -45,7 +46,7 @@ export function HomeMoreMenu({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-40 select-none ${leaving ? 'overlay-out pointer-events-none' : 'overlay-in'}`}
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.sheet} select-none ${leaving ? 'overlay-out pointer-events-none' : 'overlay-in'}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           e.stopPropagation();

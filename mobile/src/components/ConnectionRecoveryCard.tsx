@@ -23,6 +23,7 @@ import { BrandMark } from './BrandMark';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ServerSelectSheet } from './ServerSelectSheet';
 import { useT, type MobileMsgKey } from '../i18n';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { orderRelayCandidates } from '../rpc/client';
 import { useRemoteStore, type ConnRecoveryReason } from '../store/remoteStore';
 import { haptics } from '../services/haptics';
@@ -262,7 +263,7 @@ export function ConnectRecoveryOverlay(): JSX.Element | null {
   return createPortal(
     <div
       data-testid="connection-recovery-overlay"
-      className="fixed inset-0 z-40 flex items-center justify-center px-6"
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex items-center justify-center px-6`}
       style={{
         background: 'color-mix(in srgb, var(--bg) 92%, transparent)',
         backdropFilter: 'blur(16px)',

@@ -202,9 +202,9 @@ describe('ArchivePage', () => {
     await act(async () => {
       deleteButtons[0]!.click();
     });
-    expect(container.textContent).toContain('永久删除该归档会话？');
+    expect(document.body.textContent).toContain('永久删除该归档会话？');
 
-    const confirmButtons = Array.from(container.querySelectorAll('button')).filter((b) => b.textContent?.trim() === '删除');
+    const confirmButtons = Array.from(document.body.querySelectorAll('button')).filter((b) => b.textContent?.trim() === '删除');
     const confirm = confirmButtons[confirmButtons.length - 1];
     expect(confirm).toBeTruthy();
     await act(async () => {
@@ -741,14 +741,14 @@ describe('ArchivePage', () => {
       delBtn1.click();
     });
 
-    const warn1 = container.querySelector('.text-warn');
+    const warn1 = document.body.querySelector('.text-warn');
     expect(warn1?.textContent).toContain('该对话有 1 场进行中的赛马，删除将同时中止所有在跑角色');
-    const abortConfirmBtn = Array.from(container.querySelectorAll('button')).find(
+    const abortConfirmBtn = Array.from(document.body.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === '中止并删除',
     );
     expect(abortConfirmBtn).toBeTruthy();
 
-    const cancelBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === '取消')!;
+    const cancelBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === '取消')!;
     await act(async () => {
       cancelBtn.click();
     });
@@ -759,14 +759,14 @@ describe('ArchivePage', () => {
       delBtn2.click();
     });
 
-    const warn2 = container.querySelector('.text-warn');
+    const warn2 = document.body.querySelector('.text-warn');
     expect(warn2?.textContent).toContain('该对话有 1 场未交付待处理赛马，删除将一并移除');
-    const normalConfirmBtn = Array.from(container.querySelectorAll('button')).find(
+    const normalConfirmBtn = Array.from(document.body.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === '删除',
     );
     expect(normalConfirmBtn).toBeTruthy();
     expect(
-      Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === '中止并删除'),
+      Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === '中止并删除'),
     ).toBeUndefined();
   });
 
@@ -793,10 +793,10 @@ describe('ArchivePage', () => {
       delBtn1.click();
     });
 
-    const warn = container.querySelector('.text-warn');
+    const warn = document.body.querySelector('.text-warn');
     expect(warn?.textContent).toContain('该对话有 1 场未交付待处理赛马，删除将一并移除');
     expect(
-      Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === '中止并删除'),
+      Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === '中止并删除'),
     ).toBeUndefined();
   });
   it('折叠快照：旧无 host key 仅回退当前 host，首次写入生成 v1 且旧键冻结', async () => {

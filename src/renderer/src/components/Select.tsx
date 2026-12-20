@@ -53,6 +53,7 @@ import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll'
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { LayerScopeProvider } from '../layers/LayerScope';
 import {
+  queryFocusableElements,
   useActivePopoverRegistration,
   useDialogFocusPortal,
   useWindowPortalLayer,
@@ -343,12 +344,31 @@ export function Select(props: SelectProps): JSX.Element {
         // 外层 useEscClose 的键盘语义与后续 Tab 序都会断）。
         if (searchMode) btnRef.current?.focus({ preventScroll: true });
         return;
-      case 'Tab':
-        // 可搜索 Select 焦点位于 portal 内的搜索框：先归还到触发钮再关闭，
-        // 避免 DialogFrame 的 Tab trap 误判为末元素而跳回弹窗顶部。
-        if (searchMode) btnRef.current?.focus({ preventScroll: true });
+      case 'Tab': {
+        // 可搜索 Select 焦点位于 portal 内的搜索框：显式拦截默认 Tab 并按触发钮在对话框内的位置
+        // 跳转到前后可聚焦控件，避免卸载/离场时 DialogFrame 误判末元素导致焦点逃出模态。
+        const trigger = btnRef.current;
+        if (searchMode && trigger) {
+          const dialog = trigger.closest<HTMLElement>('[role="dialog"], [data-surface-role="dialog"]');
+          if (dialog) {
+            e.preventDefault();
+            e.stopPropagation();
+            const list = queryFocusableElements(dialog);
+            const idx = list.indexOf(trigger);
+            setOpen(false);
+            if (e.shiftKey || idx < 0 || list.length === 0) {
+              trigger.focus({ preventScroll: true });
+            } else {
+              const next = list[(idx + 1) % list.length]!;
+              next.focus({ preventScroll: true });
+            }
+            return;
+          }
+          trigger.focus({ preventScroll: true });
+        }
         setOpen(false);
         return;
+      }
       case 'ArrowDown':
         e.preventDefault();
         e.stopPropagation();

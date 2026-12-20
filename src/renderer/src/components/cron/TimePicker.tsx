@@ -11,6 +11,7 @@ import { two } from '@shared/dates';
 import { useT } from '../../i18n';
 import { useLayerEscape } from '../../layers/useLayerEscape';
 import { useLayerParentScope } from '../../layers/LayerScope';
+import { ESCAPE_PRIORITY } from '../../layers/zIndex';
 
 function Column({ current, count, onSet }: { current: number; count: number; onSet: (n: number) => void }): JSX.Element {
   const values = Array.from({ length: count }, (_, i) => i);
@@ -71,8 +72,8 @@ export function TimePanel({
   const okRef = useRef<HTMLButtonElement>(null);
   const parentScope = useLayerParentScope();
 
-  // Esc 走 layer 栈（65 优先级），只关时间面板，不退出外层 ScheduledView/设置页。
-  useLayerEscape(true, onClose, { scope: parentScope ?? 'window', priority: 65 });
+  // Esc 走 layer 栈（pickerPanel 优先级），只关时间面板，不退出外层 ScheduledView/设置页。
+  useLayerEscape(true, onClose, { scope: parentScope ?? 'window', priority: ESCAPE_PRIORITY.pickerPanel });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

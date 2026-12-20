@@ -516,6 +516,14 @@ function DualLanes({
   const openTune = useRaceStore((s) => s.openTune);
   const surface = resolveRaceSurfaceActions(race, { platform: 'desktop' });
   const racers = RACER_ROLES.filter((r) => !!race.roles[r] && !race.eliminated.includes(r));
+  const lastZoomRoleRef = useRef<RacerRole | null>(null);
+  if (zoomRole && racers.includes(zoomRole)) lastZoomRoleRef.current = zoomRole;
+  const activeZoomRole = zoomRole && racers.includes(zoomRole) ? zoomRole : lastZoomRoleRef.current;
+  const zoomOpen = Boolean(zoomRole && racers.includes(zoomRole));
+  const zoomRoleInvalid = Boolean(zoomRole && !racers.includes(zoomRole));
+  useEffect(() => {
+    if (zoomRoleInvalid) onZoomRole(null);
+  }, [zoomRoleInvalid, onZoomRole]);
   const finishedOf = (r: RacerRole): boolean => !running || Boolean(race.roleViews[r]?.finished);
   const toneOf = (r: RacerRole): 'a' | 'b' | 'c' => (r === 'racerA' ? 'a' : r === 'racerB' ? 'b' : 'c');
   return (
@@ -554,23 +562,24 @@ function DualLanes({
               onTune={actions?.showTune ? () => openTune(r) : undefined}
               onZoom={terminalState === 'skipped' ? undefined : () => onZoomRole(r)}
             />
-            {zoomRole === r && (
-              <LaneZoom
-                title={t(raceRoleKey(r))}
-                badge={t(raceRoleShortKey(r))}
-                subtitle={roleSubtitle(t, race, r, modelLabel)}
-                sessionId={id}
-                tone={toneOf(r)}
-                running={running}
-                finished={finishedOf(r)}
-                terminalState={terminalState}
-                onClose={() => onZoomRole(null)}
-              />
-            )}
           </div>
         );
       })}
       </div>
+      {activeZoomRole && (
+        <LaneZoom
+          open={zoomOpen}
+          title={t(raceRoleKey(activeZoomRole))}
+          badge={t(raceRoleShortKey(activeZoomRole))}
+          subtitle={roleSubtitle(t, race, activeZoomRole, modelLabel)}
+          sessionId={race.sessions[activeZoomRole]}
+          tone={toneOf(activeZoomRole)}
+          running={running}
+          finished={finishedOf(activeZoomRole)}
+          terminalState={race.stage === 'done' ? race.roleViews[activeZoomRole]?.terminalRoleState : undefined}
+          onClose={() => onZoomRole(null)}
+        />
+      )}
     </div>
   );
 }
@@ -721,18 +730,17 @@ export function RepairRoundView({
           layout="dock"
         />
       )}
-      {zoomed && (
-        <LaneZoom
-          title={t('raceRoleBuilder')}
-          badge="🔨"
-          subtitle={subtitle}
-          sessionId={race.sessions.builder}
-          running={false}
-          finished
-          finishedLabel={repairFinishedLabel}
-          onClose={() => setZoomed(false)}
-        />
-      )}
+      <LaneZoom
+        open={zoomed}
+        title={t('raceRoleBuilder')}
+        badge="🔨"
+        subtitle={subtitle}
+        sessionId={race.sessions.builder}
+        running={false}
+        finished
+        finishedLabel={repairFinishedLabel}
+        onClose={() => setZoomed(false)}
+      />
     </div>
   );
 }
@@ -881,6 +889,12 @@ export function AuditCard({
   // 现场实时泳道的 ⤢：审计进行中（含等待会话建立前无会话窗口外的全窗口）可放大
   // 观看实时流。与报告 ⤢ 互斥（现场审计中 `zoomable` 恒 false）。
   const laneZoomable = !review && !auditorPreparing && race.stage === 'auditing' && !!auditorSessionId;
+  const lastAuditorSessionIdRef = useRef<string | undefined>(auditorSessionId);
+  if (auditorSessionId) lastAuditorSessionIdRef.current = auditorSessionId;
+  const effectiveAuditorSessionId = auditorSessionId ?? lastAuditorSessionIdRef.current;
+  useEffect(() => {
+    if (zoomedLane && !laneZoomable) setZoomedLane(false);
+  }, [zoomedLane, laneZoomable]);
   const shell =
     layout === 'full' || (layout === 'done' && !!audit && !audit.passed)
       ? 'flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-bg-panel p-4 overflow-hidden'
@@ -1203,21 +1217,20 @@ export function AuditCard({
           onClose={() => setZoomed(false)}
         />
       )}
-      {zoomedLane && laneZoomable && auditorSessionId && (
-        <LaneZoom
-          title={t('raceRoleAuditor')}
-          badge={t(raceRoleShortKey('auditor'))}
-          subtitle={subtitle}
-          sessionId={auditorSessionId}
-          tone="neutral"
-          // 恒传 true + finished=false：RaceLane 的 `done = finished ?? !running`，
-          // 避免把已停止误判为已冲线；真实运行/停止由会话 status 判定（与卡内泳道同口径）。
-          running
-          finished={false}
-          runningLabel={auditorRunningLabel}
-          onClose={() => setZoomedLane(false)}
-        />
-      )}
+      <LaneZoom
+        open={zoomedLane && laneZoomable}
+        title={t('raceRoleAuditor')}
+        badge={t(raceRoleShortKey('auditor'))}
+        subtitle={subtitle}
+        sessionId={effectiveAuditorSessionId}
+        tone="neutral"
+        // 恒传 true + finished=false：RaceLane 的 `done = finished ?? !running`，
+        // 避免把已停止误判为已冲线；真实运行/停止由会话 status 判定（与卡内泳道同口径）。
+        running
+        finished={false}
+        runningLabel={auditorRunningLabel}
+        onClose={() => setZoomedLane(false)}
+      />
     </div>
   );
 }
@@ -1330,8 +1343,9 @@ export function BuilderSection({
       onDismissSteering={dismissBuilderSteering}
     />
   );
-  const laneZoom = zoomed && (
+  const laneZoom = (
     <LaneZoom
+      open={zoomed}
       title={t('raceRoleBuilder')}
       badge="🔨"
       subtitle={roleSubtitle(t, race, 'builder', modelLabel)}

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ArrowUp, ArrowUpDown, Check, ChevronRight, ChevronUp, Folder, FolderPlus, LayoutGrid, List, Monitor, X } from 'lucide-react';
 
 import type { RemoteFsListing } from '@shared/remote';
@@ -7,8 +6,10 @@ import { formatMtime } from '@shared/format';
 import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
 import OverlaySurface from './OverlaySurface';
+import PopoverSurface from './PopoverSurface';
 import { DialogFooter, DialogHeader } from './DialogFrame';
 import { useLayerEscape } from '../layers/useLayerEscape';
+import { ESCAPE_PRIORITY } from '../layers/zIndex';
 import { useLayerTransition } from '../layers/useLayerTransition';
 import { MODAL_DURATION } from '../hooks/useOverlayTransition';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
@@ -78,7 +79,7 @@ export function FolderBrowserModal({
 
   // 排序菜单是局部浮层：注册进 layer Esc 栈的 65 优先级，Esc 只关菜单，
   // 不会把整个文件夹选择器一起关掉。
-  useLayerEscape(sortOpen, () => setSortOpen(false), { priority: 65 });
+  useLayerEscape(sortOpen, () => setSortOpen(false), { priority: ESCAPE_PRIORITY.pickerPanel });
 
   const sortedDirs = useMemo(() => {
     if (!listing?.dirs) return [];
@@ -621,62 +622,48 @@ export function FolderBrowserModal({
           )}
         </DialogFooter>
 
-        {/* 排序方式下拉菜单（Portal 到 body，避免弹窗内部裁剪） */}
-        {sortMenuOpen &&
-        createPortal(
-          <>
-            <div
-              data-airspace-safe="folder-browser-sort-menu"
-              className={`fixed inset-0 z-[65] ${sortMenuLeaving ? 'overlay-out pointer-events-none' : 'overlay-in'}`}
-              onClick={() => setSortOpen(false)}
-            />
-            <div
-              style={(() => {
-                const r = sortBtnRef.current?.getBoundingClientRect();
-                if (!r) return {};
-                return {
-                  position: 'fixed',
-                  top: r.bottom + 6,
-                  right: window.innerWidth - r.right,
-                  zIndex: 66,
-                };
-              })()}
-              className={`w-48 overflow-hidden rounded-xl border border-line bg-bg-panel p-1 shadow-2xl ${
-                sortMenuLeaving ? 'pop-out pointer-events-none' : 'pop-in'
-              }`}
-            >
-              <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
-                {t('folderBrowserSortBy')}
-              </div>
-              {SORT_OPTIONS.map((opt) => {
-                const active = sortMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    onClick={() => {
-                      setSortMode(opt.id);
-                      try {
-                        localStorage.setItem(STORAGE_SORT_KEY, opt.id);
-                      } catch {
-                        /* ignore */
-                      }
-                      setSortOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-ui transition ${
-                      active
-                        ? 'bg-accent/10 font-medium text-accent'
-                        : 'text-ink hover:bg-bg-hover hover:text-ink'
-                    }`}
-                  >
-                    <span>{t(opt.labelKey)}</span>
-                    {active && <Check size={13} className="shrink-0 text-accent" />}
-                  </button>
-                );
-              })}
-            </div>
-          </>,
-          document.body,
-        )}
+        {/* 排序方式下拉菜单：走统一 PopoverSurface（窗内自动进 windowRoot 继承父优先级） */}
+        <PopoverSurface
+          open={sortMenuOpen}
+          leaving={sortMenuLeaving}
+          anchorRef={sortBtnRef}
+          align="bottom-end"
+          gap={6}
+          z="z-50"
+          backdropZ="z-40"
+          onDismiss={() => setSortOpen(false)}
+          source="folder.sortMenu"
+          className="w-48 overflow-hidden rounded-xl border border-line bg-bg-panel p-1 shadow-2xl"
+        >
+          <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
+            {t('folderBrowserSortBy')}
+          </div>
+          {SORT_OPTIONS.map((opt) => {
+            const active = sortMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                onClick={() => {
+                  setSortMode(opt.id);
+                  try {
+                    localStorage.setItem(STORAGE_SORT_KEY, opt.id);
+                  } catch {
+                    /* ignore */
+                  }
+                  setSortOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-ui transition ${
+                  active
+                    ? 'bg-accent/10 font-medium text-accent'
+                    : 'text-ink hover:bg-bg-hover hover:text-ink'
+                }`}
+              >
+                <span>{t(opt.labelKey)}</span>
+                {active && <Check size={13} className="shrink-0 text-accent" />}
+              </button>
+            );
+          })}
+        </PopoverSurface>
       </div>
     </OverlaySurface>
   );

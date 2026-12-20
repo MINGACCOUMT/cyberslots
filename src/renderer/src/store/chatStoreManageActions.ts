@@ -563,16 +563,19 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
     openCronForSession(sessionId) {
       // 已归档会话只读：不允许新建定时任务；查看已有任务仍走 openCronListForSession。
       if (get().sessions.find((m) => m.id === sessionId)?.archived) return;
+      get().closeNavigationOverlays();
       set({ cronAttachSessionId: sessionId, cronListSessionId: null, cronOpen: true });
     },
 
     /** 从对话菜单进入：打开定时任务面板并只展示绑定该会话的任务列表。 */
     openCronListForSession(sessionId) {
+      get().closeNavigationOverlays();
       set({ cronListSessionId: sessionId, cronAttachSessionId: null, cronEditTask: null, cronOpen: true });
     },
 
     /** 从面板进入：打开定时任务面板并载入该任务（编辑态）。 */
     openCronEdit(task) {
+      get().closeNavigationOverlays();
       set({ cronEditTask: task, cronListSessionId: null, cronOpen: true });
     },
 
@@ -616,7 +619,10 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
     },
 
     setMissionZoomSessionId(id) {
-      set({ missionZoomSessionId: id });
+      set((s) => ({
+        missionZoomSessionId: id,
+        ...(id ? { navigationEpoch: s.navigationEpoch + 1 } : {}),
+      }));
     },
 
     openDashboard() {

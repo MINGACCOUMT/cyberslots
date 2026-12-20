@@ -10,6 +10,7 @@ import {
 } from '@shared/composerExpand';
 import { latestLegacyEscapeOrder } from '../layers/escapeOrder';
 import { useLayerEscape } from '../layers/useLayerEscape';
+import { ESCAPE_PRIORITY } from '../layers/zIndex';
 import { useOverlayHostStore } from '../store/overlayHostStore';
 
 export interface UseComposerExpandOptions {
@@ -134,7 +135,7 @@ export function useComposerExpand({
   // 焦点不在编辑框内时由全局 LayerEscape 按列内层序收起（低于灯箱 z-50 与更晚打开的下拉菜单）。
   useLayerEscape(expanded, collapse, {
     scope: 'column',
-    priority: 30,
+    priority: ESCAPE_PRIORITY.composerExpand,
   });
   const canEscapeCollapse = useCallback((): boolean => {
     if (!expanded) return false;

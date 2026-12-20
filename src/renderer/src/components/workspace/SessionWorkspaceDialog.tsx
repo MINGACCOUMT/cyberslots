@@ -9,7 +9,6 @@
  */
 
 import { useLayoutEffect, useMemo, useState } from 'react';
-import { useEscClose } from '../../hooks/useEscClose';
 import ColumnOverlay from '../ColumnOverlay';
 import { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from '../DialogFrame';
 import { Check, ChevronLeft, Folder, FolderPlus, Layers, Search, X } from 'lucide-react';
@@ -18,7 +17,8 @@ import { baseName } from '@shared/format';
 import type { SessionMeta, WorkspaceInfo } from '@shared/types';
 import { useChatStore } from '../../store/chatStore';
 import { useT } from '../../i18n';
-import { useOverlayTransition, MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { sessionProjectKey, sessionWorkspaceRoots } from '../../workspaceContext';
 import { BrandHero, BrandSpinner } from '../brand';
 import { Tip } from '../Tip';
@@ -51,7 +51,6 @@ export default function SessionWorkspaceDialog({
 }: Props): JSX.Element | null {
   const t = useT();
   const sessions = useChatStore((s) => s.sessions);
-  useEscClose(open, onClose);
   const settings = useChatStore((s) => s.settings);
   const dispatching = useChatStore((s) => !!(s.sending[sessionId] || s.dispatching[sessionId]));
   const sessionWorkspaceUpdate = useChatStore((s) => s.sessionWorkspaceUpdate);
@@ -89,7 +88,7 @@ export default function SessionWorkspaceDialog({
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
   const [browserModalOpen, setBrowserModalOpen] = useState(false);
-  const { mounted, stage } = useOverlayTransition(open, MODAL_DURATION);
+  const { mounted, stage } = useLayerTransition(open, MODAL_DURATION);
   const roots = draftMembers;
   const addedCount = draftMembers.filter((m) => !baseMembers.some((b) => normPath(b) === normPath(m))).length;
   const removedCount = baseMembers.filter((b) => !draftMembers.some((m) => normPath(m) === normPath(b))).length;
@@ -272,7 +271,15 @@ export default function SessionWorkspaceDialog({
   // 操作/编辑类弹窗：点击空白处不关闭（防误触丢失已选文件夹与搜索草稿）；仅 Esc / 关闭按钮可关
   return (
     <>
-      <ColumnOverlay z="z-40" className={`flex items-center justify-center bg-transparent ${backdropCls}`}>
+      <ColumnOverlay
+        z="z-40"
+        active={open}
+        mounted={mounted}
+        leaving={stage === 'leaving'}
+        onEscape={onClose}
+        source="session.workspace"
+        className={`flex items-center justify-center bg-transparent ${backdropCls}`}
+      >
       <div
         data-surface-role="dialog"
         className={`flex ${COLUMN_DIALOG_WIDTH} flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${modalCls}`}

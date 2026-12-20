@@ -27,9 +27,11 @@ interface Props {
   onClose: () => void;
   /** Fired after a new workspace is created (not on rename). */
   onCreated?: (ws: WorkspaceInfo) => void;
+  /** 无父作用域时的兜底落点：NewSessionView 位于 `<main className="isolate">` 内且无列宿主，需传 'window' 避免被壳层视图反超。 */
+  fallbackScope?: 'column' | 'window';
 }
 
-export default function WorkspaceDialog({ open, editing, onClose, onCreated }: Props): JSX.Element | null {
+export default function WorkspaceDialog({ open, editing, onClose, onCreated, fallbackScope = 'column' }: Props): JSX.Element | null {
   const t = useT();
   const addWorkspace = useChatStore((s) => s.addWorkspace);
   const updateWorkspace = useChatStore((s) => s.updateWorkspace);
@@ -166,7 +168,7 @@ export default function WorkspaceDialog({ open, editing, onClose, onCreated }: P
       z="z-40"
       active={open}
       mounted={mounted}
-      fallbackScope="column"
+      fallbackScope={fallbackScope}
       source="workspace.dialog"
       onEscape={onClose}
       className={`flex items-center justify-center bg-transparent ${backdropCls}`}

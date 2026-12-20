@@ -33,6 +33,7 @@ vi.mock('../../hooks/useEngineCatalogs', () => ({
   }),
 }));
 
+import LayerRoot from '../../layers/LayerRoot';
 import RoleTuneDialog from './RoleTuneDialog';
 import { useChatStore } from '../../store/chatStore';
 import { useRaceStore } from '../../store/raceStore';
@@ -100,12 +101,23 @@ async function mount(g: RaceViewModel, overall = false): Promise<HTMLDivElement>
   const root = createRoot(container);
   roots.push(root);
   await act(async () => {
-    root.render(<RoleTuneDialog />);
+    root.render(
+      <>
+        <LayerRoot scope="window" />
+        <RoleTuneDialog />
+      </>,
+    );
   });
   await act(async () => {
     await Promise.resolve();
   });
-  return container;
+  const windowRoots = Array.from(document.body.querySelectorAll<HTMLDivElement>('[data-layer-root="window"]'));
+  const windowRoot = windowRoots[windowRoots.length - 1] ?? null;
+  expect(windowRoot, 'window LayerRoot 必须已挂载').not.toBeNull();
+  const el = windowRoot!.querySelector<HTMLDivElement>('[data-layer-source="race.roleTune"]');
+  expect(el, 'RoleTuneDialog 必须挂载在 LayerRoot(window) 上，不得退回内联').not.toBeNull();
+  expect(el!.getAttribute('data-layer-scope')).toBe('window');
+  return el!;
 }
 
 /** 角色行判定：角色名 span 文本恰为角色标签（hint 文案里也含角色名，必须
@@ -422,7 +434,7 @@ describe('RoleTuneDialog 头行徽标与标题水平对齐', () => {
     await act(async () => {
       root.render(<RoleTuneDialog />);
     });
-    const rows = Array.from(container.querySelectorAll('[data-tune-role]')).map((el) =>
+    const rows = Array.from(document.body.querySelectorAll('[data-tune-role]')).map((el) =>
       el.getAttribute('data-tune-role'),
     );
     expect(rows).toEqual(['racerB']);
@@ -437,7 +449,7 @@ describe('RoleTuneDialog 头行徽标与标题水平对齐', () => {
     await act(async () => {
       root.render(<RoleTuneDialog />);
     });
-    const repairRows = Array.from(container.querySelectorAll('[data-tune-role]')).map((el) =>
+    const repairRows = Array.from(document.body.querySelectorAll('[data-tune-role]')).map((el) =>
       el.getAttribute('data-tune-role'),
     );
     expect(repairRows).toEqual(['auditor']);
@@ -791,5 +803,83 @@ describe('RoleTuneDialog P0-1 / P1-6 / P2-7 回归', () => {
     expect(toast?.kind).toBe('error');
     expect(toast?.message).toBe('custom_backend_reason');
     expect(toast?.message).not.toContain('Error invoking remote method');
+  });
+
+  it('P1-1：R1 批量保存在途期间禁用 Esc/X/取消；即使外部关闭并切入 R2，旧循环也不得继续写 R2', async () => {
+    let resolveFirst!: () => void;
+    const firstPending = new Promise<void>((res) => {
+      resolveFirst = res;
+    });
+    const updateIpc = vi.fn(async (_raceId: string, _role: string) => {
+      if (updateIpc.mock.calls.length === 1) await firstPending;
+    });
+    (window as unknown as { cyberslots: unknown }).cyberslots = {
+      raceUpdateRole: updateIpc,
+      raceGet: async () => null,
+    };
+
+    const r1 = race('repairing', { id: 'r1' });
+    const r2 = race('repairing', { id: 'r2' });
+    useRaceStore.setState({ races: { r1, r2 }, activeRaceId: 'r1', tuneOpen: true, tuneOverall: false });
+    await mount(r1, false);
+
+    // 修改 auditor 与 builder 两个角色，触发两步顺序写入。
+    const selectKimi = async (role: string): Promise<void> => {
+      const row = Array.from(document.querySelectorAll(`[data-tune-role="${role}"]`)).pop()!;
+      const combo = row.querySelector('button[role="combobox"]') as HTMLButtonElement;
+      await act(async () => {
+        combo.click();
+      });
+      const opts = Array.from(document.querySelectorAll('[role="option"][data-value="kimi"]')) as HTMLElement[];
+      await act(async () => {
+        opts[opts.length - 1]!.click();
+      });
+    };
+    await selectKimi('builder');
+    const selectCodexForAuditor = async (): Promise<void> => {
+      const row = Array.from(document.querySelectorAll('[data-tune-role="auditor"]')).pop()!;
+      const combo = row.querySelector('button[role="combobox"]') as HTMLButtonElement;
+      await act(async () => {
+        combo.click();
+      });
+      const opts = Array.from(document.querySelectorAll('[role="option"][data-value="codex"]')) as HTMLElement[];
+      await act(async () => {
+        opts[opts.length - 1]!.click();
+      });
+    };
+    await selectCodexForAuditor();
+
+    const saveBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保存配置'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+      await Promise.resolve();
+    });
+    expect(updateIpc).toHaveBeenCalledTimes(1);
+    expect(updateIpc.mock.calls[0]?.[0]).toBe('r1');
+
+    // 保存中：Esc、关闭钮、取消钮全部冻结，不得关闭弹窗。
+    const cancelBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('取消'),
+    ) as HTMLButtonElement;
+    const closeBtn = document.querySelector('button[aria-label="关闭"]') as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(true);
+    expect(closeBtn.disabled).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(useRaceStore.getState().tuneOpen).toBe(true);
+
+    // 模拟外部强行关闭并切入另一场 repairing 赛马 R2，再让首个 IPC 完成。
+    await act(async () => {
+      useRaceStore.setState({ tuneOpen: false, activeRaceId: 'r2' });
+    });
+    await act(async () => {
+      resolveFirst();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(updateIpc).toHaveBeenCalledTimes(1);
+    expect(updateIpc.mock.calls.some((call) => call[0] === 'r2')).toBe(false);
   });
 });

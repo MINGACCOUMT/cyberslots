@@ -12,8 +12,8 @@ import { SlidersHorizontal, X } from 'lucide-react';
 
 import { BrandSpinner } from '../brand';
 import { IconButton } from '../IconButton';
-import OverlaySurface from '../OverlaySurface';
-import { useEffect, useMemo, useState } from 'react';
+import DialogFrame from '../DialogFrame';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { EngineId } from '@shared/types';
 import {
@@ -42,8 +42,6 @@ import { useChatStore } from '../../store/chatStore';
 import { useEngineOrder } from '../EngineIcon';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { useEngineRoleSelection } from '../../hooks/useEngineRoleSelection';
-import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
-import { useLayerTransition } from '../../layers/useLayerTransition';
 import { RaceRoleColumns, RaceRoleRows, type RaceRoleRowMeta, type RaceRoleRowValue } from './RaceRoleRows';
 import {
   BuilderHandoverBar,
@@ -83,6 +81,25 @@ export default function RoleTuneDialog(): JSX.Element | null {
   const [designateStrategy, setDesignateStrategy] = useState<RaceAdoptStrategy>('adoptA');
   const [designateComment, setDesignateComment] = useState('');
   const [conflictOpen, setConflictOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const savingRef = useRef(false);
+  const openCycleRef = useRef(0);
+  const saveReqRef = useRef(0);
+  const lastViewRef = useRef<{
+    race: NonNullable<typeof race>;
+    drafts: NonNullable<typeof drafts>;
+    tuneRoles: TuneRole[];
+    overall: boolean;
+    singleRole: TuneRole | undefined;
+    canEditPreJudge: boolean;
+    builderPresetEditable: boolean;
+    isReopenMode: boolean;
+    validStrategies: RaceAdoptStrategy[];
+    swapRollback: ReturnType<typeof resolveBuilderSwapRollbackState>;
+    phaseMeta: Partial<Record<TuneRole, RaceRoleRowMeta>>;
+    canSave: boolean;
+  } | null>(null);
   const watchedEngines = useMemo(
     () => (drafts ? Object.values(drafts).map((d) => d?.engine) : []),
     [drafts],
@@ -106,8 +123,13 @@ export default function RoleTuneDialog(): JSX.Element | null {
       )
     : [];
 
-  // 打开时从当前赛马配置初始化草稿。
+  // 打开时从当前赛马配置初始化草稿；每次打开/关闭/阶段切换都推进代次并复位保存态，防止旧回包干扰新上下文。
   useEffect(() => {
+    openCycleRef.current += 1;
+    saveReqRef.current += 1;
+    savingRef.current = false;
+    setSaving(false);
+    setConflictOpen(false);
     if (!open || !race) return;
     const initMode = race.preJudgeMode ?? 'off';
     const openSurface = resolveRaceSurfaceActions(race, { platform: 'desktop' });
@@ -144,17 +166,70 @@ export default function RoleTuneDialog(): JSX.Element | null {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, race?.id, race?.stage, overall, focusRole, tuneReopenRounds]);
 
-  const { mounted, stage } = useLayerTransition(open && !!race && !!drafts, MODAL_DURATION);
+  const isOpen = open && !!race && !!drafts;
   const singleRole = tuneRoles.length === 1 ? tuneRoles[0] : undefined;
 
-  if (!mounted || !race || !drafts) return null;
+  if (race && drafts) {
+    const builderPresetEditableNow = !(race.roles.builder?.presetLocked || race.sessions.builder);
+    const isRoleDirtyNow = (role: TuneRole): boolean => {
+      const d = drafts[role];
+      const cfg = race.roles[role] ?? (role === 'preJudge' ? race.roles.judge : undefined);
+      return (
+        !!d &&
+        !!cfg &&
+        (d.engine !== cfg.engine ||
+          d.modelId.trim() !== (cfg.modelId ?? '') ||
+          (d.effort || undefined) !== (cfg.effort || undefined) ||
+          (d.agentPreset || undefined) !== (cfg.agentPreset || undefined))
+      );
+    };
+    const dirtyNow = tuneRoles.some(isRoleDirtyNow);
+    const isReopenNow = Boolean(tuneReopenRounds !== null || (surface?.stageBody.canReopen && focusRole === 'builder'));
+    const validStrategiesNow = availableDesignateStrategies(Boolean(race.roles.racerC), race.eliminated);
+    const swapRollbackNow = resolveBuilderSwapRollbackState(
+      {
+        stage: race.stage,
+        roles: race.roles,
+        sessions: race.sessions,
+        roleViews: race.roleViews,
+        surfaceCanReopen: Boolean(surface?.stageBody.canReopen),
+      },
+      tuneRoles,
+      drafts.builder,
+    );
+    const revertBuilderNow = Boolean(swapRollbackNow.visible && swapRollbackNow.canRollback && handoverMode === 'revert');
+    const preJudgeDirtyNow =
+      canEditPreJudge &&
+      (preJudgeMode !== (race.preJudgeMode ?? 'off') ||
+        (preJudgeMode === 'designate' &&
+          (designateStrategy !== race.designateStrategy || designateComment.trim().length > 0)));
+    const phaseMetaNow: Partial<Record<TuneRole, RaceRoleRowMeta>> = {};
+    if (overall) for (const r of tuneRoles) phaseMetaNow[r] = { phase: resolveTuneDialogRolePhase(race, r) };
+    lastViewRef.current = {
+      race,
+      drafts,
+      tuneRoles,
+      overall,
+      singleRole,
+      canEditPreJudge,
+      builderPresetEditable: builderPresetEditableNow,
+      isReopenMode: isReopenNow,
+      validStrategies: validStrategiesNow,
+      swapRollback: swapRollbackNow,
+      phaseMeta: phaseMetaNow,
+      canSave: dirtyNow || isReopenNow || preJudgeDirtyNow || revertBuilderNow,
+    };
+  }
 
-  // 执行者会话一旦创建，preset 随会话固化：此后面板只读展示，且换引擎不得顺手改它
-  // （否则 dsh→codex→dsh 的往返会把 minimal 静默重置成 standard）。
-  const builderPresetEditable = !(race.roles.builder?.presetLocked || race.sessions.builder);
+  const view = lastViewRef.current;
+  if (!view) return null;
+
+  const viewRace = view.race;
+  const viewDrafts = view.drafts;
+  const builderPresetEditable = view.builderPresetEditable;
   const isRoleDirty = (role: TuneRole): boolean => {
-    const d = drafts[role];
-    const cfg = race.roles[role] ?? (role === 'preJudge' ? race.roles.judge : undefined);
+    const d = viewDrafts[role];
+    const cfg = viewRace.roles[role] ?? (role === 'preJudge' ? viewRace.roles.judge : undefined);
     return (
       !!d &&
       !!cfg &&
@@ -164,33 +239,21 @@ export default function RoleTuneDialog(): JSX.Element | null {
         (d.agentPreset || undefined) !== (cfg.agentPreset || undefined))
     );
   };
-  const dirty = tuneRoles.some(isRoleDirty);
-
-  const isReopenMode = Boolean(tuneReopenRounds !== null || (surface?.stageBody.canReopen && focusRole === 'builder'));
-  const validStrategies = availableDesignateStrategies(Boolean(race.roles.racerC), race.eliminated);
-  const swapRollback = resolveBuilderSwapRollbackState(
-    {
-      stage: race.stage,
-      roles: race.roles,
-      sessions: race.sessions,
-      roleViews: race.roleViews,
-      surfaceCanReopen: Boolean(surface?.stageBody.canReopen),
-    },
-    tuneRoles,
-    drafts.builder,
-  );
+  const dirty = view.tuneRoles.some(isRoleDirty);
+  const isReopenMode = view.isReopenMode;
+  const validStrategies = view.validStrategies;
+  const swapRollback = view.swapRollback;
   const revertBuilderChanges = Boolean(swapRollback.visible && swapRollback.canRollback && handoverMode === 'revert');
   const preJudgeDirty =
-    canEditPreJudge &&
-    (preJudgeMode !== (race.preJudgeMode ?? 'off') ||
+    view.canEditPreJudge &&
+    (preJudgeMode !== (viewRace.preJudgeMode ?? 'off') ||
       (preJudgeMode === 'designate' &&
-        (designateStrategy !== race.designateStrategy || designateComment.trim().length > 0)));
-
-  // 总控档逐角色标注环节归属：当前环节（保存即重跑）/ 待执行（只落配置）/ 已过。
-  const phaseMeta: Partial<Record<TuneRole, RaceRoleRowMeta>> = {};
-  if (overall) for (const r of tuneRoles) phaseMeta[r] = { phase: resolveTuneDialogRolePhase(race, r) };
+        (designateStrategy !== viewRace.designateStrategy || designateComment.trim().length > 0)));
+  const phaseMeta = view.phaseMeta;
+  const canSave = view.canSave;
 
   const onRowChange = (role: TuneRole, p: Partial<RaceRoleRowValue>): void => {
+    if (savingRef.current) return;
     setDrafts((prev) =>
       prev?.[role]
         ? {
@@ -204,14 +267,29 @@ export default function RoleTuneDialog(): JSX.Element | null {
     );
   };
 
-  const canSave = dirty || isReopenMode || preJudgeDirty || revertBuilderChanges;
+  const requestClose = (): void => {
+    if (savingRef.current || saving) return;
+    closeTune();
+  };
 
   const save = async (forceConcurrentWrite = false): Promise<void> => {
-    if (saving || !canSave) return;
+    if (savingRef.current || saving || !canSave || !race || !drafts) return;
+    const cycle = openCycleRef.current;
+    const reqId = ++saveReqRef.current;
+    const targetRaceId = race.id;
+    const snapshotStage = race.stage;
+    const snapshotRoles = tuneRoles;
+    const snapshotDrafts = drafts;
+    const isCurrent = (): boolean =>
+      openRef.current &&
+      openCycleRef.current === cycle &&
+      saveReqRef.current === reqId &&
+      useRaceStore.getState().activeRaceId === targetRaceId;
+    savingRef.current = true;
     setSaving(true);
     try {
       if (isReopenMode) {
-        const bd = drafts.builder;
+        const bd = snapshotDrafts.builder;
         const builderCfg = bd
           ? {
               engine: bd.engine,
@@ -220,25 +298,27 @@ export default function RoleTuneDialog(): JSX.Element | null {
               ...(bd.agentPreset && engineSupportsAgentPreset(bd.engine) ? { agentPreset: bd.agentPreset } : {}),
             }
           : undefined;
-        await reopen(race.id, {
+        await reopen(targetRaceId, {
           addRounds: reopenRounds,
           ...(dirty && builderCfg ? { builderConfig: builderCfg } : {}),
           ...(revertBuilderChanges ? { revertBuilderChanges: true } : {}),
           ...(forceConcurrentWrite ? { forceConcurrentWrite: true } : {}),
         });
+        if (!isCurrent()) return;
         setConflictOpen(false);
         closeTune();
         return;
       }
       const saveChangedRoles = async (skipPreJudge: boolean): Promise<void> => {
-        const targetRoles = tuneRoles.filter((role) => {
+        const targetRoles = snapshotRoles.filter((role) => {
           if (skipPreJudge && role === 'preJudge') return false;
           const forceBuilderRevert = role === 'builder' && revertBuilderChanges;
-          return (isRoleDirty(role) || forceBuilderRevert) && Boolean(drafts[role]);
+          return (isRoleDirty(role) || forceBuilderRevert) && Boolean(snapshotDrafts[role]);
         });
-        const plan = orderRolesForBatchSave(targetRoles, { stage: race.stage, revertBuilderChanges });
+        const plan = orderRolesForBatchSave(targetRoles, { stage: snapshotStage, revertBuilderChanges });
         for (const step of plan) {
-          const d = drafts[step.role];
+          if (!isCurrent()) return;
+          const d = snapshotDrafts[step.role];
           if (!d) continue;
           await updateRole(
             step.role,
@@ -253,11 +333,13 @@ export default function RoleTuneDialog(): JSX.Element | null {
                 : {}),
             },
             step.opts,
+            targetRaceId,
           );
+          if (!isCurrent()) return;
         }
       };
       if (preJudgeDirty) {
-        const pjDraft = drafts.preJudge;
+        const pjDraft = snapshotDrafts.preJudge;
         const preJudgeConfig: RaceRoleConfig | undefined =
           preJudgeModeHasRole(preJudgeMode) && pjDraft
             ? {
@@ -266,7 +348,7 @@ export default function RoleTuneDialog(): JSX.Element | null {
                 ...(pjDraft.effort ? { effort: pjDraft.effort } : {}),
               }
             : undefined;
-        await setPreJudgeModeAction(race.id, {
+        await setPreJudgeModeAction(targetRaceId, {
           mode: preJudgeMode,
           ...(preJudgeMode === 'designate'
             ? {
@@ -276,10 +358,13 @@ export default function RoleTuneDialog(): JSX.Element | null {
             : {}),
           ...(preJudgeConfig ? { preJudgeConfig } : {}),
         });
+        if (!isCurrent()) return;
       }
       await saveChangedRoles(preJudgeDirty);
+      if (!isCurrent()) return;
       closeTune();
     } catch (err) {
+      if (!isCurrent()) return;
       if (isRaceCwdConflictError(err)) {
         setConflictOpen(true);
       } else if (isRaceInvalidStateError(err)) {
@@ -289,59 +374,58 @@ export default function RoleTuneDialog(): JSX.Element | null {
         showToast({ message: cleaned || t(isReopenMode ? 'raceReopenError' : 'raceTuneSaveFailed'), kind: 'error' });
       }
     } finally {
-      setSaving(false);
+      if (isCurrent()) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   };
 
   return (
     /* 编辑类弹窗：点击空白处不关闭（防误触丢失未保存的调校草稿） */
-    <OverlaySurface
+    <DialogFrame
+      open={isOpen}
+      onClose={requestClose}
       mode="window"
       z="z-50"
-      active={open}
-      mounted={mounted}
-      leaving={stage === 'leaving'}
       source="race.roleTune"
-      onEscape={closeTune}
-      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+      ariaLabel={t('raceTuneDialogTitle')}
+      className="flex max-h-[86vh] w-[620px] flex-col rounded-modal border border-line bg-bg p-5 shadow-2xl"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[86vh] w-[620px] flex-col rounded-modal border border-line bg-bg p-5 shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
-      >
         <div className="mb-4 flex shrink-0 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <SlidersHorizontal size={15} className="shrink-0 text-ink-soft" />
             <span className="shrink-0 text-sm font-semibold leading-5">{t('raceTuneDialogTitle')}</span>
-            {overall && (
+            {view.overall && (
               <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-bg-panel px-2 text-[10.5px] font-medium leading-4 text-ink-faint">
                 {t('raceTuneOverallBadge')}
               </span>
             )}
-            {singleRole && (
+            {view.singleRole && (
               <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-bg-panel px-2.5 text-[11.5px] font-medium leading-4 text-ink-soft">
-                {t(raceRoleKey(singleRole))}
+                {t(raceRoleKey(view.singleRole))}
               </span>
             )}
           </div>
           <IconButton
             bare
             label={t('close')}
-            onClick={closeTune}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink active:scale-95"
+            disabled={saving}
+            onClick={requestClose}
+            className="flex h-7 w-7 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink active:scale-95 disabled:opacity-40"
           >
             <X size={16} />
           </IconButton>
         </div>
 
         <div data-testid="role-tune-dialog-body" className="min-h-0 flex-1 overflow-y-auto pr-1">
-          {canEditPreJudge && (
+          {view.canEditPreJudge && (
             <MidRacePreJudgeBar
               mode={preJudgeMode}
               designateStrategy={designateStrategy}
               designateComment={designateComment}
-              hasRacerC={Boolean(race.roles.racerC)}
-              eliminated={race.eliminated}
+              hasRacerC={Boolean(viewRace.roles.racerC)}
+              eliminated={viewRace.eliminated}
               onModeChange={(nextMode) => {
                 setPreJudgeMode(nextMode);
                 if (nextMode === 'designate' && !validStrategies.includes(designateStrategy)) {
@@ -356,8 +440,8 @@ export default function RoleTuneDialog(): JSX.Element | null {
           <RaceRoleColumns />
           <div className="space-y-2">
             <RaceRoleRows
-              roles={tuneRoles}
-              values={drafts}
+              roles={view.tuneRoles}
+              values={viewDrafts}
               modelOptions={modelOptions}
               effectiveModelOptions={effectiveModelOptions}
               resolveTarget={resolveTarget}
@@ -389,15 +473,16 @@ export default function RoleTuneDialog(): JSX.Element | null {
           )}
 
           <p className="mt-3 px-1 text-[11.5px] leading-relaxed text-ink-faint">
-            {t(isReopenMode ? 'raceReopenTitle' : overall ? 'raceTuneDialogHintOverall' : 'raceTuneDialogHint')}
+            {t(isReopenMode ? 'raceReopenTitle' : view.overall ? 'raceTuneDialogHintOverall' : 'raceTuneDialogHint')}
           </p>
         </div>
 
         <div className="mt-4 flex shrink-0 justify-end gap-2">
           <button
             type="button"
-            onClick={closeTune}
-            className="rounded-xl border border-line px-4 py-2 text-[12.5px] text-ink-soft transition hover:bg-bg-hover active:scale-95"
+            disabled={saving}
+            onClick={requestClose}
+            className="rounded-xl border border-line px-4 py-2 text-[12.5px] text-ink-soft transition hover:bg-bg-hover active:scale-95 disabled:opacity-40"
           >
             {t('cancel')}
           </button>
@@ -413,7 +498,6 @@ export default function RoleTuneDialog(): JSX.Element | null {
             {saving ? t('raceSaving') : isReopenMode ? t('raceReopenResumeBtn', { n: reopenRounds }) : t('raceSaveConfig')}
           </button>
         </div>
-      </div>
-    </OverlaySurface>
+    </DialogFrame>
   );
 }

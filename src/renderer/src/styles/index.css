@@ -226,12 +226,12 @@ body > :not(#root):not([data-layer-root]) {
   -webkit-app-region: no-drag;
 }
 
-/* 层栈 root 只在**真的挂了浮层**时才开闸：`:has([data-layer-scope])` 由 surface 自身的
-   挂载/卸载驱动，空载期 root 保持默认 `none`，标题条恢复可拖；有浮层时沿用上面那条
-   的老语义（浮层可点，窗口在此期间不可拖 —— 与遮罩/菜单打开期间的行为一致）。
-   动态性已实测（Electron 44.5.1 / Chromium 152，ELECTRON_DEBUG_DRAGGABLE_REGIONS=1）：
-   空载 4 rect(s)、挂载 0 rect(s)、卸载后回到 4 rect(s)，无需重载页面。 */
-body > [data-layer-root]:has([data-layer-scope]) {
+/* 层栈 root 只在**真的挂了浮层或窗内锚定菜单**时才开闸：`:has([data-layer-scope], [data-layer-popover])`
+   由 surface / PopoverSurface / Select / Composer.Dropdown 挂载与卸载驱动；空载期 root 保持默认 `none`，
+   标题条恢复可拖；有浮层（含裸 LayerScopeProvider window 宿主如 SideChatPanel 内打开的 Select/Popover）时
+   沿用上面那条的老语义（落进 40px 标题条的首项永远可点，契约 228）。 */
+body > [data-layer-root]:has([data-layer-scope]),
+body > [data-layer-root]:has([data-layer-popover]) {
   -webkit-app-region: no-drag;
 }
 

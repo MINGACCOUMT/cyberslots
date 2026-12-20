@@ -16,7 +16,7 @@
  * 隐藏**——进行中的工作流是唯一实时态势信号，不可被关掉（`canDismissWorkflowRail`）。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Infinity, X } from 'lucide-react';
 
 import { useChatStore } from '../store/chatStore';
@@ -128,19 +128,6 @@ export function WorkflowRail({ sessionId }: { sessionId: string }): JSX.Element 
   const [showListOverview, setShowListOverview] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Esc 键关闭沉浸式大窗
-  useEffect(() => {
-    if (!modalOpen) return;
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setModalOpen(false);
-        setShowListOverview(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen]);
-
   if (!state || state.allWorkflows.length === 0) {
     return null;
   }
@@ -213,6 +200,10 @@ export function WorkflowRail({ sessionId }: { sessionId: string }): JSX.Element 
           mode="window"
           z="z-40"
           source="workflow.rail"
+          onEscape={() => {
+            setModalOpen(false);
+            setShowListOverview(false);
+          }}
           className="flex items-center justify-center modal-backdrop p-8"
           onClick={() => {
             setModalOpen(false);

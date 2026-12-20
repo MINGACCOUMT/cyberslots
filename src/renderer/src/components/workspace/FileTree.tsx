@@ -4,7 +4,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertCircle, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, File as LucideFile, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, MessageSquarePlus, PanelLeftClose, Pencil, RefreshCw, Scissors, Search, Terminal, Trash2, X } from 'lucide-react';
 
 import FileIcon from './fileIcons';
@@ -17,7 +16,8 @@ import { useT } from '../../i18n';
 import { copyText } from '../../lib/clipboard';
 import { useEscClose } from '../../hooks/useEscClose';
 import { useMenuAnimation } from '../../hooks/useMenuAnimation';
-import { useOverlayTransition, MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { useScrollPositionRestore } from '../../hooks/useScrollPositionRestore';
 import { probeRootCaseInsensitive } from './rootCaseProbe';
 import { useChatStore } from '../../store/chatStore';
@@ -39,6 +39,8 @@ import {
 } from '../../store/rightPanelMemoryStore';
 import { formatShortcutText } from '../../shortcuts';
 import { pathBaseName } from '../../workspaceContext';
+import OverlaySurface from '../OverlaySurface';
+import PopoverSurface from '../PopoverSurface';
 import { Tip } from '../Tip';
 
 
@@ -194,6 +196,12 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   }
 
   const { menuOpen, leaving } = useMenuAnimation(menuShown);
+  const ctxAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const menuAnchorRect = useMemo(() => {
+    if (!menu) return null;
+    const y = menu.bottom != null ? window.innerHeight - menu.bottom : (menu.y ?? 0);
+    return { left: menu.x, right: menu.x, top: y, bottom: y };
+  }, [menu]);
   useEscClose(menuShown, () => setMenuShown(false));
   const closeMenu = useCallback((): void => setMenuShown(false), []);
 
@@ -1231,27 +1239,23 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
         )}
       </div>
 
-      {/* 节点右键菜单 */}
-      {menuOpen &&
-        menu &&
-        createPortal(
+      {/* 节点右键菜单：走统一 PopoverSurface（直接传入精确视口坐标锚点，保持不遮目标行的像素级翻转定位） */}
+      <PopoverSurface
+        open={menuOpen && !!menu}
+        leaving={leaving}
+        anchorRef={ctxAnchorRef}
+        anchorRect={menuAnchorRect}
+        align={menu?.bottom != null ? 'top-start' : 'bottom-start'}
+        gap={0}
+        z="z-50"
+        backdropZ="z-40"
+        panelStyle={menu?.maxHeight != null ? { maxHeight: menu.maxHeight } : undefined}
+        onDismiss={closeMenu}
+        source="workspace.fileTree.ctx"
+        className="min-w-52 overflow-y-auto overscroll-contain rounded-lg border border-line bg-bg-input py-1 shadow-lg scroll-quiet"
+      >
+        {menu && (
           <>
-            <div
-              className={`fixed inset-0 z-50 ${leaving ? 'overlay-out' : 'overlay-in'}`}
-              onClick={closeMenu}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                closeMenu();
-              }}
-            />
-            <div
-              className={`fixed z-50 min-w-52 overflow-y-auto overscroll-contain rounded-lg border border-line bg-bg-input py-1 shadow-lg scroll-quiet ${leaving ? 'pop-out pointer-events-none' : 'pop-in'}`}
-              style={{
-                left: menu.x,
-                ...(menu.bottom != null ? { bottom: menu.bottom } : { top: menu.y }),
-                ...(menu.maxHeight != null ? { maxHeight: menu.maxHeight } : {}),
-              }}
-            >
               {/* ── 1. 添加到对话 ── */}
               <button
                 onClick={() => {
@@ -1405,10 +1409,9 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
                 <Trash2 size={14} className="text-err" />
                 {t('treeDelete')}
               </button>
-            </div>
-          </>,
-          document.body,
+          </>
         )}
+      </PopoverSurface>
       {/* 删除确认弹窗 — 自绘主题化模态 */}
       <DeleteConfirmModal
         target={deleteTarget}
@@ -1447,14 +1450,12 @@ function DeleteConfirmModal({
   const t = useT();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { mounted, stage } = useOverlayTransition(target !== null, MODAL_DURATION);
+  const { mounted, stage } = useLayerTransition(target !== null, MODAL_DURATION);
 
   const handleClose = (): void => {
     if (deleting) return;
     onClose();
   };
-
-  useEscClose(target !== null && !deleting, handleClose);
 
   // 每次打开新的 target 时重置错误与加载状态
   useEffect(() => {
@@ -1485,11 +1486,18 @@ function DeleteConfirmModal({
     }
   };
 
-  return createPortal(
-    <div
-      data-airspace-safe="workspace-file-tree-overlay"
-      className={`fixed inset-0 z-40 flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+  // 位于右侧栏（处于 ChatView column 作用域内），必须显式 mode="window" 覆盖全窗而非落进左侧对话列。
+  return (
+    <OverlaySurface
+      mode="window"
+      z="z-50"
+      active={target !== null}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      source="workspace.fileDelete"
+      onEscape={handleClose}
       onClick={handleClose}
+      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -1534,7 +1542,6 @@ function DeleteConfirmModal({
           </button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </OverlaySurface>
   );
 }

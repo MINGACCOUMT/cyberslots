@@ -51,6 +51,7 @@ import { useEnterLeave } from '../../hooks/useEnterLeave';
 import { useForeground } from '../../hooks/useForeground';
 import { useI18nStore, useT } from '../../i18n';
 import { useBackIntercept } from '../../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../../layers/zIndex';
 import { fileRefSnippet, selectionSnippet } from './draftQuote';
 import { previewLineDiff } from './sourcePreview';
 import { fmtBytes } from '@shared/format';
@@ -635,7 +636,7 @@ export function FilePreviewView({
       {/* 未保存修改三选确认（保存并退出 / 放弃修改 / 取消） */}
       {askMounted && (
         <div
-          className={`fixed inset-0 z-[60] flex items-center justify-center bg-black/45 px-8 backdrop-blur-sm ${
+          className={`fixed inset-0 ${MOBILE_Z_CLASS.confirm} flex items-center justify-center bg-black/45 px-8 backdrop-blur-sm ${
             askLeaving ? 'overlay-out' : 'overlay-in'
           }`}
           style={askLeaving ? { pointerEvents: 'none' } : undefined}

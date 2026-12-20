@@ -65,6 +65,7 @@ import {
 } from '@shared/workflowCardViewModel';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useT } from '../i18n';
+import { useLayerParentScope } from '../layers/LayerScope';
 import { openExecTranscript } from '../store/execTranscriptStore';
 import { AgentOrbitRing } from './AgentOrbitRing';
 import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from './RowIconSlot';
@@ -107,6 +108,7 @@ const CARD_STATUS_CLASS: Record<WorkflowStatusTone, string> = {
  *  一次 Workflow 工具调用下的大量子代理按 phase 分组展示，不再拆成几十张 TaskCard。 */
 export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { kind: 'tool_call' }>; sessionId: string }): JSX.Element {
   const t = useT();
+  const parentScope = useLayerParentScope();
   const surfaceState = useConversationSurfaceState();
   const inlineDetailEnabled = isInlineSubagentDetailEnabled(surfaceState);
   // 展开态放**组件之外**（`@shared/workflowCardState`，双端同一份）：卡片是回合折叠的子树，
@@ -210,7 +212,14 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
 
   /** 子代理执行过程（读盘转录）：点 ⤢ **只置一个单槽目标**。 */
   const openExec = (agentId: string, label: string): void =>
-    openExecTranscript({ sessionId, msgId: msg.id, kind: 'workflow', agentId, label });
+    openExecTranscript({
+      sessionId,
+      msgId: msg.id,
+      kind: 'workflow',
+      agentId,
+      label,
+      ...(parentScope === 'window' ? { scope: 'window' as const } : {}),
+    });
   // 运行态不出文字（星轨即信号，见卡头注释），故本式只在终态被求值。
   const statusText = fallbackSettled ? t('subagentMemberUnknown') : t(statusLabelKey);
 

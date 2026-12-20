@@ -12,6 +12,7 @@ import {
 import type { OmpQuota, ProviderQuotaInfo, UsageStatsResult } from '@shared/types';
 
 import { AntigravityFlyoutQuotaRow, FLYOUT_QUOTA_GRID_CLS, OmpAccountsGrid, UsageQuickButton, useAntigravityAccountPool } from './UsageQuota';
+import { useRaceStore } from '../store/raceStore';
 
 const roots: Root[] = [];
 
@@ -697,5 +698,51 @@ describe('UsageQuickButton · 今日用量小窗接入 Antigravity 方案 B 三�
     });
     expect(gMount.container.textContent).toContain('88%');
     expect(gMount.container.querySelector('[data-account-stale]')).toBeNull();
+  });
+
+  it('UsageQuickButton：已打开的 hover 小窗在 openRace 切入赛马时立即收起', async () => {
+    vi.useFakeTimers();
+    const prevDesc = Object.getOwnPropertyDescriptor(window, 'cyberslots');
+    try {
+      Object.defineProperty(window, 'cyberslots', {
+        configurable: true,
+        value: {
+          usageStats: vi.fn().mockResolvedValue({
+            totals: { costUsd: 1.2, inputTokens: 10, outputTokens: 20, cachedInputTokens: 0, requests: 1 },
+            byEngine: [],
+          }),
+          providerQuota: vi.fn().mockResolvedValue([]),
+          antigravityAccountsGet: vi.fn().mockResolvedValue(null),
+          raceGet: vi.fn().mockResolvedValue(null),
+        },
+      });
+      useRaceStore.setState({ activeRaceId: null, setupOpen: false, tuneOpen: false });
+      const { container, root } = mount();
+      await act(async () => {
+        root.render(<UsageQuickButton />);
+      });
+      const trigger = container.querySelector('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        vi.advanceTimersByTime(300);
+      });
+      expect(document.body.querySelector('.w-\\[292px\\]')).not.toBeNull();
+
+      await act(async () => {
+        useRaceStore.getState().openRace('r-usage-test');
+      });
+      // openRace 立刻触发退出（pop-out + pointer-events-none），动画结束后彻底卸载
+      const leavingEl = document.body.querySelector('.w-\\[292px\\]');
+      expect(leavingEl === null || leavingEl.className.includes('pop-out')).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(document.body.querySelector('.w-\\[292px\\]')).toBeNull();
+    } finally {
+      if (prevDesc) Object.defineProperty(window, 'cyberslots', prevDesc);
+      useRaceStore.setState({ activeRaceId: null });
+      vi.useRealTimers();
+    }
   });
 });

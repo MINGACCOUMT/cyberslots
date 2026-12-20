@@ -637,6 +637,11 @@ export default function ExecTranscriptModalHost({
   }, [mine]);
   const matchedSnapshot =
     lastShown.current && (!mine || lastShown.current.key === targetKey) ? lastShown.current.view : null;
+  const lastScopeRef = useRef<LayerScope | undefined>(undefined);
+  if (mine) {
+    lastScopeRef.current = mine.scope;
+  }
+  const effectiveModeOverride = mine ? mine.scope : lastScopeRef.current;
   const placeholderView: NonNullable<typeof shown> | null = mine
     ? {
         title: label,
@@ -704,6 +709,7 @@ export default function ExecTranscriptModalHost({
       cancelBusy={cancelBusy || cancelRequested}
       onCancel={() => void handleCancel()}
       fallbackScope={fallbackScope}
+      modeOverride={effectiveModeOverride}
       bodyOverride={view.bodyOverride}
       onClose={() => useExecTranscriptStore.getState().close()}
     />

@@ -22,7 +22,6 @@
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import {
   EMPTY_SESSION_USAGE,
@@ -35,8 +34,10 @@ import { useChatStore } from '../store/chatStore';
 import { MENU_SWAP_MS, useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useEscClose } from '../hooks/useEscClose';
 import { useT } from '../i18n';
+import { Z_CLASS } from '../layers/zIndex';
 import { fmtCost, fmtInt, fmtShort } from '@shared/format';
 import { RollingNumber } from './RollingNumber';
+import PopoverSurface from './PopoverSurface';
 import type { SessionUsageCost, UnifiedMessage } from '@shared/types';
 
 /** 回合完成后明细卡自动停留时长（ms）。 */
@@ -334,9 +335,6 @@ const SessionUsageChipInner = function SessionUsageChip({ sessionId }: { session
   const firstTokenAvg = summary.firstTokenAvgMs != null ? fmtSecondsCompact(summary.firstTokenAvgMs) : '—';
   const tokensPerSec = totals.tokensPerSec != null ? `${Math.round(totals.tokensPerSec)} tok/s` : null;
   const hasLatency = summary.firstTokenAvgMs != null || tokensPerSec != null;
-  // fixed 锚定 chip 下方右对齐；必须 portal 到 body —— 主视图根 view-enter 的
-  // will-change: transform 会使 fixed 相对主视图而非视口（页面过渡规范红线）。
-  const rect = menuOpen ? chipRef.current?.getBoundingClientRect() : undefined;
 
   const hasCost = cost != null && (cost.costUsd > 0 || cost.costPartial);
 
@@ -414,17 +412,19 @@ const SessionUsageChipInner = function SessionUsageChip({ sessionId }: { session
           <RollingNumber key={sessionId} text={fmtShort(total, lang)} startDelayMs={ROLL_START_DELAY_MS} />
         )}
       </button>
-      {menuOpen &&
-        rect &&
-        createPortal(
-          <div
-            ref={panelRef}
-            data-airspace-safe="session-usage-chip-popover"
-            className={`fixed z-50 w-64 rounded-xl border border-line bg-bg-input p-3.5 shadow-lg ${leaving ? 'pop-out pointer-events-none' : 'pop-in'}`}
-            style={{ top: rect.bottom + 6, right: window.innerWidth - rect.right }}
-            onMouseEnter={onEnter}
-            onMouseLeave={onLeave}
-          >
+      <PopoverSurface
+        open={menuOpen}
+        leaving={leaving}
+        anchorRef={chipRef}
+        panelRef={panelRef}
+        align="bottom-end"
+        gap={6}
+        z={Z_CLASS.shellPopover}
+        source="session.usageChip"
+        className="w-64 rounded-xl border border-line bg-bg-input p-3.5 shadow-lg"
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+      >
             <div className="mb-1 text-[11px] font-semibold text-ink">{t('sessUsageTitle')}</div>
             {row(t('sessUsageRequests'), noData ? '—' : fmtInt(calls), fromValues.requests)}
             {row(`↑ ${t('usageColInput')}`, noData ? '—' : fmtShort(input, lang), fromValues.input)}
@@ -517,9 +517,7 @@ const SessionUsageChipInner = function SessionUsageChip({ sessionId }: { session
                 )}
               </>
             )}
-          </div>,
-          document.body,
-        )}
+      </PopoverSurface>
     </span>
   );
 };

@@ -19,6 +19,7 @@ import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { useWebNotifyStore, type WebNotifyItem } from '../store/webNotifyStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { IconButton } from './IconButton';
 
 /** 单条展示时长（悬停暂停）。 */
@@ -69,7 +70,8 @@ export default function WebNotifyStack(): JSX.Element | null {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none"
+      style={{ zIndex: Z_INDEX.toast }}
+      className="pointer-events-none fixed inset-x-0 top-12 flex justify-center px-4 select-none"
     >
       <div
         onMouseEnter={() => { hovered.current = true; }}

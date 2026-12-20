@@ -473,6 +473,16 @@ const GATES = {
     cmd: process.execPath,
     args: ['scripts/popup-airspace-guard.mjs', '--selftest'],
   },
+  'z-layer': {
+    label: '桌面/弹出窗/移动端统一 Z-Index 与浮层层级静态守卫（Z1–Z4）',
+    cmd: process.execPath,
+    args: ['scripts/z-layer-guard.mjs'],
+  },
+  'z-layer:selftest': {
+    label: '统一 Z-Index 静态守卫自检（Z1–Z4 正反例）',
+    cmd: process.execPath,
+    args: ['scripts/z-layer-guard.mjs', '--selftest'],
+  },
   'deps:selftest': {
     label: '依赖方向门禁自检（D1–D15 正反例 + 棘轮三态）',
     cmd: process.execPath,
@@ -908,6 +918,8 @@ const AGGREGATES = {
     'airspace:selftest',
     'airspace:allowlist',
     'popup-airspace:selftest',
+    'z-layer',
+    'z-layer:selftest',
     'scope:selftest',
     'test-policy',
     'test-policy:selftest',

@@ -2,9 +2,11 @@
 /**
  * useEscClose × layer 栈 — MF-3 回归锚点。
  *
- * 场景：GlobalSearchDialog（W z-40，layer 栈）在下，WebPermissionDialog
- * （W z-50，legacy useEscClose）在上。按 Esc 必须关权限框、保留背景 layer；
- * 再按一次才关背景 layer。反向（layer 后开）则 layer 先关。
+ * 场景：
+ * 1. 真实 legacy `useEscClose` 浮层与 `LayerSurface` 叠加时按挂载顺序单次消费 Esc；
+ * 2. 高层 `WebPermissionDialog`（已迁入 `DialogFrame` onEscape，z-50）与低层 z-40
+ *    `LayerSurface` 叠加时按 layer 视觉优先级（priority > seq）裁决；
+ * 3. 同 window 上 `stopPropagation()` 置位 `cancelBubble` 后 `useEscClose` 让位。
  */
 
 import { act } from 'react';
@@ -16,6 +18,7 @@ import LayerRoot from './LayerRoot';
 import LayerSurface from './LayerSurface';
 import { reset } from './layerStore';
 import { resetEscapeOrder } from './escapeOrder';
+import { useEscClose } from '../hooks/useEscClose';
 import WebPermissionDialog from '../components/WebPermissionDialog';
 import { useAirspaceStore } from '../store/airspaceStore';
 import { useOverlayHostStore } from '../store/overlayHostStore';
@@ -55,8 +58,13 @@ afterEach(async () => {
 });
 
 describe('useEscClose × layer 栈', () => {
-  it('叠在 layer 之上的 legacy 对话框消费 Esc，背景 layer 保持打开', async () => {
+  it('叠在 layer 之上的真实 legacy 对话框消费 Esc，背景 layer 保持打开', async () => {
     const layerClose = vi.fn();
+    const legacyClose = vi.fn();
+    function LegacyModal({ open }: { open: boolean }): JSX.Element | null {
+      useEscClose(open, legacyClose);
+      return open ? <div>legacy</div> : null;
+    }
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -68,31 +76,88 @@ describe('useEscClose × layer 栈', () => {
           <LayerSurface mode="window" z="z-40" source="test.backgroundLayer" onEscape={layerClose}>
             <div>background</div>
           </LayerSurface>
-          <WebPermissionDialog />
+          <LegacyModal open={false} />
         </>,
       );
     });
 
-    // legacy 对话框晚于 layer 打开 → 它在上面。
+    // 真实 legacy 对话框晚于 layer 打开 → 它在上面。
     await act(async () => {
-      useWebPermissionStore.setState({ pending: ASK });
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LayerSurface mode="window" z="z-40" source="test.backgroundLayer" onEscape={layerClose}>
+            <div>background</div>
+          </LayerSurface>
+          <LegacyModal open />
+        </>,
+      );
     });
-    expect(document.body.textContent).toContain('位置信息');
 
     await act(async () => {
       pressEscape();
     });
-    expect(useWebPermissionStore.getState().pending).toBeNull();
+    expect(legacyClose).toHaveBeenCalledTimes(1);
     expect(layerClose).not.toHaveBeenCalled();
 
-    // 再按一次才关背景 layer。
+    // 关闭 legacy 后再按一次才关背景 layer。
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LayerSurface mode="window" z="z-40" source="test.backgroundLayer" onEscape={layerClose}>
+            <div>background</div>
+          </LayerSurface>
+          <LegacyModal open={false} />
+        </>,
+      );
+    });
     await act(async () => {
       pressEscape();
     });
     expect(layerClose).toHaveBeenCalledTimes(1);
   });
 
-  it('layer 晚于 legacy 打开时 layer 先关，legacy 保留', async () => {
+  it('layer 晚于真实 legacy 打开时 layer 先关，legacy 保留', async () => {
+    const layerClose = vi.fn();
+    const legacyClose = vi.fn();
+    function LegacyModal({ open }: { open: boolean }): JSX.Element | null {
+      useEscClose(open, legacyClose);
+      return open ? <div>legacy</div> : null;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LegacyModal open />
+        </>,
+      );
+    });
+
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LegacyModal open />
+          <LayerSurface mode="window" z="z-50" source="test.laterLayer" onEscape={layerClose}>
+            <div>later</div>
+          </LayerSurface>
+        </>,
+      );
+    });
+
+    await act(async () => {
+      pressEscape();
+    });
+    expect(layerClose).toHaveBeenCalledTimes(1);
+    expect(legacyClose).not.toHaveBeenCalled();
+  });
+
+  it('同优先级 WebPermissionDialog(DialogFrame z-50) 与晚挂载 LayerSurface(z-50) 按 seq 裁决', async () => {
     const layerClose = vi.fn();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -109,13 +174,12 @@ describe('useEscClose × layer 栈', () => {
     await act(async () => {
       useWebPermissionStore.setState({ pending: ASK });
     });
-
     await act(async () => {
       root.render(
         <>
           <LayerRoot scope="window" />
           <WebPermissionDialog />
-          <LayerSurface mode="window" z="z-40" source="test.laterLayer" onEscape={layerClose}>
+          <LayerSurface mode="window" z="z-50" source="test.laterSamePriority" onEscape={layerClose}>
             <div>later</div>
           </LayerSurface>
         </>,
@@ -127,5 +191,139 @@ describe('useEscClose × layer 栈', () => {
     });
     expect(layerClose).toHaveBeenCalledTimes(1);
     expect(useWebPermissionStore.getState().pending).not.toBeNull();
+  });
+
+  it('子元素监听调用 stopPropagation() 置位 cancelBubble 时，useEscClose 让位不误关', async () => {
+    const legacyClose = vi.fn();
+    function LegacyModal(): JSX.Element {
+      useEscClose(true, legacyClose);
+      return <div id="legacy-child">child</div>;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(<LegacyModal />);
+    });
+    const child = document.getElementById('legacy-child')!;
+    const stopListener = (e: KeyboardEvent): void => {
+      e.stopPropagation();
+    };
+    child.addEventListener('keydown', stopListener);
+    try {
+      await act(async () => {
+        child.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(legacyClose).not.toHaveBeenCalled();
+    } finally {
+      child.removeEventListener('keydown', stopListener);
+    }
+  });
+
+  it('低层 z-40 晚于高层 WebPermissionDialog(z-50) 挂载时，Esc 仍优先关闭高层权限弹窗', async () => {
+    const layerClose = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <WebPermissionDialog />
+        </>,
+      );
+    });
+    await act(async () => {
+      useWebPermissionStore.setState({ pending: ASK });
+    });
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <WebPermissionDialog />
+          <LayerSurface mode="window" z="z-40" source="test.lowerLater" onEscape={layerClose}>
+            <div>lower</div>
+          </LayerSurface>
+        </>,
+      );
+    });
+
+    await act(async () => {
+      pressEscape();
+    });
+    expect(useWebPermissionStore.getState().pending).toBeNull();
+    expect(layerClose).not.toHaveBeenCalled();
+  });
+
+  it('真实 legacy useEscClose 晚于低层 LayerSurface 挂载时优先消费 Esc；早于 LayerSurface 时让位', async () => {
+    const legacyClose = vi.fn();
+    const layerClose = vi.fn();
+    function LegacyModal({ open }: { open: boolean }): JSX.Element | null {
+      useEscClose(open, legacyClose);
+      return open ? <div>legacy</div> : null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    // 场景 1：Layer 先挂载，legacy 后挂载 → legacy 消费 Esc
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LayerSurface mode="window" z="z-40" source="test.baseLayer" onEscape={layerClose}>
+            <div>base</div>
+          </LayerSurface>
+          <LegacyModal open={false} />
+        </>,
+      );
+    });
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LayerSurface mode="window" z="z-40" source="test.baseLayer" onEscape={layerClose}>
+            <div>base</div>
+          </LayerSurface>
+          <LegacyModal open />
+        </>,
+      );
+    });
+    await act(async () => {
+      pressEscape();
+    });
+    expect(legacyClose).toHaveBeenCalledTimes(1);
+    expect(layerClose).not.toHaveBeenCalled();
+
+    // 场景 2：legacy 先挂载，Layer 后挂载 → Layer 消费 Esc
+    legacyClose.mockClear();
+    layerClose.mockClear();
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LegacyModal open />
+        </>,
+      );
+    });
+    await act(async () => {
+      root.render(
+        <>
+          <LayerRoot scope="window" />
+          <LegacyModal open />
+          <LayerSurface mode="window" z="z-40" source="test.topLayer" onEscape={layerClose}>
+            <div>top</div>
+          </LayerSurface>
+        </>,
+      );
+    });
+    await act(async () => {
+      pressEscape();
+    });
+    expect(layerClose).toHaveBeenCalledTimes(1);
+    expect(legacyClose).not.toHaveBeenCalled();
   });
 });

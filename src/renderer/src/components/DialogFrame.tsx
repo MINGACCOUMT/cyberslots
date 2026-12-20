@@ -15,17 +15,19 @@
  * 自动避让 dock 的 WebContentsView airspace。
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 
 import { MOTION_MODAL } from '../lib/motionTokens';
 import { useLayerTransition } from '../layers/useLayerTransition';
-import OverlaySurface from './OverlaySurface';
+import OverlaySurface, { type OverlaySurfaceMode } from './OverlaySurface';
 import { useOverlayHostStore } from '../store/overlayHostStore';
 import { useLayerParentScope } from '../layers/LayerScope';
-
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import {
+  createDialogFocusScopeRegistry,
+  DialogFocusScopeContext,
+  queryFocusableElements,
+} from '../layers/portalLayer';
 
 /**
  * 会话列「内容型」弹窗统一宽度（契约 289）。
@@ -107,6 +109,7 @@ function isEditableTarget(el: EventTarget | null): boolean {
 export default function DialogFrame({
   open,
   onClose,
+  mode: explicitMode,
   z = 'z-40',
   className = '',
   backdropClassName = 'modal-backdrop',
@@ -119,6 +122,8 @@ export default function DialogFrame({
 }: {
   open: boolean;
   onClose: () => void;
+  /** 可选显式覆盖作用域（如右侧栏 FileTree/FilePreview 位于 ChatView column 内，需显式声明 'window'）。 */
+  mode?: OverlaySurfaceMode;
   z?: string;
   className?: string;
   backdropClassName?: string;
@@ -133,10 +138,11 @@ export default function DialogFrame({
   const { mounted, stage } = useLayerTransition(open, MOTION_MODAL);
   const parentScope = useLayerParentScope();
   // 没有父层（App 根：GlobalSearch/Trust/Worktree 等）走 window，避免被 C root
-  // 压住、也避免 Ctrl+F 生成一个不可见搜索框；ChatView 内仍是 column。
-  const mode = parentScope === 'column' ? 'column' : 'window';
+  // 压住、也避免 Ctrl+F 生成一个不可见搜索框；ChatView 内默认仍是 column，调用方也可显式覆写 mode。
+  const mode = explicitMode ?? (parentScope === 'column' ? 'column' : 'window');
   const columnMode = mode === 'column';
   const dialogRef = useRef<HTMLDivElement>(null);
+  const focusScopeRegistry = useMemo(() => createDialogFocusScopeRegistry(), []);
   // 离场期间宿主被摘除的处理（2026-09-25 实测定位，ColumnOverlay portal 重挂）：
   // 浮层挂在会话列宿主里（absolute），导航切视图（新建会话/切会话）会让 ChatView
   // 卸载 → 宿主置 null。若此刻改挂 fixed 全屏，React 会销毁重建整棵子树，离场动画
@@ -175,16 +181,22 @@ export default function DialogFrame({
     if (!open) return;
     const dialog = dialogRef.current;
     const activeEl = document.activeElement;
-    // 子组件（如 Quick Zoom 内接续聚焦的 Composer）若已在挂载期把焦点与光标落入弹窗内，
-    // 父级 DialogFrame 不得再抢走焦点覆盖原光标落点。
+    // 子组件（如 Quick Zoom 内接续聚焦的 Composer 或 portal 出去的可搜索 Select）若已在挂载期
+    // 把焦点落入弹窗或其拥有的 portal 内，父级 DialogFrame 不得再抢走焦点覆盖原光标落点。
+    const ownedPortals = focusScopeRegistry.getPortals();
     const alreadyFocusedInside =
-      !!dialog && activeEl instanceof HTMLElement && dialog.contains(activeEl);
+      activeEl instanceof HTMLElement &&
+      ((!!dialog && dialog.contains(activeEl)) || ownedPortals.some((portal) => portal.contains(activeEl)));
     const previous =
       !alreadyFocusedInside && activeEl instanceof HTMLElement ? activeEl : null;
     if (!alreadyFocusedInside) {
-      const target = dialog?.querySelector<HTMLElement>(
-        '[data-autofocus], [autofocus], button, input, select, textarea',
-      );
+      const target = dialog
+        ? Array.from(
+            dialog.querySelectorAll<HTMLElement>(
+              '[data-autofocus], [autofocus], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+            ),
+          ).find((el) => !el.closest('[hidden], [inert]'))
+        : undefined;
       (target ?? dialog)?.focus({ preventScroll: true });
     }
     return () => {
@@ -205,7 +217,17 @@ export default function DialogFrame({
       if (!dialog) return;
       // 不按 offsetParent 过滤可见性：弹窗挂在 fixed/portal 容器里时
       // offsetParent 恒为 null，会把所有可聚焦元素误滤掉。
-      const focusables = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      // 同时合并弹窗拥有的 portal 浮层（如可搜索 Select），防止 Tab 逃出模态。
+      const seen = new Set<HTMLElement>();
+      const focusables: HTMLElement[] = [];
+      for (const rootEl of [dialog, ...focusScopeRegistry.getPortals()]) {
+        if (!rootEl.isConnected) continue;
+        for (const el of queryFocusableElements(rootEl)) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          focusables.push(el);
+        }
+      }
       if (focusables.length === 0) return;
       const first = focusables[0]!;
       const last = focusables[focusables.length - 1]!;
@@ -253,7 +275,9 @@ export default function DialogFrame({
         onClick={(e) => e.stopPropagation()}
         className={`max-w-full ${leaving ? 'modal-scale-out' : 'modal-scale-in'} ${className}`}
       >
-        {children}
+        <DialogFocusScopeContext.Provider value={focusScopeRegistry}>
+          {children}
+        </DialogFocusScopeContext.Provider>
       </div>
     </OverlaySurface>
   );

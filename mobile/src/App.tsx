@@ -14,6 +14,7 @@ import { useThemeStore, setStatusBarThemeColor, statusBarColorFor } from './them
 import { useI18nStore, useT } from './i18n';
 import { useEnterLeave } from './hooks/useEnterLeave';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
+import { MOBILE_Z_CLASS } from './layers/zIndex';
 import { initMobileInteractionStorageSync } from './store/interactionStateStore';
 import { BOOT_MARKS } from '@shared/bootTrace';
 import { mark } from './log/bootTrace';
@@ -324,7 +325,7 @@ export default function App(): JSX.Element {
           fixed 元素不吃应用外壳的 padding-top），纵向排列避免两条胶囊在同一坐标互相压叠。
           更新提示常驻在最上方，Toast 出现在其下方，避免常驻元素被推来推去。 */}
       <div
-        className="fixed left-0 right-0 z-50 flex flex-col items-center gap-2 px-4 pointer-events-none"
+        className={`fixed left-0 right-0 ${MOBILE_Z_CLASS.highSheet} flex flex-col items-center gap-2 px-4 pointer-events-none`}
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
         {/* 发现新版本非侵入式更新提示：用户自主决定何时更新，绝不静默刷新打断输入 */}

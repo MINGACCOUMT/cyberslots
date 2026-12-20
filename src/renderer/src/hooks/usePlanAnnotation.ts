@@ -15,6 +15,7 @@ import {
   type PlanAnnotationPopup,
 } from '@shared/planAnnotation';
 import { usePlanAnnotationState } from '@shared-ui/hooks/usePlanAnnotationState';
+import { useEscClose } from './useEscClose';
 
 export interface UseDesktopPlanAnnotationOptions {
   readonly cacheKey: string;
@@ -121,14 +122,8 @@ export function useDesktopPlanAnnotation({
     };
   }, [popup, setPopup]);
 
-  useEffect(() => {
-    if (!popup) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopup(null);
-    };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [popup, setPopup]);
+  // 批注弹窗接入统一 Esc 栈仲裁：其上若打开设置页等浮层，先关顶层，不一次双关。
+  useEscClose(Boolean(popup), () => setPopup(null));
 
   // 高亮矩形重算。
   useLayoutEffect(() => {

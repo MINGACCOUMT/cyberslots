@@ -196,14 +196,20 @@ describe('RepairRoundView & BuilderSection · 闭环展示态与 LaneZoom 透传
     await act(async () => {
       laneZoomBtn!.click();
     });
-    const overlayLive = document.querySelector('div.fixed.z-50');
+    const overlayLive = document.querySelector('[data-layer-source="race.laneZoom"]');
     expect(overlayLive?.textContent).toContain('待审阅');
     expect(overlayLive?.textContent).not.toContain('已冲线');
     expect(overlayLive?.textContent).not.toContain('🏁');
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
-    expect(document.querySelector('div.fixed.z-50')).toBeNull();
+    const leavingLive = document.querySelector<HTMLElement>('[data-layer-source="race.laneZoom"]');
+    expect(leavingLive?.className).toContain('overlay-fade-out');
+    expect(leavingLive?.style.pointerEvents).toBe('none');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')).toBeNull();
 
     const cDone = await mount(<RepairRoundView race={race({ repairRound: 1, repairHistory: [round1] })} round={1} onPickRound={() => undefined} />);
     expect(cDone.textContent).toContain('已冲线 🏁');
@@ -211,7 +217,7 @@ describe('RepairRoundView & BuilderSection · 闭环展示态与 LaneZoom 透传
     await act(async () => {
       doneZoomBtn!.click();
     });
-    expect(document.querySelector('div.fixed.z-50')?.textContent).toContain('已冲线 🏁');
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')?.textContent).toContain('已冲线 🏁');
   });
 
   it('BuilderSection：repairing 显「修复中」、auditing 显「待审阅」、done 显「已冲线 🏁」，且回看 building 而后台在 repairing 时泳道与 LaneZoom 显「待审阅」而非「已停止」', async () => {
@@ -303,7 +309,7 @@ describe('RepairRoundView & BuilderSection · 闭环展示态与 LaneZoom 透传
     await act(async () => {
       reviewZoomBtn!.click();
     });
-    const overlayReview = document.querySelector('div.fixed.z-50');
+    const overlayReview = document.querySelector('[data-layer-source="race.laneZoom"]');
     expect(overlayReview?.textContent).toContain('待审阅');
     expect(overlayReview?.textContent).not.toContain('已停止');
     expect(overlayReview?.textContent).not.toContain('已冲线');

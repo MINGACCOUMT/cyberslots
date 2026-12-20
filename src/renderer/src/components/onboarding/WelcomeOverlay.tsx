@@ -18,6 +18,8 @@ import { useChatStore } from '../../store/chatStore';
 import { useEngineConfigsSnapshot } from '../../store/engineConfigsSnapshot';
 import { useEscClose } from '../../hooks/useEscClose';
 import { useOverlayTransition } from '../../hooks/useOverlayTransition';
+import { useAirspaceLayer } from '../../store/airspaceStore';
+import { Z_INDEX } from '../../layers/zIndex';
 import { BrandHero } from '../brand';
 import { useEngineOrder } from '../EngineIcon';
 import EngineReadyPanel from './EngineReadyPanel';
@@ -48,6 +50,7 @@ export default function WelcomeOverlay(): JSX.Element | null {
   const snap = useEngineConfigsSnapshot();
   const engineOrder = useEngineOrder();
   const { mounted, stage } = useOverlayTransition(open);
+  useAirspaceLayer(mounted, 'overlay', 'welcome-overlay');
 
   const finish = (): void => {
     if (!open) return;
@@ -75,7 +78,8 @@ export default function WelcomeOverlay(): JSX.Element | null {
   return (
     <div
       data-airspace-safe="welcome-overlay"
-      className={`fixed inset-0 z-[95] overflow-y-auto bg-bg-canvas px-6 ${
+      style={{ zIndex: Z_INDEX.welcome }}
+      className={`fixed inset-0 overflow-y-auto bg-bg-canvas px-6 ${
         stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'
       }`}
     >

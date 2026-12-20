@@ -19,6 +19,7 @@ import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { IconButton } from './IconButton';
 
 const BANNER_MS = 4_500;
@@ -63,7 +64,8 @@ export default function NotificationBanner(): JSX.Element | null {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none"
+      style={{ zIndex: Z_INDEX.toast }}
+      className="pointer-events-none fixed inset-x-0 top-12 flex justify-center px-4 select-none"
     >
       <div className="pointer-events-auto flex w-full max-w-[560px] animate-[banner-in_.3s_ease-out] flex-col overflow-hidden rounded-xl border border-line bg-bg-panel shadow-2xl">
         {/* 内容行：语义图标 + 标题/正文 + 关闭（无品牌头，紧凑卡片） */}

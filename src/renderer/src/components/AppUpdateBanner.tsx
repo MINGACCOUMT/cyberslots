@@ -19,6 +19,7 @@ import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useLang, useT } from '../i18n';
 import { useAppUpdateStore } from '../store/appUpdateStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { IconButton } from './IconButton';
 
 /** 公告卡自动收起时长（收起后由标题栏徽标承接）。 */
@@ -114,8 +115,8 @@ export default function AppUpdateBanner({ suppressed }: { suppressed: boolean })
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed left-0 top-12 z-[70] flex justify-center px-4 select-none"
-      style={{ right: dockInset }}
+      className="pointer-events-none fixed left-0 top-12 flex justify-center px-4 select-none"
+      style={{ right: dockInset, zIndex: Z_INDEX.toast }}
     >
       <div
         data-app-update-banner

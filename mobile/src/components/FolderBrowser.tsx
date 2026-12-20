@@ -17,6 +17,7 @@ import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useSheetTrack } from '../hooks/useSheetTrack';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { formatMtime } from '@shared/format';
 import { useT, type MobileMsgKey } from '../i18n';
 import { haptics } from '../services/haptics';
@@ -200,7 +201,7 @@ export function FolderBrowser({
   if (!mounted) return null;
   return (
     <div
-      className={`fixed inset-0 z-50 bg-black/50 backdrop-blur-sm ${leaving ? 'sheet-overlay-out' : 'sheet-overlay-in'}`}
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} bg-black/50 backdrop-blur-sm ${leaving ? 'sheet-overlay-out' : 'sheet-overlay-in'}`}
       style={leaving ? { pointerEvents: 'none' } : undefined}
       onClick={onClose}
     >
@@ -297,14 +298,14 @@ export function FolderBrowser({
             {sortOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-30"
+                  className={`fixed inset-0 ${MOBILE_Z_CLASS.inlineBackdrop}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSortOpen(false);
                   }}
                 />
                 <div
-                  className="absolute right-0 top-full mt-2 z-40 w-48 overflow-hidden rounded-2xl border border-line p-1 shadow-2xl pop-in"
+                  className={`absolute right-0 top-full mt-2 ${MOBILE_Z_CLASS.sheet} w-48 overflow-hidden rounded-2xl border border-line p-1 shadow-2xl pop-in`}
                   style={{
                     background: 'color-mix(in srgb, var(--bg-panel) 94%, transparent)',
                     backdropFilter: 'blur(20px)',

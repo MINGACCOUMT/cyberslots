@@ -425,10 +425,11 @@ describe('源码形状锚点（迁移不得回退）', () => {
       expect(text, file).toContain('mode="window"');
       expect(text, file).toContain(`source="${source}"`);
     }
-    // 根级 body portal 已移除；FolderBrowserModal 仅保留内部排序菜单的 portal。
+    // 根级 body portal 已全部移除（FolderBrowserModal 排序菜单亦已迁入 PopoverSurface）。
     expect(src('WorkflowRail.tsx')).not.toContain('createPortal(');
     expect(src('race/RaceSetup.tsx')).not.toContain('createPortal(');
-    expect(src('FolderBrowserModal.tsx')).toContain('data-airspace-safe="folder-browser-sort-menu"');
+    expect(src('FolderBrowserModal.tsx')).not.toContain('createPortal(');
+    expect(src('FolderBrowserModal.tsx')).toContain('source="folder.sortMenu"');
   });
 
   it('WorkspaceDialog 使用 OverlaySurface column 且遮罩层为纯透明（bg-transparent，契约 289）', () => {
@@ -457,14 +458,16 @@ describe('源码形状锚点（迁移不得回退）', () => {
       ['SettingsView.tsx', "useAirspaceLayer(mounted && !!settings, 'view', 'view.settings')"],
       ['UsageView.tsx', "useAirspaceLayer(mounted, 'view', 'view.usage')"],
       ['ScheduledView.tsx', 'source="view.scheduled"'],
-      ['ArchivedView.tsx', "useAirspaceLayer(mounted, 'view', 'view.archived')"],
+      ['ArchivedView.tsx', 'source="view.archived"'],
     ];
     for (const [file, needle] of expected) {
       expect(src(file), file).toContain(needle);
     }
-    const scheduled = src('ScheduledView.tsx');
-    expect(scheduled).toContain('airspaceKind="view"');
-    expect(scheduled).not.toContain('useAirspaceLayer(');
+    for (const viewModal of ['ScheduledView.tsx', 'ArchivedView.tsx'] as const) {
+      const content = src(viewModal);
+      expect(content, viewModal).toContain('airspaceKind="view"');
+      expect(content, viewModal).not.toContain('useAirspaceLayer(');
+    }
   });
 
   it('WebBrowserPanel 不再消费 sendGate/password/acceptCompare/race/dockMenu 信号', () => {

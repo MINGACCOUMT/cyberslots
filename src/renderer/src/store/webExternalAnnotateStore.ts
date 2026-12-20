@@ -85,6 +85,9 @@ async function cropRegion(img: HTMLImageElement, box: ExtRegion['box']): Promise
   return window.cyberslots.attachmentSaveTemp(new Uint8Array(await blob.arrayBuffer()), 'png');
 }
 
+let cycleGen = 0;
+let sendGen = 0;
+
 export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set, get) => ({
   phase: null,
   sessionId: null,
@@ -97,6 +100,8 @@ export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set
   sending: false,
 
   open(sessionId) {
+    cycleGen += 1;
+    sendGen += 1;
     set({
       phase: 'pick', sessionId, windows: [], loading: false, captureFailed: false,
       capture: null, regions: [], activeRegionId: null, sending: false,
@@ -105,27 +110,31 @@ export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set
   },
 
   close() {
+    cycleGen += 1;
+    sendGen += 1;
     set({ phase: null, sessionId: null, capture: null, regions: [], activeRegionId: null, sending: false });
   },
 
   async refresh() {
+    const gen = cycleGen;
     set({ loading: true });
     try {
       const windows = await window.cyberslots.webExternalList();
-      // 期间用户已关闭/进 edit（不应发生，双保险）→ 丢弃回包
-      if (get().phase !== 'pick') return;
+      // 期间用户已关闭/重开或进 edit → 丢弃过期回包
+      if (gen !== cycleGen || get().phase !== 'pick') return;
       set({ windows, loading: false });
     } catch (err) {
       rlog.error('web.ext', 'webExternalList ipc failed', {}, err);
-      if (get().phase === 'pick') set({ windows: [], loading: false });
+      if (gen === cycleGen && get().phase === 'pick') set({ windows: [], loading: false });
     }
   },
 
   async pick(id) {
+    const gen = cycleGen;
     set({ loading: true, captureFailed: false });
     try {
       const capture = await window.cyberslots.webExternalCapture(id);
-      if (get().phase !== 'pick') return; // 期间已关闭
+      if (gen !== cycleGen || get().phase !== 'pick') return; // 期间已关闭/重开
       if (!capture) {
         set({ loading: false, captureFailed: true });
         return;
@@ -133,20 +142,23 @@ export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set
       set({ phase: 'edit', capture, loading: false, regions: [], activeRegionId: null });
     } catch (err) {
       rlog.error('web.ext', 'webExternalCapture ipc failed', { id }, err);
-      if (get().phase === 'pick') set({ loading: false, captureFailed: true });
+      if (gen === cycleGen && get().phase === 'pick') set({ loading: false, captureFailed: true });
     }
   },
 
   addRegion(box) {
+    if (get().sending) return;
     const id = crypto.randomUUID();
     set((s) => ({ regions: [...s.regions, { id, box, instruction: '' }], activeRegionId: id }));
   },
 
   updateRegion(id, instruction) {
+    if (get().sending) return;
     set((s) => ({ regions: s.regions.map((r) => (r.id === id ? { ...r, instruction } : r)) }));
   },
 
   removeRegion(id) {
+    if (get().sending) return;
     set((s) => ({
       regions: s.regions.filter((r) => r.id !== id),
       activeRegionId: s.activeRegionId === id ? null : s.activeRegionId,
@@ -162,12 +174,18 @@ export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set
     if (!capture || !sessionId || !regions.length || sending) return;
     // 指令为空不允许发送（UI 已禁用按钮，此处双保险）
     if (regions.some((r) => !r.instruction.trim())) return;
+    const gen = cycleGen;
+    const mySend = ++sendGen;
+    const isStale = (): boolean =>
+      gen !== cycleGen || mySend !== sendGen || get().sessionId !== sessionId;
     set({ sending: true });
     try {
       const img = await loadImage(capture.dataUrl);
+      if (isStale()) return;
       const items = [];
       for (const r of regions) {
         const attachmentPath = await cropRegion(img, r.box);
+        if (isStale()) return;
         if (!attachmentPath) throw new Error('crop save failed');
         items.push({ instruction: r.instruction.trim(), box: r.box, attachmentPath });
       }
@@ -181,11 +199,12 @@ export const useWebExternalAnnotateStore = create<WebExternalAnnotateStore>((set
         items,
         extraAttachmentPaths: extraPaths?.length ? extraPaths : undefined,
       });
+      if (isStale()) return;
       if (sent) get().close();
       else set({ sending: false });
     } catch (err) {
       rlog.error('web.ext', 'external annotation send failed', { sessionId }, err);
-      set({ sending: false });
+      if (!isStale()) set({ sending: false });
     }
   },
 }));

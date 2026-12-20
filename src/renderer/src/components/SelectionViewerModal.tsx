@@ -5,9 +5,9 @@ import type { AnnotationSelection, ChatSelection, CodeSelection, RaceArtifactSel
 import { isAnnotationSelection, isCodeSelection, isRaceArtifactSelection, isTerminalSelection, MAX_SELECTION_CHARS, selectionRangeLabel, serializeAnnotationSelection } from '../selections';
  import { useT } from '../i18n';
 import { useI18nLang } from '../i18nLang';
-import { useEscClose } from '../hooks/useEscClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
-import { MODAL_DURATION, useOverlayTransition } from '../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../hooks/useOverlayTransition';
+import { useLayerTransition } from '../layers/useLayerTransition';
 import { Tip } from './Tip';
 import { BrandHero } from './brand';
 import OverlaySurface from './OverlaySurface';
@@ -38,8 +38,7 @@ export default function SelectionViewerModal({
 }: SelectionViewerModalProps): JSX.Element | null {
   const t = useT();
   const lang = useI18nLang();
-  const { mounted, stage } = useOverlayTransition(open, MODAL_DURATION);
-  useEscClose(open, onClose);
+  const { mounted, stage } = useLayerTransition(open, MODAL_DURATION);
 
   // 离场动画期间 selections 可能被置空，用 ref 缓存最后一次内容防闪白
   const lastListRef = useRef<ChatSelection[]>([]);
@@ -162,6 +161,10 @@ export default function SelectionViewerModal({
     <OverlaySurface
       mode="window"
       z="z-50"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      onEscape={onClose}
       source="selection.viewer"
       onClick={onClose}
       className={`flex items-center justify-center modal-backdrop ${backdropCls}`}

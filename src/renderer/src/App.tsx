@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 import { countBoardInbox } from '@shared/boardSessions';
@@ -45,7 +45,7 @@ import AppUpdateDialog from './components/AppUpdateDialog';
 import ControlGlow from './components/ControlGlow';
 import WelcomeOverlay from './components/onboarding/WelcomeOverlay';
 import { useWebPasswordStore } from './store/webPasswordStore';
-import { installGlobalShortcuts, isEditableTarget } from './shortcuts';
+import { anyBlockingOverlayOpen, installGlobalShortcuts, isEditableTarget } from './shortcuts';
 import { useHostRaceSummaries } from './hooks/useSessionActivity';
 import { useAppAirspaceViewReasons } from './hooks/useAppAirspaceViewReasons';
 import { useAirspaceAudit } from './hooks/useAirspaceAudit';
@@ -55,7 +55,11 @@ import { MOTION_OVERLAY, resolveMotionMs } from './lib/motionTokens';
 import { IconButton } from './components/IconButton';
 import ConfirmActionDialog from './components/ConfirmActionDialog';
 import LayerRoot from './layers/LayerRoot';
-import { anyOverlayOpen } from './layers/layerStore';
+import { useWindowLayerOpen } from './layers/LayerScope';
+import { getWindowLayerOpenSnapshot, isBootOverlayActive, setBootOverlayActive } from './layers/layerStore';
+import { Z_CLASS, Z_INDEX } from './layers/zIndex';
+import { useOverlayHostStore } from './store/overlayHostStore';
+import { useAirspaceLayer } from './store/airspaceStore';
 
 registerTipAirspaceHook((tipRef, active) => {
   useAirspaceIntersection(tipRef, active, 'popover', 'tip.interactive');
@@ -144,7 +148,7 @@ function useTaskbarBadge(): void {
   }, [sessions, hostRaces]);
 }
 
-const PEEK_SIDEBAR_Z = 30;
+const PEEK_SIDEBAR_Z = Z_INDEX.shellOverlay;
 const PEEK_LEAVE_DELAY_MS = 250;
 
 interface PointerPoint {
@@ -215,6 +219,11 @@ export default function App(): JSX.Element {
   const cronOpen = useChatStore((s) => s.cronOpen);
   const archivedOpen = useChatStore((s) => s.archivedOpen);
   const windowOverlayOpen = settingsOpen || usageOpen || cronOpen || archivedOpen || searchOpen;
+  const windowLayerOpen = useWindowLayerOpen();
+  const overlayHostActive = useOverlayHostStore((s) => s.activeCount > 0);
+  // 任一全窗视图/模态或列内覆盖层打开时抑制侧栏 peek 与 3px 拖拽把手，
+  // 避免 `<main className="isolate">` 后 z-20/z-30 侧栏 chrome 反超打开中的列内弹窗。
+  const suppressSidebarChrome = windowOverlayOpen || windowLayerOpen || overlayHostActive;
   const pendingPw = useWebPasswordStore((s) => s.pending);
   const pendingPwSid = pendingPw?.sessionId ?? '';
   const pendingPwView = useChatStore((s) => (pendingPwSid ? s.webViews[pendingPwSid] : undefined));
@@ -241,6 +250,14 @@ export default function App(): JSX.Element {
   sidebarWidthRef.current = sidebarWidth;
 
   useTaskbarBadge();
+
+  useLayoutEffect(() => {
+    setBootOverlayActive(bootPhase !== 'done');
+    return () => {
+      setBootOverlayActive(false);
+    };
+  }, [bootPhase]);
+  useAirspaceLayer(bootPhase !== 'done', 'overlay', 'boot-overlay');
 
   // 品牌启动蒙层：init（会话列表 + 设置）完成且主界面首帧提交后再淡出；
   // 最小停留 700ms 避免一闪而过；init 失败/挂起都有兜底，绝不卡死在蒙层。
@@ -302,6 +319,7 @@ export default function App(): JSX.Element {
   useEffect(() => {
     const isMac = window.cyberslots.platform === 'darwin';
     const onKey = (e: KeyboardEvent): void => {
+      if (isBootOverlayActive()) return;
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod || e.altKey) return;
       // 键盘 auto-repeat 一律丢弃：本处理器里的 Ctrl+F 是**取反**语义，长按会以 OS
@@ -318,6 +336,7 @@ export default function App(): JSX.Element {
         return;
       }
       if (e.shiftKey) return;
+      if (useChatStore.getState().onboardingOpen) return;
       // 文件编辑器 CodeMirror 有自己的 Ctrl+F 搜索面板，不拦截。
       if (key === 'f' && el?.closest?.('.cm-editor')) return;
       // 文件预览（含编辑/预览态，文本已就绪）同样让路：FilePreview 自带
@@ -325,17 +344,20 @@ export default function App(): JSX.Element {
       // 焦点在其他可编辑区（如聊天输入框）时维持全局行为不动。
       if (key === 'f' && !isEditableTarget(el) && document.querySelector('[data-file-preview-ready]')) return;
       // 浮层打开时 Ctrl+F 不再生成一个被盖住的不可见搜索框；已打开搜索框时仍允许关闭。
-      if (key === 'f' && anyOverlayOpen() && !useChatStore.getState().sidebarSearchOpen) return;
+      if (key === 'f' && anyBlockingOverlayOpen() && !useChatStore.getState().sidebarSearchOpen) return;
       if (key === 'd') {
+        if (getWindowLayerOpenSnapshot()) return;
         e.preventDefault();
         void useChatStore.getState().openDashboard();
       } else if (key === 'n') {
+        if (getWindowLayerOpenSnapshot()) return;
         e.preventDefault();
         useChatStore.getState().openNewSession();
       } else if (!isMac && key === '`') {
         e.preventDefault();
         useChatStore.getState().toggleSidebar();
       } else if (key === ',') {
+        if (getWindowLayerOpenSnapshot()) return;
         e.preventDefault();
         useChatStore.getState().openSettings();
       } else if (key === 'f') {
@@ -436,7 +458,16 @@ export default function App(): JSX.Element {
     }
     cancelPeekLeave();
     const s = useChatStore.getState();
-    if (s.settingsOpen || s.usageOpen || s.cronOpen || s.archivedOpen || s.sidebarSearchOpen) return;
+    if (
+      s.settingsOpen ||
+      s.usageOpen ||
+      s.cronOpen ||
+      s.archivedOpen ||
+      s.sidebarSearchOpen ||
+      useOverlayHostStore.getState().activeCount > 0
+    ) {
+      return;
+    }
     setPeek(true);
   };
   const peekLeave = (e?: ReactMouseEvent): void => {
@@ -493,12 +524,12 @@ export default function App(): JSX.Element {
   // 展开侧栏或打开全屏/模态覆盖层（如从浮出侧栏点开设置页）时立即收起 peek，
   // 防止浮出侧栏残留在覆盖层之下、关闭设置后悬停态异常复现。
   useEffect(() => {
-    if (!sidebarCollapsed || windowOverlayOpen) {
+    if (!sidebarCollapsed || suppressSidebarChrome) {
       windowBlurredRef.current = false;
       cancelPeekLeave();
       setPeek(false);
     }
-  }, [sidebarCollapsed, windowOverlayOpen, cancelPeekLeave]);
+  }, [sidebarCollapsed, suppressSidebarChrome, cancelPeekLeave]);
 
   // peek 展开期间跟踪指针：既在弹层锁持有时记录点击遮罩关闭的落点，也兜底修复
   // 「遮罩卸载后指针未重新 enter 即直接移出侧栏时漏派发 onMouseLeave」的竞态；
@@ -651,7 +682,9 @@ export default function App(): JSX.Element {
               onPointerMove={onResizeMove}
               onPointerUp={onResizeUp}
               onDoubleClick={onResizeReset}
-              className="absolute inset-y-0 -right-[3px] z-20 w-1.5 cursor-col-resize touch-none"
+              className={`absolute inset-y-0 -right-[3px] z-20 w-1.5 cursor-col-resize touch-none ${
+                suppressSidebarChrome ? 'pointer-events-none' : ''
+              }`}
             />
           )}
         </div>
@@ -662,7 +695,9 @@ export default function App(): JSX.Element {
             <div
               ref={peekHotzoneRef}
               data-sidebar-peek-hotzone
-              className="absolute bottom-0 left-0 top-0 z-20 w-2"
+              className={`absolute bottom-0 left-0 top-0 z-20 w-2 ${
+                suppressSidebarChrome ? 'pointer-events-none' : ''
+              }`}
               onMouseEnter={peekEnter}
               onMouseLeave={peekLeave}
             />
@@ -673,7 +708,7 @@ export default function App(): JSX.Element {
               onMouseEnter={peekEnter}
               onMouseLeave={peekLeave}
               style={{ marginLeft: peek ? 0 : -sidebarWidth }}
-              className={`absolute bottom-0 left-0 top-0 z-30 shadow-2xl transition-[margin-left,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+              className={`absolute bottom-0 left-0 top-0 ${Z_CLASS.shellOverlay} shadow-2xl transition-[margin-left,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
                 peek ? 'opacity-100' : 'pointer-events-none opacity-0'
               }`}
             >
@@ -685,10 +720,12 @@ export default function App(): JSX.Element {
         )}
 
         {/* 主内容「浮层」— 左上大圆角，靠色块与画布分层，不用分隔线。
+            isolate：建立独立层叠上下文，将 ChatView 内 LayerRoot(column)=55 及所有列内控件
+            物理锁死在主内容区内，杜绝列级弹窗戳穿 SettingsView/UsageView(30) 或全窗模态(60)。
             overflow-clip（非 hidden）：纯裁剪、禁止程序化滚动 —— 窄窗口下
             scrollIntoView/焦点追踪曾把本容器横向滚出错位死态（右侧 dock
             看得见但点击全部落空，实测踩坑） */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-clip rounded-tl-[20px] bg-bg shadow-sm">
+        <main className="isolate flex min-w-0 flex-1 flex-col overflow-clip rounded-tl-[20px] bg-bg shadow-sm">
           <ErrorBoundary>
             {activeRaceId ? (
               <RaceView raceId={activeRaceId} />
@@ -747,7 +784,8 @@ export default function App(): JSX.Element {
         <div
           aria-hidden={bootPhase === 'leaving'}
           data-airspace-safe="boot-overlay"
-          className={`fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 bg-bg-canvas transition-opacity duration-[var(--motion-overlay)] ${
+          style={{ zIndex: Z_INDEX.boot }}
+          className={`fixed inset-0 flex flex-col items-center justify-center gap-4 bg-bg-canvas transition-opacity duration-[var(--motion-overlay)] ${
             bootPhase === 'leaving' ? 'no-drag pointer-events-none opacity-0' : 'drag opacity-100'
           }`}
         >

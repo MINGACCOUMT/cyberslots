@@ -99,14 +99,19 @@ describe('持久层栈 root 不得吃掉整窗拖拽区', () => {
     expect(declOf('body > :not(#root)', '-webkit-app-region')).toBeNull();
   });
 
-  it('root 只在挂了 surface 时才 no-drag，卸载即恢复可拖', () => {
+  it('root 只在挂了 surface 或窗内 popover/select 时才 no-drag，卸载即恢复可拖', () => {
     expect(declOf('body > [data-layer-root]:has([data-layer-scope])', '-webkit-app-region')).toBe('no-drag');
+    expect(declOf('body > [data-layer-root]:has([data-layer-popover])', '-webkit-app-region')).toBe('no-drag');
   });
 
   it('两条选择器的属性锚点与组件真实产出同源（改属性名必须同步改 CSS）', () => {
+    const popover = readFileSync(resolve(__dirname, '../components/PopoverSurface.tsx'), 'utf8');
+    const select = readFileSync(resolve(__dirname, '../components/Select.tsx'), 'utf8');
     expect(LAYER_ROOT).toMatch(/data-layer-root=\{scope\}/);
     expect(LAYER_SURFACE).toMatch(/['"]data-layer-scope['"]/);
     expect(LAYER_ROOT).toMatch(/createPortal\(node, document\.body\)/);
+    expect(popover).toContain('data-layer-popover');
+    expect(select).toContain('data-layer-popover');
   });
 });
 

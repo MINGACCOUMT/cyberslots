@@ -21,6 +21,7 @@ import { FolderBrowser } from './FolderBrowser';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useSheetTrack } from '../hooks/useSheetTrack';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 
 /** 与桌面 SessionWorkspaceDialog 同口径的路径比较键。 */
@@ -201,7 +202,7 @@ export function WorkspaceSheet({
   if (!mounted) return null;
   return (
     <div
-      className={`fixed inset-0 z-50 bg-black/40 ${leaving ? 'sheet-overlay-out' : 'sheet-overlay-in'}`}
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} bg-black/40 ${leaving ? 'sheet-overlay-out' : 'sheet-overlay-in'}`}
       style={leaving ? { pointerEvents: 'none' } : undefined}
       onClick={close}
     >

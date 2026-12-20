@@ -17,6 +17,7 @@ import type { WebRecordingStep } from '@shared/webBrowser';
 import { generatePlaywrightScript } from '@shared/webRecordingDigest';
 import type { MsgKey } from '../i18n';
 import { useT } from '../i18n';
+import { Z_CLASS } from '../layers/zIndex';
 import { usePasteImages } from '../hooks/usePasteImages';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
@@ -281,7 +282,7 @@ export default function WebRecordingReview({ sessionId, tabId: propTabId, steps,
       className={
         docked
           ? 'flex h-full min-h-0 flex-col bg-bg-panel'
-          : 'absolute inset-0 z-40 flex flex-col bg-bg-panel/95 backdrop-blur-sm'
+          : `absolute inset-0 ${Z_CLASS.shellPopoverBackdrop} flex flex-col bg-bg-panel/95 backdrop-blur-sm`
       }
       role={docked ? 'region' : 'dialog'}
       aria-label={docked ? t('webRecordReviewTitle') : undefined}

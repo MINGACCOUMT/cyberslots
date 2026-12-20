@@ -9,8 +9,8 @@ import { useT, type MsgKey } from '../i18n';
 import { BrandSpinner } from './brand';
 import { fmtBytes } from '@shared/format';
 import { stripIpcError } from '@shared/ipcError';
-import { useEscClose } from '../hooks/useEscClose';
-import { useOverlayTransition } from '../hooks/useOverlayTransition';
+import OverlaySurface from './OverlaySurface';
+import { useLayerTransition } from '../layers/useLayerTransition';
 import { MOTION_MODAL } from '../lib/motionTokens';
 import { IconButton } from './IconButton';
 import { Select } from './Select';
@@ -133,7 +133,7 @@ export function DataDirCard(): JSX.Element {
   const [removing, setRemoving] = useState(false);
   const [removeFail, setRemoveFail] = useState(false);
   const modalOpen = migPath !== null || migDone !== null;
-  const { mounted, stage } = useOverlayTransition(modalOpen, MOTION_MODAL);
+  const { mounted, stage } = useLayerTransition(modalOpen, MOTION_MODAL);
   // 预检请求序号：目标目录预扫（逐层统计，GB 级目录可达数秒）期间弹窗先亮着，
   // 用户换目录/关窗时序号自增 → 在途结果作废，杜绝慢扫描回来重新点亮弹窗。
   const migSeq = useRef(0);
@@ -141,9 +141,6 @@ export function DataDirCard(): JSX.Element {
     migSeq.current += 1;
     setMigPath(null);
   };
-  useEscClose(modalOpen, () => {
-    if (!migrating && !migDone) closeModal();
-  });
   useEffect(() => {
     let cancelled = false;
     const load = async (): Promise<void> => {
@@ -329,7 +326,19 @@ export function DataDirCard(): JSX.Element {
       {changed && <div className="mt-2 text-[11px] leading-5 text-warn">{t('dataDirRestart')}</div>}
       {switchErr && <div className="mt-2 text-[11px] leading-5 text-err">{switchErr}</div>}
       {mounted && (migPath !== null || migInfo !== null || migDone !== null || migPreflightErr !== null) && (
-        <div data-airspace-safe="settings-view-overlay" className={`fixed inset-0 z-40 flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
+        <OverlaySurface
+          mode="window"
+          z="z-50"
+          active={modalOpen}
+          mounted={mounted}
+          leaving={stage === 'leaving'}
+          airspaceKind="view"
+          source="settings.storageMigrate"
+          onEscape={() => {
+            if (!migrating && !migDone) closeModal();
+          }}
+          className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+        >
           <div
             className={`w-[440px] rounded-2xl border border-line bg-bg p-5 shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
           >
@@ -512,7 +521,7 @@ export function DataDirCard(): JSX.Element {
               </div>
             )}
           </div>
-        </div>
+        </OverlaySurface>
       )}
     </div>
   );

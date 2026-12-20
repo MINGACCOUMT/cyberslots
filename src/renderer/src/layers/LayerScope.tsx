@@ -11,24 +11,37 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from 'react';
 
 import {
+  getAnyLayerOpenSnapshot,
   getRootsSnapshot,
+  getWindowLayerOpenSnapshot,
   resolveLayerPlacement,
   subscribeRoots,
+  subscribeSurfaces,
   type LayerPlacement,
   type LayerRoots,
   type LayerScope,
 } from './layerStore';
 
+// 两个原始值 Context 分离（严禁合并成对象字面量），保证 ChatView 流式更新时零额外重渲染，
+// 且保持 `useLayerParentScope(): LayerScope | null` 公开签名完全向后兼容。
 const LayerScopeContext = createContext<LayerScope | null>(null);
+const LayerPriorityContext = createContext<number | null>(null);
 
 export function LayerScopeProvider({
   scope,
+  priority = null,
   children,
 }: {
   scope: LayerScope;
+  /** 最近祖先浮层的解析优先级；裸作用域切换（如 ChatView/SideChatPanel）传 null 重置。 */
+  priority?: number | null;
   children: ReactNode;
 }): JSX.Element {
-  return <LayerScopeContext.Provider value={scope}>{children}</LayerScopeContext.Provider>;
+  return (
+    <LayerScopeContext.Provider value={scope}>
+      <LayerPriorityContext.Provider value={priority}>{children}</LayerPriorityContext.Provider>
+    </LayerScopeContext.Provider>
+  );
 }
 
 /** 最近祖先浮层的 scope；没有则为 null（App 根 / 独立渲染）。 */
@@ -36,9 +49,24 @@ export function useLayerParentScope(): LayerScope | null {
   return useContext(LayerScopeContext);
 }
 
+/** 最近祖先浮层的解析优先级；无父浮层或处于裸作用域时为 null。 */
+export function useLayerParentPriority(): number | null {
+  return useContext(LayerPriorityContext);
+}
+
 /** root 登记表的外部 store 订阅；root 晚于 surface 挂载时能触发重算。 */
 export function useLayerRoots(): LayerRoots {
   return useSyncExternalStore(subscribeRoots, getRootsSnapshot, getRootsSnapshot);
+}
+
+/** 响应式订阅：当前是否存在任一 active 的 window 作用域 LayerSurface。 */
+export function useWindowLayerOpen(): boolean {
+  return useSyncExternalStore(subscribeSurfaces, getWindowLayerOpenSnapshot, getWindowLayerOpenSnapshot);
+}
+
+/** 响应式订阅：当前是否存在任一 active 的 LayerSurface（window 或 column）。 */
+export function useAnyLayerOpen(): boolean {
+  return useSyncExternalStore(subscribeSurfaces, getAnyLayerOpenSnapshot, getAnyLayerOpenSnapshot);
 }
 
 /**

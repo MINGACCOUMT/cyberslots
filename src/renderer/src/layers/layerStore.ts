@@ -45,15 +45,57 @@ export interface RegisterLayerSurfaceInput {
 
 let roots: LayerRoots = { column: null, window: null };
 const rootListeners = new Set<() => void>();
+const surfaceListeners = new Set<() => void>();
 
 const seqByScope: Record<LayerScope, number> = { column: 0, window: 0 };
 
 let surfaceCounter = 0;
 const surfaces = new Map<string, LayerSurfaceEntry>();
+let activeWindowCount = 0;
+let activeAnyCount = 0;
+let bootOverlayActive = false;
+
+/** 记录冷启动品牌蒙层是否仍在显示/离场（供 shortcuts.ts 统一守卫，避免蒙层期响应快捷键）。 */
+export function setBootOverlayActive(active: boolean): void {
+  bootOverlayActive = active;
+}
+
+export function isBootOverlayActive(): boolean {
+  return bootOverlayActive;
+}
 
 function publishRoots(next: LayerRoots): void {
   roots = next;
   for (const listener of rootListeners) listener();
+}
+
+function publishSurfaceCounts(): void {
+  let win = 0;
+  let any = 0;
+  for (const surface of surfaces.values()) {
+    if (!surface.active) continue;
+    any += 1;
+    if (surface.scope === 'window') win += 1;
+  }
+  if (win === activeWindowCount && any === activeAnyCount) return;
+  activeWindowCount = win;
+  activeAnyCount = any;
+  for (const listener of surfaceListeners) listener();
+}
+
+export function subscribeSurfaces(listener: () => void): () => void {
+  surfaceListeners.add(listener);
+  return () => surfaceListeners.delete(listener);
+}
+
+/** 是否有任一 active 的 window 作用域 LayerSurface（供 App peek 抑制等响应式订阅）。 */
+export function getWindowLayerOpenSnapshot(): boolean {
+  return activeWindowCount > 0;
+}
+
+/** 是否有任一 active 的 LayerSurface（window 或 column）。 */
+export function getAnyLayerOpenSnapshot(): boolean {
+  return activeAnyCount > 0;
 }
 
 export function subscribeRoots(listener: () => void): () => void {
@@ -161,6 +203,7 @@ export function registerSurface(input: RegisterLayerSurfaceInput): string {
     active: input.active,
     source: input.source ?? 'overlay',
   });
+  publishSurfaceCounts();
   return id;
 }
 
@@ -171,10 +214,12 @@ export function updateSurface(
   const current = surfaces.get(id);
   if (!current) return;
   surfaces.set(id, { ...current, ...patch });
+  publishSurfaceCounts();
 }
 
 export function unregisterSurface(id: string): void {
-  surfaces.delete(id);
+  if (!surfaces.delete(id)) return;
+  publishSurfaceCounts();
 }
 
 export function getSurfaces(): readonly LayerSurfaceEntry[] {
@@ -212,6 +257,8 @@ export function reset(): void {
   seqByScope.column = 0;
   seqByScope.window = 0;
   surfaceCounter = 0;
+  bootOverlayActive = false;
   surfaces.clear();
+  publishSurfaceCounts();
   publishRoots({ column: null, window: null });
 }

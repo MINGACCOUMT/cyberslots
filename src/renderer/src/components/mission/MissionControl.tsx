@@ -5,7 +5,7 @@
  * 所有卡面操作都不必切入会话；纯增量渲染，不触碰消息持久化路径。
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
   ChevronDown,
@@ -42,6 +42,7 @@ import { useBoardLaneTransitions } from './useBoardLaneTransitions';
 import { useCardGridFlip } from './useCardGridFlip';
 import { useViewportHydration, type LiveHydrationCandidate } from './useViewportHydration';
 import type { ComposerHandoverState } from '../Composer';
+import DialogFrame from '../DialogFrame';
 import ExecTranscriptModalHost from '../ExecTranscriptModalHost';
 import { SlideTabs } from '../SlideTabs';
 import { SwarmBoardModalHost } from '../SwarmRail';
@@ -52,7 +53,6 @@ import { RunDetailModal } from '../cron/RunDetailModal';
 import { BrandHero, BrandSpinner } from '../brand';
 import { RaceHorse } from '../RaceHorse';
 import { fmtEta, nextRunAtAny } from './cronNext';
-import { useEscClose } from '../../hooks/useEscClose';
 import { Tip } from '../Tip';
 import { ACTIVITY_TEXT_AXIS_PL } from '../RowIconSlot';
 import { applySessionLinkZoomHandover, type ZoomHandoverDraftStore } from '../../utils/sessionDrag';
@@ -220,7 +220,6 @@ export default function MissionControl(): JSX.Element {
   const races = useRaceStore((s) => s.races);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [confirmStopAll, setConfirmStopAll] = useState(false);
-  useEscClose(confirmStopAll, () => setConfirmStopAll(false));
   const [resumeAllBusy, setResumeAllBusy] = useState(false);
   const [ratioPreset, setRatioPreset] = useState<RatioPreset>(readStoredRatio);
   const [viewMode, setViewMode] = useState<ViewMode>(readStoredViewMode);
@@ -279,10 +278,15 @@ export default function MissionControl(): JSX.Element {
   // 新成员才置顶、老成员不动（避免并行会话每回合开跑把卡片重新洗牌）；
   // 输入走 transitions.running 以确保原地滞留的卡片留在输入集合内。
   const runningOrderRef = useRef<SessionMeta[]>([]);
-  const orderedRunning = useMemo(() => {
-    runningOrderRef.current = stableRunningOrder(runningOrderRef.current, transitions.running, familyTimes);
-    return runningOrderRef.current;
-  }, [transitions.running, familyTimes]);
+  const orderedRunning = useMemo(
+    () => stableRunningOrder(runningOrderRef.current, transitions.running, familyTimes),
+    [transitions.running, familyTimes],
+  );
+  // 仅在提交后同步顺序快照，避免未提交渲染（StrictMode / render 期 setMachine 重试）
+  // 提前删掉仍在 DOM 里的会话，防止下一拍误置顶引发 React appendChild 重排并静默归零卡片 scrollTop。
+  useLayoutEffect(() => {
+    runningOrderRef.current = orderedRunning;
+  }, [orderedRunning]);
 
   // 基于未截断权威 doneAll 与 isSessionUnreadVisible 计算未读总数与标已读清单（契约 292 / 761）。
   const unreadDoneIds = useMemo(() => {
@@ -929,42 +933,40 @@ export default function MissionControl(): JSX.Element {
           </div>
         </div>
       </div>
-      {confirmStopAll && (
-        <div
-          data-airspace-safe="mission-control-overlay"
-          className="fixed inset-0 z-40 flex items-center justify-center modal-backdrop"
-          onClick={() => setConfirmStopAll(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex w-[360px] flex-col rounded-2xl border border-line bg-bg p-5 shadow-2xl"
-          >
-            <div className="mb-1 flex items-center gap-2">
-              <OctagonX size={15} className="shrink-0 text-err" />
-              <span className="text-sm font-semibold">{t('mcStopAllConfirmTitle')}</span>
-            </div>
-            <p className="mt-1 text-ui text-ink-soft">{t('mcStopAllConfirmBody')}</p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                onClick={() => setConfirmStopAll(false)}
-                className="rounded-lg border border-line px-4 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover"
-              >
-                {t('cancel')}
-              </button>
-              <button
-                onClick={() => {
-                  setConfirmStopAll(false);
-                  for (const s of cancellable) void useChatStore.getState().cancelSession(s.id);
-                }}
-                className="flex items-center gap-1.5 rounded-lg bg-err px-5 py-1.5 text-ui font-medium text-white transition hover:opacity-90"
-              >
-                <OctagonX size={12} />
-                {t('mcStopAllConfirmBtn')}
-              </button>
-            </div>
-          </div>
+      <DialogFrame
+        open={confirmStopAll}
+        onClose={() => setConfirmStopAll(false)}
+        closeOnBackdrop
+        mode="window"
+        z="z-50"
+        source="mission.stopAllConfirm"
+        ariaLabel={t('mcStopAllConfirmTitle')}
+        className="flex w-[360px] flex-col rounded-2xl border border-line bg-bg p-5 shadow-2xl"
+      >
+        <div className="mb-1 flex items-center gap-2">
+          <OctagonX size={15} className="shrink-0 text-err" />
+          <span className="text-sm font-semibold">{t('mcStopAllConfirmTitle')}</span>
         </div>
-      )}
+        <p className="mt-1 text-ui text-ink-soft">{t('mcStopAllConfirmBody')}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            onClick={() => setConfirmStopAll(false)}
+            className="rounded-lg border border-line px-4 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover"
+          >
+            {t('cancel')}
+          </button>
+          <button
+            onClick={() => {
+              setConfirmStopAll(false);
+              for (const s of cancellable) void useChatStore.getState().cancelSession(s.id);
+            }}
+            className="flex items-center gap-1.5 rounded-lg bg-err px-5 py-1.5 text-ui font-medium text-white transition hover:opacity-90"
+          >
+            <OctagonX size={12} />
+            {t('mcStopAllConfirmBtn')}
+          </button>
+        </div>
+      </DialogFrame>
       <MissionControlQuickZoom
         sessionId={missionZoomSessionId}
         composerActive={

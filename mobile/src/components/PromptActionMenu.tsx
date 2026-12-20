@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Copy, RotateCcw } from 'lucide-react';
 
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useT } from '../i18n';
 import { haptics } from '../services/haptics';
 interface Props {
@@ -78,7 +79,7 @@ export function PromptActionMenu({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 select-none"
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} select-none`}
       onClick={(e) => {
         e.stopPropagation();
         onClose();
@@ -90,7 +91,7 @@ export function PromptActionMenu({
       }}
     >
       <div
-        className="absolute z-50 flex items-center gap-0.5 rounded-full border border-line/70 px-2 py-1 text-[13px] shadow-2xl backdrop-blur-md transition-transform"
+        className={`absolute ${MOBILE_Z_CLASS.highSheet} flex items-center gap-0.5 rounded-full border border-line/70 px-2 py-1 text-[13px] shadow-2xl backdrop-blur-md transition-transform`}
         style={{
           top: `${pos.top}px`,
           left: `${pos.left}px`,

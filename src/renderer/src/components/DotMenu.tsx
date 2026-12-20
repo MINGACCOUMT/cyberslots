@@ -7,9 +7,10 @@
 import { Tip } from './Tip';
 import PopoverSurface from './PopoverSurface';
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, MoreHorizontal } from 'lucide-react';
 
+import { useEscClose } from '../hooks/useEscClose';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 
 export interface DotMenuItem {
@@ -48,19 +49,12 @@ export default function DotMenu({
   // 触发按钮 ref：传给 PopoverSurface 统一按视口定位与登记 airspace（契约 445）。
   const btnRef = useRef<HTMLButtonElement>(null);
   const { menuOpen, leaving } = useMenuAnimation(open);
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
   const close = (): void => {
     setOpen(false);
     setConfirming(null);
     onOpenChange?.(false);
   };
+  useEscClose(open, close);
   return (
     <div className="relative shrink-0">
       <button

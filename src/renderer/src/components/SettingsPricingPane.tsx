@@ -1,7 +1,7 @@
 /**
  * SettingsPricingPane — 设置页「计费与费率」面板（从 SettingsView 拆分以控制单文件复杂度）。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, CalendarDays, CircleAlert, Info, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { Tip } from './Tip';
 import type { HolidayCalendarStatus, OffpeakTimezone, OffpeakWindow, PricingCurrency, PricingEntry, PricingSourceEntry } from '@shared/types';
@@ -10,8 +10,9 @@ import { useT } from '../i18n';
 import { BrandSpinner } from './brand';
 import { hourLabel } from '@shared/dates';
 import { useEscClose } from '../hooks/useEscClose';
-import { createPortal } from 'react-dom';
-import { useOverlayTransition } from '../hooks/useOverlayTransition';
+import OverlaySurface from './OverlaySurface';
+import PopoverSurface from './PopoverSurface';
+import { useLayerTransition } from '../layers/useLayerTransition';
 import { MOTION_MODAL } from '../lib/motionTokens';
 import { OFFPEAK_WINDOWS_PRESET, PricingEditRow, type PricingEditDraft } from './PricingEditRow';
 import { PricingRefreshBar } from './PricingRefreshBar';
@@ -108,9 +109,8 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
   const [draft, setDraft] = useState<PricingEditDraft | null>(null);
   const [err, setErr] = useState('');
   const [addOpen, setAddOpen] = useState(false);
-  const addTransition = useOverlayTransition(addOpen, MOTION_MODAL);
+  const addTransition = useLayerTransition(addOpen, MOTION_MODAL);
   const closeAddModal = (): void => { setAddOpen(false); setErr(''); setEditing(null); setDraft(null); };
-  useEscClose(addOpen, closeAddModal);
   const userPricing = settings.userPricing ?? [];
   const excluded = settings.pricingExcluded ?? [];
   /** 非工作日日历状态（法定节假日 + 调休补班）——「非工作日全天谷价」的判定依据。
@@ -321,7 +321,8 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
   };
 
   // ---- 冲突提示（用户值 vs 官方最新值不一致；忽略后官方值再变才重现） ----
-  const [conflict, setConflict] = useState<{ entry: PricingSourceEntry; x: number; y: number } | null>(null);
+  const [conflict, setConflict] = useState<PricingSourceEntry | null>(null);
+  const conflictAnchorRef = useRef<HTMLButtonElement | null>(null);
   useEscClose(conflict !== null, () => setConflict(null));
   const hasConflict = (e: PricingSourceEntry): boolean =>
     e.source === 'user' && !!e.official && e.userFp !== e.official.fp && e.ignoredSyncFp !== e.official.fp;
@@ -571,8 +572,8 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
                     <Tip content={t('pricingConflictBadge')}>
                     <button
                       onClick={(ev) => {
-                        const r = ev.currentTarget.getBoundingClientRect();
-                        setConflict({ entry: e, x: r.left, y: r.bottom + 6 });
+                        conflictAnchorRef.current = ev.currentTarget;
+                        setConflict(e);
                       }}
                       className="rounded-md p-1 text-warn transition hover:bg-bg-hover"
                     >
@@ -640,79 +641,86 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
         </div>
       )}
 
-      {/* 冲突详情浮层：portal 到 body（表格滚动容器会裁 absolute 浮层）；
-          全屏透明遮罩点击关闭 + Esc 关闭。 */}
-      {conflict && createPortal(
-        <>
-          <div data-airspace-safe="settings-view-overlay" className="fixed inset-0 z-50" onClick={() => setConflict(null)} />
-          <div
-            className="fixed z-50 w-72 rounded-xl border border-line bg-bg-panel p-3 shadow-2xl"
-            style={{
-              left: Math.min(conflict.x, window.innerWidth - 300),
-              top: Math.min(conflict.y, window.innerHeight - 230),
-            }}
-          >
+      {/* 冲突详情浮层：走 PopoverSurface（自动视口贴合、airspace 与统一层带），全屏透明遮罩点击关闭 + Esc 关闭。 */}
+      <PopoverSurface
+        open={conflict !== null}
+        anchorRef={conflictAnchorRef}
+        align="bottom-end"
+        gap={6}
+        fitViewport
+        z="z-50"
+        backdropZ="z-40"
+        animated={false}
+        source="settings.pricingConflict"
+        onDismiss={() => setConflict(null)}
+        className="w-72 rounded-xl border border-line bg-bg-panel p-3 shadow-2xl"
+      >
+        {conflict && (
+          <>
             <div className="mb-2 flex items-center gap-1.5 text-ui font-medium text-warn">
               <CircleAlert size={13} />
               {t('pricingConflictTitle')}
               <span className="ml-auto rounded bg-bg-active px-1.5 py-0.5 text-[10px] text-ink-faint">
-                {conflict.entry.official!.origin === 'online' ? t('pricingSourceOnline') : t('pricingSourceBuiltin')}
+                {conflict.official!.origin === 'online' ? t('pricingSourceOnline') : t('pricingSourceBuiltin')}
               </span>
             </div>
             <div className="space-y-1 font-mono text-[11px] text-ink-soft">
-              <div className="truncate text-ink">{conflict.entry.model}</div>
+              <div className="truncate text-ink">{conflict.model}</div>
               <div>
-                {t('pricingColRateInput')} {fmtPricingRate(conflict.entry.official!.input, conflict.entry.official!.currency)} ·{' '}
-                {t('pricingColRateOutput')} {fmtPricingRate(conflict.entry.official!.output, conflict.entry.official!.currency)} ·{' '}
-                {t('pricingColRateCache')} {fmtPricingRate(conflict.entry.official!.cacheRead, conflict.entry.official!.currency)}
+                {t('pricingColRateInput')} {fmtPricingRate(conflict.official!.input, conflict.official!.currency)} ·{' '}
+                {t('pricingColRateOutput')} {fmtPricingRate(conflict.official!.output, conflict.official!.currency)} ·{' '}
+                {t('pricingColRateCache')} {fmtPricingRate(conflict.official!.cacheRead, conflict.official!.currency)}
               </div>
-              {conflict.entry.official!.contextTiers && conflict.entry.official!.contextTiers.length > 0 && (
+              {conflict.official!.contextTiers && conflict.official!.contextTiers.length > 0 && (
                 <div>
                   {t('pricingContextTiers')}:{' '}
-                  {conflict.entry.official!.contextTiers
+                  {conflict.official!.contextTiers
                     .map((ct) => {
-                      const c = conflict.entry.official!.currency;
+                      const c = conflict.official!.currency;
                       return `≤${ct.max ?? '∞'} ${fmtPricingRate(ct.input, c)}/${fmtPricingRate(ct.output, c)}/${fmtPricingRate(ct.cacheRead, c)}`;
                     })
                     .join('  ')}
                 </div>
               )}
-              {conflict.entry.official!.offpeak && (
+              {conflict.official!.offpeak && (
                 <div>
-                  {t('pricingColOffpeak')} {fmtPricingRate(conflict.entry.official!.offpeak!.input, conflict.entry.official!.currency)} /{' '}
-                  {fmtPricingRate(conflict.entry.official!.offpeak!.output, conflict.entry.official!.currency)} ·{' '}
-                  {t('pricingWindows')} ({tzLabel(offpeakTimezoneOf(conflict.entry.official!))}) {fmtPricingWindows(conflict.entry.official!.offpeak!.windows, offpeakTimezoneOf(conflict.entry.official!))}
-                  {/* 日历条件是本次冲突最常见的成因（官方条目新带 workdaysOnly），
-                      这里不写出来，用户会看到官方档与自己「逐字相同」而误判为
-                      只是时段写法不同，随手同步却不明白引入了什么。 */}
-                  {conflict.entry.official!.offpeak!.workdaysOnly && <div>{t('pricingWorkdaysOnly')}</div>}
+                  {t('pricingColOffpeak')} {fmtPricingRate(conflict.official!.offpeak!.input, conflict.official!.currency)} /{' '}
+                  {fmtPricingRate(conflict.official!.offpeak!.output, conflict.official!.currency)} ·{' '}
+                  {t('pricingWindows')} ({tzLabel(offpeakTimezoneOf(conflict.official!))}) {fmtPricingWindows(conflict.official!.offpeak!.windows, offpeakTimezoneOf(conflict.official!))}
+                  {conflict.official!.offpeak!.workdaysOnly && <div>{t('pricingWorkdaysOnly')}</div>}
                 </div>
               )}
             </div>
             <div className="mt-3 flex items-center gap-2">
               <button
-                onClick={() => syncOfficial(conflict.entry.model)}
+                onClick={() => syncOfficial(conflict.model)}
                 className="rounded-lg bg-accent px-2.5 py-1 text-ui font-medium text-white transition hover:opacity-90"
               >
                 {t('pricingConflictSync')}
               </button>
               <button
-                onClick={() => ignoreOfficial(conflict.entry.model, conflict.entry.official!.fp)}
+                onClick={() => ignoreOfficial(conflict.model, conflict.official!.fp)}
                 className="rounded-lg px-2 py-1 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
               >
                 {t('pricingConflictIgnore')}
               </button>
             </div>
-          </div>
-        </>,
-        document.body,
-      )}
+          </>
+        )}
+      </PopoverSurface>
 
       {/* 新增费率弹窗 */}
-      {addTransition.mounted && createPortal(
-        <div
-          data-airspace-safe="settings-view-overlay"
-          className={`fixed inset-0 z-40 flex items-center justify-center modal-backdrop ${addTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+      {addTransition.mounted && (
+        <OverlaySurface
+          mode="window"
+          z="z-50"
+          active={addOpen}
+          mounted={addTransition.mounted}
+          leaving={addTransition.stage === 'leaving'}
+          airspaceKind="view"
+          source="settings.pricingAdd"
+          onEscape={closeAddModal}
+          className={`flex items-center justify-center modal-backdrop ${addTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
         >
           <div
             className={`w-[640px] max-h-[80vh] overflow-y-auto rounded-2xl border border-line bg-bg p-5 shadow-2xl ${addTransition.stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
@@ -722,8 +730,7 @@ export function PricingPane({ settings, commit }: PaneProps): JSX.Element {
               <PricingEditRow draft={draft} setDraft={setDraft} err={err} isNew onSave={saveDraft} onCancel={closeAddModal} inputCls={inputCls} calendarDegraded={calendarDegraded} />
             )}
           </div>
-        </div>,
-        document.body,
+        </OverlaySurface>
       )}
     </div>
   );

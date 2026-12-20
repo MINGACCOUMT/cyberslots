@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useWorkbenchEsc } from './host/WebWorkbenchHost';
+import { POPUP_Z } from '../popup/popupZIndex';
 
 export interface DockedOverlayProps {
   open: boolean;
@@ -73,7 +74,8 @@ export function DockedOverlay({
       aria-modal="true"
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
-      className={`absolute inset-0 z-[45] flex items-center justify-center bg-bg/75 p-3 backdrop-blur-sm modal-backdrop ${className ?? ''}`}
+      className={`absolute inset-0 flex items-center justify-center bg-bg/75 p-3 backdrop-blur-sm modal-backdrop ${className ?? ''}`}
+      style={{ zIndex: POPUP_Z.dockedOverlay }}
       onClick={() => onClose?.()}
     >
       <div

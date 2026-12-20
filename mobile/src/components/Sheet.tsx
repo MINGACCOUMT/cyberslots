@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useSheetTrack } from '../hooks/useSheetTrack';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { haptics } from '../services/haptics';
 interface SheetProps {
   open: boolean;
@@ -135,10 +136,10 @@ export function Sheet({
   };
 
   const overlayCls = high
-    ? 'fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm'
+    ? `fixed inset-0 ${MOBILE_Z_CLASS.highSheet} flex items-end justify-center bg-black/50 backdrop-blur-sm`
     : isDock
-      ? 'fixed inset-0 z-40 flex items-end justify-center bg-black/45 backdrop-blur-sm'
-      : 'fixed inset-0 z-40 flex items-end justify-center bg-black/45 backdrop-blur-sm px-6 pb-10';
+      ? `fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex items-end justify-center bg-black/45 backdrop-blur-sm`
+      : `fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex items-end justify-center bg-black/45 backdrop-blur-sm px-6 pb-10`;
   const hasCustomRounded = cardClassName.includes('rounded-');
   const roundedCls = hasCustomRounded ? '' : 'rounded-t-sheet';
   // edge-to-edge（Android 15+ / iOS 刘海）：贴底抽屉给手势条留高、顶格通栏抽屉给状态栏留高

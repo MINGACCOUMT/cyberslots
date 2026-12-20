@@ -22,6 +22,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBackIntercept } from '../hooks/useBackIntercept';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { createPortal } from 'react-dom';
 import { Info, Monitor, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
@@ -359,7 +360,7 @@ export default function TerminalOverlay({
 
   return (
     <div
-      className={`sheet-track fixed inset-0 z-40 flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out' : 'sheet-dock-in'}`}
+      className={`sheet-track fixed inset-0 ${MOBILE_Z_CLASS.sheet} flex flex-col safe-top-inset safe-bottom-spacer ${leaving ? 'sheet-dock-out' : 'sheet-dock-in'}`}
       style={{ background: 'var(--bg)', paddingBottom: kbInset || undefined }}
     >
       {/* 头部：高通透毛玻璃、零分割线（移动端一体化规范） */}
@@ -426,7 +427,7 @@ export default function TerminalOverlay({
           {/* ⓘ 设计说明浮层（只读信息，允许点击外部关闭） */}
           {infoAnim.mounted && (
             <div
-              className={`fixed inset-0 z-50 ${infoAnim.leaving ? 'overlay-out' : 'overlay-in'}`}
+              className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} ${infoAnim.leaving ? 'overlay-out' : 'overlay-in'}`}
               style={infoAnim.leaving ? { pointerEvents: 'none' } : undefined}
               onClick={() => setShowInfo(false)}
             >
@@ -453,7 +454,7 @@ export default function TerminalOverlay({
           {/* 桌面终端选择浮层（只读信息列表，允许点击外部关闭） */}
           {deskAnim.mounted && (
             <div
-              className={`fixed inset-0 z-50 ${deskAnim.leaving ? 'overlay-out' : 'overlay-in'}`}
+              className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} ${deskAnim.leaving ? 'overlay-out' : 'overlay-in'}`}
               style={deskAnim.leaving ? { pointerEvents: 'none' } : undefined}
               onClick={() => setShowDesk(false)}
             >

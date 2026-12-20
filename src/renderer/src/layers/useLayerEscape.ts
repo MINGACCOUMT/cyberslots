@@ -85,15 +85,13 @@ export function hasActiveLayerEscape(): boolean {
 }
 
 /**
- * 当前仍 active 的 layer entry 里最晚挂载的序号；没有则 null。
- * useEscClose 用它判断「我是不是叠在整个 layer 栈之上」。
+ * 当前 active layer 栈顶 entry 的挂载序号；没有则 null。
+ * 必须与 onWindowKeyDown 使用同一视觉栈顶判据（topmostEscapeEntry），
+ * 否则出现「A(z-50 layer) < B(legacy) < C(z-40 layer 且晚挂载)」三层叠加时，
+ * dispatcher 选 A 让给 B、B 又拿 C 的挂载序号让给 layer，导致 Esc 死锁无人响应。
  */
 export function latestLayerEscapeOrder(): number | null {
-  let latest: number | null = null;
-  for (const entry of entries.values()) {
-    if (entry.active && (latest === null || entry.order > latest)) latest = entry.order;
-  }
-  return latest;
+  return topmostEscapeEntry()?.order ?? null;
 }
 
 export function useLayerEscape(
@@ -110,7 +108,10 @@ export function useLayerEscape(
   const explicitSeq = opts?.seq;
 
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active) {
+      fallbackSeqRef.current = null;
+      return;
+    }
 
     const seq = explicitSeq ?? fallbackSeqRef.current ?? nextLayerSeq(scope);
     fallbackSeqRef.current = seq;

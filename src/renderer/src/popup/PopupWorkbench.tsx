@@ -20,6 +20,7 @@ import WebErrorReportReview from '../components/WebErrorReportReview';
 import { PopupBottomWorkbench } from './PopupBottomWorkbench';
 import { BrandSpinner } from '../components/brand';
 import { DockedOverlay } from '../web/DockedOverlay';
+import { POPUP_Z } from './popupZIndex';
 import type { PopupLang, PopupWorkbenchController } from './popupWorkbenchState';
 
 const WORKBENCH_COPY: Record<
@@ -101,7 +102,11 @@ function PopupPasswordInterruptSlot({
 }): JSX.Element {
   useWorkbenchEsc(activeEsc, () => controller.answerPasswordSave('cancel'), 'interrupt');
   return (
-    <div className="relative z-[42] shrink-0 border-b border-line bg-bg-panel/95 p-2.5" role="region">
+    <div
+      className="relative shrink-0 border-b border-line bg-bg-panel/95 p-2.5"
+      style={{ zIndex: POPUP_Z.passwordSlot }}
+      role="region"
+    >
       <WebPasswordSaveCard
         ask={ask}
         onAnswer={(decision) => controller.answerPasswordSave(decision)}

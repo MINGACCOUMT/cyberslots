@@ -1,7 +1,8 @@
 /**
  * 屏幕边缘发光指示 — browser/computer use 工具执行期间，屏幕四周浮现品牌主题色
  * 脉冲阴影，提示用户「程序正在自动控制浏览器/桌面」。pointer-events-none 不挡
- * 交互；固定全屏 inset-0 盖在所有内容之上（z-index 低于启动蒙层/弹层）。
+ * 交互；固定全屏 inset-0 盖在所有常规内容/弹层/通知之上（z-index = Z_INDEX.controlGlow = 90，
+ * 低于首启欢迎层 95 与冷启蒙层 100，与 styles/index.css `.control-glow-overlay` 同值）。
  * 点亮范围由 settings.controlGlow 控制（computer 默认 / browser / both / off）：
  * 两种控制源可各自关闭，颜色仍固定取主题品牌色 --brand-star。
  */

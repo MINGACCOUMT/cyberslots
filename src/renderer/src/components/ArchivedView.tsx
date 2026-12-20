@@ -11,7 +11,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Archive,
   ArchiveRestore,
@@ -59,7 +58,6 @@ import {
 } from '@shared/sessionTree';
 import { useChatStore } from '../store/chatStore';
 import { useRaceStore } from '../store/raceStore';
-import { useAirspaceLayer } from '../store/airspaceStore';
 import { useT } from '../i18n';
 import { summarizeDesktopSessionDeleteWarning } from './hostRaceDeleteWarn';
 import { pathBaseName, sessionProjectKey } from '../workspaceContext';
@@ -71,8 +69,8 @@ import { SearchFilterTabs } from './SearchFilterTabs';
 import { SearchHitList } from './SearchHitList';
 import { SearchSessionCard } from './SearchSessionCard';
 import { TriStateCheckbox } from './TriStateCheckbox';
-import { useEscClose } from '../hooks/useEscClose';
-import { useOverlayTransition } from '../hooks/useOverlayTransition';
+import OverlaySurface from './OverlaySurface';
+import { useLayerTransition } from '../layers/useLayerTransition';
 import { useBatchSessionMutation, type BatchFlowState } from '../hooks/useBatchSessionMutation';
 import { MOTION_MODAL } from '../lib/motionTokens';
 import { Tip } from './Tip';
@@ -390,13 +388,10 @@ export default function ArchivedView(): JSX.Element | null {
     }
     closeModal();
   };
-  useEscClose(open, close);
-  const { mounted, stage } = useOverlayTransition(open, MOTION_MODAL);
-  const confirmTransition = useOverlayTransition(confirmOpen, MOTION_MODAL);
-  const clearAllConfirmTransition = useOverlayTransition(clearAllConfirmOpen, MOTION_MODAL);
-  const batchConfirmTransition = useOverlayTransition(batchDeleteConfirmOpen, MOTION_MODAL);
-  // airspace：归档管理整页弹窗（含其确认层）；view 类 reason 不渲染提示。
-  useAirspaceLayer(mounted, 'view', 'view.archived');
+  const { mounted, stage } = useLayerTransition(open, MOTION_MODAL);
+  const confirmTransition = useLayerTransition(confirmOpen, MOTION_MODAL);
+  const clearAllConfirmTransition = useLayerTransition(clearAllConfirmOpen, MOTION_MODAL);
+  const batchConfirmTransition = useLayerTransition(batchDeleteConfirmOpen, MOTION_MODAL);
 
   if (!mounted) return null;
 
@@ -491,15 +486,23 @@ export default function ArchivedView(): JSX.Element | null {
   };
 
   return (
-    <>
-      {createPortal(
-        <div data-airspace-safe="archived-view-overlay" className={`fixed inset-0 z-40 flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
-          {/* 固定 80vh 高（不用 max-h）——搜索/过滤时结果数变化不再引起弹窗高度跳动；
-              列表区 flex-1 吸收剩余空间自行滚动。
-              编辑/输入类弹窗：遮罩不挂 click-outside，只有关闭按钮 / Esc 可关。 */}
-          <div
-            className={`flex h-[80vh] w-[600px] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
-          >
+    <OverlaySurface
+      mode="window"
+      z="z-40"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      airspaceKind="view"
+      source="view.archived"
+      onEscape={close}
+      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+    >
+      {/* 固定 80vh 高（不用 max-h）——搜索/过滤时结果数变化不再引起弹窗高度跳动；
+          列表区 flex-1 吸收剩余空间自行滚动。
+          编辑/输入类弹窗：遮罩不挂 click-outside，只有关闭按钮 / Esc 可关。 */}
+      <div
+        className={`flex h-[80vh] w-[600px] flex-col overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
+      >
             <div className="flex items-center justify-between px-5 pb-1 pt-4">
               <span className="flex items-center gap-2 text-sm font-semibold">
                 <Archive size={15} /> {t('archivedTitle')}
@@ -976,12 +979,20 @@ export default function ArchivedView(): JSX.Element | null {
               )}
             </div>
           </div>
-        </div>,
-        document.body,
-      )}
-      {clearAllConfirmTransition.mounted &&
-        createPortal(
-          <div data-airspace-safe="archived-view-overlay" className={`fixed inset-0 z-50 flex items-center justify-center modal-backdrop ${clearAllConfirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
+      {clearAllConfirmTransition.mounted && (
+        <OverlaySurface
+          mode="window"
+          z="z-50"
+          active={clearAllConfirmOpen}
+          mounted={clearAllConfirmTransition.mounted}
+          leaving={clearAllConfirmTransition.stage === 'leaving'}
+          airspaceKind="view"
+          source="view.archived.confirmClearAll"
+          onEscape={() => {
+            if (!deletingAny) setClearAllConfirmOpen(false);
+          }}
+          className={`flex items-center justify-center modal-backdrop ${clearAllConfirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+        >
             <div
               className={`w-[420px] overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${clearAllConfirmTransition.stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
             >
@@ -1021,12 +1032,22 @@ export default function ArchivedView(): JSX.Element | null {
                 )}
               </div>
             </div>
-          </div>,
-          document.body,
-        )}
-      {confirmTransition.mounted &&
-        createPortal(
-          <div data-airspace-safe="archived-view-overlay" className={`fixed inset-0 z-50 flex items-center justify-center modal-backdrop ${confirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
+        </OverlaySurface>
+      )}
+      {confirmTransition.mounted && (
+        <OverlaySurface
+          mode="window"
+          z="z-50"
+          active={confirmOpen}
+          mounted={confirmTransition.mounted}
+          leaving={confirmTransition.stage === 'leaving'}
+          airspaceKind="view"
+          source="view.archived.confirmCleanup"
+          onEscape={() => {
+            if (!deletingAny) setConfirmOpen(false);
+          }}
+          className={`flex items-center justify-center modal-backdrop ${confirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+        >
             <div
               className={`w-[420px] overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${confirmTransition.stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
             >
@@ -1090,12 +1111,22 @@ export default function ArchivedView(): JSX.Element | null {
                 )}
               </div>
             </div>
-          </div>,
-          document.body,
-        )}
-      {batchConfirmTransition.mounted &&
-        createPortal(
-          <div data-airspace-safe="archived-view-overlay" className={`fixed inset-0 z-50 flex items-center justify-center modal-backdrop ${batchConfirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}>
+        </OverlaySurface>
+      )}
+      {batchConfirmTransition.mounted && (
+        <OverlaySurface
+          mode="window"
+          z="z-50"
+          active={batchDeleteConfirmOpen}
+          mounted={batchConfirmTransition.mounted}
+          leaving={batchConfirmTransition.stage === 'leaving'}
+          airspaceKind="view"
+          source="view.archived.confirmBatch"
+          onEscape={() => {
+            if (!deletingAny) setBatchDeleteConfirmOpen(false);
+          }}
+          className={`flex items-center justify-center modal-backdrop ${batchConfirmTransition.stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+        >
             <div
               className={`w-[420px] overflow-hidden rounded-modal border border-line bg-bg shadow-2xl ${batchConfirmTransition.stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
             >
@@ -1135,10 +1166,9 @@ export default function ArchivedView(): JSX.Element | null {
                 )}
               </div>
             </div>
-          </div>,
-          document.body,
-        )}
-    </>
+        </OverlaySurface>
+      )}
+    </OverlaySurface>
   );
 }
 

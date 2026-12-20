@@ -107,7 +107,7 @@ interface RaceState {
   openTuneOverall(): void;
   closeTune(): void;
   dismissError(): void;
-  updateRole(role: RaceRole, cfg: RaceRoleConfig, opts?: RaceUpdateRoleOptions): Promise<void>;
+  updateRole(role: RaceRole, cfg: RaceRoleConfig, opts?: RaceUpdateRoleOptions, targetRaceId?: string): Promise<void>;
   retryRacer(role: RaceRole): Promise<void>;
   eliminateRacer(role: RaceRole): Promise<void>;
   restartPlanning(): Promise<void>;
@@ -502,8 +502,8 @@ export const useRaceStore = create<RaceState>((set, get) => ({
     }));
   },
 
-  async updateRole(role, cfg, opts) {
-    const raceId = get().activeRaceId;
+  async updateRole(role, cfg, opts, targetRaceId) {
+    const raceId = targetRaceId ?? get().activeRaceId;
     if (!raceId) return;
     await window.cyberslots.raceUpdateRole(raceId, role, cfg, opts);
   },

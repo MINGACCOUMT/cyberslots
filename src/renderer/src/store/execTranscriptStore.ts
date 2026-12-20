@@ -20,6 +20,8 @@
 
 import { create } from 'zustand';
 
+import type { LayerScope } from '../layers/layerStore';
+
 export interface ExecTranscriptTarget {
   /** 该子代理所属会话（宿主据此判断「这个目标是不是我的」）。 */
   sessionId: string;
@@ -31,6 +33,8 @@ export interface ExecTranscriptTarget {
   agentId?: string;
   /** 卡上那一行的显示名（大窗标题）。 */
   label: string;
+  /** 若从 window 作用域弹层（如 WorkflowRail 全景大窗）内下钻，必须显式覆盖宿主 scope 避免落回 column root。 */
+  scope?: LayerScope;
 }
 
 interface ExecTranscriptState {

@@ -27,6 +27,7 @@ import {
   type SeedLang,
 } from '@shared/raceSeed';
 import { useT, type MobileMsgKey } from '../i18n';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { Segmented } from './Segmented';
 
 /** 非正式要求的原因标签（normal 不展示）。 */
@@ -124,7 +125,7 @@ export default function MobileContextSeedEditor({
           </button>
           {tipOpen && (
             <div
-              className="absolute bottom-full left-0 z-40 mb-1 space-y-1.5 rounded-xl p-2.5 text-[11px] shadow-lg"
+              className={`absolute bottom-full left-0 ${MOBILE_Z_CLASS.sheet} mb-1 space-y-1.5 rounded-xl p-2.5 text-[11px] shadow-lg`}
               style={{
                 width: 'min(280px, calc(100vw - 59px))',
                 transformOrigin: 'bottom left',

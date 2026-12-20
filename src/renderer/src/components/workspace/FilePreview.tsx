@@ -33,6 +33,8 @@ import {
   useRightPanelMemoryStore,
 } from '../../store/rightPanelMemoryStore';
 import { startDeepLinkScrollCommit } from '../../hooks/scrollRestoreCore';
+import { Z_CLASS, Z_INDEX } from '../../layers/zIndex';
+import { useEscClose } from '../../hooks/useEscClose';
 import { useScrollPositionRestore } from '../../hooks/useScrollPositionRestore';
 import { BrandSpinner } from '../brand';
 import { useT } from '../../i18n';
@@ -1087,14 +1089,14 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       if (e.key === 'F3') {
         e.preventDefault();
         goFind(e.shiftKey ? -1 : 1);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        setFindOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hidden, mode, canPreview, readOnly, truncated, text, binary, imageUrl, findOpen, goFind, selectAllContent]);
+
+  // 预览态文件内搜索接入统一 Esc 仲裁：若其上打开了未保存确认框等更高层浮层，由顶层先消费 Esc。
+  useEscClose(!hidden && findOpen, () => setFindOpen(false));
 
   // 当前命中滚动到视口中线（源码视图行高恒定 20px）。折叠态由 NumberedSource
   // 收到 activeFind.line 后自动展开该行所在折叠块。
@@ -1729,7 +1731,7 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
       <div className="relative min-h-0 flex-1">
         {/* 虚拟化大文件 Ctrl+A 无整文 DOM 选区，直复制全文后的完成提示（1.6s 自消）。 */}
         {copiedAllLines !== null && (
-          <div className="pointer-events-none absolute left-1/2 top-2 z-40 -translate-x-1/2 animate-[sel-pop_.14s_ease-out] rounded-full bg-ink px-3 py-1 text-[11px] text-bg shadow-lg">
+          <div className={`pointer-events-none absolute left-1/2 top-2 ${Z_CLASS.shellPopoverBackdrop} -translate-x-1/2 animate-[sel-pop_.14s_ease-out] rounded-full bg-ink px-3 py-1 text-[11px] text-bg shadow-lg`}>
             {t('fpCopiedAll', { n: copiedAllLines })}
           </div>
         )}
@@ -1819,7 +1821,8 @@ export default function FilePreview({ path, root, showRootName, sessionId, linkS
                     坐标直接用 coordsAtPos 的 viewport 坐标，不受父级 transform 干扰。 */}
                 {editSelBtn && createPortal(
                   <button
-                    style={{ position: 'fixed', top: editSelBtn.top, left: editSelBtn.left, zIndex: 9999 }}
+                    data-airspace-safe="file-preview-selection-btn"
+                    style={{ position: 'fixed', top: editSelBtn.top, left: editSelBtn.left, zIndex: Z_INDEX.shellPopover }}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       addSelection(sessionId, {

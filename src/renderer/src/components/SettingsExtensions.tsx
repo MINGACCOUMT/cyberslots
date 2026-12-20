@@ -11,7 +11,7 @@
  * Section/Segmented/Toggle 复用 SettingsView 的导出（双向 import，render 期引用）。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, FileJson, FolderInput, Import, Pencil, Plus, RefreshCw, Trash2, TriangleAlert, Wrench, X } from 'lucide-react';
 
 import type { AppSettings, EngineId, ManagedSkillEntry, McpEngineId, McpServerEntry, McpTransport, SkillTargetId } from '@shared/types';
@@ -21,7 +21,9 @@ import { BUILTIN_MCP_SERVER_NAMES, MCP_ENGINE_IDS, SKILL_TARGET_IDS, builtinMcpE
 import { useT } from '../i18n';
 import { rlog } from '../log/logger';
 import { useChatStore } from '../store/chatStore';
-import { useEscClose } from '../hooks/useEscClose';
+import OverlaySurface from './OverlaySurface';
+import { useLayerTransition } from '../layers/useLayerTransition';
+import { MOTION_MODAL } from '../lib/motionTokens';
 import { BrandSpinner } from './brand';
 import { Section, Segmented, Toggle } from './SettingsPrimitives';
 import { SettingGroup, SettingRow } from './SettingRow';
@@ -797,54 +799,87 @@ function DiscoveredSkillRow({ item, busy, onAdopt }: { item: SlashItem; busy: bo
 }
 
 /** 冲突三选弹层：目标目录已存在非我方投影 → 重命名安装 / 接管现有 / 取消。 */
-function SkillConflictDialog({ conflict, onClose, onResolved }: {
+function SkillConflictDialog({ open, conflict, onClose, onResolved }: {
+  open: boolean;
   conflict: { id: string; target: SkillTargetId; path: string };
   onClose: () => void;
   onResolved: () => Promise<void>;
-}): JSX.Element {
+}): JSX.Element | null {
   const t = useT();
   const [mode, setMode] = useState<'pick' | 'rename'>('pick');
   const [newName, setNewName] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { mounted, stage } = useLayerTransition(open, MOTION_MODAL);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const reqIdRef = useRef(0);
+  const prevOpenRef = useRef(false);
+  useLayoutEffect(() => {
+    if (open && !prevOpenRef.current) {
+      reqIdRef.current += 1;
+      setMode('pick');
+      setNewName('');
+      setErr(null);
+      setBusy(false);
+    }
+    prevOpenRef.current = open;
+  }, [open, conflict]);
 
   const choose = async (action: SkillConflictAction): Promise<void> => {
-    if (busy) return;
+    if (!open || busy) return;
     const name = newName.trim();
     if (action === 'rename-install' && !isValidSkillName(name)) {
       setErr(t('skillNameInvalid'));
       return;
     }
+    const reqId = ++reqIdRef.current;
     setBusy(true);
     setErr(null);
     try {
       const res = await window.cyberslots.skillResolveConflict(conflict.id, conflict.target, action, action === 'rename-install' ? name : undefined);
       if (res.ok) {
-        onClose();
+        if (openRef.current && reqIdRef.current === reqId) {
+          openRef.current = false;
+          onClose();
+        }
         await onResolved();
         return;
       }
+      if (!openRef.current || reqIdRef.current !== reqId) return;
       // 重命名仍撞名：留在弹层内提示（conflict.path 是撞名目标路径）
       if ('conflict' in res) setErr(res.conflict.path);
       else setErr(t('skillOpError', { msg: res.error }));
     } catch (e) {
       rlog.error('ui.error', 'skillResolveConflict failed', { id: conflict.id, action }, e);
-      setErr(t('skillOpError', { msg: e instanceof Error ? e.message : String(e) }));
+      if (openRef.current && reqIdRef.current === reqId) {
+        setErr(t('skillOpError', { msg: e instanceof Error ? e.message : String(e) }));
+      }
     } finally {
-      setBusy(false);
+      if (openRef.current && reqIdRef.current === reqId) setBusy(false);
     }
   };
 
-  useEscClose(true, () => {
-    void choose('cancel');
-  });
-
+  if (!mounted) return null;
+  const leaving = stage === 'leaving';
   const targetLabel = conflict.target === 'generic' ? t('skillSourceGeneric') : ENGINE_LABELS[conflict.target as EngineId];
 
   return (
     /* 冲突弹层带重命名输入：点击空白处不关闭（防误触丢失输入的新名字并取消安装） */
-    <div data-airspace-safe="settings-view-overlay" className="fixed inset-0 z-40 flex items-center justify-center modal-backdrop">
-      <div onClick={(e) => e.stopPropagation()} className="w-[460px] rounded-2xl border border-line bg-bg p-5 shadow-2xl">
+    <OverlaySurface
+      mode="window"
+      z="z-50"
+      active={open}
+      mounted={mounted}
+      leaving={leaving}
+      airspaceKind="view"
+      source="settings.skillConflict"
+      onEscape={() => {
+        void choose('cancel');
+      }}
+      className={`flex items-center justify-center modal-backdrop ${leaving ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+    >
+      <div onClick={(e) => e.stopPropagation()} className={`w-[460px] rounded-2xl border border-line bg-bg p-5 shadow-2xl ${leaving ? 'modal-scale-out' : 'modal-scale-in'}`}>
         <div className="mb-1 flex items-baseline gap-2">
           <TriangleAlert size={14} className="self-center text-warn" />
           <span className="text-sm font-semibold">{t('skillConflictTitle')}</span>
@@ -856,6 +891,7 @@ function SkillConflictDialog({ conflict, onClose, onResolved }: {
         {mode === 'rename' && (
           <input
             autoFocus
+            disabled={!open || busy}
             value={newName}
             placeholder={t('skillConflictNewName')}
             onChange={(e) => {
@@ -872,30 +908,30 @@ function SkillConflictDialog({ conflict, onClose, onResolved }: {
         <div className="flex items-baseline justify-end gap-2">
           {mode === 'pick' ? (
             <>
-              <button disabled={busy} onClick={() => setMode('rename')} className={BTN_CLS}>
+              <button disabled={!open || busy} onClick={() => setMode('rename')} className={BTN_CLS}>
                 {t('skillConflictRename')}
               </button>
-              <button disabled={busy} onClick={() => void choose('adopt-existing')} className={BTN_CLS}>
+              <button disabled={!open || busy} onClick={() => void choose('adopt-existing')} className={BTN_CLS}>
                 {busy ? <BrandSpinner size={13} color="var(--accent)" className="self-center" /> : null}
                 {t('skillConflictAdopt')}
               </button>
-              <button disabled={busy} onClick={() => void choose('cancel')} className={BTN_CLS}>
+              <button disabled={!open || busy} onClick={() => void choose('cancel')} className={BTN_CLS}>
                 {t('cancel')}
               </button>
             </>
           ) : (
             <>
-              <button disabled={busy} onClick={() => void choose('rename-install')} className={PRIMARY_BTN_CLS}>
+              <button disabled={!open || busy} onClick={() => void choose('rename-install')} className={PRIMARY_BTN_CLS}>
                 {busy ? <BrandSpinner size={13} color="#fff" className="self-center" /> : <Check size={13} className="self-center" />} {t('skillConflictRename')}
               </button>
-              <button disabled={busy} onClick={() => setMode('pick')} className={BTN_CLS}>
+              <button disabled={!open || busy} onClick={() => setMode('pick')} className={BTN_CLS}>
                 {t('cancel')}
               </button>
             </>
           )}
         </div>
       </div>
-    </div>
+    </OverlaySurface>
   );
 }
 
@@ -914,6 +950,9 @@ export function SkillsSection({ settings, commit }: ExtPaneProps): JSX.Element {
   const [cleaning, setCleaning] = useState(false);
   const [cleanArmed, setCleanArmed] = useState(false);
   const [conflict, setConflict] = useState<{ id: string; target: SkillTargetId; path: string } | null>(null);
+  const lastConflictRef = useRef<{ id: string; target: SkillTargetId; path: string } | null>(null);
+  if (conflict) lastConflictRef.current = conflict;
+  const activeConflict = conflict ?? lastConflictRef.current;
 
   const reload = async (): Promise<void> => {
     const [st, disc] = await Promise.all([window.cyberslots.skillState(), window.cyberslots.skillDiscovered()]);
@@ -1079,7 +1118,15 @@ export function SkillsSection({ settings, commit }: ExtPaneProps): JSX.Element {
         </div>
         {!enabled && <p className="text-[11px] leading-5 text-ink-faint">{t('skillManagerOffHint')}</p>}
       </div>
-      {conflict && <SkillConflictDialog conflict={conflict} onClose={() => setConflict(null)} onResolved={afterOp} />}
+      {activeConflict && (
+        <SkillConflictDialog
+          key={`${activeConflict.id}:${activeConflict.target}`}
+          open={Boolean(conflict)}
+          conflict={activeConflict}
+          onClose={() => setConflict(null)}
+          onResolved={afterOp}
+        />
+      )}
     </Section>
   );
 }

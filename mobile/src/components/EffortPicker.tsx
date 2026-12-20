@@ -6,6 +6,7 @@ import { useEffortSliderController } from '@shared-ui/hooks/useEffortSliderContr
 
 import { useBackIntercept } from '../hooks/useBackIntercept';
 import { useEnterLeave } from '../hooks/useEnterLeave';
+import { MOBILE_Z, MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useT } from '../i18n';
 import type { SessionRuntimeView } from '../rpc/protocol';
 import { haptics } from '../services/haptics';
@@ -222,7 +223,7 @@ export function EffortPicker({
       bottom: window.innerHeight - r.top + 4,
       width,
       left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
-      zIndex: 40,
+      zIndex: MOBILE_Z.sheet,
     };
   };
 
@@ -260,13 +261,13 @@ export function EffortPicker({
       {popup.mounted && (
         <>
           <div
-            className={`fixed inset-0 z-30 ${popup.leaving ? 'overlay-out' : 'overlay-in'}`}
+            className={`fixed inset-0 ${MOBILE_Z_CLASS.inlineBackdrop} ${popup.leaving ? 'overlay-out' : 'overlay-in'}`}
             style={popup.leaving ? { pointerEvents: 'none' } : undefined}
             onClick={() => setOpen(false)}
           />
           <div
             style={{ ...popupStyle(), pointerEvents: popup.leaving ? 'none' : undefined }}
-            className={`z-40 rounded-sheet border border-line/60 bg-bg p-4 shadow-2xl ${popup.leaving ? 'pop-out' : 'pop-in'}`}
+            className={`${MOBILE_Z_CLASS.sheet} rounded-sheet border border-line/60 bg-bg p-4 shadow-2xl ${popup.leaving ? 'pop-out' : 'pop-in'}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center">

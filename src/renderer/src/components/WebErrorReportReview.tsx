@@ -14,6 +14,7 @@ import { usePasteImages } from '../hooks/usePasteImages';
 import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
 import { useT } from '../i18n';
+import { Z_CLASS } from '../layers/zIndex';
 import { formatShortcutText } from '../web/shortcutFormat';
 import { useHostWebView, useWebWorkbenchHost, useWorkbenchEsc } from '../web/host/WebWorkbenchHost';
 import {
@@ -231,7 +232,7 @@ export default function WebErrorReportReview({ sessionId, focusNonce = 0, docked
       className={
         docked
           ? 'flex h-full min-h-0 flex-col bg-bg-panel'
-          : 'absolute inset-0 z-40 flex items-center justify-center modal-backdrop p-3'
+          : `absolute inset-0 ${Z_CLASS.shellPopoverBackdrop} flex items-center justify-center modal-backdrop p-3`
       }
     >
       <div

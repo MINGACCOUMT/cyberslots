@@ -14,7 +14,6 @@
 import {
   useLayoutEffect,
   useRef,
-  useState,
   type MouseEventHandler,
   type ReactNode,
 } from 'react';
@@ -38,8 +37,14 @@ import {
   type LayerScope,
 } from './layerStore';
 import { ConversationSurfaceReset } from '../components/stream/ConversationColumnShell';
-import { LayerScopeProvider, useResolvedLayerScope } from './LayerScope';
+import {
+  LayerScopeProvider,
+  useLayerParentPriority,
+  useLayerParentScope,
+  useResolvedLayerScope,
+} from './LayerScope';
 import { useLayerEscape } from './useLayerEscape';
+import { LAYER_PRIORITY_STRIDE } from './zIndex';
 
 export interface LayerSurfaceProps {
   /** 显式作用域；column surface 在 window 父层里会自动提升为 window。 */
@@ -84,16 +89,34 @@ export default function LayerSurface({
   children,
 }: LayerSurfaceProps): JSX.Element | null {
   const placement = useResolvedLayerScope(mode, fallbackScope);
+  const parentScope = useLayerParentScope();
+  const parentPriority = useLayerParentPriority();
   const host = useOverlayHostStore((s) => s.el);
-  const priority = zPriorityOf(z);
+  const ownPriority = zPriorityOf(z);
+  const priority =
+    parentScope === placement.scope && parentPriority !== null
+      ? Math.max(ownPriority, parentPriority)
+      : ownPriority;
   const t = useT();
   const dockPresent = useNativeDockPresent();
   const overlayActive = useAirspaceOverlayActive();
 
-  // seq 在首次 render 分配：React 先 render 父、再 render 子，所以父 seq < 子 seq，
-  // 嵌套 surface 天然高于宿主；同层后 render 的兄弟 seq 更大。StrictMode 双 render
-  // 只会跳号，不会让父子顺序反转。组件关闭后卸载，重开自然拿新 seq。
-  const [seq] = useState<number>(() => nextLayerSeq(placement.scope));
+  // seq 在首次进入 mounted 或 active 上升沿（false → true）以及切换 scope 时分配：
+  // React 先 render 父、再 render 子，父 seq < 子 seq；即便宿主未在 mounted=false 时卸载，
+  // 再次打开仍能拿到更高的 seq，不会永久沉底。
+  const seqRef = useRef<number>(0);
+  const prevActiveRef = useRef<boolean>(false);
+  const prevScopeRef = useRef<LayerScope>(placement.scope);
+  const effectiveActive = mounted && active;
+  if (
+    mounted &&
+    (seqRef.current === 0 || (effectiveActive && !prevActiveRef.current) || prevScopeRef.current !== placement.scope)
+  ) {
+    seqRef.current = nextLayerSeq(placement.scope);
+  }
+  prevActiveRef.current = effectiveActive;
+  prevScopeRef.current = placement.scope;
+  const seq = seqRef.current;
   const surfaceIdRef = useRef<string | null>(null);
 
   // 与旧 OverlaySurface 一致：ChatView 顶栏 pointer-events-none 依赖这个计数。
@@ -184,7 +207,7 @@ export default function LayerSurface({
       className={[positionClass, legacyZClass, defaultBackdropClass, className].filter(Boolean).join(' ')}
       style={{
         pointerEvents: interactive ? 'auto' : 'none',
-        ...(rootPath ? { zIndex: priority * 100000 + seq } : {}),
+        ...(rootPath ? { zIndex: priority * LAYER_PRIORITY_STRIDE + seq } : {}),
       }}
       onClick={(event) => {
         onClick?.(event);
@@ -194,7 +217,9 @@ export default function LayerSurface({
       onMouseDown={onMouseDown}
       {...dataAttrs}
     >
-      <LayerScopeProvider scope={placement.scope}>{children}</LayerScopeProvider>
+      <LayerScopeProvider scope={placement.scope} priority={priority}>
+        {children}
+      </LayerScopeProvider>
       {legacyWindow && dockPresent && overlayActive && host ? (
         <div className="pointer-events-none absolute bottom-1.5 right-3 flex select-none items-center gap-1 rounded-full bg-bg-panel/85 px-2.5 py-1 text-[11px] text-ink-faint shadow-sm backdrop-blur-sm">
           <EyeOff size={12} />

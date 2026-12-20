@@ -22,7 +22,7 @@ import { useWebSendGateStore } from './store/webSendGateStore';
 import { useXAgentStore } from './store/xagentStore';
 import { isPlanWorktreeIsolateBusy } from './hooks/usePlanWorktreeIsolate';
 import { getSessionActivityMap } from './hooks/useSessionActivity';
-import { anyOverlayOpen as anyLayerOverlayOpen, getSurfaces } from './layers/layerStore';
+import { anyOverlayOpen as anyLayerOverlayOpen, getSurfaces, isBootOverlayActive } from './layers/layerStore';
 import { latestLegacyEscapeOrder } from './layers/escapeOrder';
 import { anyPopoverSurfaceOpen } from './components/PopoverSurface';
 import { getOpenFiles } from './components/workspace/workspaceTabs';
@@ -188,12 +188,11 @@ const dismissPending = (): boolean => {
 const anyMenuOrLegacyOverlayOpen = (): boolean =>
   latestLegacyEscapeOrder() !== null || anyPopoverSurfaceOpen();
 
-/** store 级或 layer 体系覆盖层任一开 = 裸键静默（弹层自身的 Esc 关闭优先，不双重触发）。
- *  文件预览的 Ctrl+A 等局部快捷键也复用本守卫，避免在覆盖层之上抢键。
- *  DialogFrame / OverlaySurface 走 layerStore，必须一并识别，否则 Esc 会误收后台审批、
- *  数字键会误应答、可打印字符会穿透进后台输入框。 */
-export const anyOverlayOpen = (): boolean => {
-  if (anyLayerOverlayOpen() || anyMenuOrLegacyOverlayOpen()) return true;
+/** 阻断级覆盖层（LayerSurface / Popover / 壳层页 / QuickZoom / 赛马弹层）是否打开。
+ *  不把页面级 `useEscClose`（如 RaceView / NewSessionView 返回热键）误判为覆盖层，
+ *  供 App.tsx `Ctrl+F` 全局搜索守卫使用。 */
+export const anyBlockingOverlayOpen = (): boolean => {
+  if (isBootOverlayActive() || anyLayerOverlayOpen() || anyPopoverSurfaceOpen()) return true;
   const c = useChatStore.getState();
   const r = useRaceStore.getState();
   return (
@@ -201,16 +200,26 @@ export const anyOverlayOpen = (): boolean => {
     c.usageOpen ||
     c.cronOpen ||
     c.archivedOpen ||
+    c.onboardingOpen ||
     c.sidebarSearchOpen ||
+    !!c.missionZoomSessionId ||
     !!useWebSendGateStore.getState().pending ||
     r.setupOpen ||
     r.tuneOpen
   );
 };
 
+/** store 级或 layer 体系覆盖层任一开 = 裸键静默（弹层自身的 Esc 关闭优先，不双重触发）。
+ *  文件预览的 Ctrl+A 等局部快捷键也复用本守卫，避免在覆盖层之上抢键。
+ *  DialogFrame / OverlaySurface 走 layerStore，必须一并识别，否则 Esc 会误收后台审批、
+ *  数字键会误应答、可打印字符会穿透进后台输入框。 */
+export const anyOverlayOpen = (): boolean =>
+  anyBlockingOverlayOpen() || latestLegacyEscapeOrder() !== null;
+
 /** 判定是否存在除总控台 Quick Zoom（`mission.quickZoom`）之外的活动覆盖层。 */
 export const anyNonZoomOverlayOpen = (): boolean => {
   if (
+    isBootOverlayActive() ||
     getSurfaces().some((surface) => surface.active && surface.source !== 'mission.quickZoom') ||
     anyMenuOrLegacyOverlayOpen()
   ) {
@@ -223,6 +232,7 @@ export const anyNonZoomOverlayOpen = (): boolean => {
     c.usageOpen ||
     c.cronOpen ||
     c.archivedOpen ||
+    c.onboardingOpen ||
     c.sidebarSearchOpen ||
     !!useWebSendGateStore.getState().pending ||
     r.setupOpen ||

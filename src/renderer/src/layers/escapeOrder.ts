@@ -1,8 +1,8 @@
 /**
  * escapeOrder — 全局 Esc 栈的挂载序号（layer dispatcher 与 legacy useEscClose 共用）。
  *
- * 为什么需要它：`useEscClose` 的 legacy 对话框（WebPermission / WebSendConfirm /
- * SelectionViewer / RaceSetup 等）没有 `onEscape`，不在 `useLayerEscape` 的
+ * 为什么需要它：`useEscClose` 的 legacy 对话框/浮层（如 RaceSetup / DotMenu /
+ * FilePreview 查找条等）没有 `onEscape`，不在 `useLayerEscape` 的
  * entry 表里。旧实现「只要 layer 栈非空就无条件让位」，导致叠在 W 层之上的
  * legacy 对话框按 Esc 无响应，背景 layer 反被关闭（MF-3）。
  *

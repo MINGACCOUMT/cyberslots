@@ -18,6 +18,7 @@ import { MessageSquarePlus } from 'lucide-react';
 import type { LineDiff } from '@shared/diffRows';
 import { buildHighlightedSource, gutterKind, visualCols } from './sourcePreview';
 import { translate } from '../../i18n';
+import { MOBILE_Z_CLASS } from '../../layers/zIndex';
 
 const ROW_H = 20;
 const OVERSCAN = 30;
@@ -220,7 +221,7 @@ export function CodeViewer({
       {bubble &&
         createPortal(
           <div
-            className="fixed z-50"
+            className={`fixed ${MOBILE_Z_CLASS.highSheet}`}
             style={{ left: bubble.x, top: bubble.y, transform: bubble.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)' }}
           >
             <button

@@ -47,8 +47,8 @@ import ContextSeedEditor from './ContextSeedEditor';
 import { RaceRoleColumns, RaceRoleRows, type RaceRoleRowValue } from './RaceRoleRows';
 import { useAttachmentDraftPipeline } from '../../hooks/useAttachmentDraftPipeline';
 import { useEngineRoleSelection } from '../../hooks/useEngineRoleSelection';
-import { useEscClose } from '../../hooks/useEscClose';
-import { useOverlayTransition, MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { IconButton } from '../IconButton';
 import OverlaySurface from '../OverlaySurface';
 import OnboardingTipBanner from '../onboarding/OnboardingTipBanner';
@@ -135,6 +135,8 @@ export default function RaceSetup(): JSX.Element | null {
     pastedImageLabel: t('pastedImage'),
   });
   const [lightbox, setLightbox] = useState<number | null>(null);
+  // useLayerTransition 离场期间不卸载子树：每次重新打开递增 key 重置 ContextSeedEditor 局部展开/编辑态。
+  const [seedEditorKey, setSeedEditorKey] = useState(0);
   // 图片附件（画廊顺序与缩略图一致）。
   const imageAtts = attachments.filter((a) => a.isImage);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -151,6 +153,7 @@ export default function RaceSetup(): JSX.Element | null {
   // 补默认 effect 接管 → 引擎设置默认 → 目录默认 → 可选最高档），C 开关也跟设置。
   useEffect(() => {
     if (!open) return;
+    setSeedEditorKey((k) => k + 1);
     const nextIncludeC = cloneSource ? cloneSource.includeC : (raceDefaults?.enableRacerC ?? false);
     const nextPreJudgeMode = cloneSource ? cloneSource.preJudgeMode : (raceDefaults?.defaultPreJudgeMode ?? 'off');
     const rawStrategy = cloneSource ? cloneSource.designateStrategy : raceDefaults?.defaultDesignateStrategy;
@@ -199,8 +202,7 @@ export default function RaceSetup(): JSX.Element | null {
     setRoles((prev) => reconcileConcreteDrafts(prev, [...RACE_ROLES, 'preJudge'] as RaceRole[]));
   }, [open, reconcileConcreteDrafts]);
 
-  useEscClose(open, closeSetup);
-  const { mounted, stage } = useOverlayTransition(open, MODAL_DURATION);
+  const { mounted, stage } = useLayerTransition(open, MODAL_DURATION);
 
   if (!mounted) return null;
   const cwd = activeMeta?.chatMode === 'work' ? activeMeta.cwd : (cloneSource?.cwd ?? '');
@@ -275,6 +277,10 @@ export default function RaceSetup(): JSX.Element | null {
     <OverlaySurface
       mode="window"
       z="z-40"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      onEscape={closeSetup}
       source="race.setup"
       className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
     >
@@ -388,6 +394,7 @@ export default function RaceSetup(): JSX.Element | null {
 
         {hasUserMessages && seedItems.length > 0 && (
           <ContextSeedEditor
+            key={seedEditorKey}
             items={seedItems}
             enabled={withContext}
             recipients={seedReceiverRoles({

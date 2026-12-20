@@ -21,6 +21,7 @@ import { useT } from '../i18n';
 import { useChatStore, type SettingEffectItem, type SettingEffectNotice } from '../store/chatStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
+import { Z_INDEX } from '../layers/zIndex';
 import { BrandMark } from './brand';
 import { IconButton } from './IconButton';
 
@@ -121,7 +122,8 @@ export default function SettingEffectToast(): JSX.Element | null {
     <div
       role="status"
       aria-live="polite"
-      className={`pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none ${
+      style={{ zIndex: Z_INDEX.toast }}
+      className={`pointer-events-none fixed inset-x-0 top-12 flex justify-center px-4 select-none ${
         leaving ? 'pop-out pointer-events-none' : 'pop-in'
       }`}
     >

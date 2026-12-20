@@ -45,6 +45,7 @@ import {
 } from '@shared/zoomPan';
 
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useT } from '../i18n';
 import { haptics } from '../services/haptics';
 
@@ -437,7 +438,7 @@ export default function HtmlPreviewZoom({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="overlay-in fixed inset-0 z-50 flex flex-col"
+      className={`overlay-in fixed inset-0 ${MOBILE_Z_CLASS.highSheet} flex flex-col`}
       style={{
         background: 'rgba(0,0,0,0.92)',
         color: '#fff',

@@ -648,4 +648,39 @@ describe('App 折叠侧栏悬停浮出与设置按钮交互', () => {
     });
     expect(panel.getAttribute('data-sidebar-peek')).toBe('closed');
   });
+
+  it('折叠侧栏 peek 内打开 WorkspaceDialog 时，弹窗挂在 window LayerRoot (>= 60*1e5) 且不被 z-30 浮出侧栏压住', async () => {
+    useChatStore.setState({ sidebarCollapsed: true });
+    await mountApp();
+    await act(async () => {
+      vi.advanceTimersByTime(1100);
+    });
+
+    const hotzone = document.querySelector<HTMLElement>('[data-sidebar-peek-hotzone]')!;
+    const panel = document.querySelector<HTMLElement>('[data-sidebar-peek]')!;
+    await act(async () => {
+      hotzone.dispatchEvent(pointerEvent('mouseover', 4, 300));
+    });
+    expect(panel.getAttribute('data-sidebar-peek')).toBe('open');
+
+    const wsHeaderRow = Array.from(panel.querySelectorAll('div.group\\/head')).find((row) =>
+      row.textContent?.includes('Workspaces'),
+    );
+    const newWsBtn = wsHeaderRow?.querySelector<HTMLButtonElement>('svg.lucide-plus')?.closest('button');
+    expect(newWsBtn).toBeTruthy();
+    await act(async () => {
+      newWsBtn!.click();
+    });
+
+    const windowRoot = document.body.querySelector<HTMLElement>('[data-layer-root="window"]')!;
+    expect(windowRoot).not.toBeNull();
+    const wsSurface = windowRoot.querySelector<HTMLElement>('[data-layer-source="workspace.dialog"]')!;
+    expect(wsSurface).not.toBeNull();
+    expect(wsSurface.getAttribute('data-layer-scope')).toBe('window');
+    expect(Number(wsSurface.style.zIndex)).toBeGreaterThanOrEqual(40 * 100_000);
+    // 弹窗打开期间，peek 浮层仍处于 z-30 (< windowRoot 60)，不得覆盖在弹窗之上
+    expect(panel.className).toContain('z-30');
+    expect(Number(panel.style.zIndex || 30)).toBeLessThan(60);
+    expect(windowRoot.style.zIndex).toBe('60');
+  });
 });

@@ -7,12 +7,13 @@
  * 手动关闭（关闭不等于取消事务）；成功自动关闭；失败留在角标内展示错误。
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { UndoPreview } from '@shared/ipc';
+import { useAirspaceStore } from '../store/airspaceStore';
 import UndoConfirmDialog from './UndoConfirmDialog';
 
 const PREVIEW = { files: [], unattributed: 0 };
@@ -272,5 +273,68 @@ describe('UndoConfirmDialog 回退信任信息', () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it('非阻塞进度卡与右侧 dock 原生 view 相交时真实登记 undo.progress airspace reason', async () => {
+    useAirspaceStore.getState().clear();
+    const dock = document.createElement('div');
+    dock.setAttribute('data-web-dock-placeholder', '');
+    dock.getBoundingClientRect = () => ({
+      left: 400,
+      top: 0,
+      right: 900,
+      bottom: 800,
+      width: 500,
+      height: 800,
+      x: 400,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(dock);
+
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.className && String(this.className).includes('max-w-[560px]')) {
+        return {
+          left: 350,
+          top: 48,
+          right: 650,
+          bottom: 120,
+          width: 300,
+          height: 72,
+          x: 350,
+          y: 48,
+          toJSON: () => ({}),
+        };
+      }
+      return origRect.call(this);
+    };
+
+    try {
+      const d = deferred<void>();
+      function Harness(): JSX.Element | null {
+        const [open, setOpen] = useState(true);
+        return open ? (
+          <UndoConfirmDialog preview={PREVIEW} onConfirm={() => d.promise} onClose={() => setOpen(false)} />
+        ) : null;
+      }
+      const { container, root } = await mountDialog(<Harness />);
+      await act(async () => {
+        button(container, '确认回退').click();
+        await Promise.resolve();
+      });
+      expect([...useAirspaceStore.getState().reasons.values()].some((r) => r.source === 'undo.progress')).toBe(true);
+      await act(async () => {
+        d.resolve();
+        await d.promise;
+      });
+      expect([...useAirspaceStore.getState().reasons.values()].some((r) => r.source === 'undo.progress')).toBe(false);
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origRect;
+      useAirspaceStore.getState().clear();
+    }
   });
 });

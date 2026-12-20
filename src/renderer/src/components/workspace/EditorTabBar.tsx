@@ -8,7 +8,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ChevronDown, Copy, FolderTree, PanelLeftOpen, X } from 'lucide-react';
 
 import { pathBaseName } from '@shared/remote';
@@ -90,6 +89,12 @@ export default function EditorTabBar({
 
   const [ctxMenu, setCtxMenu] = useState<CtxMenuState | null>(null);
   const [ctxShown, setCtxShown] = useState(false);
+  const ctxAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const ctxAnchorRect = useMemo(() => {
+    if (!ctxMenu) return null;
+    const y = ctxMenu.bottom !== undefined ? window.innerHeight - ctxMenu.bottom : (ctxMenu.top ?? 0);
+    return { left: ctxMenu.x, right: ctxMenu.x, top: y, bottom: y };
+  }, [ctxMenu]);
   const { menuOpen: ctxOpen, leaving: ctxLeaving } = useMenuAnimation(ctxShown);
   const closeCtx = useCallback((): void => setCtxShown(false), []);
   useEscClose(ctxShown, closeCtx);
@@ -333,33 +338,23 @@ export default function EditorTabBar({
         </PopoverSurface>
       </div>
 
-      {/* 标签右键上下文菜单（仅 files tab 可见，与 web tab 原生 WebContentsView 互斥） */}
-      {ctxOpen &&
-        ctxMenu &&
-        createPortal(
-          <div data-airspace-safe="editor-tab-ctx">
-            <div
-              data-airspace-safe="editor-tab-ctx"
-              className={`fixed inset-0 z-50 ${ctxLeaving ? 'overlay-out' : 'overlay-in'}`}
-              onClick={closeCtx}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                closeCtx();
-              }}
-            />
-            <div
-              data-menu="editor-tab-ctx"
-              role="menu"
-              style={{
-                left: ctxMenu.x,
-                ...(ctxMenu.top !== undefined ? { top: ctxMenu.top } : {}),
-                ...(ctxMenu.bottom !== undefined ? { bottom: ctxMenu.bottom } : {}),
-                maxHeight: ctxMenu.maxHeight,
-              }}
-              className={`fixed z-50 min-w-44 overflow-y-auto overscroll-contain rounded-lg border border-line bg-bg-input py-1 shadow-lg scroll-quiet ${
-                ctxLeaving ? 'pop-out pointer-events-none' : 'pop-in'
-              }`}
-            >
+      {/* 标签右键上下文菜单：走统一 PopoverSurface（直接传精确视口坐标锚点，零额外 portal） */}
+      <PopoverSurface
+        open={ctxOpen && !!ctxMenu}
+        leaving={ctxLeaving}
+        anchorRef={ctxAnchorRef}
+        anchorRect={ctxAnchorRect}
+        align={ctxMenu?.bottom !== undefined ? 'top-start' : 'bottom-start'}
+        gap={0}
+        z="z-50"
+        backdropZ="z-40"
+        panelStyle={ctxMenu ? { maxHeight: ctxMenu.maxHeight } : undefined}
+        onDismiss={closeCtx}
+        source="workspace.editorTab.ctx"
+        className="min-w-44 overflow-y-auto overscroll-contain rounded-lg border border-line bg-bg-input py-1 shadow-lg scroll-quiet"
+      >
+        {ctxMenu && (
+          <div data-menu="editor-tab-ctx" role="menu">
               <button
                 type="button"
                 role="menuitem"
@@ -453,10 +448,9 @@ export default function EditorTabBar({
                 <Copy size={13} className="shrink-0 text-ink-soft" />
                 {t('treeCopyRelPath')}
               </button>
-            </div>
-          </div>,
-          document.body,
+          </div>
         )}
+      </PopoverSurface>
     </div>
   );
 }

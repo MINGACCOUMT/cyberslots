@@ -679,6 +679,9 @@ function Working({
   const openTune = useRaceStore((s) => s.openTune);
   const [zoomLane, setZoomLane] = useState(false);
   const sessionId = race.sessions.judge;
+  useEffect(() => {
+    if (zoomLane && !sessionId) setZoomLane(false);
+  }, [zoomLane, sessionId]);
   const cancelling = useRaceStore((s) => Boolean(s.stoppingRoles[`${race.id}:judge`]));
   const cfg = race.roles.judge;
   const subtitle = cfg
@@ -763,18 +766,17 @@ function Working({
         onTune={race.interrupted ? undefined : () => openTune()}
         onZoom={() => setZoomLane(true)}
       />
-      {zoomLane && (
-        <LaneZoom
-          title={t('raceRoleJudge')}
-          badge="⚖"
-          subtitle={subtitle}
-          sessionId={sessionId}
-          tone="neutral"
-          running={laneRunning}
-          finished={false}
-          onClose={() => setZoomLane(false)}
-        />
-      )}
+      <LaneZoom
+        open={zoomLane}
+        title={t('raceRoleJudge')}
+        badge="⚖"
+        subtitle={subtitle}
+        sessionId={sessionId}
+        tone="neutral"
+        running={laneRunning}
+        finished={false}
+        onClose={() => setZoomLane(false)}
+      />
     </>
   );
 }

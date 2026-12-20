@@ -28,6 +28,7 @@ import { useBackIntercept } from '../../hooks/useBackIntercept';
 import { useEnterLeave } from '../../hooks/useEnterLeave';
 import { useHaptic, haptics } from '../../hooks/useHaptic';
 import { useI18nStore, useT } from '../../i18n';
+import { MOBILE_Z_CLASS } from '../../layers/zIndex';
 import { copyText } from '../../services/clipboard';
 import { client } from '../../store/remoteStore';
 import { BrandSpinner } from '../BrandSpinner';
@@ -159,7 +160,7 @@ function MobileAccountOverflowMenu({
       {mounted &&
         createPortal(
           <div
-            className={`fixed inset-0 z-50 select-none ${leaving ? 'overlay-out pointer-events-none' : 'overlay-in'}`}
+            className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} select-none ${leaving ? 'overlay-out pointer-events-none' : 'overlay-in'}`}
             onClick={(e) => {
               e.stopPropagation();
               close();
@@ -173,7 +174,7 @@ function MobileAccountOverflowMenu({
                 pointerEvents: leaving ? 'none' : undefined,
               }}
               onClick={(e) => e.stopPropagation()}
-              className={`fixed z-50 min-w-[136px] rounded-[20px] border border-line/60 p-2 popup-ambient-shadow ${
+              className={`fixed ${MOBILE_Z_CLASS.highSheet} min-w-[136px] rounded-[20px] border border-line/60 p-2 popup-ambient-shadow ${
                 leaving ? 'pop-out' : 'pop-in'
               }`}
             >

@@ -12,7 +12,6 @@ import { X } from 'lucide-react';
 
 import { BrandSpinner } from './brand';
 
-import { useEscClose } from '../hooks/useEscClose';
 import { useT } from '../i18n';
 import { useWebAcceptStore } from '../store/webAcceptStore';
 import { IconButton } from './IconButton';
@@ -25,7 +24,6 @@ export default function WebAcceptCompareDialog(): JSX.Element | null {
   const closeCompare = useWebAcceptStore((s) => s.closeCompare);
   const compareFull = useWebAcceptStore((s) => s.compareFull);
   const close = (): void => closeCompare();
-  useEscClose(!!compare, close);
 
   const item = batch?.items.find((i) => i.id === compare?.itemId);
   // 原图：清单缩略图优先；缺则读批注时刻落盘的 1x 裁剪图（同 MessageItem 附件读盘口径）。
@@ -54,6 +52,7 @@ export default function WebAcceptCompareDialog(): JSX.Element | null {
       mode="window"
       z="z-50"
       source="web.acceptCompare"
+      onEscape={close}
       className="flex items-center justify-center modal-backdrop"
       onClick={close}
     >

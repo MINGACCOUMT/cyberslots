@@ -16,6 +16,7 @@ import {
   type SessionLinkTurnOutlineItem,
 } from '@shared/sessionLink';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useT } from '../i18n';
 import { haptics } from '../services/haptics';
 import { client, useRemoteStore } from '../store/remoteStore';
@@ -195,7 +196,7 @@ export function SessionLinkEditSheet({
       role="dialog"
       aria-modal="true"
       aria-label={targetTitle}
-      className="fixed inset-0 z-50 flex items-center justify-center px-4 overlay-in"
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} flex items-center justify-center px-4 overlay-in`}
       style={{ background: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(3px)' }}
     >
       <div

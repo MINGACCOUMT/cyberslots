@@ -14,6 +14,9 @@ import { useState } from 'react';
 import { CalendarClock, CalendarDays, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 
 import { useT } from '../../i18n';
+import { useLayerEscape } from '../../layers/useLayerEscape';
+import { useLayerParentScope } from '../../layers/LayerScope';
+import { ESCAPE_PRIORITY } from '../../layers/zIndex';
 import { fmtEta } from '../mission/cronNext';
 import { TimePanel } from './TimePicker';
 import { describeOnce } from '@shared/cronFmt';
@@ -148,6 +151,8 @@ function DatePanel({
   const init = new Date(value);
   const [vy, setVy] = useState(init.getFullYear());
   const [vm, setVm] = useState(init.getMonth());
+  const parentScope = useLayerParentScope();
+  useLayerEscape(true, onClose, { scope: parentScope ?? 'window', priority: ESCAPE_PRIORITY.pickerPanel });
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayTs = today.getTime();

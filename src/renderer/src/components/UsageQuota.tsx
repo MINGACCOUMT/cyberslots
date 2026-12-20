@@ -9,7 +9,9 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { CalendarDays, CircleGauge, Clock, RefreshCw, Users } from 'lucide-react';
 import { QuotaLevelGlyph } from './QuotaLevelGlyph';
 import { Tip } from './Tip';
-import { useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
+import { useSidebarOverlay, useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
+import { elevateAboveOverlayHost, Z_INDEX } from '../layers/zIndex';
+import { useRaceStore } from '../store/raceStore';
 
 
 import {
@@ -792,14 +794,42 @@ export function UsageQuickButton(): JSX.Element {
       });
   }, [open, today]);
 
+  const navEpoch = useChatStore((s) => s.navigationEpoch);
+  const settingsOpen = useChatStore((s) => s.settingsOpen);
+  const usageOpen = useChatStore((s) => s.usageOpen);
+  const archivedOpen = useChatStore((s) => s.archivedOpen);
+  const cronOpen = useChatStore((s) => s.cronOpen);
+  const activeRaceId = useRaceStore((s) => s.activeRaceId);
+  const raceSetupOpen = useRaceStore((s) => s.setupOpen);
+  const raceTuneOpen = useRaceStore((s) => s.tuneOpen);
+  useEffect(() => {
+    window.clearTimeout(timer.current);
+    setOpen(false);
+  }, [navEpoch, settingsOpen, usageOpen, archivedOpen, cronOpen, activeRaceId, raceSetupOpen, raceTuneOpen]);
+
   const show = (): void => {
     window.clearTimeout(timer.current);
-    // 大窗打开（或正在串行等开大窗）期间不弹小窗——否则鼠标移开再移回时
-    // 小窗会浮在大窗之上（z-50 > z-30），视觉重叠。
+    const originEpoch = useChatStore.getState().navigationEpoch;
+    const originRaceId = useRaceStore.getState().activeRaceId;
+    // 大窗或任一壳层/赛马弹层打开（或正在串行等开大窗）期间不弹小窗——否则 240ms 延迟回调
+    // 会让小窗以 shellPopover=50 浮在新打开的壳层（z-30）之上。
     timer.current = window.setTimeout(() => {
-      if (!useChatStore.getState().usageOpen && !bigTimer.current) {
-        setOpen(true);
+      const cs = useChatStore.getState();
+      const rs = useRaceStore.getState();
+      if (
+        cs.navigationEpoch !== originEpoch ||
+        cs.settingsOpen ||
+        cs.usageOpen ||
+        cs.archivedOpen ||
+        cs.cronOpen ||
+        rs.activeRaceId !== originRaceId ||
+        rs.setupOpen ||
+        rs.tuneOpen ||
+        bigTimer.current
+      ) {
+        return;
       }
+      setOpen(true);
     }, 240);
   };
   const hide = (): void => {
@@ -810,17 +840,34 @@ export function UsageQuickButton(): JSX.Element {
     window.clearTimeout(timer.current);
     // 小窗未展示时直接秒开大窗，无需等待收起动画延时
     if (!open && !menuOpen) {
-      useChatStore.setState({ usageOpen: true });
+      useChatStore.getState().openShellView('usage');
       return;
     }
-    // 小窗已展示时先收起（pop-out 160ms）→ 播完再开大窗，两段动画串行不叠影
+    // 小窗已展示时先收起（pop-out 160ms）→ 播完再开大窗，两段动画串行不叠影；
+    // 捕获触发时刻的 navigationEpoch，若等待期间用户导航到其他视图则放弃打开。
+    const originEpoch = useChatStore.getState().navigationEpoch;
+    const originRaceId = useRaceStore.getState().activeRaceId;
     setOpen(false);
     window.clearTimeout(bigTimer.current);
     bigTimer.current = window.setTimeout(() => {
-      useChatStore.setState({ usageOpen: true });
       bigTimer.current = 0;  // 标记串行结束
+      const r = useRaceStore.getState();
+      if (
+        useChatStore.getState().navigationEpoch !== originEpoch ||
+        r.activeRaceId !== originRaceId ||
+        r.setupOpen ||
+        r.tuneOpen
+      ) {
+        return;
+      }
+      useChatStore.getState().openShellView('usage');
     }, MENU_SWAP_MS);
   };
+
+  const sidebarOverlay = useSidebarOverlay();
+  const flyoutZ = sidebarOverlay
+    ? elevateAboveOverlayHost(Z_INDEX.shellPopover, sidebarOverlay.hostZ)
+    : Z_INDEX.shellPopover;
 
   const totals = today?.totals;
   /* totals 未到达时的占位 — 孤立「…」无动效不合规范，统一用行内品牌 spinner */
@@ -841,7 +888,8 @@ export function UsageQuickButton(): JSX.Element {
         <div
           onMouseEnter={show}
           onMouseLeave={hide}
-          className={`fixed bottom-11 left-2 z-50 w-[292px] rounded-xl border border-line bg-bg-input p-3.5 shadow-lg ${leaving ? 'pop-out pointer-events-none' : 'pop-in'}`}
+          style={{ zIndex: flyoutZ }}
+          className={`fixed bottom-11 left-2 w-[292px] rounded-xl border border-line bg-bg-input p-3.5 shadow-lg ${leaving ? 'pop-out pointer-events-none' : 'pop-in'}`}
         >
           <button
             onClick={openBig}

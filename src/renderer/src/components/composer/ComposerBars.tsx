@@ -27,8 +27,7 @@ import type { McpToolSupport, PermissionMode, TowerBranchList } from '@shared/ty
 import { useT, type MsgKey } from '../../i18n';
 import { useChatStore } from '../../store/chatStore';
 import { showToast } from '../../store/toastStore';
-import { useEscClose } from '../../hooks/useEscClose';
-import { useOverlayTransition } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { MOTION_MODAL } from '../../lib/motionTokens';
 import ColumnOverlay from '../ColumnOverlay';
 import { BrandSpinner } from '../brand';
@@ -362,10 +361,9 @@ export function GoalDeleteDialog({
   onClose: () => void;
 }): JSX.Element | null {
   const t = useT();
-  const { mounted, stage } = useOverlayTransition(open, MOTION_MODAL);
+  const { mounted, stage } = useLayerTransition(open, MOTION_MODAL);
   const [alsoStop, setAlsoStop] = useState(true);
   const [pending, setPending] = useState(false);
-  useEscClose(open, onClose);
   if (!mounted) return null;
 
   const confirm = (): void => {
@@ -387,7 +385,16 @@ export function GoalDeleteDialog({
   };
 
   return (
-    <ColumnOverlay z="z-40" className="flex items-center justify-center bg-transparent" onClick={onClose}>
+    <ColumnOverlay
+      z="z-40"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      onEscape={onClose}
+      source="composer.goalDelete"
+      className="flex items-center justify-center bg-transparent"
+      onClick={onClose}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-[420px] max-w-full rounded-modal border border-line bg-bg p-5 shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}

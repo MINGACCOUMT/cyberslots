@@ -742,9 +742,10 @@ export default function NewSessionView(): JSX.Element {
       {error && <div className="max-w-lg rounded-lg bg-err/10 px-4 py-2 text-ui text-err">{error}</div>}
       </div>
 
-      {/* Workspace 卡：新建多目录工作区后选定它直接开会话 */}
+      {/* Workspace 卡：新建多目录工作区后选定它直接开会话；NewSessionView 在 <main isolate> 内且无列宿主，显式走 window 落入全窗根 */}
       <WorkspaceDialog
         open={wsDialogOpen}
+        fallbackScope="window"
         onClose={() => setWsDialogOpen(false)}
         onCreated={(ws) => {
           setWsDialogOpen(false);

@@ -8,12 +8,14 @@
  * 点击代码/终端卡片展开快照预览浮层（opencode/VS Code 悬停预览同款）。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
 import type { AnnotationSelection, ChatSelection, CodeSelection, RaceArtifactSelection, TerminalSelection } from '@shared/types';
 import { isAnnotationSelection, isRaceArtifactSelection, isTerminalSelection, MAX_SELECTION_CHARS, selectionLineCount, selectionRangeLabel } from '../selections';
+import { useEscClose } from '../hooks/useEscClose';
 import { useT } from '../i18n';
+import PopoverSurface from './PopoverSurface';
 import { Tip } from './Tip';
 
 interface Props {
@@ -113,10 +115,11 @@ function CodeOrTerminalChip({
   const rangeLabel = isTerm ? t('selLineCount', { n: lineCount }) : selectionRangeLabel(sel);
   const sourcePath = isTerm ? sel.cwd : sel.path;
   const [preview, setPreview] = useState(false);
+  const chipRef = useRef<HTMLSpanElement | null>(null);
   /** 发送时将被截断（快照超过注入上限）→ 卡片上给个小标记。 */
   const willTruncate = sel.text.length > MAX_SELECTION_CHARS;
   return (
-    <span className="relative">
+    <span ref={chipRef} className="relative">
       <Tip
         content={
           <>
@@ -160,18 +163,20 @@ function CodeOrTerminalChip({
         )}
       </span>
       </Tip>
-      {preview && <SelectionPreview sel={sel} onClose={() => setPreview(false)} />}
+      {preview && <SelectionPreview sel={sel} anchorRef={chipRef} onClose={() => setPreview(false)} />}
     </span>
   );
 }
 
 /** 快照预览浮层：带行号的只读文本（不高亮，速度优先）；
- *  点外侧/Escape 关闭。 */
+ *  走统一 PopoverSurface 与共享 Esc 栈，点外侧/Escape 关闭且不穿透误关外层。 */
 function SelectionPreview({
   sel,
+  anchorRef,
   onClose,
 }: {
   sel: CodeSelection | TerminalSelection;
+  anchorRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
@@ -182,36 +187,39 @@ function SelectionPreview({
     while (arr.length > 1 && arr[arr.length - 1] === '') arr.pop();
     return arr;
   }, [sel.text]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscClose(true, onClose);
   const startLine = isTerm ? 1 : sel.startLine;
   const gutterWidth = String(startLine + lines.length - 1).length;
   const rangeLabel = isTerm ? t('selLineCount', { n: lines.length || 1 }) : selectionRangeLabel(sel);
   const sourcePath = isTerm ? sel.cwd : sel.path;
   return (
-    <>
-      <div className="fixed inset-0 z-30 cursor-default" onClick={onClose} />
-      <div className="absolute left-0 top-full z-40 mt-1.5 w-[440px] max-w-[82vw] overflow-hidden rounded-xl border border-line bg-bg-input shadow-xl">
-        <div className="flex items-center gap-2 border-b border-line px-3 py-1.5">
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-soft" title={sourcePath}>
-            {sourcePath}
-          </span>
-          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{rangeLabel}</span>
-        </div>
-        <div className="flex max-h-60 overflow-auto py-1.5 font-mono text-[11px] leading-[1.45]">
-          <div className="select-none px-2 text-right text-ink-faint/60" style={{ minWidth: `${gutterWidth + 2}ch` }}>
-            {lines.map((_, i) => (
-              <div key={i}>{startLine + i}</div>
-            ))}
-          </div>
-          <pre className="flex-1 whitespace-pre px-2 text-ink">{lines.join('\n')}</pre>
-        </div>
+    <PopoverSurface
+      open
+      anchorRef={anchorRef}
+      align="bottom-start"
+      gap={6}
+      z="z-40"
+      backdropZ="z-30"
+      animated={false}
+      fitViewport
+      onDismiss={onClose}
+      source="selection.preview"
+      className="w-[440px] max-w-[82vw] overflow-hidden rounded-xl border border-line bg-bg-input shadow-xl"
+    >
+      <div className="flex items-center gap-2 border-b border-line px-3 py-1.5">
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-soft" title={sourcePath}>
+          {sourcePath}
+        </span>
+        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{rangeLabel}</span>
       </div>
-    </>
+      <div className="flex max-h-60 overflow-auto py-1.5 font-mono text-[11px] leading-[1.45]">
+        <div className="select-none px-2 text-right text-ink-faint/60" style={{ minWidth: `${gutterWidth + 2}ch` }}>
+          {lines.map((_, i) => (
+            <div key={i}>{startLine + i}</div>
+          ))}
+        </div>
+        <pre className="flex-1 whitespace-pre px-2 text-ink">{lines.join('\n')}</pre>
+      </div>
+    </PopoverSurface>
   );
 }

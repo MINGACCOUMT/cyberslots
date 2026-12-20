@@ -324,14 +324,14 @@ export default function Sidebar({ overlay }: { overlay?: boolean }): JSX.Element
         {/* 左下角功能入口区 — 靠留白分隔，不用分隔线 */}
         <div className="px-2 pb-2 pt-2">
           <button
-            onClick={() => useChatStore.setState({ cronOpen: true })}
+            onClick={() => useChatStore.getState().openShellView('cron')}
             className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
           >
             <CalendarClock size={15} />
             {t('scheduled')}
           </button>
           <button
-            onClick={() => useChatStore.setState({ archivedOpen: true })}
+            onClick={() => useChatStore.getState().openShellView('archived')}
             className="flex w-full items-center gap-2.5 rounded-lg py-2 pl-2 pr-1 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
           >
             <Archive size={15} />
@@ -358,6 +358,7 @@ export default function Sidebar({ overlay }: { overlay?: boolean }): JSX.Element
         <WorkspaceDialog
           open={wsDialog.open}
           editing={wsDialog.editing}
+          fallbackScope="window"
           onClose={() => setWsDialog({ open: false, editing: null })}
           onCreated={(ws) => setFreshWorkspaceId(ws.id)}
         />

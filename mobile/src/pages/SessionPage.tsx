@@ -17,6 +17,7 @@ import { useComposerExpand } from '../hooks/useComposerExpand';
 import { useDocumentDrafts, useDraftInputActions } from '../hooks/useDocumentDrafts';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useAnchoredPopup } from '../hooks/useAnchoredPopup';
+import { MOBILE_Z } from '../layers/zIndex';
 import { useMobileXAgentBridge } from '../hooks/useMobileXAgentComposerPresence';
 import { useEngineSettingsCatalog } from '../hooks/useEngineSettingsCatalog';
 import { useTurnCosts } from '../hooks/useTurnCosts';
@@ -897,14 +898,14 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       bottom: 60,
       left: 8,
       width: Math.min(420, window.innerWidth - 16),
-      zIndex: 40,
+      zIndex: MOBILE_Z.sheet,
     };
   const titleMenuStyle = (): CSSProperties => {
     const a = anchorPoint(titleBtnRef.current);
     if (!a) return {};
     const width = 256;
     const left = Math.max(8, Math.min(a.left - 6, window.innerWidth - width - 8));
-    return { position: 'fixed', top: a.bottom + 6, left, width, zIndex: 40 };
+    return { position: 'fixed', top: a.bottom + 6, left, width, zIndex: MOBILE_Z.sheet };
   };
   const planPopupRef = useAnchoredPopup(planTipMenu.mounted, planPopupStyle);
   const goalPopupRef = useAnchoredPopup(goalTipMenu.mounted, goalPopupStyle);

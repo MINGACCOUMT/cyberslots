@@ -46,6 +46,7 @@ import type { UnifiedMessage } from '@shared/types';
 import { worktreeIsolateIneligibleMessageKey, type WorktreeIsolatePrecheck } from '@shared/worktreeIsolate';
 import type { WebViewState } from '@shared/webBrowser';
 import { useT } from '../i18n';
+import { useEscClose } from '../hooks/useEscClose';
 import { rlog } from '../log/logger';
 import { activeFirstRoots, sessionWorkspaceRoots, worktreeDisplayRoot } from '../workspaceContext';
 import { formatShortcutText, inCodeMirror } from '../shortcuts';
@@ -1353,14 +1354,7 @@ function TermRailButton({
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  useEscClose(open, () => setOpen(false));
 
   return (
     <div className="relative">

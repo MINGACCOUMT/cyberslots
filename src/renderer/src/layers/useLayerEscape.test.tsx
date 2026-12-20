@@ -8,6 +8,8 @@ import { createRoot, type Root } from 'react-dom/client';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useEscClose } from '../hooks/useEscClose';
+import { resetEscapeOrder } from './escapeOrder';
 import { useLayerEscape } from './useLayerEscape';
 
 let container: HTMLDivElement;
@@ -46,10 +48,12 @@ function pressEscape(options: KeyboardEventInit = {}): KeyboardEvent {
 }
 
 beforeEach(() => {
+  resetEscapeOrder();
   document.body.innerHTML = '';
 });
 
 afterEach(async () => {
+  resetEscapeOrder();
   if (root) await act(async () => root!.unmount());
   root = null;
 });
@@ -97,5 +101,133 @@ describe('useLayerEscape', () => {
       pressEscape();
     });
     expect(onA).toHaveBeenCalledTimes(1);
+  });
+
+  it('A(z-50 layer) + B(legacy useEscClose) + C(z-40 layer 且晚挂载) 三层叠加时不死锁，按 Esc 只关 B', async () => {
+    const onA = vi.fn();
+    const onB = vi.fn();
+    const onC = vi.fn();
+
+    function LayerA(): JSX.Element {
+      useLayerEscape(true, onA, { scope: 'window', priority: 50, seq: 1 });
+      return null as never;
+    }
+    function LegacyB(): JSX.Element {
+      useEscClose(true, onB);
+      return null as never;
+    }
+    function LayerC(): JSX.Element {
+      useLayerEscape(true, onC, { scope: 'window', priority: 40, seq: 2 });
+      return null as never;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    // 依次分三个 commit 挂载：A.order < B.order < C.order，但视觉栈顶为 A(50) < B(legacy 晚于 A) 且 C(40) 低于 A
+    await act(async () => {
+      root!.render(<LayerA />);
+    });
+    await act(async () => {
+      root!.render(
+        <>
+          <LayerA />
+          <LegacyB />
+        </>,
+      );
+    });
+    await act(async () => {
+      root!.render(
+        <>
+          <LayerA />
+          <LegacyB />
+          <LayerC />
+        </>,
+      );
+    });
+
+    await act(async () => {
+      pressEscape();
+    });
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(onA).not.toHaveBeenCalled();
+    expect(onC).not.toHaveBeenCalled();
+
+    // 卸载 B 后继续按两次 Esc：必须按 A(50) → C(40) 顺序退出，无死锁
+    await act(async () => {
+      root!.render(
+        <>
+          <LayerA />
+          <LayerC />
+        </>,
+      );
+    });
+    await act(async () => {
+      pressEscape();
+    });
+    expect(onA).toHaveBeenCalledTimes(1);
+    expect(onC).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root!.render(<LayerC />);
+    });
+    await act(async () => {
+      pressEscape();
+    });
+    expect(onC).toHaveBeenCalledTimes(1);
+  });
+
+  it('useEscClose 忽略 isComposing / repeat / 修饰键组合，避免长按连剥或 IME 误关', async () => {
+    const onClose = vi.fn();
+    function LegacyModal(): JSX.Element {
+      useEscClose(true, onClose);
+      return <div>legacy</div>;
+    }
+    await mount(<LegacyModal />);
+    await act(async () => {
+      pressEscape({ isComposing: true });
+      pressEscape({ repeat: true });
+      pressEscape({ ctrlKey: true });
+      pressEscape({ altKey: true });
+      pressEscape({ metaKey: true });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      pressEscape();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('高层 OverlaySurface(z-50, onEscape) 之下后挂低层 Settings(priority=20) 时，Esc 仍先关高层模态', async () => {
+    const onModal = vi.fn();
+    const onSettings = vi.fn();
+    function Modal(): JSX.Element {
+      useLayerEscape(true, onModal, { scope: 'window', priority: 50, seq: 1 });
+      return null as never;
+    }
+    function Settings(): JSX.Element {
+      useLayerEscape(true, onSettings, { scope: 'window', priority: 20, seq: 2 });
+      return null as never;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Modal />);
+    });
+    await act(async () => {
+      root!.render(
+        <>
+          <Modal />
+          <Settings />
+        </>,
+      );
+    });
+    await act(async () => {
+      pressEscape();
+    });
+    expect(onModal).toHaveBeenCalledTimes(1);
+    expect(onSettings).not.toHaveBeenCalled();
   });
 });

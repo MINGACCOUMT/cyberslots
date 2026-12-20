@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { MobileMsgKey } from '../../i18n';
 import type { RemoteEngineSwitchPlan } from '../../rpc/protocol';
+import { MOBILE_Z } from '../../layers/zIndex';
 import { isJumpLockActiveForSession } from '../../services/jumpLockSignal';
 
 export const REFETCH_DELAYS = [150, 1000, 3500];
@@ -275,6 +276,6 @@ export function popupAboveAnchor(
     bottom: window.innerHeight - a.top + opts.gap,
     left: Math.max(8, Math.min(a.left - opts.leftOffset, window.innerWidth - width - 8)),
     width,
-    zIndex: 40,
+    zIndex: MOBILE_Z.sheet,
   };
 }

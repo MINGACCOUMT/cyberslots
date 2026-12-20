@@ -15,11 +15,9 @@ import { Tip } from './Tip';
 import { AppWindow, RotateCw, Send, Trash2, X } from 'lucide-react';
 import { BrandSpinner } from './brand';
 
-import { useEscClose } from '../hooks/useEscClose';
 import { usePasteImages } from '../hooks/usePasteImages';
 import { PastedImageTray } from './PastedImageTray';
-import OverlaySurface from './OverlaySurface';
-import { DialogHeader } from './DialogFrame';
+import DialogFrame, { DialogHeader } from './DialogFrame';
 import { useT } from '../i18n';
 import { useWebExternalAnnotateStore } from '../store/webExternalAnnotateStore';
 
@@ -33,6 +31,7 @@ function EditCanvas(): JSX.Element {
   const regions = useWebExternalAnnotateStore((s) => s.regions);
   const addRegion = useWebExternalAnnotateStore((s) => s.addRegion);
   const setActiveRegion = useWebExternalAnnotateStore((s) => s.setActiveRegion);
+  const sending = useWebExternalAnnotateStore((s) => s.sending);
   const wrapRef = useRef<HTMLDivElement>(null);
   /** 拖拽起点（显示 px，相对截图左上角）；非 null = 拖拽中。 */
   const dragStart = useRef<{ x: number; y: number } | null>(null);
@@ -63,17 +62,29 @@ function EditCanvas(): JSX.Element {
   };
 
   const onMouseDown = (e: React.MouseEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || sending) return;
     dragStart.current = toLocal(e);
     setDraft(null);
     e.preventDefault(); // 禁掉图片拖拽/文本选中
   };
+
+  useEffect(() => {
+    if (sending) {
+      dragStart.current = null;
+      setDraft(null);
+    }
+  }, [sending]);
 
   // 拖拽期间移动/松开挂 window：指针滑出截图区也能连续收尾
   useEffect(() => {
     const onMove = (e: MouseEvent): void => {
       const start = dragStart.current;
       if (!start) return;
+      if (sending) {
+        dragStart.current = null;
+        setDraft(null);
+        return;
+      }
       const cur = toLocal(e);
       const dx = cur.x - start.x;
       const dy = cur.y - start.y;
@@ -84,10 +95,11 @@ function EditCanvas(): JSX.Element {
       const start = dragStart.current;
       dragStart.current = null;
       if (!start) return;
+      setDraft(null);
+      if (sending) return;
       const cur = toLocal(e);
       const w = Math.abs(cur.x - start.x);
       const h = Math.abs(cur.y - start.y);
-      setDraft(null);
       if (w < DRAG_MIN_PX && h < DRAG_MIN_PX) return; // 微小位移 = 误触，不成框
       addRegion({
         x: Math.round(Math.min(start.x, cur.x) * scale),
@@ -113,19 +125,19 @@ function EditCanvas(): JSX.Element {
       <Tip content={t('webExtEditHint')}>
       <div
         ref={wrapRef}
-        className="relative cursor-crosshair select-none"
+        className={`relative select-none ${sending ? 'cursor-wait' : 'cursor-crosshair'}`}
         onMouseDown={onMouseDown}
       >
         <img src={capture.dataUrl} alt={capture.windowTitle} draggable={false} className="block h-auto w-full" />
         {/* 已成框（图像像素 → 显示 px 换算渲染） */}
         {dispW > 0 && regions.map((r, i) => (
-          <Tip content={r.instruction || t('webExtInstructionPlaceholder')}>
+          <Tip key={r.id} content={r.instruction || t('webExtInstructionPlaceholder')}>
           <button
-            key={r.id}
-            className="absolute rounded-md border-2 border-accent bg-accent/10 transition hover:bg-accent/20"
+            disabled={sending}
+            className="absolute rounded-md border-2 border-accent bg-accent/10 transition hover:bg-accent/20 disabled:cursor-wait"
             style={{ left: r.box.x / scale, top: r.box.y / scale, width: r.box.width / scale, height: r.box.height / scale }}
             onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => setActiveRegion(r.id)}
+            onClick={() => { if (!sending) setActiveRegion(r.id); }}
           >
             <span className="absolute -left-1 -top-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">
               {i + 1}
@@ -162,7 +174,6 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
   const updateRegion = useWebExternalAnnotateStore((s) => s.updateRegion);
   const removeRegion = useWebExternalAnnotateStore((s) => s.removeRegion);
   const send = useWebExternalAnnotateStore((s) => s.send);
-  useEscClose(!!phase && !sending, close);
   // 指令输入框贴图：随外部批注消息附件发送（托盘可见才带）
   const paste = usePasteImages();
   useEffect(() => { if (!phase) paste.clear(); }, [phase]);
@@ -178,8 +189,17 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
 
   // 编辑类弹窗：点击空白处不关闭（防误触丢失未保存的标注草稿）；仅 Esc / 关闭按钮可关
   return (
-    <OverlaySurface mode="window" z="z-50" source="web.extAnnotate" className="flex items-center justify-center modal-backdrop">
-      <div data-surface-role="dialog" className="flex h-[86vh] w-[min(1100px,94vw)] flex-col rounded-2xl border border-line bg-bg shadow-2xl">
+    <DialogFrame
+      open={!!phase}
+      mode="window"
+      z="z-50"
+      source="web.extAnnotate"
+      ariaLabel={phase === 'pick' ? t('webExtPickTitle') : t('webExtEditTitle')}
+      onClose={() => {
+        if (!sending) close();
+      }}
+      className="flex h-[86vh] w-[min(1100px,94vw)] flex-col rounded-2xl border border-line bg-bg shadow-2xl"
+    >
         {/* 头行：标题 + 窗口名 + 操作 */}
         <DialogHeader scrollDivider dividerClassName="border-line" className="gap-2 px-4 py-2.5">
           <AppWindow size={15} className="shrink-0 text-accent" />
@@ -206,8 +226,9 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
           )}
           <Tip content={t('cancel')} side="bottom">
           <button
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink active:scale-95 ${phase === 'pick' ? '' : 'ml-auto'}`}
-            onClick={close}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-faint transition hover:bg-bg-hover hover:text-ink active:scale-95 disabled:opacity-40 ${phase === 'pick' ? '' : 'ml-auto'}`}
+            disabled={sending}
+            onClick={() => { if (!sending) close(); }}
             aria-label={t('cancel')}
           >
             <X size={14} />
@@ -283,10 +304,11 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
                             else inputRefs.current.delete(r.id);
                           }}
                           value={r.instruction}
+                          disabled={sending}
                           placeholder={t('webExtInstructionPlaceholder')}
-                          className="w-full rounded border border-line bg-bg px-1.5 py-1 text-[12px] text-ink outline-none focus:border-accent"
+                          className="w-full rounded border border-line bg-bg px-1.5 py-1 text-[12px] text-ink outline-none focus:border-accent disabled:opacity-60"
                           onChange={(e) => updateRegion(r.id, e.target.value)}
-                          onPaste={paste.paste}
+                          onPaste={(e) => { if (!sending) paste.paste(e); }}
                           onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                         />
                         <div className="mt-0.5 text-[10.5px] text-ink-faint">
@@ -295,7 +317,8 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
                       </div>
                       <Tip content={t('webExtDeleteRegion')}>
                       <button
-                        className="mt-1 shrink-0 rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-err"
+                        disabled={sending}
+                        className="mt-1 shrink-0 rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-err disabled:opacity-40"
                         onClick={() => removeRegion(r.id)}
                       >
                         <Trash2 size={12} />
@@ -310,7 +333,7 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
                   )}
                 </div>
                 <div className="shrink-0 border-t border-line p-2.5">
-                  <PastedImageTray images={paste.images} onRemove={paste.remove} className="mb-2" />
+                  <PastedImageTray images={paste.images} onRemove={(id) => { if (!sending) paste.remove(id); }} className="mb-2" />
                   <button
                     className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-ui font-medium text-white transition hover:opacity-90 disabled:opacity-40"
                     disabled={sendDisabled}
@@ -324,7 +347,6 @@ export default function WebExternalAnnotateDialog(): JSX.Element | null {
             </div>
           </>
         )}
-      </div>
-    </OverlaySurface>
+    </DialogFrame>
   );
 }

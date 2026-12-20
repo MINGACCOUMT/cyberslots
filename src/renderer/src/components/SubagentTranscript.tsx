@@ -33,7 +33,7 @@ import { STANDARD_FOLD_DEFAULTS_DESKTOP } from '@shared/transcriptFold';
 import { BrandSpinner } from './brand';
 import type { LayerScope } from '../layers/layerStore';
 import { useResolvedLayerScope } from '../layers/LayerScope';
-import ColumnOverlay from './ColumnOverlay';
+import OverlaySurface, { type OverlaySurfaceMode } from './OverlaySurface';
 import MdLink from './MdLink';
 import { MdRender } from './MdRender';
 import { SubagentStats } from './SubagentStats';
@@ -226,6 +226,7 @@ export function SubagentTranscriptModal({
   cancelBusy,
   onCancel,
   fallbackScope,
+  modeOverride,
   source = 'subagent.transcript',
   bodyOverride,
   onClose,
@@ -256,6 +257,8 @@ export function SubagentTranscriptModal({
   cancelBusy?: boolean;
   onCancel?: () => void;
   fallbackScope?: LayerScope;
+  /** 从 window 作用域弹层（如 WorkflowRail 全景大窗）内打开时显式提升至 window 宿主，防止被外层遮盖。 */
+  modeOverride?: OverlaySurfaceMode;
   source?: string;
   /** 可选自定义主体（替换 SubagentTranscriptBody）：供批量成员选择与无转录旧卡摘要复用同一大窗壳。 */
   bodyOverride?: ReactNode;
@@ -269,9 +272,11 @@ export function SubagentTranscriptModal({
   const modalCls = stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in';
   // column 宿位于 ChatView 标题栏下方，顶缘贴齐内容区上缘（pt-0）防底部横条漏出正文的同心隙；
   // window 宿（如总控台）直达窗顶 y=0，保留 p-4 四周呼吸位避免贴死标题栏。
-  const padCls = placement.scope === 'window' ? 'p-4' : 'px-4 pb-4 pt-0';
+  const effectiveScope = modeOverride ?? placement.scope;
+  const padCls = effectiveScope === 'window' ? 'p-4' : 'px-4 pb-4 pt-0';
   return (
-    <ColumnOverlay
+    <OverlaySurface
+      mode={modeOverride ?? 'column'}
       z="z-50"
       active={open}
       mounted={mounted}
@@ -279,7 +284,7 @@ export function SubagentTranscriptModal({
       onEscape={onClose}
       fallbackScope={fallbackScope}
       source={source}
-      className={`flex items-center justify-center bg-transparent ${padCls} ${backdropCls}`}
+      className={`flex items-center justify-center ${modeOverride === 'window' ? 'modal-backdrop' : 'bg-transparent'} ${padCls} ${backdropCls}`}
       onClick={onClose}
     >
       <div
@@ -348,6 +353,6 @@ export function SubagentTranscriptModal({
           )}
         </div>
       </div>
-    </ColumnOverlay>
+    </OverlaySurface>
   );
 }

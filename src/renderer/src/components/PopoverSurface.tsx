@@ -16,22 +16,22 @@
  * **z / backdropZ 由调用点显式透传**：迁移不得改变层叠。
  */
 
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEventHandler, type RefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useAirspaceIntersection, useLayoutWake } from '../hooks/useAirspaceIntersection';
 import { useDismissOnAncestorScroll } from '../hooks/useDismissOnAncestorScroll';
-import { useLayerParentScope, useLayerRoots } from '../layers/LayerScope';
-import { nextLayerSeq, zPriorityOf } from '../layers/layerStore';
+import { LayerScopeProvider } from '../layers/LayerScope';
+import {
+  anyPopoverSurfaceOpen,
+  useActivePopoverRegistration,
+  useDialogFocusPortal,
+  useWindowPortalLayer,
+} from '../layers/portalLayer';
 import { useSidebarOverlay, useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 
-const activePopoverKeys = new Set<object>();
-
-/** 是否有任一非离场态的 PopoverSurface 正在显示（供快捷键隔离守卫复用）。 */
-export function anyPopoverSurfaceOpen(): boolean {
-  return activePopoverKeys.size > 0;
-}
+export { anyPopoverSurfaceOpen };
 
 export type PopoverAlign =
   | 'bottom-start'
@@ -44,24 +44,6 @@ export type PopoverAlign =
 
 const POSITION_POLL_MS = 250;
 const EDGE_GAP = 8;
-/**
- * LayerRoot(scope="window") 占据 document.body zIndex=60（WINDOW_ROOT_Z）。
- * 当 PopoverSurface 在 window scope（如 Quick Zoom / window DialogFrame）内打开时，
- * 仍 portal 到 document.body，必须把遮罩与面板层叠抬升到 60 之上，避免被父弹窗盖住。
- */
-const WINDOW_POPOVER_BACKDROP_Z = 65;
-const WINDOW_POPOVER_Z = 70;
-const WINDOW_ROOT_Z = 60;
-
-/**
- * 折叠态悬停浮出侧栏宿主处于 hostZ（如 30）；其内门户菜单仍挂载在 document.body，
- * 必须把遮罩与面板等比抬升到 (hostZ, WINDOW_ROOT_Z) 区间：既压过侧栏本体，
- * 又保持遮罩 < 主菜单 < 二级子菜单顺序，且永不越过 window 级 layer root (60)。
- */
-function elevateAboveOverlayHost(priority: number, hostZ: number): number {
-  if (priority >= WINDOW_ROOT_Z) return priority;
-  return Math.min(WINDOW_ROOT_Z - 1, Math.max(priority, hostZ + Math.max(1, Math.ceil(priority / 2))));
-}
 
 type AnchorRect = { left: number; top: number; right: number; bottom: number };
 type PopoverStyle = CSSProperties & { '--popover-avail-h'?: string };
@@ -105,24 +87,31 @@ const noop = (): void => {};
 export default function PopoverSurface({
   open,
   anchorRef,
+  anchorRect,
   align = 'bottom-end',
   gap = 4,
   z = 'z-50',
   backdropZ = 'z-10',
   className = '',
+  panelStyle: extraPanelStyle,
   backdropClassName = '',
   leaving = false,
   animated = true,
   fitViewport = false,
   flipMinBelow = 0,
   onDismiss,
+  onMouseEnter,
+  onMouseLeave,
+  panelRef: externalPanelRef,
   source = 'popover',
   children,
 }: {
   /** 传动画值（open || leaving），让 reason 与离场动画都活到面板卸载。 */
   open: boolean;
-  /** 元素锚点（按钮 / 行 / 行卡片）。 */
+  /** 元素锚点（按钮 / 行 / 行卡片）；提供 anchorRect 时可省略或留空 ref。 */
   anchorRef: RefObject<HTMLElement | null>;
+  /** 可选视口坐标锚定矩形（右键菜单等脱离 DOM 元素直接按精确坐标展开时使用）。 */
+  anchorRect?: AnchorRect | null;
   align?: PopoverAlign;
   gap?: number;
   /** 面板层叠。迁移时显式传调用点既有 z。 */
@@ -130,6 +119,8 @@ export default function PopoverSurface({
   /** 遮罩层叠（默认 z-10；WebBrowserPanel 传 z-40 保持原层叠）。 */
   backdropZ?: string;
   className?: string;
+  /** 可选附加内联样式（如右键菜单显式 maxHeight）。 */
+  panelStyle?: CSSProperties;
   /** 额外遮罩类（如底色）；动效类由 animated 统一施加。 */
   backdropClassName?: string;
   /** 传 useMenuAnimation().leaving；配合 animated 驱动 overlay-out / pop-out。 */
@@ -149,17 +140,22 @@ export default function PopoverSurface({
   flipMinBelow?: number;
   /** 提供时渲染透明遮罩并点击关闭。 */
   onDismiss?: () => void;
+  /** 可选 hover 事件透传（供 SessionUsageChip 等悬浮明细卡维持移入保活）。 */
+  onMouseEnter?: MouseEventHandler<HTMLDivElement>;
+  onMouseLeave?: MouseEventHandler<HTMLDivElement>;
+  /** 可选外部面板 ref（供调用方做非阻断 external pointerdown 判据）。 */
+  panelRef?: RefObject<HTMLDivElement>;
   source?: string;
   children: ReactNode;
 }): JSX.Element | null {
-  const popRef = useRef<HTMLDivElement>(null);
-  const parentScope = useLayerParentScope();
+  const internalPopRef = useRef<HTMLDivElement>(null);
+  const popRef = externalPanelRef ?? internalPopRef;
   const wake = useLayoutWake();
   const [position, setPosition] = useState<PopoverStyle>({ top: EDGE_GAP, right: EDGE_GAP });
 
   const measure = useCallback((): void => {
     const anchorEl = anchorRef.current?.isConnected ? anchorRef.current : null;
-    const anchor: AnchorRect | null = anchorEl ? anchorEl.getBoundingClientRect() : null;
+    const anchor: AnchorRect | null = anchorRect ?? (anchorEl ? anchorEl.getBoundingClientRect() : null);
     if (!anchor) {
       // 锚点缺失只发生在瞬时挂载：放右上角，绝不落在 (0,0)。
       setPosition((prev) => (samePosition(prev, { top: EDGE_GAP, right: EDGE_GAP }) ? prev : { top: EDGE_GAP, right: EDGE_GAP }));
@@ -199,7 +195,7 @@ export default function PopoverSurface({
       }
     }
     setPosition((prev) => (samePosition(prev, next) ? prev : next));
-  }, [anchorRef, align, gap, fitViewport, flipMinBelow]);
+  }, [anchorRef, anchorRect, align, gap, fitViewport, flipMinBelow]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -226,108 +222,93 @@ export default function PopoverSurface({
 
   // 只在自身矩形真的伸进 dock 原生 view 区域时隐藏网页。
   useAirspaceIntersection(popRef, open, 'popover', source);
-  // 有遮罩时才监听祖先滚动；hook 本身无条件调用（React Hook 规则）。
-  useDismissOnAncestorScroll(open && !!onDismiss, anchorRef, popRef, onDismiss ?? noop);
+  // 有遮罩且挂载于 DOM 锚点时才监听祖先滚动；坐标锚定右键菜单（anchorRect）无 DOM 触发器，
+  // 不可走祖先滚动关闭，否则主对话流自动滚动等无关容器滚动会误杀菜单。
+  useDismissOnAncestorScroll(open && !!onDismiss && !anchorRect, anchorRef, popRef, onDismiss ?? noop);
 
-  const roots = useLayerRoots();
-  const inWindowScope = parentScope === 'window';
-  const windowRoot = inWindowScope ? roots.window : null;
   const sidebarOverlay = useSidebarOverlay();
-  const inSidebarOverlay = !!sidebarOverlay && !inWindowScope;
   useSidebarPeekLock(open && !!sidebarOverlay);
+  useActivePopoverRegistration(open && !leaving);
 
-  const activeKeyRef = useRef({});
-  useLayoutEffect(() => {
-    const key = activeKeyRef.current;
-    if (!open || leaving) {
-      activePopoverKeys.delete(key);
-      return;
-    }
-    activePopoverKeys.add(key);
-    return () => {
-      activePopoverKeys.delete(key);
-    };
-  }, [open, leaving]);
-
-  const windowSeqRef = useRef<{ backdrop: number; panel: number }>({ backdrop: 0, panel: 0 });
-  if (inWindowScope && windowRoot && open && windowSeqRef.current.panel === 0) {
-    windowSeqRef.current = {
-      backdrop: nextLayerSeq('window'),
-      panel: nextLayerSeq('window'),
-    };
-  }
-  useLayoutEffect(() => {
-    if (!open || !inWindowScope || !windowRoot) {
-      windowSeqRef.current = { backdrop: 0, panel: 0 };
-    }
-  }, [open, inWindowScope, windowRoot]);
+  const {
+    inWindowScope,
+    resolvedScope,
+    effectivePriority,
+    panelZ,
+    backdropZIndex,
+    pointerRule,
+    portalTarget,
+  } = useWindowPortalLayer({
+    open,
+    leaving,
+    z,
+    backdropZ,
+  });
+  useDialogFocusPortal(popRef, open && !leaving, portalTarget);
 
   if (!open) return null;
 
   const backdropMotion = animated ? (leaving ? 'overlay-out' : 'overlay-in') : '';
   const panelMotion = animated ? (leaving ? 'pop-out pointer-events-none' : 'pop-in') : '';
-  const priority = zPriorityOf(z);
-  const backdropPriority = zPriorityOf(backdropZ);
-  const windowSeqs = windowRoot
-    ? windowSeqRef.current.panel
-      ? windowSeqRef.current
-      : { backdrop: nextLayerSeq('window'), panel: nextLayerSeq('window') }
-    : null;
-  const panelZ = windowRoot
-    ? priority * 100000 + windowSeqs!.panel
-    : inWindowScope
-      ? Math.max(WINDOW_POPOVER_Z, priority)
-      : inSidebarOverlay
-        ? elevateAboveOverlayHost(priority, sidebarOverlay.hostZ)
-        : undefined;
-  const backdropZIndex = windowRoot
-    ? priority * 100000 + windowSeqs!.backdrop
-    : inWindowScope
-      ? Math.min(panelZ! - 1, Math.max(WINDOW_POPOVER_BACKDROP_Z, backdropPriority))
-      : inSidebarOverlay
-        ? Math.min(panelZ! - 1, elevateAboveOverlayHost(backdropPriority, sidebarOverlay.hostZ))
-        : undefined;
-  const pointerRule: CSSProperties | undefined = windowRoot
-    ? { pointerEvents: leaving ? 'none' : 'auto' }
-    : undefined;
-  const panelStyle: PopoverStyle =
-    panelZ !== undefined ? { ...position, zIndex: panelZ, ...pointerRule } : position;
+  const panelStyle: PopoverStyle = {
+    ...position,
+    ...extraPanelStyle,
+    ...(panelZ !== undefined ? { zIndex: panelZ, ...pointerRule } : {}),
+  };
   const backdropStyle: CSSProperties | undefined =
     backdropZIndex !== undefined ? { zIndex: backdropZIndex, ...pointerRule } : undefined;
-  const portalTarget = windowRoot ?? (typeof document !== 'undefined' ? document.body : null);
   if (!portalTarget) return null;
+
+  const content = (
+    <>
+      {onDismiss ? (
+        <div
+          data-layer-popover=""
+          data-airspace-safe="popover-surface"
+          style={backdropStyle}
+          className={`fixed inset-0 ${backdropZ} ${backdropMotion} ${backdropClassName}`}
+          onClick={
+            inWindowScope
+              ? (e) => {
+                  e.stopPropagation();
+                  onDismiss();
+                }
+              : onDismiss
+          }
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (inWindowScope) e.stopPropagation();
+            onDismiss();
+          }}
+        />
+      ) : null}
+      <div
+        ref={popRef}
+        data-layer-popover=""
+        data-airspace-popover
+        data-airspace-safe="popover-surface"
+        style={panelStyle}
+        onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        className={`fixed ${z} ${panelMotion} ${className}`}
+      >
+        {children}
+      </div>
+    </>
+  );
 
   // 原语自身就是合规路径：遮罩/面板的 airspace 由 useAirspaceIntersection 按真实
   // 相交自动登记；声明 safe 让 DEV 现场审计只盯运行期拼出来的裸 fixed 层。
   return createPortal(
     <ConversationSurfaceReset>
-      <>
-        {onDismiss ? (
-          <div
-            data-airspace-safe="popover-surface"
-            style={backdropStyle}
-            className={`fixed inset-0 ${backdropZ} ${backdropMotion} ${backdropClassName}`}
-            onClick={
-              inWindowScope
-                ? (e) => {
-                    e.stopPropagation();
-                    onDismiss();
-                  }
-                : onDismiss
-            }
-          />
-        ) : null}
-        <div
-          ref={popRef}
-          data-airspace-popover
-          data-airspace-safe="popover-surface"
-          style={panelStyle}
-          onClick={inWindowScope ? (e) => e.stopPropagation() : undefined}
-          className={`fixed ${z} ${panelMotion} ${className}`}
-        >
-          {children}
-        </div>
-      </>
+      {resolvedScope ? (
+        <LayerScopeProvider scope={resolvedScope} priority={effectivePriority}>
+          {content}
+        </LayerScopeProvider>
+      ) : (
+        content
+      )}
     </ConversationSurfaceReset>,
     portalTarget,
   );

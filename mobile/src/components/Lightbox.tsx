@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { useT } from '../i18n';
 /**
  * Lightbox — 手机端图片放大查看（全屏 + 触屏手势缩放/平移/换图）：
@@ -620,7 +621,7 @@ export function Lightbox({
   const node = (
     <div
       ref={containerRef}
-      className={`fixed inset-0 z-50 flex items-center justify-center ${leaving ? 'overlay-out' : 'overlay-in'}`}
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} flex items-center justify-center ${leaving ? 'overlay-out' : 'overlay-in'}`}
       style={{
         background: 'rgba(0,0,0,0.88)',
         pointerEvents: leaving ? 'none' : undefined,

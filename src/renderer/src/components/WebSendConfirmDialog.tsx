@@ -2,30 +2,36 @@
  * WebSendConfirmDialog — 主窗全局「工程环境数据外发」脱敏确认浮层外壳（卡片实体在 WebSendConfirmCard）。
  */
 
-import { useEscClose } from '../hooks/useEscClose';
+import { useRef } from 'react';
+
+import { useT } from '../i18n';
 import { useWebSendGateStore } from '../store/webSendGateStore';
-import OverlaySurface from './OverlaySurface';
+import DialogFrame from './DialogFrame';
 import { WebSendConfirmCard, type WebSendConfirmCardProps } from './WebSendConfirmCard';
 
 export { WebSendConfirmCard, type WebSendConfirmCardProps };
 
 export default function WebSendConfirmDialog(): JSX.Element | null {
+  const t = useT();
   const pending = useWebSendGateStore((s) => s.pending);
   const answer = useWebSendGateStore((s) => s.answer);
   const close = (): void => answer(false);
-  useEscClose(!!pending, close);
-  if (!pending) return null;
+  // 离场动画期间 pending 已置 null：保留最后一帧内容防止闪空。
+  const lastRef = useRef(pending);
+  if (pending) lastRef.current = pending;
+  const req = pending ?? lastRef.current;
+  if (!req) return null;
   return (
-    <OverlaySurface
+    <DialogFrame
+      open={!!pending}
+      onClose={close}
+      closeOnBackdrop
       mode="window"
       z="z-50"
       source="web.sendGate"
-      className="flex items-center justify-center modal-backdrop"
-      onClick={close}
+      ariaLabel={t('webGateTitle')}
     >
-      <div onClick={(e) => e.stopPropagation()}>
-        <WebSendConfirmCard req={pending} onAnswer={answer} />
-      </div>
-    </OverlaySurface>
+      <WebSendConfirmCard req={req} onAnswer={answer} />
+    </DialogFrame>
   );
 }

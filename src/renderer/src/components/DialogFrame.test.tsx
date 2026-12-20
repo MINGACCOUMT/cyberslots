@@ -213,4 +213,38 @@ describe('DialogFrame contract', () => {
     expect(ftr.className.split(/\s+/)).toContain('items-end');
     expect(ftr.className.split(/\s+/)).not.toContain('items-center');
   });
+
+  it('初始聚焦与 Tab trap 跳过 [hidden] / [inert] / disabled 控件', async () => {
+    await mount(
+      <DialogFrame open onClose={() => undefined} ariaLabel="hidden-inert-test">
+        <button disabled data-testid="disabled-btn">disabled</button>
+        <div hidden>
+          <button data-testid="hidden-btn">hidden</button>
+        </div>
+        <button data-testid="first-visible">first</button>
+        <button data-testid="last-visible">last</button>
+        <div ref={(el) => { el?.setAttribute('inert', ''); }}>
+          <button data-testid="inert-btn">inert</button>
+        </div>
+      </DialogFrame>,
+    );
+    const first = document.querySelector<HTMLButtonElement>('[data-testid="first-visible"]')!;
+    const last = document.querySelector<HTMLButtonElement>('[data-testid="last-visible"]')!;
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    const tabEvt = key('keydown', { key: 'Tab' });
+    await act(async () => {
+      last.dispatchEvent(tabEvt);
+    });
+    expect(tabEvt.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    const shiftTabEvt = key('keydown', { key: 'Tab', shiftKey: true });
+    await act(async () => {
+      first.dispatchEvent(shiftTabEvt);
+    });
+    expect(shiftTabEvt.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
 });

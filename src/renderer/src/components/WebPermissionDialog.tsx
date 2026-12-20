@@ -13,14 +13,11 @@ import { Bell, ExternalLink, MapPin, Maximize, Mic, MousePointer2, ShieldQuestio
 import { useRef } from 'react';
 import type { ComponentType } from 'react';
 
-import { useEscClose } from '../hooks/useEscClose';
-import { MODAL_DURATION, useOverlayTransition } from '../hooks/useOverlayTransition';
 import { useT } from '../i18n';
 import { useWebPermissionStore } from '../store/webPermissionStore';
 import { Tip } from './Tip';
 import { IconButton } from './IconButton';
-import OverlaySurface from './OverlaySurface';
-import { DialogFooter, DialogHeader } from './DialogFrame';
+import DialogFrame, { DialogFooter, DialogHeader } from './DialogFrame';
 
 type PermIcon = ComponentType<{ size?: number | string; className?: string }>;
 
@@ -28,15 +25,13 @@ export default function WebPermissionDialog(): JSX.Element | null {
   const t = useT();
   const pending = useWebPermissionStore((s) => s.pending);
   const answer = useWebPermissionStore((s) => s.answer);
-  const { mounted, stage } = useOverlayTransition(!!pending, MODAL_DURATION);
   const close = (): void => answer('deny');
-  useEscClose(!!pending, close);
   // 离场动画期间 pending 已置 null：保留最后一帧内容防止闪空。
   const lastRef = useRef(pending);
   if (pending) lastRef.current = pending;
   const ask = pending ?? lastRef.current;
 
-  if (!mounted || !ask) return null;
+  if (!ask) return null;
 
   const isExternal = ask.permission === 'openExternal';
   const hasVideo = ask.mediaTypes?.includes('video') === true;
@@ -57,18 +52,16 @@ export default function WebPermissionDialog(): JSX.Element | null {
   const knownTitles = ['openExternal', 'geolocation', 'notifications', 'media', 'pointerLock', 'fullscreen'];
 
   return (
-    <OverlaySurface
+    <DialogFrame
+      open={!!pending}
+      onClose={close}
+      closeOnBackdrop
       mode="window"
       z="z-50"
       source="web.permission"
-      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
-      onClick={close}
+      ariaLabel={title}
+      className="w-[440px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl"
     >
-      <div
-        data-surface-role="dialog"
-        onClick={(e) => e.stopPropagation()}
-        className={`w-[440px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl ${stage === 'leaving' ? 'modal-scale-out' : 'modal-scale-in'}`}
-      >
         {/* 标题行：权限类型图标 + 类型化标题 + 右上角关闭（=拒绝本次）；静态确认弹窗去硬线（公理 D3） */}
         <DialogHeader className="gap-2 px-4 pb-1 pt-3.5">
           <Icon size={16} className="shrink-0 text-accent" />
@@ -146,7 +139,6 @@ export default function WebPermissionDialog(): JSX.Element | null {
             {isExternal ? t('webExtOpen') : t('webPermAllow')}
           </button>
         </DialogFooter>
-      </div>
-    </OverlaySurface>
+    </DialogFrame>
   );
 }

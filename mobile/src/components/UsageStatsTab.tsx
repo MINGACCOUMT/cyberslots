@@ -13,6 +13,7 @@ import type { EngineInfo, OmpAccountQuota, OmpQuotaWindow, ProviderQuotaInfo, Us
 import { client, useRemoteStore } from '../store/remoteStore';
 import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useBackIntercept } from '../hooks/useBackIntercept';
+import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { haptics } from '../services/haptics';
 import { BrandSpinner } from './BrandSpinner';
 import { BrandHero } from './BrandHero';
@@ -135,18 +136,15 @@ function ModelSortMenu({ open, current, anchorRect, onSelect, onClose }: ModelSo
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 select-none"
+      className={`fixed inset-0 ${MOBILE_Z_CLASS.highSheet} select-none`}
+      style={leaving ? { pointerEvents: 'none' } : undefined}
       onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-      onTouchStart={(e) => {
         e.stopPropagation();
         onClose();
       }}
     >
       <div
-        className={`absolute z-50 flex flex-col overflow-hidden rounded-2xl border border-line p-1 shadow-2xl backdrop-blur-xl transition-transform ${
+        className={`absolute ${MOBILE_Z_CLASS.highSheet} flex flex-col overflow-hidden rounded-2xl border border-line p-1 shadow-2xl backdrop-blur-xl transition-transform ${
           leaving ? 'pop-out' : 'pop-in'
         }`}
         style={{
@@ -158,7 +156,6 @@ function ModelSortMenu({ open, current, anchorRect, onSelect, onClose }: ModelSo
           pointerEvents: leaving ? 'none' : undefined,
         }}
         onClick={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
       >
         {SORT_OPTIONS.map((opt) => {
           const active = current.key === opt.key;

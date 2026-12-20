@@ -11,6 +11,7 @@ import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react';
 import { useMenuAnimation } from '../hooks/useMenuAnimation';
 import { useToastStore, type ToastItem, type ToastKind } from '../store/toastStore';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { BrandSpinner } from './brand';
 
 const DEFAULT_TOAST_DURATION = 3000;
@@ -64,7 +65,8 @@ export default function Toast(): JSX.Element | null {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none"
+      style={{ zIndex: Z_INDEX.toast }}
+      className="pointer-events-none fixed inset-x-0 top-12 flex justify-center px-4 select-none"
     >
       <div
         onClick={dismiss}

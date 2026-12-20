@@ -4,7 +4,6 @@
  */
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { ArrowLeft, Code2, Eye, ExternalLink, MessageSquarePlus, MoreHorizontal, Pencil, Save, TriangleAlert, WrapText, X } from 'lucide-react';
 
 import {
@@ -16,11 +15,13 @@ import { useChatStore, type FilePreviewMode } from '../../store/chatStore';
 import { useT } from '../../i18n';
 import { useEscClose } from '../../hooks/useEscClose';
 import { useMenuAnimation } from '../../hooks/useMenuAnimation';
-import { MODAL_DURATION, useOverlayTransition } from '../../hooks/useOverlayTransition';
+import { MODAL_DURATION } from '../../hooks/useOverlayTransition';
+import { useLayerTransition } from '../../layers/useLayerTransition';
 import { formatShortcutText } from '../../shortcuts';
 import { BrandSpinner } from '../brand';
 import { FileLabel } from '../changedFilePath';
 import { Tip } from '../Tip';
+import OverlaySurface from '../OverlaySurface';
 import PopoverSurface from '../PopoverSurface';
 import { OPEN_TARGETS } from '../openTargetIcons';
 import { IconBtn } from './FilePreviewPanels';
@@ -672,7 +673,6 @@ export function UnsavedChangesDialog({
   onSaveConfirm: () => void;
 }): JSX.Element | null {
   const t = useT();
-  useEscClose(open && !saving, onCancel);
   useEffect(() => {
     if (!open) return;
     const onCaptureSave = (e: KeyboardEvent): void => {
@@ -684,14 +684,23 @@ export function UnsavedChangesDialog({
     window.addEventListener('keydown', onCaptureSave, { capture: true });
     return () => window.removeEventListener('keydown', onCaptureSave, { capture: true });
   }, [open]);
-  const { mounted, stage } = useOverlayTransition(open, MODAL_DURATION);
+  const { mounted, stage } = useLayerTransition(open, MODAL_DURATION);
   if (!mounted) return null;
 
-  return createPortal(
-    <div
-      data-airspace-safe="fp-unsaved"
-      className={`fixed inset-0 z-40 flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+  // 位于右侧栏（处于 ChatView column 作用域内），必须显式 mode="window" 覆盖全窗而非落进左侧对话列。
+  return (
+    <OverlaySurface
+      mode="window"
+      z="z-50"
+      active={open}
+      mounted={mounted}
+      leaving={stage === 'leaving'}
+      source="workspace.fpUnsaved"
+      onEscape={() => {
+        if (!saving) onCancel();
+      }}
       onClick={saving ? undefined : onCancel}
+      className={`flex items-center justify-center modal-backdrop ${stage === 'leaving' ? 'overlay-fade-out' : 'overlay-fade-in'}`}
     >
       <div
         role="dialog"
@@ -713,7 +722,6 @@ export function UnsavedChangesDialog({
           onSave={onSaveConfirm}
         />
       </div>
-    </div>,
-    document.body,
+    </OverlaySurface>
   );
 }

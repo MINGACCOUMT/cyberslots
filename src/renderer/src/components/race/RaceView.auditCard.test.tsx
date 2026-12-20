@@ -193,18 +193,24 @@ describe('AuditCard · 审计中实时进展', () => {
     });
 
     // 弹层出现且去掉了顶部 header 与「直播 / 轨迹」双页签，关闭按钮收归泳道头，正文可放大观看
-    const overlay = document.querySelector('div.fixed.z-50');
+    const overlay = document.querySelector('[data-layer-source="race.laneZoom"]');
     expect(overlay).not.toBeNull();
     expect(overlay!.textContent).not.toContain('直播');
     expect(overlay!.textContent).not.toContain('轨迹');
     expect(overlay!.querySelector('button[aria-label="关闭（Esc）"]')).not.toBeNull();
     expect(overlay!.textContent).toContain('正在对照最终方案复查第 3 处越权写入');
 
-    // Esc 关闭
+    // Esc 关闭（契约 226：先进入 leaving 态让出指针，动画播完后卸载）
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
-    expect(document.querySelector('div.fixed.z-50')).toBeNull();
+    const leavingEl = document.querySelector<HTMLElement>('[data-layer-source="race.laneZoom"]');
+    expect(leavingEl?.className).toContain('overlay-fade-out');
+    expect(leavingEl?.style.pointerEvents).toBe('none');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')).toBeNull();
   });
   it('有会话才给泳道：无会话时退回如实的等待态，绝不谎报「已停止」', async () => {
     // `setStage('auditing')` 与 auditor 会话 spawn 之间有真实窗口（中间还夹着
@@ -309,7 +315,7 @@ describe('AuditCard · 审计中实时进展', () => {
     await act(async () => {
       zoomBtn!.click();
     });
-    expect(document.querySelector('div.fixed.z-50')?.textContent).toContain('仍在审计中…');
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')?.textContent).toContain('仍在审计中…');
     await act(async () => {
       liveRoot.render(
         <AuditCard
@@ -321,7 +327,27 @@ describe('AuditCard · 审计中实时进展', () => {
         />,
       );
     });
-    expect(document.querySelector('div.fixed.z-50')).toBeNull();
+    const leavingZoom = document.querySelector<HTMLElement>('[data-layer-source="race.laneZoom"]');
+    expect(leavingZoom?.className).toContain('overlay-fade-out');
+    expect(leavingZoom?.style.pointerEvents).toBe('none');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')).toBeNull();
+
+    // 下一轮修复重回 auditing 时，已自动收起的 LaneZoom 不得自行复活弹出
+    await act(async () => {
+      liveRoot.render(
+        <AuditCard
+          race={liveAuditRace(
+            { stage: 'auditing', repairRound: 1, error: undefined },
+            { sessionStatuses: { auditor: 'running' } },
+          )}
+          layout="dock"
+        />,
+      );
+    });
+    expect(document.querySelector('[data-layer-source="race.laneZoom"]')).toBeNull();
   });
 
   it('回合收笔结算窗（memberStatus=running）内不闪「已停止」，settled 后落「已停止」', async () => {
@@ -375,7 +401,7 @@ describe('AuditCard · 审计中实时进展', () => {
     await act(async () => {
       zoomBtn!.click();
     });
-    const overlay = document.querySelector('div.fixed.z-50');
+    const overlay = document.querySelector('[data-layer-source="race.laneZoom"]');
     expect(overlay?.textContent).toContain('复审中');
     expect(overlay?.textContent).not.toContain('已冲线');
   });
@@ -445,14 +471,14 @@ describe('AuditCard · 完成页三态', () => {
     await act(async () => {
       (c.querySelector('svg.lucide-maximize2')!.closest('button') as HTMLElement).click();
     });
-    const overlay = document.querySelector('div.fixed.z-50');
+    const overlay = document.querySelector('[data-layer-source="race.artifactZoom"]');
     expect(overlay).not.toBeNull();
     expect(overlay!.textContent).toContain('零写盘被违反');
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
-    expect(document.querySelector('div.fixed.z-50')).toBeNull();
+    expect(document.querySelector('[data-layer-source="race.artifactZoom"]')).toBeNull();
   });
 
   it('done + 未通过但无 body：⤢ 兜底为 issues 的 markdown 列表', async () => {
@@ -462,7 +488,7 @@ describe('AuditCard · 完成页三态', () => {
     await act(async () => {
       (c.querySelector('svg.lucide-maximize2')!.closest('button') as HTMLElement).click();
     });
-    const overlay = document.querySelector('div.fixed.z-50');
+    const overlay = document.querySelector('[data-layer-source="race.artifactZoom"]');
     expect(overlay).not.toBeNull();
     expect(overlay!.textContent).toContain('越权写入');
   });

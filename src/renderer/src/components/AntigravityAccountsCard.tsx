@@ -146,8 +146,8 @@ function DesktopAccountOverflowMenu({
         anchorRef={btnRef}
         align="bottom-end"
         fitViewport
-        z="z-[70]"
-        backdropZ="z-[60]"
+        z="z-50"
+        backdropZ="z-40"
         source="antigravity.accountMenu"
         onDismiss={onClose}
         className="min-w-36 rounded-xl border border-line/70 bg-bg-input p-1 shadow-xl"

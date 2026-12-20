@@ -306,7 +306,7 @@ describe('JudgePanel · 方案一结构收敛（单主轴聚焦 + 参考条）',
     await act(async () => {
       zoomBtn!.click();
     });
-    const overlay = container.querySelector('[data-airspace-safe="race-view-overlay"]');
+    const overlay = document.querySelector('[data-layer-source="race.laneZoom"]');
     expect(overlay).not.toBeNull();
     expect(overlay!.textContent).not.toContain('直播');
     expect(overlay!.textContent).not.toContain('轨迹');

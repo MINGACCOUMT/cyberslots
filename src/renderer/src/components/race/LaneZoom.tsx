@@ -7,12 +7,16 @@
 import type { RaceTerminalRoleState } from '@shared/raceViewModel';
 import { X } from 'lucide-react';
 
-import { useEscClose } from '../../hooks/useEscClose';
 import { useT } from '../../i18n';
+import { useLayerTransition } from '../../layers/useLayerTransition';
+import { MOTION_MODAL } from '../../lib/motionTokens';
 import { IconButton } from '../IconButton';
+import OverlaySurface from '../OverlaySurface';
 import RaceLane from './RaceLane';
 
-export function LaneZoom({ title, subtitle, badge, sessionId, tone = 'neutral', running, finished, terminalState, runningLabel, finishedLabel, onClose }: {
+export function LaneZoom({ open = true, title, subtitle, badge, sessionId, tone = 'neutral', running, finished, terminalState, runningLabel, finishedLabel, onClose }: {
+  /** 控制进离场动画（契约 226）；默认 true 保持既有独立单测兼容。 */
+  open?: boolean;
   title: string;
   subtitle: string;
   /** 角色徽标短名（缺省时 RaceLane 会退回取标题末字 —— 中文名会得到「者」这类残片，
@@ -29,14 +33,26 @@ export function LaneZoom({ title, subtitle, badge, sessionId, tone = 'neutral', 
   /** 覆盖已交卷状态文案（如未完赛闭环中的「待审阅」）。 */
   finishedLabel?: string;
   onClose: () => void;
-}): JSX.Element {
+}): JSX.Element | null {
   const t = useT();
-  useEscClose(true, onClose);
+  const { mounted, stage } = useLayerTransition(open, MOTION_MODAL);
+  if (!mounted) return null;
+  const leaving = stage === 'leaving';
   return (
-    <div data-airspace-safe="race-view-overlay" className="fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-8" onClick={onClose}>
+    <OverlaySurface
+      mode="window"
+      z="z-50"
+      active={open}
+      mounted={mounted}
+      leaving={leaving}
+      source="race.laneZoom"
+      onEscape={onClose}
+      onClick={onClose}
+      className={`flex items-center justify-center modal-backdrop p-8 ${leaving ? 'overlay-fade-out' : 'overlay-fade-in'}`}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-4xl flex-col rounded-2xl border border-line bg-bg shadow-2xl"
+        className={`flex h-full w-full max-w-4xl flex-col rounded-2xl border border-line bg-bg shadow-2xl ${leaving ? 'modal-scale-out' : 'modal-scale-in'}`}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5 pb-4">
           <RaceLane
@@ -64,6 +80,6 @@ export function LaneZoom({ title, subtitle, badge, sessionId, tone = 'neutral', 
           />
         </div>
       </div>
-    </div>
+    </OverlaySurface>
   );
 }

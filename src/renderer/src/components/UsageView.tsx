@@ -43,7 +43,8 @@ import { filterAvailableEngines } from '@shared/engineAvailability';
 import { formatTrendTickLabel, hourLabel, sameDay, two } from '@shared/dates';
 import type { EngineId, ModelUsageRow, OffpeakTimezone, PricingTier, UsageBucket, UsageStatsResult } from '@shared/types';
 import { windowToDisplay } from '@shared/offpeakWindow';
-import { useEscClose } from '../hooks/useEscClose';
+import { useLayerEscape } from '../layers/useLayerEscape';
+import { ESCAPE_PRIORITY, Z_CLASS } from '../layers/zIndex';
 import { useOverlayTransition } from '../hooks/useOverlayTransition';
 import { useChatStore } from '../store/chatStore';
 import { useAirspaceLayer } from '../store/airspaceStore';
@@ -186,7 +187,10 @@ export default function UsageView(): JSX.Element | null {
     }
   }, [engine, availability]);
 
-  useEscClose(open, () => useChatStore.setState({ usageOpen: false }));
+  useLayerEscape(open, () => useChatStore.setState({ usageOpen: false }), {
+    scope: 'window',
+    priority: ESCAPE_PRIORITY.shellView,
+  });
   const { mounted, stage } = useOverlayTransition(open);
   // airspace：用量视图覆盖主区并伸进 dock 区；view 类 reason 不渲染提示。
   useAirspaceLayer(mounted, 'view', 'view.usage');
@@ -226,7 +230,7 @@ export default function UsageView(): JSX.Element | null {
     }`;
 
   return (
-    <div className={`absolute inset-0 z-30 flex flex-col bg-bg-canvas ${stage === 'leaving' ? 'overlay-slide-out' : 'overlay-slide-in'}`}>
+    <div className={`absolute inset-0 ${Z_CLASS.shellOverlay} flex flex-col bg-bg-canvas ${stage === 'leaving' ? 'overlay-slide-out' : 'overlay-slide-in'}`}>
       {/* 返回按钮 — 绝对定位在左上角，顶部轴线与主内容区标题水平贯通对齐，不额外下顶内容 */}
       <div className="pointer-events-none absolute left-6 top-2.5 z-20">
         <button

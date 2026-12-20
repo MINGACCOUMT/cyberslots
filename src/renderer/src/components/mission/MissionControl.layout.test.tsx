@@ -405,7 +405,7 @@ describe('MissionControl 顶栏与全局条带布局', () => {
     await act(async () => {
       stopBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    const confirmBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === '全部停止');
+    const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === '全部停止');
     expect(confirmBtn).toBeDefined();
     await act(async () => {
       confirmBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));

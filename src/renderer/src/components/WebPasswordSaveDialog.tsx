@@ -18,6 +18,7 @@ import { useEscClose } from '../hooks/useEscClose';
 import { useT } from '../i18n';
 import { useAirspaceStore } from '../store/airspaceStore';
 import { useWebPasswordStore } from '../store/webPasswordStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { Tip } from './Tip';
 import { WebPasswordSaveCard, type WebPasswordSaveCardProps } from './WebPasswordSaveCard';
 
@@ -210,14 +211,14 @@ export default function WebPasswordSaveDialog({
     );
   }
 
-  const posStyle = globalPositionStyle(dockBox, collapsed);
+  const posStyle: CSSProperties = { ...globalPositionStyle(dockBox, collapsed), zIndex: Z_INDEX.shellPopover };
   if (collapsed) {
     return (
       <div
         ref={boxRef}
         data-web-password-collapsed
         style={posStyle}
-        className="fixed top-14 z-50 pop-in"
+        className="fixed top-14 pop-in"
       >
         <Tip content={t('webPwSaveCollapsedTip', { origin: pending.origin })} side="bottom" align="end">
           <button
@@ -243,7 +244,7 @@ export default function WebPasswordSaveDialog({
       boxRef={boxRef}
       guardKey={expandNonce}
       style={posStyle}
-      className="fixed top-14 z-50"
+      className="fixed top-14"
     />
   );
 }

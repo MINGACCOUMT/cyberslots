@@ -14,6 +14,7 @@ import { AlertTriangle, X } from 'lucide-react';
 
 import { baseName } from '@shared/format';
 import type { SessionChangeEntry, UndoPreview, UndoSkipReason } from '@shared/ipc';
+import { useAirspaceIntersection } from '../hooks/useAirspaceIntersection';
 import { useEscClose } from '../hooks/useEscClose';
 import { useT } from '../i18n';
 import type { MsgKey } from '../i18n';
@@ -21,6 +22,7 @@ import { BrandSpinner } from './brand';
 import ColumnOverlay from './ColumnOverlay';
 import { COLUMN_DIALOG_WIDTH, DialogFooter, DialogHeader } from './DialogFrame';
 import { useTopOverlaySlot } from '../store/topOverlayStore';
+import { Z_INDEX } from '../layers/zIndex';
 import { IconButton } from './IconButton';
 import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 import { Tip } from './Tip';
@@ -64,6 +66,7 @@ export default function UndoConfirmDialog({
   // 防重复确认；确认后关闭进度卡/成功回调都只 onClose 一次。
   const busyRef = useRef(false);
   const closedRef = useRef(false);
+  const progressRef = useRef<HTMLDivElement>(null);
 
   const close = (): void => {
     if (closedRef.current) return;
@@ -77,6 +80,9 @@ export default function UndoConfirmDialog({
   // （否则同一失败会先 toast、3s 后再补一张卡，重复且抖动）。故只在 busy（纯进行中）
   // 时请求槽位。
   const granted = useTopOverlaySlot('undo', busy && !error);
+  const showProgressCard = Boolean((busy || error) && (granted || error));
+  // 进度卡与右侧 dock 原生 WebContentsView 真实相交时才登记 airspace reason。
+  useAirspaceIntersection(progressRef, showProgressCard, 'popover', 'undo.progress');
 
   const confirm = (): void => {
     if (busyRef.current) return;
@@ -99,19 +105,20 @@ export default function UndoConfirmDialog({
   //
   // 必须 portal 到视口层（body），**不能留在消息内容平面里**：本组件由
   // `UserBubble` 就地挂载，祖先 `ChatView` 的 contentRef 带 `isolate`（契约 480），
-  // 内容内部任何 z-index 只在该平面内比较 —— `z-[70]` 出不去，卡片会被同列更靠后的
+  // 内容内部任何 z-index 只在该平面内比较 —— 出不去的话卡片会被同列更靠后的
   // 视口控件（QuestionPin 提问胶囊 `z-10`）与右侧面板按 DOM 顺序整块盖住。
-  // 顶部通知位（Toast / 通知气泡 / 设置生效）本来就都挂在 App 根，这里补齐同一层。
-  if ((busy || error) && (granted || error)) {
+  // 顶部通知位（Toast / 通知气泡 / 设置生效）均统一使用 `Z_INDEX.toast`（75）挂在视口层。
+  if (showProgressCard) {
     return createPortal(
       <ConversationSurfaceReset>
         <div
           data-airspace-safe="undo-progress-top-center"
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 top-12 z-[70] flex justify-center px-4 select-none pop-in"
+          style={{ zIndex: Z_INDEX.toast }}
+          className="pointer-events-none fixed inset-x-0 top-12 flex justify-center px-4 select-none pop-in"
         >
-          <div className="pointer-events-auto w-full max-w-[560px] rounded-2xl border border-line bg-bg-panel shadow-2xl">
+          <div ref={progressRef} className="pointer-events-auto w-full max-w-[560px] rounded-2xl border border-line bg-bg-panel shadow-2xl">
             <div className="flex items-center gap-1.5 px-4 pb-1 pt-3">
               <BrandSpinner size={14} className="shrink-0 self-center text-accent" />
               <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-[22px] text-ink">
