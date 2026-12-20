@@ -32,7 +32,7 @@
 - **`src/renderer/src/hooks/useEngineCatalogs.ts`**：`source` 与全部读取方法改用 `useMemo` / `useCallback` 稳定引用（此前每次渲染重建，正是 `useEngineRoleSelection` 依赖抖动与 `ScheduledView` 两处 `eslint-disable-next-line react-hooks/exhaustive-deps` 的根因），并新增 `catalogKnown(engine)` / `modelKnown(engine, modelId)` 两个能力面。
 - **`src/renderer/src/hooks/useEngineTargetResolver.ts`**：新增纯工厂 `createDesktopTargetResolver(catalogs, engineDefaults)` + 薄 hook `useEngineTargetResolver(active)`，一次给出 `{ catalogs, engineDefaults, resolveTarget }`，内部完成「目录就绪判定 + 默认模型 + 档位 + 模型级 `defaultEffort` + DSH preset」。对 `defaultEffort` / `catalogKnown` / `modelKnown` **全部可选链兼容**（`RoleTuneDialog.test.tsx` 这类局部目录 mock 不会因缺方法而炸）。
 - **五处消费方统一改吃 `resolveTarget`**：
-  - `composer/XAgentPopover.tsx`：摘要行直接拼「模型 · 思考深度 · 模式」，展开区模型行 / 档位按钮 / 模式下拉直接回显有效值；`aria-pressed` 跟有效档位走；点回默认值即清覆盖。取 `fallbackToMaxEffort: false` + `'clear-when-no-efforts'`，与后端 `resolveXAgentTarget` 完全同口径。
+  - `composer/XAgentPopover.tsx`：参数分组卡默认常驻（无折叠汇总条 / 无「模型 · 思考深度 · 模式」摘要行），模型行 / 内联档位按钮 / 模式下拉直接回显有效值；`aria-pressed` 跟有效档位走；点回默认值即清覆盖。取 `fallbackToMaxEffort: false` + `'clear-when-no-efforts'`，与后端 `resolveXAgentTarget` 完全同口径。
   - `ScheduledView.tsx`：删掉 `antigravityModels` 订阅、内联解析块与两处 `eslint-disable`；解析结果同时喂 `useCronEditorController.resolveEngineDefaults`（切引擎/切模型/提交时物化快照）。
   - `useEngineRoleSelection.ts`：改用 `resolveTarget`，`applyConcreteRoleChange` / `reconcileConcreteDrafts` 走 `materializeTargetOverride`；设置面 `applyFollowDefaultRolePatch` 走 `normalizeLinkedOverride(..., 'empty-string')`。
   - `race/RaceRoleRows.tsx`：props 从 7 项瘦到 `modelOptions + resolveTarget`（删 `mode` / `effortOptions` / `defaultModel` / `defaultEffort` / `engineDefaults`），行内只调一次解析，**保持受控展示组件、不订阅 store**。

@@ -155,3 +155,22 @@ src/main/remote (rpcHandler / remoteService) ───────────�
 **验证**：真实 `~/.claude/settings.json` 探针（`readClaudeSnapshotAsync` → `claudeModelOptions`）输出 `sonnet → wb/g:deepseek-flash（Sonnet）` 等 5 个别名槽位；定向 `npx vitest run src/main/remote src/main/engine/claude` **103 文件 / 1099 例全绿**，设置页 + 共享目录 + 快照/竞态相关 **11 文件 / 99 例全绿**；`tsc` web / node / tests / mobile 四配置 0 错误；`npm run typecheck:web` 全静态门禁链通过；按契约 417 **未跑全量**。
 
 **待用户实测**：设置 → 引擎 → Claude Code →「新会话默认 → 模型」应显示 `wb/g:deepseek-flash（Sonnet）` 等实际模型名，不再只显示「Claude Sonnet」；对话内模型列表保持原样；手机端设置 → 引擎 → Claude Code → 默认模型同文案。
+
+## 13. 2026-12-20 追加：Codex Provider 审核收口、免确认直切与仪表盘标题复用 `ModelPillLabel`（代码提交 `430e75ea`）
+
+**背景与判据**：在基线提交 `205e3d3e` 落地 Codex 会话级 Provider 轴与双端 `ModelPillLabel` 后，两轮只读 XAgent 复审检出若干安全/一致性/作用域缺口，且用户实际使用中反馈两处交互摩擦：① 每次切换 Codex Provider 都弹出「重建线程」确认框；② 模型选择器仪表盘标题里长 Provider 前缀将模型名尾部截断（如 `deepseek-official/DeepSeek-V4.1-F…`），而输入框底栏已按 `max-w-[72px] shrink-[2]` 优先保住模型名。属**安全与一致性加固 + 交互设计优化**。
+
+**关键改动**
+
+| 层面 | 文件 | 要点 |
+|---|---|---|
+| 配置安全与脱敏 | `src/main/config/codexProviders.ts` | `sanitizePublicBaseUrl` 剥离 userinfo/query/fragment（畸形 URL 返回空串，完整 `rawBaseUrl` 仅留主进程内部发现使用）；明文 `http://` `/models` 发现拦截任意鉴权材料、非 `Accept` 自定义头及 URL 内嵌凭据 |
+| 切换事务与回滚 | `src/main/engine/session/sessionProviderSwitch.ts`、`contextSeedStore.ts`、`SessionManager.ts`、`sessionLifecycleOpsCoordinator.ts` | 入口单调请求序号 + `providerSwitchEpoch` + 锁内重验配置与默认值签名防慢请求覆盖与 TOCTOU；新增 `restoreSeedFile` 原子恢复已有外置种子（仅原为空时删文件）；赛马角色独立按 `parentSessionId` 继承同引擎宿主 `codexProviderId` |
+| 作用域与目录统一 | `src/shared/codexProvider.ts`、`src/shared/modelCatalog.ts`、`mobile/src/components/engineTargetModel.ts`、`mobile/src/pages/SettingsPage.tsx`、`src/renderer/src/components/composer/useModelPicker.ts`、`useComposerMenusAndHotkeys.ts`、`composerBarLayout.ts`、`SideChatPanel.tsx`、`effort.ts`、`sessionSettingController.ts`、`modelContextWindow.ts` | `realChoiceCount` 排除 `openai-auth-missing`（未登录默认 `openai` + 单自定义保持单端）；新增 `resolveCodexCatalogForSession` 统一接入桌面选择器、快捷键 `Ctrl+M`、档位钳制（专属目录未就绪时 `domainKnown=false`）、侧聊栏与 `contextWindowForModel`；`modelOptionsFromWire` 的 `resolveGroup` 应用于每一行，避免按 `/` 拆分 Codex slug |
+| 远程水合代次 | `src/main/remote/remoteCatalogFallbacks.ts`、`remoteService.ts`、`rpcSessionRoutes.ts` | 新增 `codexEpoch`、将 `displayName` 等 far-end 消费字段纳入签名，并在捕获 `codexEpochAtStart` 前先完成快照登记以消除水合自失效 |
+| 免确认直切 | `src/shared/codexProvider.ts`、`src/main/engine/session/sessionProviderSwitch.ts`、`src/main/remote/rpcSessionControlHandlers.ts`、`src/renderer/src/components/composer/useModelPicker.ts`、`mobile/src/components/SessionToolbar.tsx` | 有历史时默认直接重建线程并携本地历史（保留 `⇄` 系统提示与 toast），仅显式 `confirmRebuild: false` 拒绝；RPC 三态透传兼容旧版 PWA；双端 UI 去掉确认弹窗并传 `confirmRebuild: true` 兼容旧主进程 |
+| 仪表盘优先保模型名 | `src/renderer/src/components/composer/ModelPickerViews.tsx`、`useModelPicker.ts`、`Composer.tsx`、`mobile/src/components/SessionToolbar.tsx` | 双端仪表盘主模型行统一复用 `@shared-ui/components/ModelPillLabel`（Provider `max-w-[72px] shrink-[2] truncate`、`font-normal text-ink-faint`；模型名 `shrink truncate`、`font-semibold text-ink`）；桌面 `<Tip overflowScope="children">` 在仅 Provider 截断时弹出完整 `provider/model` |
+
+**验证**：新增/更新定向回归 `codexProvider.test.ts`、`codexProviders.test.ts`、`sessionProviderSwitch.test.ts`、`contextSeedStore.test.ts`、`modelCatalog.test.ts`、`rpcHandler.codexProvider.test.ts`、`Composer.modelPicker.test.tsx`。终态 `oxlint` 0/0、`hooks-guard`（1683 文件）/ `check-reuse`（4002 文件 / 0 已知债）/ `ui-guard`（U1–U13'）全绿，四份 `tsc`（`node` / `web` / `mobile` / `tests`）均 exit 0；定向 Vitest（`Composer.modelPicker` 17/17、`SessionToolbar.labels` 9/9 等）全绿；按契约 417 **未跑全量**。
+
+**待用户实测**：多 Provider 会话免确认直切并确认出现 toast 与 `⇄` 系统提示；桌面与手机端仪表盘标题在长 Provider（如 `deepseek-official/DeepSeek-V4.1-Flash`）下优先保模型名且桌面悬停弹出完整组合；未登录默认 `openai` + 单自定义保持单端；赛马角色继承宿主 `codexProviderId`；手机端通用设置里含 `/` 的 Codex 模型不被拆分。

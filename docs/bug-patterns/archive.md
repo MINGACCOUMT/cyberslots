@@ -1,6 +1,6 @@
 # Bug Pattern Registry（历史归档）
 
-> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 103 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
+> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 107 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
 > 活跃模式见 [index.md](index.md)；维护规则见 [README.md](README.md)。
 > 单文件预算 ≤ 256 KB（超限后按年切分 `archive-YYYY.md`）。
 
@@ -8,6 +8,7 @@
 
 | ID | 症状 | 次数 | 域 | 修复模式 | 归档日期 | 备注 |
 |---|---|---:|---|---|---|---|
+| BP-BROWSER-013 | 探测/验证返回空或异常时按成功放行，点击与填值报成功但未生效或落到别的节点 | 3 | browser | 只有哨兵 `kind` + `applied===true` 才算成功；探测/验证异常与 owner 认不出一律 fail-closed 回「结果未知」 | 2026-12-19 | 原状态：✅ 单测锚点（`bvtRound3Regressions` / `hitTestProbe` / `fillTrusted`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-008 | 异步回包只在成功路径校验代次，过期错误与无 turnId 事件仍改写进行态 | 3 | remote | 请求序号 + 回合代次在成功/失败两径同守卫；无 turnId 的边沿只许 starting 推进 | 2026-12-17 | 原状态：✅ 单测锚点（`SideChatOverlay.turnActive` / `remoteStore.subagentApply`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-007 | 多域刷新共用一个拉取代次，并发刷新抢先即整轮丢弃其余域快照 | 1 | remote | 代次按域拆（`refreshAll` / `sessionList` / `archived`），只让位被抢先的那一域，其余按各自同步车道落地；单路失败不连坐、被取代轮次不刷新鲜度 | 2026-12-15 | 原状态：✅ 单测锚点（`remoteStore.approvalsReconcile` / `archiveEcho` / `navigateRefresh`）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
 | BP-PROC-007 | 晋级门禁对结构变化/新增无基线场景无放行口，自检喂 CLEAN 假行使闸假绿 | 3 | process | 三处同源放行（structural-change/new-baseline 只降 REVIEW）；自检喂真实行级 BLOCKING | 2026-12-15 | 原状态：✅ 单测锚点（`scripts/engine-candidate-eval.test.ts` + doctor selftest）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
@@ -111,3 +112,7 @@
 | BP-BROWSER-008 | 导航期 CDP 上下文销毁被当致命错误：每次跨文档跳转刷 warn 且错误文案误导排查 | 13 | browser | 白名单常量识别 `Execution context was destroyed` / `Cannot find context …`，降 debug 并回固定协议错误 | 2026-12-16 | 原状态：✅ 单测锚点（`builtinCdpBridge.test.ts`）；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
 | BP-COMPUTER-001 | `xdotool mousemove --sync` 指针已在目标点时死等，同坐标连点/连滚必 4s 超时且动作未发出 | 13 | computer | 坐标注入禁用 `--sync`（XTest 同连接天然 FIFO）；负坐标经 `--` 分隔防被当选项 | 2026-12-16 | 原状态：✅ 单测锚点（`DesktopSidecar.test.ts`）；最后出现 2026-11-18；为守活跃表 ≤30 迁入归档 |
 | BP-SESSION-001 | 并发切档只做 UI 序号，主进程无写链且回滚取爆发前旧值，界面与引擎撕裂 | 3 | session | 每会话串行写链 + 适配器成功即提交 + 回滚到最后已确认值 + 失败按权威 list 对账 | 2026-12-17 | 原状态：✅ 单测锚点（`SessionManager.setModel` / `subagentApplyEvents` / 双端 `sessionSettingController`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-042 | 无界累积缓冲 `slice` 出尾行长期驻留，V8 父串钉住整份历史致主进程堆 OOM | 1 | engine | 展示文本先 `detachDisplayText` 剥离父串再驻留；全文回退只按需 `join` 一次，进度行只读有界窗口 | 2026-12-20 | 原状态：✅ 契约 778 + 单测锚点（`subagentStream` 堆探针）；最后出现 2026-12-06；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-041 | 目录/运行时缓存失效只置脏标不推进代次，在途旧响应回写并清掉新脏标 | 3 | engine | 失效 = 按目标递增代次 + 清在途 + 落地校验代次；错误/空快照不写回不清脏标，权威作废需穿透首帧与在途请求 | 2026-12-20 | 原状态：✅ 单测锚点（`antigravityCatalogLoader.test.ts` / `engineCatalogFacade.test.ts`）；最后出现 2026-12-06；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-040 | 内部命令回执单槽被前序空 `result` 抢槽；注入回合统计行只看布尔不看产出，计数跨回合泄漏 | 3 | engine | 回执按 `uuid` + `command_lifecycle` + `local_command` 签名认领，身份不符不兑现；统计行判据同源本回合可见产出，开号与终态双向归零 | 2026-12-20 | 原状态：✅ 契约 342 / 575 + 单测锚点（`claudeGoalRuntime` / `claudeResultRouter` / `ClaudeAdapter`）；最后出现 2026-12-06；为守活跃表 ≤30 迁入归档 |
+| BP-ENG-043 | 加载期整理无幂等标记，每次冷加载再裁一次并永久标脏 | 1 | engine | 一次性整理必须写幂等自证字段并在重载时短路；整理后标脏必须可收敛 | 2026-12-21 | 原状态：✅ 契约 783 + 单测锚点（`transcriptSidecar.test.ts` / `SessionManager.messageStore.test.ts`）；最后出现 2026-12-07；为守活跃表 ≤30 迁入归档 |

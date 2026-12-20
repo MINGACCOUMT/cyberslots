@@ -293,4 +293,27 @@ return (
 
 **验证**：定向 `npx vitest run` **6 文件 / 34 例全绿**（另含 `ChatView.exportToast` / `Sidebar.workspaceMenu` / `Sidebar.narrow`）；`npm run typecheck` 四段（node / web 含全链静态门禁 / mobile / tests）exit 0，`airspace-guard --selftest` 15 项通过、`airspace-guard` 基线棘轮 OK；离屏 Chromium 按修复后类名实测菜单宽 265.08px，两处长英文项图标均 13×13、文案 `truncated: false`。按契约 417 **未跑全量**；**待用户实测**：重启客户端后点会话标题右侧 `⋯`，`管理本会话工作区…`（或 English 下 `Manage conversation workspace…`）左侧应完整显示三层叠图标且文案单行不截断；窄窗口 / 窄侧栏下侧栏分组 `⋯` 菜单不向左裁出视口。
 
+## 后续补充：统一三端 Z-Index 层带真源与浮层层级体系（2026-12-20）
+
+**背景与根因**：在多宿主并存后，`ChatView` 内的 `LayerRoot(column)=55` 因 `<main>` 未建立层叠上下文而泄漏到全局上下文，压过全屏壳层 `ArchivedView` / `SettingsView`（`z-30`）；同时 `Select` / `Popover` / `Tip` / 桌面与移动端多处浮层仍存在硬编码 `z-[60]`/`z-[70]`/`z-[9999]`、旧 `useOverlayTransition` 首帧卸载重挂分配新 `seq`、原生 `Escape` 监听抢占、以及异步保存/发送回调跨周期写脏状态等问题。
+
+**核心设计落地（代码提交 `a3c55dbc` · 新增契约 855）**：
+
+- **三端层带单一真源**：
+  - 桌面主窗 `src/renderer/src/layers/zIndex.ts`（`Z_INDEX` / `Z_CLASS` / `LAYER_PRIORITY` / `elevateAboveOverlayHost`）；
+  - 独立弹出窗 `src/renderer/src/popup/popupZIndex.ts`（`POPUP_Z`）；
+  - 移动端 `mobile/src/layers/zIndex.ts`（`MOBILE_Z` / `MOBILE_Z_CLASS`，覆盖 `sheet < highSheet < confirm` 六档）。
+- **`<main isolate>` 与侧栏防反超（`App.tsx`）**：主内容 `<main>` 加 `isolate` 物理锁死列内 `LayerRoot(column)`；在 `windowOverlayOpen || windowLayerOpen || overlayHostActive` 期间抑制折叠侧栏 `peek` 与 3px 拖拽把手（`pointer-events-none`），防止 `z-20/z-30` 侧栏 chrome 反压列内弹窗；同步调整 `NewSessionView` / `WorkspaceDialog`（无会话列宿主时抬升为 `window` scope）与 `ArchivedView`（`mode="window" airspaceKind="view"`）。
+- **`portalLayer` 五位一体桥接（`src/renderer/src/layers/portalLayer.ts`）**：收口 `PopoverSurface`、`Select`、`Composer` 下拉的窗内层叠计算（`Math.max(own, parent)` 父优先级继承 + 双 `seq` + `pointerEvents: leaving ? 'none' : 'auto'`）、`anyPopoverSurfaceOpen` 活跃登记、`useDialogFocusPortal` 焦点桥接，以及共享 `FOCUSABLE_SELECTOR` / `queryFocusableElements`（统一过滤 `[hidden], [inert]`）；`index.css` 新增 `body > [data-layer-root]:has([data-layer-popover])` 保证窗内菜单伸入 40px 标题条可点（契约 228）；`Select` 在 `DialogFrame` 内显式拦截并托管 `Tab` / `Shift+Tab` 防止焦点逃逸。
+- **壳层互斥与异步生命周期守卫**：
+  - `chatStoreManageActions` 新增统一 `openShellView('settings' | 'usage' | 'archived' | 'cron')`，推进 `navigationEpoch` 并清理残留 `engineSwitchOver` / `missionZoomSessionId`；`UsageQuota` 的 `UsageQuickButton` 延时回调与响应式订阅覆盖赛马 `activeRaceId` / `setupOpen` / `tuneOpen` 与全壳层态。
+  - `RoleTuneDialog` 与 `webExternalAnnotateStore` / `WebExternalAnnotateDialog` 迁入 `DialogFrame`（接管初始聚焦与 Tab trap），并分别加上「`targetRaceId` 显式透传 + 每步 `isCurrent()` 校验 + 保存中冻结 Esc/X/取消」与「`cycleGen`/`sendGen` 双代次 + 发送中冻结画布与文本编辑」。
+- **半迁移清仓与真实避让**：
+  - `WorkflowRail` 嵌套执行过程经 `execTranscriptStore.scope` 与 `ExecTranscriptModalHost.lastScopeRef` 透传 `window` scope，移除原生 `Escape` 监听；
+  - `FilePreview` 查找条、`DotMenu`、`ChatView.TermRailButton`、`usePlanAnnotation` 全部改接 `useEscClose`（`useLayoutEffect` 对齐注册时机）；
+  - `WebPermissionDialog`、`WebSendConfirmDialog` 迁入 `DialogFrame` 并保留 `lastRef` 退场快照；
+  - `WelcomeOverlay`、`App` 启动蒙层、`SessionUsageChip`（迁入 `PopoverSurface`）、`UndoConfirmDialog` 非阻塞进度卡（`useAirspaceIntersection`）全部补齐真实 airspace reason 登记；
+  - `SelectionViewerModal`、`SessionWorkspaceDialog`、`GoalDeleteDialog`（`ComposerBars`）、`RaceSetup`（含 `seedEditorKey` 重置局部状态）全部迁至 `useLayerTransition`。
+- **静态守卫与契约测试**：新增 `scripts/z-layer-guard.mjs`（含 53 组正反例 `--selftest`，挂入 `typecheck:web` 与 `run-gates`）；`src/renderer/src/layers/layerContract.test.ts` 扩展 AST L1–L6（含全仓宿主禁直接调用 `useOverlayTransition`）；补充 `zIndex.test.tsx`、`useEscClose.test.tsx`、`DialogFrame.test.tsx`、`RoleTuneDialog.test.tsx`、`UndoConfirmDialog.test.tsx`、`UsageQuota.antigravity.test.tsx`、`ArchivedView.layer.test.tsx` 与 `mobile/src/layers/overlayStack.test.tsx`。
+
 > [← 返回总览](../index.md)

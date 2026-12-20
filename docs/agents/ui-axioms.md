@@ -51,7 +51,7 @@
 ### A4 · 列表行三槽与命名纵轴
 - 重复列表行统一拆为「定宽居中首槽 + 弹性内容 + 定宽尾槽」：
   - 活动流单行：`RowIconSlot`（14px 定宽居中）+ `gap-2` → 导轨复用 `ACTIVITY_RAIL_AXIS_CLASS`（`ml-[6px] border-l-2 pl-3.5`，中心 `x = 7px`），次级正文复用 `ACTIVITY_TEXT_AXIS_PL` / `ACTIVITY_TEXT_AXIS_ML`（`22px` 纵轴）；
-  - 桌面侧栏树：`SidebarLeadSlot`（15×18px，与分支导轨 `15.5 + col * 24` 零残差）；
+  - 桌面侧栏树：`SidebarLeadSlot`（15×18px，与分支导轨 `15.5 + col * 22` 零残差）；
   - 移动端行条：`RailIconSlot`（20px）+ 展开提示 `<RailHint>`（`pl-[38px]`）。
 - 上述已收口真源对应的裸魔法 px（`ml-[6px]` / `pl-[22px]` / `ml-[22px]` / `pl-[21px]` / `pl-[38px]`）由 `ui-guard` U12' 静态硬拦。
 
@@ -82,7 +82,7 @@
 
 | 属性 | 用途 | 判据（`0.5px` 口径） |
 |---|---|---|
-| `data-align-group="<id>"` + `data-align-step="<px>"` | 声明同列列表/树行及其合法缩进步长（平铺列表传 `0`，侧栏树 `24`，文件树 `14`；可选 `data-align-base` / `data-align-anchor`） | 扣除 `data-optical-offset` 后，`(x - baseX) % step` 残差 `≤ 0.5px` |
+| `data-align-group="<id>"` + `data-align-step="<px>"` | 声明同列列表/树行及其合法缩进步长（平铺列表传 `0`，侧栏树 `22`，文件树 `14`；可选 `data-align-base` / `data-align-anchor`） | 扣除 `data-optical-offset` 后，`(x - baseX) % step` 残差 `≤ 0.5px` |
 | `data-topbar-group="<id>"` | 标记应水平共轴的跨面板顶栏槽位（如 `workspace-row`、`main-header`；可选 `data-topbar-base` 指定基准槽） | 同组槽位扣除 `data-optical-offset` 后纵向中线 `y` 极差 `≤ 0.5px` |
 | `data-symmetric-header` + `data-center-title` | 在对称三列头行容器上标 `data-symmetric-header`，在居中标题上标 `data-center-title` | 标题水平中线相对宿主容器中轴偏移 `≤ 0.5px`（扣除 `data-optical-offset`） |
 | `data-surface-role="dialog\|card\|segmented\|sticky"` | 区分弹窗/卡片边界与合法分段轨道、吸顶头栏 | 叠线扫描含 `border` + `::before/::after` + `box-shadow`/`ring-1`；自动排除 `segmented` 与 `sticky` 误报 |

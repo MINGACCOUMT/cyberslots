@@ -419,6 +419,20 @@
         "src/shared/subagentTranscript.ts"
       ]
     },
+    "226": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/hooks/usePasteImages.test.tsx",
+        "src/renderer/src/components/WebErrorReportReview.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/hooks/usePasteImages.ts",
+        "src/renderer/src/components/PastedImageTray.tsx",
+        "src/renderer/src/components/WebErrorReportReview.tsx",
+        "src/renderer/src/components/WebRecordingReview.tsx",
+        "src/renderer/src/components/WebExternalAnnotateDialog.tsx"
+      ]
+    },
     "236": {
       "kind": "visual",
       "verify": [
@@ -1915,11 +1929,13 @@
     "562": {
       "kind": "visual",
       "verify": [
-        "src/renderer/src/components/mission/SessionCard.status.test.tsx"
+        "src/renderer/src/components/mission/SessionCard.status.test.tsx",
+        "src/renderer/src/components/mission/MissionControl.layout.test.tsx"
       ],
       "owner": [
         "src/renderer/src/components/mission/SessionCard.tsx",
-        "src/renderer/src/components/mission/MissionControl.tsx"
+        "src/renderer/src/components/mission/MissionControl.tsx",
+        "src/renderer/src/styles/index.css"
       ]
     },
     "563": {
@@ -5778,6 +5794,196 @@
       "owner": [
         "src/renderer/src/components/mission/MissionControl.tsx",
         "src/renderer/src/store/desktopEventProjector.ts"
+      ]
+    },
+    "846": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/webbrowser/netBuffer.test.ts",
+        "src/main/webbrowser/netBodyFetch.test.ts",
+        "src/main/webbrowser/netCapture.test.ts",
+        "src/main/webbrowser/navigationEvidence.test.ts",
+        "src/main/webbrowser/captureDebugger.test.ts",
+        "src/main/browser/pwDebugCollector.test.ts",
+        "src/main/browser/dataTools.test.ts",
+        "src/main/system/memoryPressureRelief.test.ts"
+      ],
+      "owner": [
+        "src/main/util/urlRedact.ts",
+        "src/main/webbrowser/netBuffer.ts",
+        "src/main/webbrowser/netBodyFetch.ts",
+        "src/main/webbrowser/netCapture.ts",
+        "src/main/webbrowser/captureDebugger.ts",
+        "src/main/webbrowser/webSessionPartition.ts",
+        "src/main/webbrowser/webAgentBridgeHost.ts",
+        "src/main/webbrowser/webAnnotationRecorder.ts",
+        "src/main/webbrowser/WebBrowserService.ts",
+        "src/main/browser/pwDebugCollector.ts",
+        "src/main/browser/policyRedaction.ts",
+        "src/main/browser/dataTools.ts",
+        "src/main/browser/BrowserService.ts",
+        "src/main/system/memoryPressureRelief.ts",
+        "src/main/system/perfLogAnalysis.ts",
+        "src/main/index.ts"
+      ]
+    },
+    "847": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/EngineSwitchOverDialog.test.tsx",
+        "src/renderer/src/store/chatStore.newSessionNavigation.test.ts",
+        "src/renderer/src/store/chatStore.engineSwitch.test.ts",
+        "src/renderer/src/store/sessionMemoryLifecycle.test.ts"
+      ],
+      "owner": [
+        "src/renderer/src/components/EngineSwitchOverDialog.tsx",
+        "src/renderer/src/components/Composer.tsx",
+        "src/renderer/src/store/chatStore.ts",
+        "src/renderer/src/store/chatStoreSessionActions.ts",
+        "src/renderer/src/store/sessionMemoryLifecycle.ts"
+      ]
+    },
+    "848": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/ChipInput.caretOffset.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/components/ChipInput.tsx"
+      ]
+    },
+    "849": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/seedTokens.test.ts",
+        "src/main/engine/historySeed.test.ts",
+        "src/main/engine/compactionHistory.test.ts"
+      ],
+      "owner": [
+        "src/shared/seedTokens.ts",
+        "src/main/engine/historySeed.ts",
+        "src/main/engine/compactionHistory.ts"
+      ]
+    },
+    "850": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/session/contextSeedStore.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/session/contextSeedStore.ts",
+        "src/main/engine/session/sessionPersistenceHelpers.ts"
+      ]
+    },
+    "851": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/mission/LiveSessionCard.subagentModal.test.tsx",
+        "test/conformance/conversationSurfaces.conformance.test.ts"
+      ],
+      "owner": [
+        "src/renderer/src/components/stream/conversationSurface.ts",
+        "src/renderer/src/components/TaskCard.tsx",
+        "src/renderer/src/components/WorkflowCard.tsx",
+        "src/renderer/src/components/ExecTranscriptModalHost.tsx",
+        "src/renderer/src/store/taskCardExpansion.ts",
+        "src/renderer/src/components/TaskCardDetailBlocks.tsx",
+        "src/renderer/src/components/mission/MissionControl.tsx",
+        "src/renderer/src/components/mission/useViewportHydration.ts"
+      ]
+    },
+    "852": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/groupExpand.test.ts",
+        "src/renderer/src/components/sidebar/sidebarModel.test.ts",
+        "src/renderer/src/components/Sidebar.collapse.test.tsx",
+        "src/renderer/src/components/Sidebar.sidechatStatus.test.tsx",
+        "src/renderer/src/shortcuts.test.ts",
+        "mobile/src/pages/HomePage.groupExpansion.test.tsx"
+      ],
+      "owner": [
+        "src/shared/groupExpand.ts",
+        "src/renderer/src/components/sidebar/sidebarModel.ts",
+        "src/renderer/src/components/sidebar/SidebarGroups.tsx",
+        "src/renderer/src/shortcuts.ts",
+        "mobile/src/components/SessionListRows.tsx",
+        "mobile/src/pages/HomePage.tsx"
+      ]
+    },
+    "853": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/components/stream/leaves/PlanDocCard.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/planDoc.ts",
+        "src/renderer/src/components/PlanDocPanel.tsx",
+        "src/renderer/src/components/stream/leaves/PlanDocCard.tsx"
+      ]
+    },
+    "854": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/infra/builtinMcpHttpGateway.test.ts",
+        "src/main/infra/mcpCallKernel.test.ts",
+        "src/main/engine/mcp/SessionMcpRouter.test.ts",
+        "src/main/engine/dsh/dshMcpSession.test.ts",
+        "src/main/engine/opencode/opencodeMcpSession.test.ts",
+        "src/main/engine/readOnlyCanary.test.ts"
+      ],
+      "owner": [
+        "src/main/infra/builtinMcpHttpGateway.ts",
+        "src/main/infra/mcpCallKernel.ts",
+        "src/main/engine/mcp/SessionMcpRouter.ts",
+        "src/main/engine/mcp/sessionMcpAccess.ts",
+        "src/main/engine/opencode/opencodeMcpSession.ts",
+        "src/main/engine/dsh/dshMcpSession.ts",
+        "src/main/engine/dsh/dshMcpBridgeScript.ts"
+      ]
+    },
+    "855": {
+      "kind": "invariant",
+      "verify": [
+        "scripts/z-layer-guard.mjs",
+        "scripts/z-layer-guard.test.ts",
+        "src/renderer/src/layers/layerContract.test.ts",
+        "src/renderer/src/layers/zIndex.test.tsx",
+        "src/renderer/src/layers/useEscClose.test.tsx",
+        "src/renderer/src/App.sidebarPeek.test.tsx",
+        "src/renderer/src/components/DialogFrame.test.tsx",
+        "src/renderer/src/components/race/RoleTuneDialog.test.tsx",
+        "src/renderer/src/components/UndoConfirmDialog.test.tsx",
+        "src/renderer/src/components/UsageQuota.antigravity.test.tsx",
+        "src/renderer/src/styles/titlebarDragRegion.test.ts",
+        "mobile/src/layers/overlayStack.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/layers/zIndex.ts",
+        "src/renderer/src/layers/portalLayer.ts",
+        "src/renderer/src/layers/LayerSurface.tsx",
+        "src/renderer/src/popup/popupZIndex.ts",
+        "mobile/src/layers/zIndex.ts",
+        "src/renderer/src/App.tsx",
+        "src/renderer/src/components/DialogFrame.tsx",
+        "src/renderer/src/components/PopoverSurface.tsx",
+        "src/renderer/src/components/Select.tsx",
+        "src/renderer/src/components/race/RoleTuneDialog.tsx",
+        "src/renderer/src/store/raceStore.ts",
+        "src/renderer/src/store/webExternalAnnotateStore.ts"
+      ]
+    },
+    "856": {
+      "kind": "invariant",
+      "verify": [
+        "src/renderer/src/hooks/useStickToBottom.test.tsx",
+        "src/renderer/src/components/composer/useComposerMediaAndDrafts.test.tsx",
+        "src/renderer/src/components/mission/MissionControl.live.test.tsx"
+      ],
+      "owner": [
+        "src/renderer/src/hooks/useStickToBottom.ts",
+        "src/renderer/src/components/composer/useComposerMediaAndDrafts.ts",
+        "src/renderer/src/components/mission/MissionControl.tsx"
       ]
     }
   }

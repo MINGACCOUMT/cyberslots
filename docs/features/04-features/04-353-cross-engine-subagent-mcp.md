@@ -361,7 +361,7 @@
 ### 16.6 桌面 UI
 
 - 底栏 `<Bot>`（`src/renderer/src/components/composer/XAgentTriggerSlot.tsx`）纳入 `composerBarLayout` 的 `AnimatedBarItem` 优先级（`plan / permission / swarm / tower / race / xagent / goal`）；窄栏退入 `+` 菜单，激活态优先留存；按钮 `buttonRef` 与浮层锚点 `anchorRef` 分离，避免隐藏按钮覆写 `+` 菜单锚点导致浮层漂移。
-- `XAgentPopover`：`PopoverSurface`（`open={menuOpen}` + `leaving`）+ 短名 2 列引擎网格（**无「自动选引擎」**）+ 多目标切换胶囊 + 折叠的「模型与思考深度」（复用 `ModelCatalogView`，思考档走 `EFFORT_LABEL_KEYS` 中性墨色，DSH 模式仅 `engineSupportsAgentPreset` 时展示）+ 达上限禁用未选引擎、已选但不可用引擎仍可取消。
+- `XAgentPopover`：`PopoverSurface`（`open={menuOpen}` + `leaving`）+ 短名 3 列无框引擎网格（`grid-cols-3` 轻底衬、**无「自动选引擎」**、选中态只留抬升白底阴影 + `aria-pressed`）+ 多目标切换胶囊（置于参数分组卡外）+ 常驻参数分组卡（无折叠汇总条，`rounded-xl bg-bg-panel divide-y`：模型行右端 `ChevronRight` 进 `ModelCatalogView`、思考档内联档位按钮直改走 `EFFORT_LABEL_KEYS` 中性墨色、DSH 模式仅 `engineSupportsAgentPreset` 时展示无边框 `<Select>`）+ 达上限禁用未选引擎、已选但不可用引擎仍可取消。
 - 卡内 `XAgentDraftRow`（输入卡内部顶端，不破 `TopRails` 咬合，契约 70）；未选目标仅开浮层时 `xagentActive` 保持 false，避免误亮 `+` 金点与闪现快捷钮。
 - `UserMessageFlagBadge` / `QueueFlagBadge`（`@shared-ui` 薄包装）同批收编 `sentAsGoal` 与 XAgent（契约 202）：气泡下方「已请求跨引擎委派 · Codex · Claude」、队列行 `Bot` 徽标 + 多目标计数。
 - 关闭 XAgent 或切到不支持引擎时，已存在的目标芯片仍**可见可删**（只隐藏 `+` 与配置入口），杜绝「看不见也删不掉」的死锁草稿。

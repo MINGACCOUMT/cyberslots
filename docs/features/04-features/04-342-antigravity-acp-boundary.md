@@ -819,6 +819,37 @@ Swarm 场景下两者叠加即成循环：Worker 429 → 主会话红卡 → `/u
 
 **行为口诀**：**「补丁版零结构差异也要走完真机取证与 S1b；侧信道新键先查既有消费点再判能力面；观察期写入与转正复用同一候选零重录，转正后认证清单收口为 `1.5.31`、观察期清单清空」**。
 
+## 37. 2026-12-20：agy `1.5.31` → `1.6.1` 升级适配与认证转正（Class-A 零适配 · 模型/命令目录纯加性 · 侧信道 `thinking` 消失键复核）
+
+**背景**：用户提出「`/engine-upgrade` agy升级了做好适配」。`engine:doctor --status --engine antigravity` 停在 `T1 | 1.5.31 | probe | CERTIFIED`，本机 `agy --version` 已 `1.6.1`。本次判级 **Class-A 零适配**：本地 `agy changelog`（`1.5.32` / `1.6.0`）与官方 `1.6.1` Changelog 及 ACP 握手核对，`1.5.32`–`1.6.1` 无新增 ACP 方法（`1.5.32` 修 `session/list` `cwd` 过滤与保存的 `permissions` 规则、`1.6.0` 子代理默认非交互并省略 `ask_question`/`update_steps` 与共享本地 CLI server / Agent View、`1.6.1` `read_file` 默认去行号等），`protocolVersion=1` 与 `agentCapabilities` 完全一致；`src/main/engine/antigravity/**` / `dialect` / 解码器与 `versionOverrides` **零改动**。
+
+**判据：版本兼容维护（非功能设计遗漏 / 非纯代码 bug）**
+
+- 次版本跃迁但协议结构 0 差异、能力面 0 解锁；不触发 `engine-onboard`，不写契约与避坑条目。
+
+**取证与 S1b 复查（`required`）**
+
+- **录制** —— 12 个 T1 正式场景（`approval` / `background` / `basic-turn` / `cancel` / `edit` / `plan` / `question` / `question-multi` / `resume` / `shell` / `shell-error` / `subagent`）在 `agy 1.6.1`（探针 `gemini-4-hydrogen`）真机录制，`engineVersionSource=probe`、`candidate-eval` 12/12 `drive=ok`、wire 结构差异 0、`unclassifiedFrames=0`、`censusDiff` 无新增/消失帧。
+- **S1b 触发与结论** —— `sideChannelSchema` 消失键 `antigravity.subagent.brain:thinking` 触发 `required`：实测本机 `agy 1.6.1` 实时会话 `PLANNER_RESPONSE` 仍稳定产出 `thinking` 键（仅本轮 `subagent` 2 步样本未触发思考），非上游字段移除；`engine-capability-evidence --check --engine antigravity` 仍 `proven=0 / unproven=3`（`totalTokens` / `totalDurationMs` / `totalToolUseCount`）、`contradiction=0 / regressions=0 / sideChannelErrors=0`；`ENGINE_CAPABILITIES` 19 项 `unsupported`、1 项 `emulated`（`commandCatalog`）、`SUBAGENT_CARD_FIELDS.name`、8 项 waived 与 `compact` unrecordable 全部维持原判，无新能力解锁。
+- **Staging 审阅** —— 12/12 `SEMANTIC_CHANGED`：① 模型目录服务端更新（新增 `gemini-helium-{low,medium,high,xhigh}`、移除 `gemini-pro-orchestrator-argon`，引发 `available` 下标右移与展示名缩短）；② 上下文 `used` 约 16k→19.8k；③ 初始化通知（`commands.update` / `models.update` / `thinking.update` / `modes.update` / `usage.update` / `session.meta`）到达顺序抖动与正文分块/`thinking.delta` 波动；④ `available_commands_update` 27→30 条（`commandCatalog` 纯加性透传）；⑤ `shell-error` 工具开卡由 `tool_call(in_progress)` + `tool_call_update(pending)` 合并为直出 `tool_call(pending)`（36→35 事件，终态仍为 `completed`）。`--accept-review` 逐场景审阅接受，`--accept-capability-audit` 记录 S1b 结论（台账独立 `capabilityAudit` 字段，`triggerLevel: required`）。
+
+**唯一写口晋级与转正**
+
+- **观察期** —— `--from <候选> --promote --write --accept-review … --accept-capability-audit …`：12 场景三件套刷新为 `1.6.1`（`evidenceSha256=ac1feb7083cf…`）、`1.5.31` 全量归档 `test/snapshots/_archive/antigravity/1.5.31/`、台账 `1.5.31 live(certified) → superseded` / 新增 `1.6.1 live(probation)`、`ENGINE_PROBATION_VERSIONS.antigravity = ['1.6.1']`（认证清单 `[]`）。
+- **转正** —— 复用同一候选零重录 `--from` 执行 `--promote --graduate --write`：Staging 重算 `expected.json` 12/12 **CLEAN**；台账新增 `1.6.1 live(certified)`（原 probation 条目转 `superseded`，`capabilityAudit.triggerLevel` 记 `none`）、`ENGINE_CERTIFIED_VERSIONS.antigravity = ['1.6.1']` 且观察期清单移除 antigravity；旧观察期三件套归档 `test/snapshots/_archive/antigravity/1.6.1/`，live 12 场景刷新，覆盖总表 antigravity 12 格同步 `1.6.1`（辅助探针 `capability-probe` 1.5.12 留 live）。`rollbackCompatible: true`（1.5.12–1.6.1 逐版本回放通过；1.5.8 因历史 `steer` 场景按预期 `false`）/ `wireCompatible: false` 如实记账。
+- **认证断言同步** —— `src/shared/engineCertification.test.ts` 的 antigravity 断言改为 certified `1.6.1`；`test/engineCertification.snapshots.test.ts` 的 antigravity 期望版本同步 `1.6.1`。
+
+**验证**
+
+- 定向：`test/snapshot/antigravity.replay.test.ts` 24/24、`productionComposition.smoke`（含 antigravity 2/2）34/34、`journey` + `projectionParity` 58/58、`src/shared/engineCertification.test.ts` 19/19；`engine:compat:guard` / `engine-lifecycle:guard` / `engine-fixture-privacy:guard` / `engine-parity:guard`（32/32） / `conformance-provenance`（22/22） / `engine-coverage-truth`（7/7） / `engine-contract-binding:guard` / `verify:artifacts` 通过；`engine:doctor --status --engine antigravity` 报 `T1 | 1.6.1 | probe | CERTIFIED | CLEAN (eval=PASS)`。`typecheck:web` tsc / `typecheck:mobile` / `typecheck:tests` 零报错（`typecheck:node` 4GB 堆下唯一报错在并行会话的 `dsh` 测试文件）；`engine-fixture:guard` 被历史提交 `d633db7d` 拦停、`engine-scenario-coverage` 棘轮红项为并行会话 `dsh` 缺口、`engineCertification.snapshots.test.ts` 的 4 条失败为并行会话 `kimi` 晋级中间态，均非本轮改动；按契约 417 **未跑全量**。
+- **待用户实测**：① 设置 › 引擎显示 `antigravity 1.6.1` 为已认证（无观察期标记、一键升级闸放行）；② 新建会话跑普通问答 + 工具调用 / 报错 shell + 提问卡 + 子代理，卡片终态与 `turn_end` 用量正常，侧栏齿轮无新增黄点、设置诊断卡无新增协议漂移告警；③ 模型菜单反映新目录（含 `gemini-helium-*`），斜杠命令菜单可见 30 条命令。
+
+**关键文件**：`src/shared/engineCertification.ts`、`scripts/engine-certification-ledger.json`、`scripts/engine-scenario-coverage.json`、`test/snapshots/antigravity/**`、`test/snapshots/_archive/antigravity/1.6.1/**`、`src/shared/engineCertification.test.ts`、`test/engineCertification.snapshots.test.ts`。
+
+**边界备注**：`src/main/usage/pricing.ts` 尚未登记新增 `gemini-helium-*` 价格映射（不在本轮升级改动面）。
+
+**行为口诀**：**「次版本零结构差异也要走完真机取证与 S1b；侧信道消失键先核实实时样本再判是否真移除；观察期写入与转正复用同一候选零重录，转正后认证清单收口为 `1.6.1`、观察期清单移除 antigravity」**。
+
 ## 行为口诀
 
 **「对话只走 ACP，额度只读 stream-json；账号按槽隔离，退出先删再改账；额度通知认末尾，真实原因读本回合；工具身份看结构，后台管理不冒充子代理；空回执不是终态，子会话消息才收卡；额度失败要连座收卡，迟到帧不许复活；Worker 失败只收自己那张卡，通用 429 只是暂时不是没额度；自起接续有产出，统计行照常出；能 resume 就不 load，回放没静不派发；yolo 提问中段也续流；回合挂着也要找绑定，收口前先读最终日志；一条通知只认一轮，复醒换波次键；Google 凭据只走官仓 `agy`，受限永久锁死，后台低频串行、Cron 禁自动切号」**

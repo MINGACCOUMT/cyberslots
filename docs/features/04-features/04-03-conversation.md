@@ -265,4 +265,9 @@
   - **③ 验证** —— 定向 **7 文件 / 81 例全绿**（`format` 21 / `MessageList.thinkingFold` 30 / `TurnParts.thinkingFold` 13 / `SessionPage.thinkingEnd` 2 / `WorkedRow` 2 / `DeviceOverloadIndicator` 9 / `DeviceOverloadBadge` 4）；`npm run typecheck`（node / web 含治理门禁 / mobile / tests）通过，`npm run lint` 无新增违规（144 / 基线 144）；按契约 417 **未跑全量**。**待用户实测**：极短思考应显示 `Thought for 0.04s` / `Thought for 0.002s` 之类小数秒，耗时缺失或为 `0` 的历史消息只显示 `Thought`。
   - **行为口诀**：**「亚秒留小数，毫秒有下限；零值不出 for，双端同一表」**。
 
+- **计划预览「按此计划实施」代理单方案计划审批与禁用提示分流（2026-12-20，交互设计遗漏补齐，契约 853，代码提交 `e4cce969`）**：用户反馈 omp 计划审批卡挂起时右下角「按此计划实施」置灰、hover 提示「执行中」且禁用光标为禁止符号。根因：`PlanDocPanel` / `PlanDocCard` 把非 worktree 的禁用原因一律绑 `t('running')`，未区分 `awaiting` 待授权与真正执行中，也未利用单方案计划审批卡可直接批准的语义。
+  - **① 共享纯函数（`src/renderer/src/planDoc.ts`）** —— 新增 `resolvePlanImplementState` / `resolvePlanImplementTipKey`：`running` / `sending` / `dispatching` → 禁用「执行中」；`awaiting` 且无未答交互卡（`opencode plan_exit`）→ 放行答 `Yes` 解铃；`awaiting` 且唯一待答卡为当前计划文档的单方案 `planReview` 审批卡（恰 1 个 `allow_once` 选项）→ 可点并代理提交该选项（覆盖 omp / claude / kimi）；多方案 `plan_review` → 禁用「请先在审批卡中选择方案」；其他待答审批/提问卡 → 禁用「请先处理待授权的审批或提问」。
+  - **② 双处同源接入（`PlanDocPanel.tsx` / `PlanDocCard.tsx` / `i18n/domains/transcript.ts`）** —— 两处消费同源 helper（拆原始值 selector 避免 React 18 重渲染风暴），代理应答成功后才 `markPlanImplemented`；禁用光标由 `disabled:cursor-not-allowed` 改为 `disabled:cursor-default`；i18n 新增中英双键 `planResolvePendingFirst` / `planChooseApprovalOptionFirst`。
+  - **③ 验证与待实测** —— `planDoc.test.ts` 8/8、`PlanDocPanel.keepAlive.test.tsx` 5/5、`PlanDocCard.test.tsx` 9/9（含单方案代理批准与三态提示/光标断言）；`tsc -p tsconfig.web.json` 0 错，`hooks-guard` / `ui-guard` / `check-reuse` / `split-i18n --selftest` 通过；按契约 417 **未跑全量**。**待用户实测**：awaiting 挂起单方案计划审批卡时「按此计划实施」可点且等价「批准并执行」；其他待答卡 / 执行中 hover 提示正确且光标为普通箭头。
+
 > [← 返回总览](../index.md)

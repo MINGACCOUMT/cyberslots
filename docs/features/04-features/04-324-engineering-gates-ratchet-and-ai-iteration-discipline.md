@@ -384,3 +384,21 @@ DAG 模型（移植 dsh 的 run-gates）：
 **验证**：`repo-pii-guard` / `pre-commit` / `commit-msg` / `pre-push` / `install-hooks` / `precommit-guard` / `verify-tracked-artifacts` / `run-gates` 全部 `--selftest` 通过（覆盖 unborn HEAD 读 index 而非工作区、`git add -f` 黑名单拦截、零回显、隐私禁旁路、`--no-verify` 后推送拦截、中间脏提交拦截、linked worktree 共享黑名单与 `cs-hooks` 兜底）；本地实装 `npm run privacy:denylist:init`（权限 600，`git check-ignore` 命中 `.dev/`）+ `npm run hooks:install`（三钩子就位）；`npm run privacy:staged` / `npm run privacy:guard` / `npm run lint`（90 ≤ 基线 105）/ `npm run typecheck` 四段 exit 0；定向 `npx vitest run src/main/worktree/WorktreeMerge.test.ts` **47/47** 通过（按契约 417 **未跑全量**）。**待用户实测**：向本地黑名单填入个人敏感词后，含该词的暂存文件 `git commit` 应被秒级拦截且终端不回显原文；`git add -f` 黑名单文件应被拒；`git push` 对待推送历史中的脏提交同样拦截。
 
 **行为口诀**：**「本地黑名单严格 gitignore、命中只报行号绝不回显；pre-commit 读 index、commit-msg 禁旁路、pre-push 扫全区间 —— 三层都在对象离开本机前拦住」**。
+
+## 二十、CI 测试 lane 四分片与 coverage 定时采集（2026-12-20 追加，代码提交 `5e7dd9f9`）
+
+**背景**：用户要求「CI 止血转绿 + 4 分片提速 + 本机减负」。三 lane（static / test / coverage）每次 push/PR 都跑全量单测与 v8 插桩，4 核 runner 上耗时过长；覆盖率的负载敏感用例假红与单测互相干扰，红绿信号混在一起；同时会话树几何收敛后，双端四处缩进断言仍各自硬编码，改共享常量不会强制回归。
+
+**判据：工程门禁体系补齐**（工程护栏盲区，非业务功能、非纯代码 bug）。
+
+**落地**：
+
+- **分片只经 `run-gates` 透传** —— `scripts/run-gates.mjs` 新增 `allowShard`（只给 `GATES.test`）、`shardOnlyIndex: 1` 与 `runAfterIfPresent: ['test']`，让 `perf:budget` 只在主分片、且排在全量 test 之后跑一次（避免 4 片重复跑与全核 Vitest 争抢 4 核 runner）；`CS_VITEST_SHARD` 由 `parseVitestShard` 按 `<index>/<count>` fail-closed 解析，`resolveGateEnv` 对所有子进程「大小写不敏感地剥离」该变量，`vitest.config.ts` 不全局读取，杜绝串扰接缝包与定向门禁。
+- **selftest 守分片声明** —— `run-gates.mjs --selftest` 补 gate 字段类型与引用不变量（`allowShard` 布尔、`shardOnlyIndex` 正安全整数、`runAfterIfPresent` 必须指向已定义门禁、`needs` 不得指向仅主分片门禁），并解析 `.github/workflows/ci.yml` 断言：分片矩阵 `1/4…4/4` 连续无漏片重片、`CS_VITEST_SHARD: ${{ matrix.shard }}` 精确绑定在 job 级或执行聚合的步骤 env、`fail-fast: false`。
+- **CI lane 编排** —— coverage 改 `if: workflow_dispatch || schedule`（每周一 04:23 UTC）独立采集；`all-checks-passed` 按事件区分「push/PR 允许跳过」与「schedule / 手动不得 skipped 且不得 failure/cancelled」；并发组拼入 `event_name` 防 main push 误取消定时全量；三步补 `fetch-depth: 0`（engine-fixture 基线需要）与 Electron 二进制缓存，`push.paths-ignore` 跳过纯文档。
+- **本机减负** —— `vitest.config.ts` 支持 `CS_VITEST_MAX_WORKERS=1|2|50%` 限流（正整数或 1%–100%，非法值 fail-closed 抛错），CI 仍用 vitest 默认并行；`package.json` 新增 `typecheck:quick`，一次跑 node / web / mobile / tests 四工程增量 tsc。
+- **树几何接缝包** —— `scripts/seam-packs.json` 新增 `session-tree-geometry`：14 条触发路径（`@shared/sessionTree`、`sidebarModel`、双端 SessionPicker / Cron / SessionLink 组件等）绑定 12 个双端树缩进回归用例；`run-seam-tests --selftest` 增「四条触发路径必须命中 / 12 个用例必须带齐 / 无关文件不得误命中」正反例。
+
+**验证**：`node scripts/run-gates.mjs --selftest` 通过（聚合/门禁声明完整、18 组运行时夹具全绿）；`node scripts/run-seam-tests.mjs --selftest` 通过（15 个接缝包物理校验 + 正反例）；两笔代码提交的 `repo-pii-guard` 与 `lint-guard --staged` 钩子全绿；按契约 417 **未跑全量**。**待用户实测**：push 后 CI 四条 test 分片并行收齐、coverage 仅定时/手动触发；`CS_VITEST_MAX_WORKERS=2 npm test` 限流生效。
+
+**行为口诀**：**「分片只经 run-gates 透传、perf 只跑主分片；coverage 退居定时，本机按需限流；几何常量一动，双端缩进回归必跑」**。

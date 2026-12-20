@@ -1,0 +1,43 @@
+## 4.396 会话级 MCP 网关与 OpenCode / DSH 完整闭环（共享 Streamable HTTP 网关 · 宿主代次路由 · 原生插件/桥接零源码改动）
+
+> 用户诉求：OpenCode 与 DSH 没有「会话级 MCP」——不能操作内置浏览器（browser / computer use），也不能通过 `cyberslots-agents` 派发 XAgent、通过 `cyberslots-sessions` 互读其它对话。要求在**不改引擎源码、不写用户全局配置**的前提下做对接层，并保证高内聚低耦合、抗版本演进与失败风险。判据为**能力面新解锁**（两引擎 `mcpToolSupport: 'unsupported'` → `'supported'`），随后经多轮跨引擎只读审查与真实引擎探针加固收口。代码提交 `7778278b`。
+
+### ① 共享 MCP 底座（`src/main/infra` + `src/main/engine/mcp`）
+
+- **`mcpCallKernel.ts`**：传输无关的 `DeliveryLatch`（多订阅者隔离广播、首态获胜、迟到订阅立即回放）、`invokeWithAbort`（吞底层晚拒绝）、`normalizeMcpArgs`、`HttpBodyTooLargeError` 与 `readHttpBody`（超限先 `req.pause()` 抛错，让外层完整写出 413 JSON + `connection: close` 后再销毁连接，禁止先 `req.destroy()` 致客户端只收 RST）、`bindHttpDeliveryLifecycle`（只用 `req.aborted` / `res.close`，禁用 `req.destroyed`——请求体读完后 `autoDestroy` 恒 true 会误判失败）。`mcpLoopback.ts` 整体迁到共用内核，并新增不自结算的 `gatewayServer()` 供共享网关独占 `onDeliverySettled` 语义。
+- **`builtinMcpHttpGateway.ts`**：单一 `127.0.0.1` 无状态 Streamable HTTP MCP 网关（`server.requestTimeout = 0` 防长等待 `agent_wait` 被默认 300s 杀掉；`GET/DELETE → 405`、通知 `→ 202`）；`initialize` 按引擎命名风格返回单源 `instructions`（`renderMcpServerInstructions`）。在途调用追踪 `(engine, hostGen, serverName, engineSessionId, jsonRpcId)`：收到 `notifications/cancelled` 时**先锁定 `DeliveryLatch(false)` 再 abort 下游信号**，并保留 `inFlightRpc` / abort 监听 / Router 记录直到 latch 真正结算后才清理；写回背压期间被取消会销毁未 flush 响应，杜绝延迟 `res.end` 回调误置 `returnedToParent: true`；DSH 侧取消强制要求 `x-cyberslots-dsh-session`（`CANCEL_REQUIRES_SESSION_ID` 表驱动）。`close()` 主动 abort 在途并清理残余 socket。
+- **`sessionMcpAccess.ts`**：实时派生五态角色（`root / sidechat / xagent / raceRole / engine-child`）与授权集（允许内置 id / server 名、外部条目、语言、revision）；只读 sidechat 与 `engine-child` 恒零授权，语言变化驱动 DSH 服务重挂刷新 `initialize.instructions`。
+- **`SessionMcpRouter.ts`**：按 `(engine, hostGen)` 签发/轮换 Bearer token；会话绑定以 `(engine, hostGen, engineSessionId, adapterEpoch)` 四元组严格 fail-closed（旧 token 401、陈旧 epoch 拒绝、撤销/换代/销毁立即 abort 在途调用），支持 `retireHost`、`abortInFlight`、engine-child 零权限登记与父退役清理。
+- **`mcpToolName.ts` / `mcpToolHints.ts`**：`mcp__server__tool` 与 OpenCode `server_tool` 两种命名风格的统一解析/渲染（`renderMcpServerInstructions`、`mcpGuidanceRevision`），补齐 `cyberslots-sessions` 工具名归一规则；`XAgentService` 新增 `meta.signal` 监听与 `cancelWaiter(callId)`——调用断连或取消只撤该次 `agent_wait` waiter，不取消子任务、不提前置位 `returnedToParent`，保留 Auto-Return 补偿资格。
+
+### ② OpenCode 2.6.5 闭环（`OPENCODE_CONFIG_CONTENT` 深合并 + 原生权限 API）
+
+- **配置投影（`opencodeMcpConfig.ts` / `opencodeMcpNaming.ts` / `subagentConfig.ts`）**：对齐本机 `@opencode/cli@2.6.5` 二进制实核的 `mcp.servers` canonical 形状（`disabled: false`、`codemode: false`、`protocol: 'legacy'`、`pool: false`、结构化 `timeout.{startup,catalog,execution}`）；与父环境 `OPENCODE_CONFIG_CONTENT` 深合并保留用户条目，同名冲突的内置项记入 `conflictedBuiltinServers` 且绝不生成静态 `allow`；外部用户 MCP 直连 OpenCode 原生客户端并按 `disabledTools` 投影单工具 `deny`。工具名与权限规则算法逐字对齐上游（保留 `-`、`server_tool` 命名、wildcard 与 action matcher）。旧式 `sse` 传输在 OpenCode 2.6.5 无 `SSEClientTransport`，显式跳过并记 `skippedUnsupportedExternal` + warn，绝不静默误投成 Streamable HTTP。
+- **会话控制器（`opencodeMcpSession.ts`）**：注册/切换会话绑定、`syncLiveAccess` 串行 `GET → merge → PATCH` 保留第三方规则、`abortInFlightForSession`（只撤孤儿在途，不退役绑定）、engine-child 登记（`session.created.parentID`）、`buildCreateRules` 生成会话初始权限。
+- **权限同步加固（`OpencodeAdapter.ts`）**：GET 非 2xx / HTML 假 200 / 畸形 `permissions` 一律抛错中止，严禁按空表 PATCH 覆写第三方规则；PATCH 非 2xx 记 `compatAudit` 并抛错，保留脏标记与节流 warn，在下一次 `prompt()` / `command()` 与回合收尾自动重试。`cancel()` / `settleCurrentTurn()` 调 `abortInFlight` 清理孤儿等待。
+- **宿主换代与配置同步（`OpencodeServerHost.ts` / `index.ts`）**：按每次 spawn 的 `generation` 注入 overlay 并签发代次 token；`OpencodeMcpHostSyncState` 严格分离 `desiredKey` / 在途 / `appliedKey`，`gateway.ensure()` 之后再现读设置与内置服务列表防启动期改配置漏应用；`settings.changed` 触发活跃会话热同步与结构变更空闲换代重启（配置失败保留 pending 并有界重试）；`onHostRetired` 退役旧代 token。
+- **只读 sidechat**：沿用现有只读 ruleset，不注入任何 MCP 规则与 MCP overlay。
+
+### ③ DSH 0.3.0-rc.4 闭环（薄 Cordis 桥接插件 + `csMcp/syncSession` 热对账）
+
+- **规格投影（`dshMcpConfig.ts`）**：对齐 `@deepseek-ai/dsh@0.3.0-rc.4` 的 `dsh-mcp-client` 契约——仅放行 `stdio` / `streamable-http`（跳过 `sse`）、`serverName` 按 `dsh-acp` 规则归一至 `/^[A-Za-z0-9_-]{1,32}$/`、`dshPublicToolName` 与上游 64 字符 + 12 位 SHA-256 截断算法逐字一致；内置 4 路走共享网关（`/mcp/dsh/<server>` + Bearer token + `x-cyberslots-dsh-session` + `callTimeoutMs + 15s` + 语言敏感 `specKey`），外部服务 `specKey` 排除 `disabledToolNames` / `approvalMode` 以支持原位热更新不重连；只读返回空列表。`parseDshMcpSyncResponse` 对 `negativeAssertions` / `managedCount` / `mounted` / `pending` / `isEngineChild` 做严格形状校验。
+- **桥接插件（`dshMcpBridgeScript.ts`，写入 `userData/dsh/` 随 `dsh web --patch` 加载）**：通过 `ctx.loader.import` 动态加载上游 `dsh-typert-protocol` / `dsh-mcp-client`，暴露 `csMcp/health(hostGen)` 与 `csMcp/syncSession(...)`。经 `agent.ctx.plugin(McpClient, config)` 按 Agent 作用域挂载（支持 Native / PTC / 图片附件 / `initialize.instructions` 注入，零侵入根 `dsh-mcp-manager`）；两阶段预登记（`deferred` → `agent/created` 自动挂载）、`hostGen` / `adapterEpoch` 校验、内部子代理零挂载、全局冲突跳过（优先 `mgr.list()` 并排除桥接自身与最长前缀）、有界并发挂载、失败隔离、`failOnStartupError: false` 的 `pending` 分类、`sessions` Map LRU 淘汰（跳过 `inFlight > 0 || mounted > 0`、淘汰时记录高水位 epoch 防旧代重放）。
+- **单源 `tools/pre-execute`**：内部子代理与不匹配的 `agentRef` 恒 `next()`；`disabledToolNames` 与 `read-only` 恒 `deny`；内置 CyberSlots 恒 `allow` 走单点 `ApprovalGate`；外部按实时 `sandboxPolicy` / `approval` 判定——仅 `sandboxMode === 'danger-full-access' && approvalPolicy === 'never'` 才 `allow`（DSH `auto` 预设 `approval: 'ask'` 保持 `ask`），服务异常一律 fail-closed（`sandboxError → deny`、`approvalError → ask`）；最长前缀匹配防 `foo` / `foo_` 碰撞。
+- **宿主与适配器接线（`dshSessionCreate.ts` / `DshServerHost.ts` / `DshAdapter.ts` / `dshMcpSession.ts`）**：双 `--patch`（只读预设 + MCP 桥接）降级链（双失败先摘 preset 保 MCP，MCP 再失败退回无 MCP 并置 `mcpBridgeReady = false`）；每次 spawn 快照 `attemptGen` / `stopEpoch`，健康握手校验 `bridgeVersion` / `hostGen` 并在写回 `generation` / `info` / `mcpBridgeReady` 前加身份闸，被并发 `stop()` 或子进程早退取代时退役未提交 token（不再误触发降级）；`DshMcpSessionController` 统一管理候选会话台账（`prebindTrackedCandidate` / `acceptTrackedCandidate` / `cleanupTrackedCandidate` / `retireWithCandidates`）、`syncVersion` 单调序号防 ABA、预登记签名缓存、`retire` 补发空清单、`verifyReadOnlyZeroManaged` 负向断言 fail-closed（`negativeAssertionsValid` + 零 `mounted` / `pending` + 错代/已销毁/已退役守卫）；`DshAdapter` 只读路径遵循契约 835 锁序（先 `/permission read-only` + `/plan off` 与投影回执 → MCP 零挂载预同步 → `subscribe()` → 模型配置），换代前先重置只读标记，`prompt()` / `continueTurn()` 断言后复核 `hostGen` + `sessionId` 防跨代投递。
+
+### ④ 顺带修复的 OpenCode 既有问题
+
+- **取消回合漏记用量（日志审计 P1）**：本机二进制实核确认 OpenCode 2.6.5 在取消/出错的 step 发带 `tokens`/`cost` 的 `session.step.failed`；已从 `ignored` 迁入 `handled`，带非零用量时按步入账并更新 `contextUsed`（无 `tokens` 时静默，回放快照不变）。`OpencodeCompactionUsage` 维护本回合已闭环 step 账，对「前 N 步闭环 + 最后一步仅推进 `session.usage.updated`」的混合态按非负残差兜底补齐且绝不双计。
+- **MCP 工具入参持久化（日志审计 P2）**：`ToolCallContent` 新增 `input?: string`（`toolCard` 透传、`sameToolContent` 合并保留），OpenCode 侧对内置与外部 MCP 工具在开卡与终态都保留序列化入参；渲染层 `ToolLine` 展开区自动格式化展示非空 JSON 入参（`{}` / 空值不显示）。
+
+### ⑤ 能力矩阵、扩展注册表与设置页
+
+- `opencode.manifest.ts` / `dsh.manifest.ts`：`mcpToolSupport: 'supported'`；`MCP_ENGINE_IDS` 纳入 `opencode` / `dsh`；`builtinMcpEntries` 为内置条目补齐全部可投影引擎标志；历史已存外部条目缺少新引擎标志时保持未勾选（不静默扩权，仅在编辑/新建时默认勾选）。
+- `SettingsExtensions.tsx` + `i18n/domains/settings.ts`：新建草稿默认勾选 `opencode` / `dsh`；传输选 `sse` 时禁用并提示「不支持旧式 SSE」，`stdio → sse → streamableHttp` 往返/存量 `sse` 切换恢复正常勾选；JSON 导入识别 `streamableHttp` / `streamable-http` / `http` / 仅 URL，`sse` 不勾选新引擎；行内按条目归属展示实际生效范围（内置 / OpenCode 热权限或空闲重载 / DSH 即时热生效 / 组合提示）。
+
+### ⑥ 验证与待实测
+
+- **定向单测（未跑全量，契约 417）**：DSH + 共享网关/路由 + 只读金丝雀 + 双引擎回放快照 + 矩阵 + i18n 等 10 文件 **135/135**（含 `dshMcpBridge.test.ts` / `dshMcpSession.test.ts` / `dshMcpConfig.test.ts` / `DshServerHost.error.test.ts` / `DshAdapter.createSession.test.ts` / `builtinMcpHttpGateway.test.ts` / `dsh.replay.test.ts` 21/21 / `opencode.replay.test.ts` 21/21）；OpenCode MCP 回归与 `mcpCallKernel` / `mcpLoopback` / `SessionMcpRouter` / `sessionMcpAccess` / `mcpToolHints` / `XAgentService` 等定向文件全绿。
+- **真实 `@deepseek-ai/dsh@0.3.0-rc.4` + 真实 `BuiltinMcpHttpGateway` + `SessionMcpRouter` 探针**：`HOST_READY { gen: 1, mcpBridgeReady: true }` → `HEALTH_CHECK { okMatched: true, badMatched: false, negMatched: false }` → `PREBIND_DONE` → `REAL_GATEWAY_LIVE_SYNC { mounted: ['cyberslots-browser'], pending: [], conflicts: [], failed: [], managedCount: 1, negValid: true }` → `REAL_GATEWAY_CLEAR { ok: true }` → `PROBE_OK`。
+- **静态检查**：`typecheck:node` / `typecheck:tests` / `tsconfig.web.json` 本任务文件 0 错；`oxlint` 0 warning / 0 error；`hooks-guard` / `arch-budget-guard` / `check-engine-literals` / `xagent-boundary-guard` / `ui-guard` 通过；`scope-guard` 0 个本会话越界。
+- **待用户实测**：① OpenCode 与 DSH 普通会话启用内置浏览器（截图入卡、单点审批）、派发 XAgent 并在等待中途点停止（子任务不被误杀且仍 Auto-Return）；② 只读 Sidechat 看不到任何 CyberSlots MCP 工具，DSH 宿主重启/强杀后仍可恢复发送；③ DSH `auto` 预设下外部 MCP 仍弹审批、`yolo` 放行且 `disabledTools` 恒拒；④ 设置页 JSON 导入与 `sse` 拦截/往返恢复表现正确。

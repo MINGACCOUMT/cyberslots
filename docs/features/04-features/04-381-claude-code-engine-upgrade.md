@@ -1,6 +1,21 @@
-# 4.381 Claude Code 引擎升级适配与认证转正（`2.1.331` → `2.1.347`）
+# 4.381 Claude Code 引擎升级适配与认证转正（`2.1.331` → `2.1.347` → `2.1.353`）
 
-> 本页记录 Claude Code 引擎按 `engine-upgrade` 技能完成的版本跃迁与认证收口。通用机制（三层真值、单写口 `promote()`、认证台账与三通道告警）见 [4.346](04-346-engine-upgrade-loop-evidence-and-certification.md) 与 [4.343](04-343-engine-upgrade-conformance-and-certification-gate.md)，引擎通用架构见 [4.355](04-355-engine-arch-v2-canonical-ir-and-coordinators.md)。上一代跃迁（`2.1.322` → `2.1.331`）记录在 [04-12-engine-layer.md](04-12-engine-layer.md)。
+> 本页记录 Claude Code 引擎按 `engine-upgrade` 技能完成的版本跃迁与认证收口（`2.1.331` → `2.1.347` → `2.1.353`）。通用机制（三层真值、单写口 `promote()`、认证台账与三通道告警）见 [4.346](04-346-engine-upgrade-loop-evidence-and-certification.md) 与 [4.343](04-343-engine-upgrade-conformance-and-certification-gate.md)，引擎通用架构见 [4.355](04-355-engine-arch-v2-canonical-ir-and-coordinators.md)。上一代跃迁（`2.1.322` → `2.1.331`）记录在 [04-12-engine-layer.md](04-12-engine-layer.md)。
+
+## 2026-12-20 收口（`2.1.347` → `2.1.353` —— 14 场景 probe 取证 · 纯加性元数据 · 补登 6 个 init 能力位 · 台账 `live(certified)`）
+
+> 用户诉求：「claudecode升级了做好适配」。现场 `claude --version` = `2.1.353`，认证清单与 live 台账停在 `2.1.347`（`CERTIFIED`）。判据为版本兼容维护（非新增功能），适配面只动方言目录能力位目录 + 单测断言，解码器 / 适配器行为零改动。
+
+- **① 判级与上游核查** —— claude 无生成式协议产物（`engine:protocol:diff --engine claude` 报 unsupported），版本因果由真机 wire + 真实适配器回放给出。S1b-Delta 复核官方 Changelog（`2.1.347`–`2.1.353`）与 `claude --help` / `system:init` 握手：无新增协议方法、帧类型或工具。
+- **② 真机取证与结构差异** —— 14 个认证场景真机 probe 录制（`2.1.353`，出现差异自动复录第 2 遍校准方差，逐场景方差 0）、`engineVersionSource=probe`、真实适配器回放 `drive=ok`、`unclassifiedFrames` 空、`censusDiff` 无新增帧类型/方法/工具。结构差异仅 `in:proc:user` 的 `tool_result_meta` 纯加性可选字段：`edit` 的 `write_kind`，`question` / `question-multi` / `subagent` 的 `parts[].kind` / `parts[].length`；无删除、无类型变化、无字段搬家，适配器不消费这些字段。
+- **③ 适配（只登记协议面，不加行为）** —— `src/main/engine/claude/dialect.ts` 的 `CLAUDE_CAPABILITY_CATALOG` 补登 2.1.353 真机 `system:init.capabilities` 新增的 6 个门控位：`ask_remote_control_permission_v1` / `mcp_set_servers_starts_in_v1` / `rewind_replaces_restart_v2` / `rewind_refuse_if_open_elsewhere_v1` / `rewind_if_unanswered_v1` / `voice_call_talk_line_v1:next`。`ClaudeAdapter.initSurface.test.ts` 补「2.1.353 新位不触发 `surface:` 漂移」正向锚点（与既有「未知位仍告警」反向锚点成对）；`src/shared/engineCertification.test.ts` 同步 claude 认证断言到 `2.1.353`。
+- **④ Staging 语义审阅** —— staging 重算 `expected.json` 相对 `2.1.347` 为 14/14 `SEMANTIC_CHANGED`，逐场景 `--accept-review` 签字：差异为模型本轮产出与用量数值（`costUsd` / `used` / 正文占位长度 / 流式分片数 / `subagent.stats.totalDurationMs|totalTokens`）、delta 合并导致的事件序列位移；卡片 / 提问 / 审批 / 子代理外观与状态机不变量无退化。
+- **⑤ S1b 能力复查（`none`）** —— `unsupportedCapabilityRecheck.level=none`（patch 跃迁、无新增能力面信号）；仍执行 `--capability-audit` 与 `engine-capability-evidence --check --engine claude`：`proven=3 / unproven=0 / contradiction=0 / regressions=0 / sideChannelErrors=0`；既有 12 项 `unsupported`、2 项 `emulated`（`fork` / `commandCatalog`）、2 项子代理卡字段（`bgTracking` / `name`）原判维持，无能力解锁，不转 `engine-onboard`。6 个新 init 位只登记不加行为。
+- **⑥ 单写口晋级与转正** —— `--from <候选> --promote --write --graduate`（附 `--accept-structural-change` / `--accept-review`）：live 14 场景刷新 `2.1.353`，旧版归档 `test/snapshots/_archive/claude/2.1.347/`；台账 `2.1.347` 旧条目置 `superseded`，新增 `2.1.353 live(certified)`（`evidenceSha256=7d14fe8746ceb2382f00d8b95750b32a04c6414826fec20e6917d2761de54090`）；`ENGINE_CERTIFIED_VERSIONS.claude = ['2.1.353']`（观察期清单不含 claude）；`rollbackCompatible=true` / `wireCompatible=false` 如实记账；4 个辅助探针（`capability-probe` / `question-free-text` / `steer-ack` / `steer-cancel`）留在 live、不进正式认证集。
+- **验证** —— Claude 专属测试 39 例（`ClaudeAdapter.initSurface` 8 / `dialect` 3 / `claude.replay` 28）、`productionComposition.smoke` + `journey` + `projectionParity` 92 例通过；`verify:artifacts` / `engine:compat:guard` / `engine:lifecycle:guard` 通过；`typecheck:node` / `typecheck:mobile` / `typecheck:tests` 通过；`typecheck:web` 的 tsc 本体通过；验证时共享工作树存在并行引擎升级改动，Claude 专属与相关冒烟均通过；按契约 417 **未跑全量**。
+- **待用户实测** —— ① 设置页确认 claude 显示已认证 `2.1.353`（无未认证 / 观察期提示）；② 新建会话发送消息，流式回复与卡片正常；③ 触发工具审批 / AskUserQuestion / 子代理（Task）/ 后台 Bash / plan 模式 / `/compact` / resume，确认卡片、审批、提问、子代理外观正常，侧栏齿轮无新增黄点、设置诊断卡无新增协议漂移告警。
+
+> 行为口诀：**「非开源引擎的版本因果靠真机 wire + 真实适配器回放；init 能力位只登记不加行为，纯加性元数据先判是否命中能力面，命中就留 S1b 复查结论」**。
 
 ## 2026-12-15 收口（`2.1.331` → `2.1.347` —— 14 场景 probe 取证 · 纯加性字段 · 补登 5 个 init 能力位 · 台账 `live(certified)` 与认证清单收口）
 
