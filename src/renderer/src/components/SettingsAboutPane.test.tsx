@@ -247,16 +247,19 @@ describe('SettingsAboutPane \u2014 \u5e94\u7528\u66f4\u65b0\u533a\u5757', () => 
     expect(container.querySelector('[data-about-update-status]')?.textContent).toContain('\u5df2\u662f\u6700\u65b0\u7248\u672c');
   });
 
-  it('\u68c0\u67e5\u4e2d\uff1a\u6309\u94ae\u7981\u7528\u5e76\u663e\u793a\u300c\u68c0\u67e5\u4e2d\u300d', async () => {
+  it('检查中：按钮禁用并显示「检查中」，且整条仅一个 loading 动效、不残留旧错误', async () => {
     useAppUpdateStore.setState({ state: makeUpdateState({ status: 'checking', manual: true }) });
     renderAbout();
     await flushEffects();
-    const btn = container.querySelector('[data-about-check-update]') as HTMLButtonElement;
+    const strip = container.querySelector('[data-about-update-strip]')!;
+    const btn = strip.querySelector('[data-about-check-update]') as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
-    expect(btn.textContent).toContain('\u68c0\u67e5\u4e2d');
+    expect(btn.textContent).toContain('检查中');
+    expect(strip.querySelectorAll('.brand-sparkle')).toHaveLength(3);
+    expect(strip.querySelector('[data-about-update-status]')?.textContent).toBe('');
   });
 
-  it('\u6709\u65b0\u7248\uff1a\u72b6\u6001\u80f6\u56ca\u5e26\u7248\u672c\u53f7\uff0c\u300c\u67e5\u770b\u66f4\u65b0\u300d\u6253\u5f00\u8be6\u60c5\u5f39\u7a97', async () => {
+  it('有新版：状态胶囊与「查看更新」「检查更新」同处顶部更新条，「查看更新」打开详情弹窗', async () => {
     useAppUpdateStore.setState({
       state: makeUpdateState({
         status: 'available',
@@ -266,12 +269,70 @@ describe('SettingsAboutPane \u2014 \u5e94\u7528\u66f4\u65b0\u533a\u5757', () => 
     });
     renderAbout();
     await flushEffects();
-    expect(container.querySelector('[data-about-update-status]')?.textContent).toContain('\u53d1\u73b0\u65b0\u7248\u672c v1.0.3');
+    const strip = container.querySelector('[data-about-update-strip]')!;
+    expect(strip.querySelector('[data-about-update-status]')?.textContent).toContain('发现新版本 v1.0.3');
+    expect(strip.querySelector('[data-about-check-update]')).not.toBeNull();
     act(() => {
-      (container.querySelector('[data-about-view-update]') as HTMLButtonElement).click();
+      (strip.querySelector('[data-about-view-update]') as HTMLButtonElement).click();
     });
     expect(useAppUpdateStore.getState().dialogOpen).toBe(true);
-    expect(container.querySelector('[data-about-unskip]')).toBeNull();
+    expect(strip.querySelector('[data-about-unskip]')).toBeNull();
+  });
+
+  it('更新状态、操作按钮与自动检查开关均收归顶部更新条，底部版本信息分组不再重复展示', async () => {
+    useAppUpdateStore.setState({
+      state: makeUpdateState({
+        status: 'upToDate',
+        lastCheckedAt: Date.now(),
+      }),
+    });
+    renderAbout();
+    await flushEffects();
+    const strip = container.querySelector('[data-about-update-strip]')!;
+    const bottomGroup = container.querySelector('[data-settings-group]')!;
+    expect(strip.querySelector('[data-about-check-update]')).not.toBeNull();
+    expect(strip.querySelector('[data-about-update-status]')?.textContent).toContain('已是最新版本');
+    expect(strip.querySelector('button[aria-label="自动检查更新"]')).not.toBeNull();
+    expect(bottomGroup.querySelector('[data-about-update-status]')).toBeNull();
+    expect(bottomGroup.querySelector('[data-about-check-update]')).toBeNull();
+    expect(bottomGroup.querySelector('button[aria-label="自动检查更新"]')).toBeNull();
+    expect(bottomGroup.textContent).not.toContain('应用更新');
+    expect(bottomGroup.textContent).toContain('版本');
+  });
+
+  it('已跳过版本：同条显示「已跳过」、「恢复提醒」与「检查更新」', async () => {
+    useAppUpdateStore.setState({
+      state: makeUpdateState({
+        status: 'upToDate',
+        lastCheckedAt: Date.now(),
+        skippedVersion: '1.0.3',
+        release: { version: '1.0.3', tag: 'v1.0.3', htmlUrl: 'https://github.com/a/b/releases/tag/v1.0.3', publishedAt: null, body: '', assets: [] },
+      }),
+    });
+    renderAbout();
+    await flushEffects();
+    const strip = container.querySelector('[data-about-update-strip]')!;
+    expect(strip.querySelector('[data-about-update-status]')?.textContent).toContain('已跳过 v1.0.3');
+    expect(strip.querySelector('[data-about-view-update]')).toBeNull();
+    expect(strip.querySelector('[data-about-check-update]')).not.toBeNull();
+    await act(async () => {
+      (strip.querySelector('[data-about-unskip]') as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    expect(api.appUpdateSkip).toHaveBeenCalledWith(null);
+  });
+
+  it('检查中：携带历史检查时间且曾出错时，仅展示单个 loading 与上次检查时间，不泄露旧错误', async () => {
+    useAppUpdateStore.setState({
+      state: makeUpdateState({ status: 'checking', manual: true, error: 'offline', lastCheckedAt: Date.now() }),
+    });
+    renderAbout();
+    await flushEffects();
+    const strip = container.querySelector('[data-about-update-strip]')!;
+    expect(strip.querySelectorAll('.brand-sparkle')).toHaveLength(3);
+    const status = strip.querySelector('[data-about-update-status]')?.textContent ?? '';
+    expect(status).toContain('上次检查');
+    expect(status).not.toContain('网络不可用');
   });
 
   it('\u624b\u52a8\u68c0\u67e5\u5931\u8d25\uff1a\u663e\u793a\u539f\u56e0\u5e76\u53ef\u91cd\u8bd5\uff08\u4e0d\u4f2a\u9020\u6210\u529f\uff09', async () => {
@@ -287,26 +348,6 @@ describe('SettingsAboutPane \u2014 \u5e94\u7528\u66f4\u65b0\u533a\u5757', () => 
       await Promise.resolve();
     });
     expect(api.appUpdateCheck).toHaveBeenCalledTimes(1);
-  });
-
-  it('\u5df2\u8df3\u8fc7\u7248\u672c\uff1a\u663e\u793a\u300c\u5df2\u8df3\u8fc7\u300d\u5e76\u53ef\u300c\u6062\u590d\u63d0\u9192\u300d', async () => {
-    useAppUpdateStore.setState({
-      state: makeUpdateState({
-        status: 'upToDate',
-        lastCheckedAt: Date.now(),
-        skippedVersion: '1.0.3',
-        release: { version: '1.0.3', tag: 'v1.0.3', htmlUrl: 'https://github.com/a/b/releases/tag/v1.0.3', publishedAt: null, body: '', assets: [] },
-      }),
-    });
-    renderAbout();
-    await flushEffects();
-    expect(container.querySelector('[data-about-update-status]')?.textContent).toContain('\u5df2\u8df3\u8fc7 v1.0.3');
-    expect(container.querySelector('[data-about-view-update]')).toBeNull();
-    await act(async () => {
-      (container.querySelector('[data-about-unskip]') as HTMLButtonElement).click();
-      await Promise.resolve();
-    });
-    expect(api.appUpdateSkip).toHaveBeenCalledWith(null);
   });
 
   it('\u5df2\u6709\u65b0\u7248\u65f6\u624b\u52a8\u68c0\u67e5\u5931\u8d25\uff1a\u65b0\u7248\u4e0e\u5931\u8d25\u539f\u56e0\u540c\u65f6\u663e\u793a\uff0c\u5e76\u4fdd\u7559\u91cd\u8bd5\u5165\u53e3', async () => {

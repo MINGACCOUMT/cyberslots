@@ -5,7 +5,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Check,
+  CheckCircle2,
+  CircleAlert,
   Copy,
   ExternalLink,
   Flag,
@@ -27,7 +30,7 @@ import { useAppUpdateStore } from '../store/appUpdateStore';
 import { useChatStore } from '../store/chatStore';
 import { BrandHero, BrandMark, BrandSpinner } from './brand';
 import { ENGINE_LABELS, EngineIcon, useEngineOrder } from './EngineIcon';
-import { SettingGroup, SettingRow, Toggle } from './SettingRow';
+import { SettingGroup, SettingInfoTip, SettingRow, Toggle } from './SettingRow';
 import { Section } from './SettingsPrimitives';
 import { Tip } from './Tip';
 
@@ -48,6 +51,12 @@ const ABOUT_CAPABILITIES: ReadonlyArray<{ icon: typeof Flag; titleKey: MsgKey; d
   { icon: GitBranch, titleKey: 'aboutCapGitWorktreeTitle', descKey: 'aboutCapGitWorktreeDesc' },
   { icon: Sparkles, titleKey: 'aboutCapWorkspaceToolsTitle', descKey: 'aboutCapWorkspaceToolsDesc' },
 ];
+
+/** 更新操作条按钮共享样式（定高 28px 整数行盒，与同行状态指示垂直居中对齐）。 */
+const UPDATE_BTN_BASE_CLS =
+  'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60';
+const UPDATE_BTN_GHOST_CLS = `${UPDATE_BTN_BASE_CLS} border border-line bg-bg text-ink-soft hover:bg-bg-hover hover:text-ink`;
+const UPDATE_BTN_ACCENT_CLS = `${UPDATE_BTN_BASE_CLS} bg-accent text-white hover:opacity-90`;
 
 const PLATFORM_LABELS: Record<string, string> = {
   win32: 'Windows',
@@ -148,73 +157,193 @@ export function AboutPane(): JSX.Element {
 
   return (
     <div className="space-y-7 text-ui text-ink-soft">
-      {/* 品牌头部卡：完整拉霸仪式动效 + 定位文案 + 快捷入口 */}
-      <div
-        data-settings-row
-        className="flex flex-col gap-4 rounded-xl border border-line bg-bg-panel px-5 py-5 sm:flex-row sm:items-start sm:gap-5"
-      >
-        <div className="flex shrink-0 items-center justify-center rounded-xl border border-line/70 bg-bg p-2">
-          <BrandHero size={68} />
-        </div>
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <BrandMark size={20} className="shrink-0 text-accent" />
-            <span className="text-lg font-semibold leading-6 text-ink">{t('aboutTitle')}</span>
-            <span
-              data-testid="about-version-badge"
-              className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[11px] font-medium text-ink-soft"
-            >
-              v{version}
-            </span>
-            <span className="rounded-full border border-line/70 bg-bg px-2 py-0.5 font-mono text-[10.5px] text-ink-faint">
-              {appLicense}
-            </span>
+      {/* 品牌头部卡：完整拉霸仪式动效 + 定位文案 + 快捷入口 + 紧邻同排的应用更新条 */}
+      <div className="divide-y divide-line/60 overflow-clip rounded-xl border border-line bg-bg-panel">
+        <div
+          data-settings-row
+          className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:gap-5"
+        >
+          <div className="flex shrink-0 items-center justify-center rounded-xl border border-line/70 bg-bg p-2">
+            <BrandHero size={68} />
           </div>
-          <p className="text-ui leading-5 text-ink-soft">{t('aboutText')}</p>
-          {/* 重看新手引导（04-48）：重开欢迎层并强刷引擎探测（force 绕过 TTL 缓存）。
-              不预清 onboardingCompleted —— 关闭欢迎层时幂等重写已完成标记。 */}
-          <div className="flex flex-wrap items-center gap-2 pt-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                void useChatStore
-                  .getState()
-                  .refreshEngineConfigs(true)
-                  .catch(() => undefined);
-                useChatStore.setState({ settingsOpen: false, onboardingOpen: true });
-              }}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <BrandMark size={20} className="shrink-0 text-accent" />
+              <span className="text-lg font-semibold leading-6 text-ink">{t('aboutTitle')}</span>
+              <span
+                data-testid="about-version-badge"
+                className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[11px] font-medium text-ink-soft"
+              >
+                v{version}
+              </span>
+              <span className="rounded-full border border-line/70 bg-bg px-2 py-0.5 font-mono text-[10.5px] text-ink-faint">
+                {appLicense}
+              </span>
+            </div>
+            <p className="text-ui leading-5 text-ink-soft">{t('aboutText')}</p>
+            {/* 重看新手引导（04-48）：重开欢迎层并强刷引擎探测（force 绕过 TTL 缓存）。
+                不预清 onboardingCompleted —— 关闭欢迎层时幂等重写已完成标记。 */}
+            <div className="flex flex-wrap items-center gap-2 pt-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void useChatStore
+                    .getState()
+                    .refreshEngineConfigs(true)
+                    .catch(() => undefined);
+                  useChatStore.setState({ settingsOpen: false, onboardingOpen: true });
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+              >
+                <RotateCcw size={13} />
+                {t('onboardingReplay')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyVersionInfo()}
+                className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+              >
+                {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
+                {copied ? t('aboutCopied') : t('aboutCopyInfo')}
+              </button>
+              <a
+                href={appRepoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+              >
+                <ExternalLink size={13} />
+                GitHub
+              </a>
+            </div>
+          </div>
+        </div>
+
+        {/* 统一应用更新条：检查按钮、后续动作、检查结果与自动检查开关集中一处，消除「顶端点按钮、底部看结果」的视线断裂。 */}
+        <div
+          role="region"
+          aria-label={t('appUpdateRowLabel')}
+          data-settings-row
+          data-settings-hint={t('appUpdateAutoCheckHint')}
+          data-about-update-strip
+          className="group/row flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 bg-bg/45 px-5 py-3"
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {updateAvailable && (
+                <button
+                  type="button"
+                  data-about-view-update
+                  onClick={openUpdateDialog}
+                  className={UPDATE_BTN_ACCENT_CLS}
+                >
+                  {t('appUpdateViewUpdate')}
+                </button>
+              )}
+              {showSkipped && (
+                <button
+                  type="button"
+                  data-about-unskip
+                  onClick={() => void skipVersion(null)}
+                  className={UPDATE_BTN_GHOST_CLS}
+                >
+                  {t('appUpdateUnskip')}
+                </button>
+              )}
+              {!updateChecking && (updateState?.status === 'error' || (updateAvailable && updateErrorKey)) ? (
+                <button
+                  type="button"
+                  data-about-retry
+                  onClick={() => void checkForUpdate()}
+                  className={UPDATE_BTN_GHOST_CLS}
+                >
+                  <RefreshCw size={13} />
+                  {t('appUpdateRetry')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-about-check-update
+                  disabled={updateChecking}
+                  onClick={() => void checkForUpdate()}
+                  className={UPDATE_BTN_GHOST_CLS}
+                >
+                  {updateChecking ? <BrandSpinner size={13} /> : <RefreshCw size={13} />}
+                  {updateChecking ? t('appUpdateChecking') : t('appUpdateCheckNow')}
+                </button>
+              )}
+            </div>
+
+            {/* 应用更新状态如实呈现（未检查 / 检查中 / 有新版 / 失败 / 已跳过），不伪造成功；紧邻按钮展示。 */}
+            <div
+              data-about-update-status
+              aria-live="polite"
+              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] leading-5 text-ink-soft"
             >
-              <RotateCcw size={13} />
-              {t('onboardingReplay')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void copyVersionInfo()}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-            >
-              {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
-              {copied ? t('aboutCopied') : t('aboutCopyInfo')}
-            </button>
-            <button
-              type="button"
-              data-about-check-update
-              disabled={updateChecking}
-              onClick={() => void checkForUpdate()}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {updateChecking ? <BrandSpinner size={13} /> : <RefreshCw size={13} />}
-              {updateChecking ? t('appUpdateChecking') : t('appUpdateCheckNow')}
-            </button>
-            <a
-              href={appRepoUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3.5 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-            >
-              <ExternalLink size={13} />
-              GitHub
-            </a>
+              {updateAvailable ? (
+                <>
+                  <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent/10 px-2 text-[11px] font-medium text-accent">
+                    <ArrowUpCircle size={12} className="shrink-0" />
+                    {t('appUpdateTitle')} v{updateState?.release?.version}
+                  </span>
+                  {/* 已知新版时手动检查失败也要如实报出，不能被新版胶囊吞掉。 */}
+                  {!updateChecking && updateErrorKey && (
+                    <span className="inline-flex items-start gap-1 text-err">
+                      <CircleAlert size={13} className="mt-[3.5px] shrink-0" />
+                      <span>{t('appUpdateCheckFailedReason', { reason: t(updateErrorKey) })}</span>
+                    </span>
+                  )}
+                </>
+              ) : updateChecking ? (
+                showSkipped ? (
+                  <span className="inline-flex items-center gap-1.5 text-ink-faint">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-faint" />
+                    <span>{t('appUpdateSkipped', { version: updateState?.skippedVersion ?? '' })}</span>
+                  </span>
+                ) : updateState?.lastCheckedAt ? (
+                  <span className="text-ink-faint">
+                    {t('appUpdateLastChecked', { time: timeAgoHuman(updateState.lastCheckedAt, t) })}
+                  </span>
+                ) : null
+              ) : updateState?.status === 'error' ? (
+                <span className="inline-flex items-start gap-1 text-err">
+                  <CircleAlert size={13} className="mt-[3.5px] shrink-0" />
+                  <span>{t('appUpdateCheckFailedReason', { reason: t(UPDATE_ERROR_KEY[updateState.error ?? 'unknown']) })}</span>
+                </span>
+              ) : showSkipped ? (
+                <span className="inline-flex items-center gap-1.5 text-ink-soft">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-faint" />
+                  <span>{t('appUpdateSkipped', { version: updateState?.skippedVersion ?? '' })}</span>
+                </span>
+              ) : updateState?.lastCheckedAt ? (
+                <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-ink">
+                    <CheckCircle2 size={13} className="shrink-0 text-ok" />
+                    <span>{t('appUpdateUpToDate')}</span>
+                  </span>
+                  <span className="text-ink-faint">
+                    · {t('appUpdateLastChecked', { time: timeAgoHuman(updateState.lastCheckedAt, t) })}
+                  </span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-ink-faint">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-faint/45" />
+                  <span>{t('appUpdateNeverChecked')}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <SettingInfoTip content={t('appUpdateAutoCheckHint')} side="top" align="end" />
+            <span className="whitespace-nowrap text-[12px] leading-5 text-ink-soft">
+              {t('appUpdateAutoCheck')}
+            </span>
+            <Toggle
+              checked={updateState?.autoCheck ?? true}
+              onChange={(v) => void setAutoCheck(v)}
+              ariaLabel={t('appUpdateAutoCheck')}
+            />
           </div>
         </div>
       </div>
@@ -280,88 +409,6 @@ export function AboutPane(): JSX.Element {
         <SettingGroup>
           <SettingRow label={t('aboutVersion')}>
             <span className="font-mono text-[12px] text-ink">v{version}</span>
-          </SettingRow>
-          {/* 应用更新状态如实呈现（契约 132）：未检查 / 检查中 / 有新版 / 失败 / 已跳过，不伪造成功。 */}
-          <SettingRow
-            label={t('appUpdateRowLabel')}
-            status={
-              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-soft" data-about-update-status>
-                {updateChecking ? (
-                  <>
-                    <BrandSpinner size={12} />
-                    {t('appUpdateChecking')}
-                  </>
-                ) : updateAvailable ? (
-                  <>
-                    <span className="shrink-0 rounded-md bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                      {t('appUpdateTitle')} v{updateState?.release?.version}
-                    </span>
-                    {/* 已知新版时手动检查失败也要如实报出，不能被新版胶囊吞掉。 */}
-                    {updateErrorKey && <span>{t('appUpdateCheckFailedReason', { reason: t(updateErrorKey) })}</span>}
-                  </>
-                ) : updateState?.status === 'error' ? (
-                  <span>
-                    {t('appUpdateCheckFailedReason', { reason: t(UPDATE_ERROR_KEY[updateState.error ?? 'unknown']) })}
-                  </span>
-                ) : showSkipped ? (
-                  <span>{t('appUpdateSkipped', { version: updateState?.skippedVersion ?? '' })}</span>
-                ) : updateState?.lastCheckedAt ? (
-                  <span>
-                    {t('appUpdateUpToDate')} · {t('appUpdateLastChecked', { time: timeAgoHuman(updateState.lastCheckedAt, t) })}
-                  </span>
-                ) : (
-                  <span className="text-ink-faint">{t('appUpdateNeverChecked')}</span>
-                )}
-              </div>
-            }
-          >
-            {updateAvailable ? (
-              <>
-                <button
-                  type="button"
-                  data-about-view-update
-                  onClick={openUpdateDialog}
-                  className="rounded-lg bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:opacity-90 active:scale-[0.98]"
-                >
-                  {t('appUpdateViewUpdate')}
-                </button>
-                {updateErrorKey && (
-                  <button
-                    type="button"
-                    data-about-retry
-                    onClick={() => void checkForUpdate()}
-                    className="rounded-lg border border-line px-2.5 py-1 text-[11.5px] text-ink-soft transition hover:bg-bg-hover hover:text-ink active:scale-[0.98]"
-                  >
-                    {t('appUpdateRetry')}
-                  </button>
-                )}
-              </>
-            ) : showSkipped ? (
-              <button
-                type="button"
-                data-about-unskip
-                onClick={() => void skipVersion(null)}
-                className="rounded-lg border border-line px-2.5 py-1 text-[11.5px] text-ink-soft transition hover:bg-bg-hover hover:text-ink active:scale-[0.98]"
-              >
-                {t('appUpdateUnskip')}
-              </button>
-            ) : updateState?.status === 'error' ? (
-              <button
-                type="button"
-                data-about-retry
-                onClick={() => void checkForUpdate()}
-                className="rounded-lg border border-line px-2.5 py-1 text-[11.5px] text-ink-soft transition hover:bg-bg-hover hover:text-ink active:scale-[0.98]"
-              >
-                {t('appUpdateRetry')}
-              </button>
-            ) : null}
-          </SettingRow>
-          <SettingRow label={t('appUpdateAutoCheck')} hint={t('appUpdateAutoCheckHint')}>
-            <Toggle
-              checked={updateState?.autoCheck ?? true}
-              onChange={(v) => void setAutoCheck(v)}
-              ariaLabel={t('appUpdateAutoCheck')}
-            />
           </SettingRow>
           {buildTime && (
             <SettingRow label={t('aboutBuildTime')}>
