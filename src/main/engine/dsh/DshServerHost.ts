@@ -33,6 +33,7 @@ import { parseDshJsonUnknown } from './dialect/wireParse';
 
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
+import { maskSensitiveInlineText, redactTextUrls } from '../../util/urlRedact';
 import { spawnParentWatchdog as spawnDshParentWatchdog } from '../../platform/parentWatchdog';
 import { identity as readProcessIdentity } from '../../platform/processIdentity';
 import {
@@ -1061,7 +1062,7 @@ export class DshServerHost {
       }
       this.deliver(target, event);
     });
-    ws.on('close', () => {
+    ws.on('close', (code: number, reasonBuf: Buffer) => {
       if (this.ws !== ws) return;
       this.ws = undefined;
       this.wsGen = -1;
@@ -1074,7 +1075,17 @@ export class DshServerHost {
       if (this.hasLiveSubscribers() && this.info && this.generation === gen) {
         const wait = this.wsBackoff;
         this.wsBackoff = Math.min(this.wsBackoff * 2, WS_RECONNECT_MAX_MS);
-        log.warn('dsh.host', 'remote mux closed; reconnecting', { gen, waitMs: wait });
+        const rawReason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '');
+        const reason = maskSensitiveInlineText(redactTextUrls(rawReason, 'full'))
+          .replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
+          .trim()
+          .slice(0, 200);
+        log.warn('dsh.host', 'remote mux closed; reconnecting', {
+          gen,
+          waitMs: wait,
+          code,
+          ...(reason ? { reason } : {}),
+        });
         this.wsRetry = setTimeout(() => {
           this.wsRetry = undefined;
           this.openWs();

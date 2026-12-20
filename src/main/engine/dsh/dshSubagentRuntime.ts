@@ -15,12 +15,14 @@ import {
 } from '../ir';
 import { SubagentStream, type SubagentProgressFrame } from '../subagentStream';
 import { buildToolContent, type ToolCardFrame } from '../toolCard';
+import { DshLiveAttemptTracker } from './dshAdapterEvents';
 import { dshPatchCardParts } from './dshPatchCard';
 import type { DshServerHost } from './DshServerHost';
 import type { DshSubagentBackground } from './DshSubagentBackground';
 import { dshSubagentClaimCard } from './dshSubagentCard';
 import { dshSubagentToolCallMeta } from './dshTranscript';
 import {
+  assistantChunkRevisionOf,
   jobSettlementStatus,
   normalizeSubagentMode,
   subagentSettlementStatus,
@@ -53,13 +55,8 @@ export interface DshChildStreamState {
   unsub: () => void;
   /** 断线重连补档去重。 */
   lastSeq: number;
-  /** 双通道防双显：本段（attempt）是否已收到增量。 */
-  deltaSeen: boolean;
-  thinkDeltaSeen: boolean;
-  /** 活跃 attempt 的增量台账（与父流 `liveAttempt` 同策）。 */
-  attemptId: string | undefined;
-  attemptText: string;
-  attemptThinking: string;
+  /** 活跃 attempt 与最近收口标记状态机（与主会话共享 DshLiveAttemptTracker 单一真源）。 */
+  attemptTracker: DshLiveAttemptTracker;
   /** 是否向卡面落过过程条目 —— 结算补明细据此跳过 transcript/line。 */
   sawEntries: boolean;
   /** 已关（尾条冲刷后置位；此后任何迟到帧不得再 upsert）。 */
@@ -335,11 +332,7 @@ export class DshSubagentRuntime {
       stream,
       unsub: () => {},
       lastSeq: -1,
-      deltaSeen: false,
-      thinkDeltaSeen: false,
-      attemptId: undefined,
-      attemptText: '',
-      attemptThinking: '',
+      attemptTracker: new DshLiveAttemptTracker(),
       sawEntries: false,
       closed: false,
     };
@@ -357,9 +350,11 @@ export class DshSubagentRuntime {
   private stopChildStream(childId: string): void {
     const state = this.childStreams.get(childId);
     if (!state) return;
-    this.childStreams.delete(childId);
     state.unsub();
+    // 须在 delete(childId) 之前冲刷暂存思考并 close 节流器，否则 emit 回调里的 childStreams.get(childId) 会丢失尾条（Round 3 P1-3）。
+    state.attemptTracker.clear((t) => state.stream.pushThink(t));
     state.stream.close();
+    this.childStreams.delete(childId);
     state.closed = true;
   }
 
@@ -408,67 +403,60 @@ export class DshSubagentRuntime {
         return;
       }
       case 'textDelta': {
-        if (evt.attemptId && evt.attemptId !== state.attemptId) {
-          state.attemptId = evt.attemptId;
-          state.attemptText = '';
-          state.attemptThinking = '';
-        }
-        state.deltaSeen = true;
-        state.attemptText += evt.text;
+        state.attemptTracker.noteDelta('text', evt.attemptId, evt.text, (t) => state.stream.pushThink(t), assistantChunkRevisionOf(evt));
         state.stream.pushText(evt.text);
         return;
       }
       case 'thinkingDelta': {
-        if (evt.attemptId && evt.attemptId !== state.attemptId) {
-          state.attemptId = evt.attemptId;
-          state.attemptText = '';
-          state.attemptThinking = '';
+        if (state.attemptTracker.noteDelta('thinking', evt.attemptId, evt.text, (t) => state.stream.pushThink(t), assistantChunkRevisionOf(evt))) {
+          state.stream.pushThink(evt.text);
         }
-        state.thinkDeltaSeen = true;
-        state.attemptThinking += evt.text;
-        state.stream.pushThink(evt.text);
         return;
       }
       case 'assistantBaseline': {
         if (!evt.attemptId) {
-          state.attemptId = undefined;
-          state.attemptText = '';
-          state.attemptThinking = '';
+          state.attemptTracker.clear((t) => state.stream.pushThink(t));
           return;
         }
-        if (state.attemptId !== evt.attemptId) {
-          state.attemptId = evt.attemptId;
-          state.attemptText = '';
-          state.attemptThinking = '';
-        }
-        const text = evt.text ?? '';
-        if (text.startsWith(state.attemptText) && text.length > state.attemptText.length) {
-          state.stream.pushText(text.slice(state.attemptText.length));
-          state.attemptText = text;
-        }
-        const think = evt.thinking ?? '';
-        if (think.startsWith(state.attemptThinking) && think.length > state.attemptThinking.length) {
-          state.stream.pushThink(think.slice(state.attemptThinking.length));
-          state.attemptThinking = think;
-        }
+        const baselineMeta = {
+          turn: evt.turn,
+          step: evt.step,
+          startedAfterSeq: evt.startedAfterSeq,
+          revision: evt.revision,
+        };
+        if (state.attemptTracker.shouldIgnoreBaseline(evt.attemptId, evt.text ?? '', baselineMeta)) return;
+        state.attemptTracker.ensure(evt.attemptId, (t) => state.stream.pushThink(t), evt.revision);
+        const { emitThinking, emitText } = state.attemptTracker.reconcile(
+          evt.text ?? '',
+          evt.thinking ?? '',
+          true,
+        );
+        if (emitThinking) state.stream.pushThink(emitThinking);
+        if (emitText) state.stream.pushText(emitText);
         return;
       }
       case 'assistantSettled': {
-        if (!state.deltaSeen && evt.text) state.stream.pushText(evt.text);
-        if (!state.thinkDeltaSeen && evt.thinking) state.stream.pushThink(evt.thinking);
-        state.deltaSeen = false;
-        state.thinkDeltaSeen = false;
-        state.attemptId = undefined;
-        state.attemptText = '';
-        state.attemptThinking = '';
+        // 复用主会话同构状态机：无活跃 attempt 时先思考后正文冷兜底并记 step/seq 身份；活跃时按前缀差补尾再冲刷 deferredThinking。
+        const settledMeta = { turn: evt.turn, step: evt.step, seq: evt.seq };
+        if (!state.attemptTracker.hasActive()) {
+          if (evt.thinking) state.stream.pushThink(evt.thinking);
+          if (evt.text) state.stream.pushText(evt.text);
+          state.attemptTracker.recordColdSettled(evt.text ?? '', evt.thinking ?? '', settledMeta);
+          return;
+        }
+        const { emitThinking, emitText } = state.attemptTracker.reconcile(
+          evt.text ?? '',
+          evt.thinking ?? '',
+          true,
+        );
+        if (emitThinking) state.stream.pushThink(emitThinking);
+        if (emitText) state.stream.pushText(emitText);
+        state.attemptTracker.markSettled(evt.text ?? '', evt.thinking ?? '', (t) => state.stream.pushThink(t), settledMeta);
         return;
       }
       case 'toolCall':
-        state.deltaSeen = false;
-        state.thinkDeltaSeen = false;
-        state.attemptId = undefined;
-        state.attemptText = '';
-        state.attemptThinking = '';
+        state.attemptTracker.clear((t) => state.stream.pushThink(t));
+        state.attemptTracker.reset();
         state.stream.clearLineSource();
         state.stream.pushToolCall({
           toolCallId: evt.callId,

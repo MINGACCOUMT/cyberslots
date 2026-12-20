@@ -38,6 +38,7 @@ import {
 import type { DshWorkflowCoordinator } from './dshWorkflowRun';
 import {
   assistantChunkKeyOf,
+  assistantChunkRevisionOf,
   isObj,
   type DshDroppedImage,
   type DshImageAttachmentRef,
@@ -88,6 +89,251 @@ function isSubagentToolName(name: string): boolean {
   return name === 'subagent' || name.startsWith('subagent_');
 }
 
+export interface DshLiveAttemptState {
+  attemptId: string;
+  revision?: number;
+  text: string;
+  thinking: string;
+  deferredThinking: string;
+  mismatchFrozen: boolean;
+}
+
+export function createDshLiveAttempt(attemptId: string): DshLiveAttemptState {
+  return { attemptId, text: '', thinking: '', deferredThinking: '', mismatchFrozen: false };
+}
+
+/** 比较目标全文与已显示前缀：严格扩展给出 tail；回退视为过期快照（忽略不改账）；分叉标 diverged 冻结修复。 */
+function reconcilePrefixTail(shown: string, full: string): { tail: string; diverged: boolean } {
+  if (full === shown) return { tail: '', diverged: false };
+  if (full.length > shown.length && full.startsWith(shown)) {
+    return { tail: full.slice(shown.length), diverged: false };
+  }
+  if (shown.startsWith(full)) return { tail: '', diverged: false };
+  return { tail: '', diverged: true };
+}
+
+export function applyDshLiveDelta(
+  live: DshLiveAttemptState,
+  kind: 'text' | 'thinking',
+  text: string,
+): boolean {
+  if (kind === 'text') {
+    live.text += text;
+    return true;
+  }
+  live.thinking += text;
+  if (live.text.length > 0) {
+    live.deferredThinking += text;
+    return false;
+  }
+  return true;
+}
+
+export function reconcileDshLiveAttempt(
+  live: DshLiveAttemptState,
+  text: string,
+  thinking: string,
+  emitEnabled: boolean,
+): { emitThinking: string; emitText: string } {
+  if (live.mismatchFrozen) return { emitThinking: '', emitText: '' };
+  const nextText = reconcilePrefixTail(live.text, text);
+  const nextThinking = reconcilePrefixTail(live.thinking, thinking);
+  if (nextText.diverged || nextThinking.diverged) {
+    live.mismatchFrozen = true;
+    return { emitThinking: '', emitText: '' };
+  }
+  const hadText = live.text.length > 0;
+  if (nextText.tail) live.text = text;
+  if (nextThinking.tail) live.thinking = thinking;
+  if (!emitEnabled) return { emitThinking: '', emitText: '' };
+  let emitThinking = '';
+  if (nextThinking.tail) {
+    if (hadText) live.deferredThinking += nextThinking.tail;
+    else emitThinking = nextThinking.tail;
+  }
+  return { emitThinking, emitText: nextText.tail };
+}
+
+export interface DshBaselineMeta {
+  turn?: number;
+  step?: number;
+  startedAfterSeq?: number;
+  revision?: number;
+}
+
+export interface DshSettledMeta {
+  turn?: number;
+  step?: number;
+  seq?: number;
+  revision?: number;
+}
+
+export interface DshSettledAttemptMarker {
+  /** undefined 表示冷 settlement（无 attemptId）。 */
+  attemptId?: string;
+  turn?: number;
+  step?: number;
+  seq?: number;
+  revision?: number;
+  text: string;
+  thinking: string;
+}
+
+export function createSettledAttemptMarker(
+  attemptId: string | undefined,
+  text: string,
+  thinking: string,
+  meta?: DshSettledMeta,
+): DshSettledAttemptMarker | undefined {
+  const hasStep = meta?.turn !== undefined && meta.turn > 0 && meta?.step !== undefined && meta.step > 0;
+  const hasIdentity = Boolean(attemptId) || hasStep || meta?.seq !== undefined;
+  if (!hasIdentity && !text && !thinking) return undefined;
+  return {
+    ...(attemptId ? { attemptId } : {}),
+    ...(hasStep ? { turn: meta!.turn, step: meta!.step } : {}),
+    ...(meta?.seq !== undefined ? { seq: meta.seq } : {}),
+    ...(meta?.revision !== undefined ? { revision: meta.revision } : {}),
+    text,
+    thinking,
+  };
+}
+
+/**
+ * 判断一条 `assistantBaseline` 是否为刚收口 step 的迟到重放（匹配时持续抑制，不再一次性 consume）：
+ * 1. 同 `attemptId`：双方皆带 `revision` 时仅 `revision <= marker.revision` 视为重放（支持同正文新思考重试）；
+ *    缺 `revision` 时仅允许正文扩展/分叉重开。
+ * 2. 基线带 `startedAfterSeq` 且收口记录带 `seq`：直接按持久日志全序判定（`< seq` 为旧重放，`>= seq` 为新 step）。
+ * 3. 双方皆带有效 `(turn, step)`：按精确 step 判定（不同 step 同内容放行；同 step 且无更新 revision 持续拦截）。
+ * 4. 没有任何共同身份字段时不得仅凭文本猜重放（避免误吞新 step 同内容回答）。
+ */
+export function isStaleSettledBaseline(
+  marker: DshSettledAttemptMarker | undefined,
+  attemptId: string,
+  text: string,
+  meta?: DshBaselineMeta,
+): boolean {
+  if (!marker) return false;
+  const revision = meta?.revision;
+  const sameAttempt = marker.attemptId !== undefined && marker.attemptId === attemptId;
+  // 1) 同 attemptId 且双方皆带 revision：严格按单调 revision 水位判定（支持同正文新思考重试）。
+  if (sameAttempt && marker.revision !== undefined && revision !== undefined) {
+    return revision <= marker.revision;
+  }
+  // 2) 日志全序：startedAfterSeq 与 seq 直接决定新旧（避免同 ID 缺 revision 时被文本回退抢先拦截）。
+  if (meta?.startedAfterSeq !== undefined && marker.seq !== undefined) {
+    return meta.startedAfterSeq < marker.seq;
+  }
+  // 3) 有效 (turn, step) 身份：不同 step 放行；同 step 不同 attemptId（无 startedAfterSeq<seq 证据）按新重试放行（Round 5 P1-2）。
+  if (
+    meta?.turn !== undefined && meta.turn > 0
+    && meta?.step !== undefined && meta.step > 0
+    && marker.turn !== undefined && marker.step !== undefined
+  ) {
+    if (meta.turn !== marker.turn || meta.step !== marker.step) return false;
+    if (marker.attemptId !== undefined && marker.attemptId !== attemptId) return false;
+    if (marker.revision !== undefined && revision !== undefined) {
+      return revision <= marker.revision;
+    }
+    if (sameAttempt && text.length > 0 && !marker.text.startsWith(text)) return false;
+    return true;
+  }
+  // 4) 更强身份均不可用时，仅同 attemptId 缺 revision 走正文扩展/分叉回退（Round 5 P2-1）。
+  if (sameAttempt) {
+    return !(text.length > 0 && !marker.text.startsWith(text));
+  }
+  return false;
+}
+
+/** 适配器与子流共用的单会话 live attempt + settled 标记状态机（收敛分支与切换冲刷契约）。 */
+export class DshLiveAttemptTracker {
+  private live: DshLiveAttemptState | undefined;
+  private lastSettled: DshSettledAttemptMarker | undefined;
+
+  hasActive(): boolean {
+    return this.live !== undefined;
+  }
+
+  reset(): void {
+    this.live = undefined;
+    this.lastSettled = undefined;
+  }
+
+  private bumpRevision(target: DshLiveAttemptState, revision: number | undefined): void {
+    if (revision === undefined) return;
+    // 同 attempt 内 revision 只允许单调不减，防止迟到低 revision 回写水位（Round 5 P1-1）。
+    target.revision = target.revision === undefined ? revision : Math.max(target.revision, revision);
+  }
+
+  ensure(attemptId: string | undefined, emitDeferred: (text: string) => void, revision?: number): DshLiveAttemptState {
+    if (attemptId) {
+      if (this.live?.attemptId !== attemptId) {
+        this.flushDeferred(emitDeferred);
+        this.lastSettled = undefined;
+        this.live = createDshLiveAttempt(attemptId);
+      }
+      this.bumpRevision(this.live, revision);
+      return this.live;
+    }
+    if (!this.live) {
+      this.lastSettled = undefined;
+      this.live = createDshLiveAttempt('');
+    }
+    this.bumpRevision(this.live, revision);
+    return this.live;
+  }
+
+  noteDelta(
+    kind: 'text' | 'thinking',
+    attemptId: string | undefined,
+    text: string,
+    emitDeferred: (t: string) => void,
+    revision?: number,
+  ): boolean {
+    return applyDshLiveDelta(this.ensure(attemptId, emitDeferred, revision), kind, text);
+  }
+
+  flushDeferred(emitDeferred: (text: string) => void): void {
+    const cur = this.live;
+    if (!cur?.deferredThinking) return;
+    const pending = cur.deferredThinking;
+    cur.deferredThinking = '';
+    emitDeferred(pending);
+  }
+
+  clear(emitDeferred: (text: string) => void): void {
+    this.flushDeferred(emitDeferred);
+    this.live = undefined;
+  }
+
+  reconcile(
+    text: string,
+    thinking: string,
+    emitEnabled: boolean,
+  ): { emitThinking: string; emitText: string } {
+    if (!this.live) return { emitThinking: '', emitText: '' };
+    return reconcileDshLiveAttempt(this.live, text, thinking, emitEnabled);
+  }
+
+  shouldIgnoreBaseline(attemptId: string, text: string, meta?: DshBaselineMeta): boolean {
+    return isStaleSettledBaseline(this.lastSettled, attemptId, text, meta);
+  }
+
+  recordColdSettled(text: string, thinking: string, meta?: DshSettledMeta): void {
+    this.lastSettled = createSettledAttemptMarker(undefined, text, thinking, meta);
+  }
+
+  markSettled(text: string, thinking: string, emitDeferred: (t: string) => void, meta?: DshSettledMeta): void {
+    const cur = this.live;
+    this.lastSettled = createSettledAttemptMarker(
+      cur?.attemptId || undefined,
+      text || cur?.text || '',
+      thinking || cur?.thinking || '',
+      { ...meta, ...(cur?.revision !== undefined ? { revision: cur.revision } : {}) },
+    );
+    this.clear(emitDeferred);
+  }
+}
+
 export interface DshEventHost {
   isDisposed(): boolean;
   feedWatchdog(): void;
@@ -121,11 +367,14 @@ export interface DshEventHost {
   finishTurn(stopReason: string, backgroundKind?: 'compact' | 'goal-idle' | 'task'): void;
   stopReasonOf(evt: Extract<DshNormalizedEvent, { kind: 'turnEnd' }>): string;
   announceRetry(evt: Extract<DshNormalizedEvent, { kind: 'retryScheduled' }>): void;
-  noteLiveDelta(kind: 'text' | 'thinking', attemptId: string | undefined, text: string): void;
+  noteLiveDelta(kind: 'text' | 'thinking', attemptId: string | undefined, text: string, revision?: number): boolean;
   hasLiveAttempt(): boolean;
+  shouldIgnoreSettledBaseline(attemptId: string, text: string, meta?: DshBaselineMeta): boolean;
   clearLiveAttempt(): void;
-  ensureLiveAttempt(attemptId: string): void;
-  repairLiveText(text: string, thinking: string): void;
+  recordColdSettled(text: string, thinking: string, meta?: DshSettledMeta): void;
+  markLiveAttemptSettled(text: string, thinking: string, meta?: DshSettledMeta): void;
+  ensureLiveAttempt(attemptId: string, revision?: number): void;
+  repairLiveText(text: string, thinking: string, flushDeferred?: boolean): void;
   consumeLiveUsageSeen(): boolean;
   markLiveUsageSeen(): void;
   applyUsage(usage: DshTokenUsage, turn?: number): void;
@@ -282,13 +531,14 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
       return;
     case 'textDelta':
       if (!host.isTurnActive() || host.isCancelRequested()) return;
-      host.noteLiveDelta('text', evt.attemptId, evt.text);
+      host.noteLiveDelta('text', evt.attemptId, evt.text, assistantChunkRevisionOf(evt));
       host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'text', evt.text));
       return;
     case 'thinkingDelta':
       if (!host.isTurnActive() || host.isCancelRequested()) return;
-      host.noteLiveDelta('thinking', evt.attemptId, evt.text);
-      host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'thinking', evt.text));
+      if (host.noteLiveDelta('thinking', evt.attemptId, evt.text, assistantChunkRevisionOf(evt))) {
+        host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'thinking', evt.text));
+      }
       return;
     case 'assistantBaseline': {
       // 重连基线 = 进程内 attempt 的累积全文：无活跃 attempt 即清账（该
@@ -298,22 +548,39 @@ export function dispatchDshEvent(host: DshEventHost, evt: DshNormalizedEvent): v
         host.clearLiveAttempt();
         return;
       }
-      host.ensureLiveAttempt(evt.attemptId);
+      const baselineMeta: DshBaselineMeta = {
+        turn: evt.turn,
+        step: evt.step,
+        startedAfterSeq: evt.startedAfterSeq,
+        revision: evt.revision,
+      };
+      if (host.shouldIgnoreSettledBaseline(evt.attemptId, evt.text, baselineMeta)) return;
+      host.ensureLiveAttempt(evt.attemptId, evt.revision);
       host.repairLiveText(evt.text, evt.thinking);
       return;
     }
     case 'assistantSettled': {
       // step 级 settlement（assistant/message）：实时帧丢档时的正文/usage 兜底。
+      // 错位 turn（如后台/上一回合迟到帧）只按独立回合入账 usage，不得消耗当前回合 liveUsageSeen、
+      // 也不得触发 repair / deferred 冲刷 / 收口当前 liveAttempt（Round 3 P1-2）。
+      if (evt.turn && host.getEngineTurn() && evt.turn !== host.getEngineTurn()) {
+        if (evt.usage) host.applyUsage(evt.usage, evt.turn);
+        return;
+      }
       const liveUsageSeen = host.consumeLiveUsageSeen();
       if (evt.usage && !liveUsageSeen) host.applyUsage(evt.usage, evt.turn);
       if (!host.isTurnActive() || host.isCancelRequested()) return;
+      const settledMeta: DshSettledMeta = { turn: evt.turn, step: evt.step, seq: evt.seq };
       if (!host.hasLiveAttempt()) {
-        // 全程没收到实时帧（订阅晚于模型调用 / 丢档）：直接补发该 step 全文。
-        if (evt.text) host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'text', evt.text));
+        // 全程没收到实时帧（订阅晚于模型调用 / 丢档）：先思考后正文补发该 step 全文，与原生 block 序对齐，
+        // 并记录 step/seq 身份持续拦截同一旧 step 的迟到 baseline（Round 4 P1-1）。
         if (evt.thinking) host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'thinking', evt.thinking));
+        if (evt.text) host.applyIntent(decodeDshStreamDeltaFrame(host.getTurnId(), 'text', evt.text));
+        host.recordColdSettled(evt.text, evt.thinking, settledMeta);
         return;
       }
-      host.repairLiveText(evt.text, evt.thinking);
+      host.repairLiveText(evt.text, evt.thinking, true);
+      host.markLiveAttemptSettled(evt.text, evt.thinking, settledMeta);
       return;
     }
     case 'userMessage': {

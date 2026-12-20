@@ -431,8 +431,8 @@ export function decodeDshNormalizedEvent(
       return evt.text ? [decodeDshStreamDeltaFrame(turnId, 'thinking', evt.text)] : [];
     case 'assistantSettled': {
       const out: CanonicalFrame[] = [];
-      if (evt.text) out.push(decodeDshStreamDeltaFrame(turnId, 'text', evt.text));
       if (evt.thinking) out.push(decodeDshStreamDeltaFrame(turnId, 'thinking', evt.thinking));
+      if (evt.text) out.push(decodeDshStreamDeltaFrame(turnId, 'text', evt.text));
       return out;
     }
     case 'toolCall':

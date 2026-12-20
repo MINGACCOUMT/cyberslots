@@ -710,4 +710,56 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
     expect(s4Count).toBe(1);
     host4.stop();
   });
+
+  it('P2-3: remote mux close 日志记录 code、脱敏/去控/截断 reason，主动 closeWs() 不误记重连', async () => {
+    const { log } = await import('../../log/logger');
+    const warnSpy = vi.spyOn(log, 'warn');
+    const { WebSocketServer } = await import('ws');
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    const wssPort = (wss.address() as { port: number }).port;
+    const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-mux-close-'));
+    dirs.push(dir);
+    dshSpawnMocks.mockResolve = true;
+    dshSpawnMocks.spawnOverride = () =>
+      makeLiveChild((c) => c.stdout.write(`dsh web: http://127.0.0.1:${wssPort}/?token=ok\n`));
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      if (String(url).includes('/?token=')) {
+        return new Response(null, { status: 303, headers: { 'set-cookie': 'dsh-auth-1=abc; Path=/' } });
+      }
+      return new Response(JSON.stringify({ type: 'server-response', rpcId: 'x', result: { ok: true, value: {} } }), { status: 200 });
+    });
+
+    const host = new DshServerHost({ presetPatchDir: dir }, undefined, { warmProbe: false });
+    await host.ensure();
+    const unsub = host.onCatalogSignal(() => undefined);
+    const anyHost = host as unknown as { ws?: EventEmitter; closeWs: () => void };
+    try {
+      // 等真实 openWs() 连上 wss，再通过真实 WS close 监听器触发带凭据/控制符/超长 reason 的断线
+      await vi.waitFor(() => expect(anyHost.ws).toBeDefined());
+      const dirty = `Authorization: Bearer supersecret99\r\nhttps://h.example/a?token=tok999\x1b[31m\u009b31m\u009d0;evil\x07 ${'Z'.repeat(260)}`;
+      anyHost.ws!.emit('close', 1008, Buffer.from(dirty));
+      const call = warnSpy.mock.calls.find((c) => c[0] === 'dsh.host' && c[1] === 'remote mux closed; reconnecting');
+      expect(call).toBeDefined();
+      const data = call![2] as { code?: number; reason?: string };
+      expect(data.code).toBe(1008);
+      expect(data.reason).toBeDefined();
+      expect(data.reason!.length).toBeLessThanOrEqual(200);
+      expect(data.reason).not.toContain('supersecret99');
+      expect(data.reason).not.toContain('tok999');
+      expect(data.reason).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+
+      // 主动 closeWs() 不应记 reconnect 警告
+      warnSpy.mockClear();
+      const activeWs = anyHost.ws;
+      anyHost.closeWs();
+      activeWs?.emit('close', 1000, Buffer.from('bye'));
+      expect(warnSpy.mock.calls.some((c) => c[1] === 'remote mux closed; reconnecting')).toBe(false);
+    } finally {
+      unsub();
+      host.stop();
+      wss.close();
+      warnSpy.mockRestore();
+    }
+  });
 });

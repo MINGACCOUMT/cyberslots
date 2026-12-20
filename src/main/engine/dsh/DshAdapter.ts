@@ -127,7 +127,12 @@ import {
   decodeDshToolCardFrame,
   decodeDshUsageFrame,
 } from './dshWireDecoder';
-import { dispatchDshEvent, stopReasonOfDshTurnEnd, type DshEventHost } from './dshAdapterEvents';
+import {
+  DshLiveAttemptTracker,
+  dispatchDshEvent,
+  stopReasonOfDshTurnEnd,
+  type DshEventHost,
+} from './dshAdapterEvents';
 import { answerDshPermission, type DshQuestionFlow, type DshQuestionHost } from './dshAdapterQuestions';
 import { requestDshContinuation } from './dshContinuation';
 import { DshWorkflowCoordinator } from './dshWorkflowRun';
@@ -334,10 +339,8 @@ export class DshAdapter
   /** 本回合已收到终态的工具 callId：tool/result 先于 tool/call 的乱序不得把卡翻回
    *  in_progress（回合结束时监控会判悬挂）。 */
   private readonly terminalToolCalls = new Set<string>();
-  /** 实时 attempt 台账（0.1.3 起正文/思考走进程内 assistant-stream 帧）：
-   *  attemptId 换人即开新账；断线重开的基线或 step 级 settlement 按前缀比对
-   *  只补缺口，重连不重复渲染。 */
-  private liveAttempt: { attemptId: string; text: string; thinking: string } | undefined;
+  /** 实时 attempt + 最近收口标记状态机（含 late thinking 暂存、分叉冻结与迟到基线拦截）。 */
+  private readonly liveAttempt = new DshLiveAttemptTracker();
   /** 本 step 实时帧是否已报过 usage（settlement 的 usage 只在没报过时兜底）。 */
   private liveUsageSeen = false;
   /** agentPreset 投影值：**会话启动时从 follow 快照读取**，后续随 `agent-preset/selected` 变化更新。
@@ -1367,17 +1370,19 @@ export class DshAdapter
       finishTurn: (stopReason, backgroundKind) => this.finishTurn(stopReason, backgroundKind),
       stopReasonOf: (evt) => this.stopReasonOf(evt),
       announceRetry: (evt) => this.announceRetry(evt),
-      noteLiveDelta: (kind, attemptId, text) => this.noteLiveDelta(kind, attemptId, text),
-      hasLiveAttempt: () => this.liveAttempt !== undefined,
-      clearLiveAttempt: () => {
-        this.liveAttempt = undefined;
+      noteLiveDelta: (kind, attemptId, text, revision) =>
+        this.liveAttempt.noteDelta(kind, attemptId, text, (t) => this.emitDeferredThinking(t), revision),
+      hasLiveAttempt: () => this.liveAttempt.hasActive(),
+      shouldIgnoreSettledBaseline: (attemptId, text, meta) =>
+        this.liveAttempt.shouldIgnoreBaseline(attemptId, text, meta),
+      clearLiveAttempt: () => this.liveAttempt.clear((t) => this.emitDeferredThinking(t)),
+      recordColdSettled: (text, thinking, meta) => this.liveAttempt.recordColdSettled(text, thinking, meta),
+      markLiveAttemptSettled: (text, thinking, meta) =>
+        this.liveAttempt.markSettled(text, thinking, (t) => this.emitDeferredThinking(t), meta),
+      ensureLiveAttempt: (attemptId, revision) => {
+        this.liveAttempt.ensure(attemptId, (t) => this.emitDeferredThinking(t), revision);
       },
-      ensureLiveAttempt: (attemptId) => {
-        if (this.liveAttempt?.attemptId !== attemptId) {
-          this.liveAttempt = { attemptId, text: '', thinking: '' };
-        }
-      },
-      repairLiveText: (text, thinking) => this.repairLiveText(text, thinking),
+      repairLiveText: (text, thinking, flushDeferred) => this.repairLiveText(text, thinking, flushDeferred),
       consumeLiveUsageSeen: () => {
         const seen = this.liveUsageSeen;
         this.liveUsageSeen = false;
@@ -1728,7 +1733,7 @@ export class DshAdapter
     this.toolCards.clear();
     this.turnUsage.reset();
     this.lastCallTotal = 0;
-    this.liveAttempt = undefined;
+    this.liveAttempt.reset();
     this.liveUsageSeen = false;
     this.turnSettlement.submit({ kind: 'turn.settlement', op: 'prompt-dispatched', emitFrames: false });
     const turnId = this.turnId;
@@ -1908,7 +1913,7 @@ export class DshAdapter
     this.toolCards.clear();
     this.turnUsage.reset();
     this.lastCallTotal = 0;
-    this.liveAttempt = undefined;
+    this.liveAttempt.reset();
     this.liveUsageSeen = false;
     this.engineTurn = undefined;
     this.retryKernel.submit({ kind: 'retry.control', op: 'turn-started', clearActive: true });
@@ -2021,6 +2026,8 @@ export class DshAdapter
     this.settleQuestionsForTurn(stopReason);
     this.blockedRetries.delete(this.turnId);
     this.engineTurn = undefined;
+    this.liveAttempt.clear((t) => this.emitDeferredThinking(t));
+    this.liveAttempt.reset();
     this.retryKernel.submit({
       kind: 'retry.control',
       op: 'turn-ended',
@@ -2538,32 +2545,21 @@ export class DshAdapter
     this.kernel.applyIntent(decodeDshThinkingFrame(current, [...available], slug));
   }
 
-  /** 实时增量入账：attemptId 换人即开新账（漏收 start 帧时自愈）。 */
-  private noteLiveDelta(kind: 'text' | 'thinking', attemptId: string | undefined, text: string): void {
-    if (!attemptId) return;
-    if (this.liveAttempt?.attemptId !== attemptId) {
-      this.liveAttempt = { attemptId, text: '', thinking: '' };
-    }
-    const live = this.liveAttempt;
-    if (kind === 'text') live.text += text;
-    else live.thinking += text;
+  private emitDeferredThinking(pending: string): void {
+    if (!this.turnActive || this.cancelRequested) return;
+    this.kernel.applyIntent(decodeDshStreamDeltaFrame(this.turnId, 'thinking', pending));
   }
 
-  /**
-   * 实时文本补发：台账记着本端已显示的正文/思考全文，补发目标全文相对台账的
-   * 新增后缀（目标不是台账前缀 = 对不上，保持现状不动，避免乱序错字）。
-   * 补发只落在在途回合上 —— 非在途回合仅回填台账（本轮不渲染）。
-   */
-  private repairLiveText(text: string, thinking: string): void {
-    const live = this.liveAttempt;
-    if (!live) return;
-    const textTail = suffixOf(text, live.text);
-    const thinkingTail = suffixOf(thinking, live.thinking);
-    live.text = text;
-    live.thinking = thinking;
-    if (!this.turnActive || this.cancelRequested) return;
-    if (textTail) this.kernel.applyIntent(decodeDshStreamDeltaFrame(this.turnId, 'text', textTail));
-    if (thinkingTail) this.kernel.applyIntent(decodeDshStreamDeltaFrame(this.turnId, 'thinking', thinkingTail));
+  /** 实时文本补发（纯对账逻辑见 dshAdapterEvents.DshLiveAttemptTracker）。 */
+  private repairLiveText(text: string, thinking: string, flushDeferred = false): void {
+    const { emitThinking, emitText } = this.liveAttempt.reconcile(
+      text,
+      thinking,
+      this.turnActive && !this.cancelRequested,
+    );
+    if (emitThinking) this.kernel.applyIntent(decodeDshStreamDeltaFrame(this.turnId, 'thinking', emitThinking));
+    if (emitText) this.kernel.applyIntent(decodeDshStreamDeltaFrame(this.turnId, 'text', emitText));
+    if (flushDeferred) this.liveAttempt.flushDeferred((t) => this.emitDeferredThinking(t));
   }
 
   /** 一次真实 API 调用的计量入账（三 input 字段互斥计数；reasoning 是
@@ -2593,8 +2589,3 @@ const DSH_SESSION_LIFECYCLE_TIMEOUT_MS = 30_000;
  *  在实测里相邻到达（同一 agent 循环），1.5s 足够覆盖事件流抖动；超时按 unknown
  *  返回（不猜「已消费」）。 */
 const DSH_STEER_SPLICE_WAIT_MS = 1_500;
-
-/** 目标全文相对已显示前缀的新增后缀；目标不是前缀（对不上）时返回 ''。 */
-function suffixOf(full: string, shown: string): string {
-  return full.length > shown.length && full.startsWith(shown) ? full.slice(shown.length) : '';
-}

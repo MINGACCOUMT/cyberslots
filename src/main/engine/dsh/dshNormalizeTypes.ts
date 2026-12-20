@@ -89,7 +89,17 @@ export type DshNormalizedEvent =
   | { kind: 'turnEnd'; sessionId: string; turn: number; reason: DshTurnEndReason; errorMessage?: string; errorCode?: string; seq?: number; time?: number }
   | { kind: 'textDelta'; sessionId: string; text: string; attemptId?: string; seq?: number; time?: number }
   | { kind: 'thinkingDelta'; sessionId: string; text: string; attemptId?: string; seq?: number; time?: number }
-  | { kind: 'assistantBaseline'; sessionId: string; attemptId?: string; text: string; thinking: string }
+  | {
+      kind: 'assistantBaseline';
+      sessionId: string;
+      attemptId?: string;
+      text: string;
+      thinking: string;
+      turn?: number;
+      step?: number;
+      startedAfterSeq?: number;
+      revision?: number;
+    }
   | {
       kind: 'assistantSettled';
       sessionId: string;

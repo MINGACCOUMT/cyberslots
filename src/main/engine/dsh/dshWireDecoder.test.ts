@@ -285,4 +285,22 @@ describe('dshWireDecoder live wire.jsonl corpus replay', () => {
       expect(pipeline.isDisposed()).toBe(true);
     }
   });
+
+  it('P2-2: assistantSettled decodes thinking.delta before text.delta', () => {
+    const frames = decodeDshNormalizedEvent(
+      {
+        kind: 'assistantSettled',
+        sessionId: 'ses-1',
+        turn: 1,
+        step: 1,
+        text: 'final body',
+        thinking: 'internal reasoning',
+      },
+      { turnId: 1 },
+    );
+    expect(frames.map((f) => [f.kind, 'text' in f ? f.text : undefined])).toEqual([
+      ['thinking.delta', 'internal reasoning'],
+      ['text.delta', 'final body'],
+    ]);
+  });
 });

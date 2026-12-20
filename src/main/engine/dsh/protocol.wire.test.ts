@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { assistantChunkKeyOf, commandsExecuteArgs, followOpenPayload, followStreamId, normalizeEventsItem, normalizeFollowItem, normalizeSubagentMode, parseSessionProjections, parseSubagentDetail, sessionProjectionsArgs, subagentFollowOpenPayload, subagentFollowStreamId } from './protocol';
+import { assistantChunkKeyOf, assistantChunkRevisionOf, commandsExecuteArgs, followOpenPayload, followStreamId, normalizeEventsItem, normalizeFollowItem, normalizeSubagentMode, parseSessionProjections, parseSubagentDetail, sessionProjectionsArgs, subagentFollowOpenPayload, subagentFollowStreamId } from './protocol';
 
 /** 构造一帧 assistant-stream（默认 chunk 形）。 */
 function chunkFrame(chunk: unknown): Record<string, unknown> {
@@ -95,6 +95,7 @@ describe('dsh protocol（0.1.3+ wire 面）', () => {
     const text = normalizeFollowItem('ses1', chunkFrame({ type: 'text-delta', index: 0, text: 'hi' }));
     expect(text).toEqual({ kind: 'textDelta', sessionId: 'ses1', text: 'hi', attemptId: 'a1' });
     expect(assistantChunkKeyOf(text!)).toBe('a1\u00002\u00000\u00001');
+    expect(assistantChunkRevisionOf(text!)).toBe(2);
 
     const thinking = normalizeFollowItem('ses1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'why' }));
     expect(thinking).toEqual({ kind: 'thinkingDelta', sessionId: 'ses1', text: 'why', attemptId: 'a1' });
@@ -146,7 +147,29 @@ describe('dsh protocol（0.1.3+ wire 面）', () => {
     const evt = normalizeFollowItem('ses1', value);
     expect(evt).toMatchObject({ kind: 'followSnapshot', cursor: 7 });
     expect((evt as { events: unknown[] }).events).toContainEqual({
-      kind: 'assistantBaseline', sessionId: 'ses1', attemptId: 'a1', text: 'Hello!', thinking: 'think',
+      kind: 'assistantBaseline',
+      sessionId: 'ses1',
+      attemptId: 'a1',
+      text: 'Hello!',
+      thinking: 'think',
+      turn: 1,
+      step: 1,
+      startedAfterSeq: 3,
+      revision: 4,
+    });
+    // 顶层 assistantStream.revision 优先；缺顶层时回落 activeAttempt.revision
+    const fallbackRev = normalizeFollowItem('ses1', {
+      type: 'snapshot',
+      cursor: 8,
+      records: [],
+      projections: { values: {} },
+      assistantStream: {
+        activeAttempt: { attemptId: 'a2', startedAfterSeq: 7, turn: 1, step: 2, revision: 9, stream: [] },
+      },
+    });
+    expect((fallbackRev as { events: unknown[] }).events).toContainEqual({
+      kind: 'assistantBaseline', sessionId: 'ses1', attemptId: 'a2', text: '', thinking: '',
+      turn: 1, step: 2, startedAfterSeq: 7, revision: 9,
     });
   });
 

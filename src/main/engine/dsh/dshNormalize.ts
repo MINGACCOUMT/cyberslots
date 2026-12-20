@@ -216,9 +216,14 @@ function normalizeChunk(sessionId: string, chunk: unknown): DshNormalizedEvent |
 }
 
 const assistantChunkKeys = new WeakMap<DshNormalizedEvent, string>();
+const assistantChunkRevisions = new WeakMap<DshNormalizedEvent, number>();
 
 export function assistantChunkKeyOf(event: DshNormalizedEvent): string | undefined {
   return assistantChunkKeys.get(event);
+}
+
+export function assistantChunkRevisionOf(event: DshNormalizedEvent): number | undefined {
+  return assistantChunkRevisions.get(event);
 }
 
 function assistantChunkKey(frame: Record<string, unknown>): string | undefined {
@@ -235,6 +240,7 @@ function assistantChunkKey(frame: Record<string, unknown>): string | undefined {
 function normalizeAssistantFrame(sessionId: string, frame: unknown): DshNormalizedEvent | null {
   if (!isObj(frame)) return null;
   const attemptId = strOr(frame.attemptId) ?? '';
+  const revision = numOr(frame.revision);
   const chunkKey = assistantChunkKey(frame);
   switch (strOr(frame.type) ?? '') {
     case 'start':
@@ -247,6 +253,7 @@ function normalizeAssistantFrame(sessionId: string, frame: unknown): DshNormaliz
         evt = { ...evt, attemptId };
       }
       if (chunkKey !== undefined) assistantChunkKeys.set(evt, chunkKey);
+      if (revision !== undefined) assistantChunkRevisions.set(evt, revision);
       return evt;
     }
     default:
@@ -259,7 +266,20 @@ function normalizeAssistantBaseline(sessionId: string, value: unknown): DshNorma
   const attempt = isObj(value.activeAttempt) ? value.activeAttempt : undefined;
   if (!attempt) return { kind: 'assistantBaseline', sessionId, text: '', thinking: '' };
   const expanded = expandLiveStream(attempt.stream);
-  return { kind: 'assistantBaseline', sessionId, attemptId: strOr(attempt.attemptId), ...expanded };
+  const turn = numOr(attempt.turn);
+  const step = numOr(attempt.step);
+  const startedAfterSeq = numOr(attempt.startedAfterSeq);
+  const revision = numOr(value.revision) ?? numOr(attempt.revision);
+  return {
+    kind: 'assistantBaseline',
+    sessionId,
+    attemptId: strOr(attempt.attemptId),
+    ...expanded,
+    ...(turn !== undefined ? { turn } : {}),
+    ...(step !== undefined ? { step } : {}),
+    ...(startedAfterSeq !== undefined ? { startedAfterSeq } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+  };
 }
 
 function expandLiveStream(stream: unknown): { text: string; thinking: string } {

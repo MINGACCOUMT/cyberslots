@@ -278,6 +278,7 @@ export {
   subagentSettlementStatus,
   jobSettlementStatus,
   assistantChunkKeyOf,
+  assistantChunkRevisionOf,
   parseProjectionsResult,
   isObj,
   strOr,
