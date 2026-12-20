@@ -199,8 +199,31 @@ export function useComposerMediaAndDrafts(input: UseComposerMediaAndDraftsInput)
         restoringDraft.current = false;
       }
     } else {
-      for (const f of state.draftAttachments[sessionId] ?? []) {
-        if (!f.isImage) chipRef.current?.insertFileChip(f.name, f.path, f.dir, true);
+      const storedText = state.drafts[sessionId] ?? '';
+      // 同拍跨区重挂（running → done）时，新实例 useState 会先于旧实例 passive cleanup 读到旧值；
+      // 若 draftSegments 缺失或文本失配，仍须按最新 store drafts 回填。
+      const staleFreshMount = storedText !== text;
+      if (staleFreshMount) {
+        const initSegments: ChipSegment[] = [];
+        if (storedText) initSegments.push({ type: 'text', text: storedText });
+        for (const f of state.draftAttachments[sessionId] ?? []) {
+          if (!f.isImage) initSegments.push({ type: 'file', name: f.name, path: f.path, dir: Boolean(f.dir) });
+        }
+        restoringDraft.current = true;
+        let applied = true;
+        try {
+          applied = chipRef.current?.setSegments(initSegments, true) ?? true;
+        } finally {
+          restoringDraft.current = false;
+        }
+        if (!applied) {
+          restoredDraft.current = false;
+          return;
+        }
+      } else {
+        for (const f of state.draftAttachments[sessionId] ?? []) {
+          if (!f.isImage) chipRef.current?.insertFileChip(f.name, f.path, f.dir, true);
+        }
       }
       draftSnapshotRef.current = chipRef.current?.getDraftSnapshot() ?? null;
     }

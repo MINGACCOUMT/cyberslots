@@ -136,4 +136,73 @@ describe('useComposerMediaAndDrafts — 纯批注回填（P0-2）', () => {
       translate('annChipLabel', { text: '新增一条批注' }),
     );
   });
+
+  it('跨区同拍重挂：新实例初读空 text，若 draftSegments 缺失或失配仍须回填最新 drafts 与非图片附件', () => {
+    const scenarios = [
+      { label: 'missing-segments', draftSegments: {} },
+      {
+        label: 'mismatched-segments',
+        draftSegments: { [SID]: { text: '旧快照', segments: [{ type: 'text' as const, text: '旧快照' }] } },
+      },
+    ];
+    for (const sc of scenarios) {
+      const setSegments = vi.fn(() => true);
+      const fakeChip: Partial<ChipInputHandle> = {
+        setSegments,
+        insertAnnotationChip: vi.fn(),
+        insertSelectionChip: vi.fn(),
+        insertFileChip: vi.fn(),
+        focus: vi.fn(),
+        getDraftSnapshot: () => ({ text: '', segments: [] }),
+      };
+      useChatStore.setState({
+        selections: {},
+        composerDrafts: {},
+        composerAppends: {},
+        pendingComposerFiles: {},
+        drafts: { [SID]: '刚冲刷的草稿' },
+        draftSegments: sc.draftSegments,
+        draftAttachments: {
+          [SID]: [{ path: '/tmp/a.ts', name: 'a.ts', isImage: false }],
+        },
+      } as never);
+
+      function Harness() {
+        const selections = useChatStore((s) => s.selections[SID] ?? NO_SELECTIONS);
+        useComposerMediaAndDrafts({
+          sessionId: SID,
+          archived: false,
+          goalCapable: false,
+          text: '',
+          attachments: [],
+          selections,
+          setText: vi.fn(),
+          setAttachments: vi.fn(),
+          restoreAttachmentPaths: vi.fn(),
+          setGoalMode: vi.fn(),
+          setXagentOpen: vi.fn(),
+          onXAgentSpecChange: vi.fn(),
+          chipRef: { current: fakeChip as ChipInputHandle },
+          draftSnapshotRef: { current: null as ChipDraftSnapshot | null },
+          restoredDraft: { current: false },
+          t: (k, p) => translate(k, p),
+        });
+        return null;
+      }
+
+      act(() => {
+        root.render(<Harness />);
+      });
+      expect(setSegments, sc.label).toHaveBeenCalledTimes(1);
+      expect(setSegments.mock.calls[0], sc.label).toEqual([
+        [
+          { type: 'text', text: '刚冲刷的草稿' },
+          { type: 'file', name: 'a.ts', path: '/tmp/a.ts', dir: false },
+        ],
+        true,
+      ]);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+  });
 });

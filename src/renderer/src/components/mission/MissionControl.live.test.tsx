@@ -662,7 +662,8 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     useChatStore.setState({
       sessions: [mockMeta(sessionId, { status: 'running', title: '完成后自动迁移' })],
       ui: { [sessionId]: makeUi([]) },
-      drafts: { [sessionId]: '尚未发送的草稿' },
+      drafts: {},
+      draftSegments: {},
     });
 
     const { container } = await mount(<MissionControl />);
@@ -676,7 +677,14 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
       container.querySelector<HTMLButtonElement>(`[data-mc-card="${sessionId}"] button[aria-label="回复或追问"]`)!.click();
     });
     expect(container.querySelector('[data-composer-embedded="mission-card"]')).not.toBeNull();
-    expect(document.activeElement).toBe(container.querySelector('[data-composer-input]'));
+    const runningInput = container.querySelector<HTMLElement>('[data-composer-input]')!;
+    expect(document.activeElement).toBe(runningInput);
+    // 模拟在 running 卡里实时打字未发送（store.drafts 仍为空，仅在旧 Composer 卸载时 flush）
+    await act(async () => {
+      runningInput.textContent = '尚未发送的草稿';
+      runningInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(useChatStore.getState().drafts[sessionId] ?? '').toBe('');
 
     await act(async () => {
       useChatStore.setState({
@@ -708,6 +716,10 @@ describe('MissionControl 实况视图 / Quick Zoom / 宿主所有权 / 租约与
     expect(activeCount()).toBe('0');
     expect(container.querySelector('[data-composer-embedded="mission-card"]')).not.toBeNull();
     expect(useChatStore.getState().drafts[sessionId]).toBe('尚未发送的草稿');
+    expect(
+      board.querySelector<HTMLElement>(`[data-mc-done-grid] [data-mc-card="${sessionId}"] [data-composer-input]`)
+        ?.textContent,
+    ).toBe('尚未发送的草稿');
   });
 
   it('isSessionUnreadVisible 门控 ✓ 按钮与金点，并仅在权威 sent/queued/steered 回执后消未读（failed 不提前清）', async () => {
