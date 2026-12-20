@@ -740,5 +740,28 @@ describe('useStickToBottom · 契约 220 比例恢复与 createScrollPositionCac
     });
     expect(api!.atBottom).toBe(true);
   });
+
+  it('不满一屏复位后同步 lastWritten：后续内容再长高须恢复贴底，不得卡进 top+atBottom 死锁', async () => {
+    vi.useFakeTimers();
+    await render();
+    const el = scroller();
+    geo(el, 1000, 200, 800);
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    // 用户打断跟随（lastWritten 停留在 800）
+    await wheel(el, -80);
+    expect(api!.atBottom).toBe(false);
+    // 内容收缩到不满一屏（无 scroll 事件投递，scrollTop 被钳到 0）
+    geo(el, 180, 200, 0);
+    await fireResize();
+    expect(api!.atBottom).toBe(true);
+    // 内容重新长高超过一屏：若未同步 lastWritten=0，Gate 2 会因 |0 - 800| > 1 拒写而死锁在顶部
+    geo(el, 1200, 200, 0);
+    await fireResize();
+    expect(scrollTop).toBe(1000);
+    expect(api!.atBottom).toBe(true);
+    vi.useRealTimers();
+  });
 });
 

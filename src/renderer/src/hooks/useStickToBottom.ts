@@ -482,9 +482,11 @@ export function useStickToBottom<T>(
       } else if (el.scrollHeight - el.clientHeight <= 0 && !switchGuard.current) {
         // 内容不满一屏（清空 / 切换范围后历史短于视口 / 折叠收起后收缩）：离底态
         // 失去意义 —— 置 scrollTop 不产生滚动事件、atBottom 永无机会纠正，一键贴底
-        // 钮会悬在无可滚动的列表上且点了没反应。
+        // 钮会悬在无可滚动的列表上且点了没反应；同步位置基准避免后续长高被旧 lastWritten 误拦截。
         stickToBottom.current = true;
         interrupted.current = false;
+        lastWritten.current = el.scrollTop;
+        prevScrollTop.current = el.scrollTop;
         setAtBottom(true);
       }
     };
