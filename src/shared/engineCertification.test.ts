@@ -135,20 +135,20 @@ describe('testedRange：已测区间由证据集合派生（G5）', () => {
     }
   });
 
-  it('antigravity：certified=[1.5.31] 时 range 含 1.5.31；观察期闸不再拦截已转正版本', () => {
-    expect(certifiedVersionList('antigravity')).toEqual(['1.5.31']);
+  it('antigravity：certified=[1.6.1] 时 range 含 1.6.1；观察期闸不再拦截已转正版本', () => {
+    expect(certifiedVersionList('antigravity')).toEqual(['1.6.1']);
     expect(ENGINE_PROBATION_VERSIONS.antigravity ?? []).toEqual([]);
     const range = testedRange('antigravity');
     expect(range).toBeDefined();
-    expect(range!.versions).toEqual(['1.5.31']);
-    expect(range!.min).toBe('1.5.31');
-    expect(range!.max).toBe('1.5.31');
-    expect(certificationStatusFor('antigravity', '1.5.31')).toBe('certified');
-    expect(isVersionCertified('antigravity', '1.5.31')).toBe(true);
+    expect(range!.versions).toEqual(['1.6.1']);
+    expect(range!.min).toBe('1.6.1');
+    expect(range!.max).toBe('1.6.1');
+    expect(certificationStatusFor('antigravity', '1.6.1')).toBe('certified');
+    expect(isVersionCertified('antigravity', '1.6.1')).toBe(true);
     // 已转正版本不受观察期开关影响。
     setProbationEnabledForTest(false);
     try {
-      expect(isVersionCertified('antigravity', '1.5.31')).toBe(true);
+      expect(isVersionCertified('antigravity', '1.6.1')).toBe(true);
     } finally {
       setProbationEnabledForTest(undefined);
     }
@@ -261,7 +261,7 @@ describe('观察期开关与 semver 比较边界', () => {
     setProbationEnabledForTest(true);
     try {
       expect(probationVersions('claude')).toEqual([]);
-      expect(isVersionInProbation('antigravity', '1.5.31')).toBe(false);
+      expect(isVersionInProbation('antigravity', '1.6.1')).toBe(false);
       expect(isVersionInProbation('opencode', '2.5.1')).toBe(false);
       // 观察期锚点动态取当前仍在观察期的引擎，避免每代转正都手改硬编码版本号；
       // 全部引擎都已转正时清单为空，此时只断言没有引擎被误留在观察期，未来出现新的观察期版本会自动恢复三态断言。

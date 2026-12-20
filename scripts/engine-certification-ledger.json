@@ -3077,7 +3077,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified",
       "capabilityAudit": {
         "auditedAt": "2026-12-15T12:20:07.089Z",
@@ -3215,6 +3215,103 @@
       "wireCompatible": false,
       "evidenceStatus": "live",
       "certificationState": "certified"
+    },
+    {
+      "engine": "antigravity",
+      "version": "1.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "subagent"
+      ],
+      "evidenceSha256": "ac1feb7083cff00439d28540198387771bbd293b8cddd47d40e321dcb0d18509",
+      "recordedAt": "2026-12-20T04:38:50.519Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-review: 已逐场景核对 1.6.1 相对 1.5.31 的 12 场景 wire 与 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：wire 结构差异 0、unclassifiedFrames=0、census 新增/消失帧 0、agentCapabilities 与 protocolVersion(1) 完全一致；expected.json 语义差异均为：①模型目录服务端更新（新增 gemini-helium-{low,medium,high,xhigh}、移除 gemini-pro-orchestrator-argon，引发 available 数组下标右移及展示名缩短）；②上下文 used 约 16k→19.8k；③初始化通知（commands.update/models.update/thinking.update/modes.update/usage.update/session.meta）到达顺序抖动与文本分块/thinking.delta 波动；④available_commands_update 由 27 条增至 30 条（commandCatalog 纯加性透传）；⑤shell-error 工具开卡由 tool_call(in_progress)+update(pending) 合并为直出 tool_call(pending)（36→35 事件，终态仍为 completed）。无适配器失明或用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "625fdb577ffd8ec3ad672be52ca308ea5961b3be",
+        "dirty": true,
+        "filesSha256": "e3b704f6164166b1fc103eb68c117a578c81fc9164e66690d609aa1459ee9797"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T04:45:27.337Z",
+        "reason": "S1b-Delta 复核 agy 1.5.32/1.6.0 本地 changelog 与 1.6.1 官方 Changelog 及 ACP initialize 握手：protocolVersion=1 与 agentCapabilities 完全一致，无新增 ACP goal/compact/steer/steerAck/swarm/tower/nativeSlashCommand/nativeInject/contextLostSignal 方法；1.6.0 子代理默认非交互、1.5.32 session/list cwd 校验（本端 probe 传 {} 不受影响）与 1.6.1 read_file 默认去行号（live/cand 夹具均无 read_file，适配器不解析行号前缀）。触发信号 sideChannelSchema 消失键 antigravity.subagent.brain:thinking 经实测本机 agy 1.6.1 实时会话 PLANNER_RESPONSE 仍稳定产出 thinking 键，仅本轮 subagent 2 步样本未触发思考，非上游字段移除。S1b-Reality 复核 engine-capability-evidence --check：subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，与基线一致，contradiction=0、regressions=0、sideChannelErrors=0）；19 项 unsupported、commandCatalog emulated 与 compact unrecordable 结论不变。",
+        "triggerLevel": "required",
+        "counts": {
+          "unsupportedFaces": 19,
+          "emulatedFaces": 1,
+          "unsupportedSubagentFields": 1,
+          "unsupportedSubagentStats": 0,
+          "deferredSubagentStats": 0,
+          "waivedParityFaces": 8,
+          "unrecordableScenarios": 1,
+          "total": 30
+        }
+      }
+    },
+    {
+      "engine": "antigravity",
+      "version": "1.6.1",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "edit",
+        "plan",
+        "question",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "subagent"
+      ],
+      "evidenceSha256": "ac1feb7083cff00439d28540198387771bbd293b8cddd47d40e321dcb0d18509",
+      "recordedAt": "2026-12-20T04:38:50.519Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-review: 已逐场景核对 1.6.1 相对 1.5.31 的 12 场景 wire 与 staging expected.json 差异（approval/background/basic-turn/cancel/edit/plan/question/question-multi/resume/shell/shell-error/subagent 全部覆盖）：wire 结构差异 0、unclassifiedFrames=0、census 新增/消失帧 0、agentCapabilities 与 protocolVersion(1) 完全一致；观察期晋级已完成，现转正为 certified；无适配器失明或用户可见回归。"
+      ],
+      "revision": {
+        "gitHead": "625fdb577ffd8ec3ad672be52ca308ea5961b3be",
+        "dirty": true,
+        "filesSha256": "c876fb48b187bc6539896e0b52a454b1647d826017cfa5b84d0860e20238e00b"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-20T05:14:11.504Z",
+        "reason": "S1b-Delta 与 S1b-Reality 已在观察期晋级阶段完成核查：agy 1.5.32–1.6.1 无新增 ACP goal/compact/steer/swarm/tower/nativeSlashCommand/nativeInject/contextLostSignal 方法；antigravity.subagent.brain:thinking 经实测本机 agy 1.6.1 实时会话 PLANNER_RESPONSE 仍稳定产出；subagent.stats 仍为 unproven 3 项（totalTokens/totalDurationMs/totalToolUseCount，contradiction=0、regressions=0、sideChannelErrors=0）；19 项 unsupported、commandCatalog emulated 与 compact unrecordable 结论不变。",
+        "triggerLevel": "none",
+        "counts": {
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 3,
+          "deferred": 0,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
+        }
+      }
     }
   ]
 }

@@ -23,10 +23,10 @@
       "available": [
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "claude-opus-5-5",
         "claude-sonnet-5-5"
       ],
@@ -58,10 +58,10 @@
       "available": [
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "claude-opus-5-5",
         "claude-sonnet-5-5"
       ],
@@ -110,10 +110,10 @@
       "available": [
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "claude-opus-5-5",
         "claude-sonnet-5-5"
       ],
@@ -140,15 +140,19 @@
       "current": "default",
       "planMode": false,
       "type": "modes.update"
+    },
+    {
+      "count": 30,
+      "type": "commands.update"
     },
     {
       "available": [
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "claude-opus-5-5",
         "claude-sonnet-5-5"
       ],
@@ -177,7 +181,7 @@
       "type": "modes.update"
     },
     {
-      "count": 27,
+      "count": 30,
       "type": "commands.update"
     },
     {
@@ -186,23 +190,19 @@
       "used": 0
     },
     {
-      "count": 27,
-      "type": "commands.update"
-    },
-    {
-      "count": 27,
+      "count": 30,
       "type": "commands.update"
     },
     {
       "patch": {
-        "title": "<text:length=33>"
+        "title": "<text:length=31>"
       },
       "type": "session.meta"
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16157
+      "used": 19841
     },
     {
       "status": "in_progress",
@@ -273,12 +273,12 @@
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16224
+      "used": 19902
     },
     {
       "size": 1048576,
       "type": "usage.update",
-      "used": 16224
+      "used": 19902
     },
     {
       "backgroundPending": false,
@@ -291,16 +291,18 @@
         "apiCallsEstimated": true,
         "byModel": [
           {
+            "cachedInputTokens": 17468,
             "calls": 2,
-            "inputTokens": 32129,
-            "outputTokens": 252
+            "inputTokens": 39569,
+            "outputTokens": 174
           }
         ],
+        "cachedInputTokens": 17468,
         "contextMax": 1048576,
-        "contextUsed": 16224,
-        "inputTokens": 32129,
-        "outputTokens": 252,
-        "totalTokens": 32381
+        "contextUsed": 19902,
+        "inputTokens": 39569,
+        "outputTokens": 174,
+        "totalTokens": 39743
       }
     },
     {
@@ -347,16 +349,18 @@
         "apiCallsEstimated": true,
         "byModel": [
           {
+            "cachedInputTokens": 17468,
             "calls": 2,
-            "inputTokens": 32129,
-            "outputTokens": 252
+            "inputTokens": 39569,
+            "outputTokens": 174
           }
         ],
+        "cachedInputTokens": 17468,
         "contextMax": 1048576,
-        "contextUsed": 16224,
-        "inputTokens": 32129,
-        "outputTokens": 252,
-        "totalTokens": 32381
+        "contextUsed": 19902,
+        "inputTokens": 39569,
+        "outputTokens": 174,
+        "totalTokens": 39743
       }
     }
   ],
