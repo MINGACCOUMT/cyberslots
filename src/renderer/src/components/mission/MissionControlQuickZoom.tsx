@@ -283,6 +283,7 @@ export function MissionControlQuickZoom({
     >
       {displayMeta && (
         <QuickZoomContent
+          key={displayMeta.id}
           meta={displayMeta}
           open={activeOpen}
           composerActive={activeOpen && composerActive}
