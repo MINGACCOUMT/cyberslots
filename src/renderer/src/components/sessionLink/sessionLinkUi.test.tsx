@@ -1938,7 +1938,7 @@ describe('sessionLink desktop UI & chip primitives', () => {
       expect(groupEls[0]?.textContent).toContain('当前工作区');
       expect(groupEls[1]?.textContent).toContain('Other WS');
 
-      // 层级与顺序：Parent Flow (idx 0, depth 0) -> Child Worker (idx 1, depth 1 marginLeft 24px, ⇄ 跨引擎)
+      // 层级与顺序：Parent Flow (idx 0, depth 0) -> Child Worker (idx 1, depth 1 marginLeft 22px, ⇄ 跨引擎)
       const indexedRows = Array.from(el.querySelectorAll<HTMLElement>('[data-idx]'));
       expect(indexedRows.map((r) => r.querySelector('[data-session-id]')?.getAttribute('data-session-id'))).toEqual([
         's-parent',
@@ -1948,7 +1948,7 @@ describe('sessionLink desktop UI & chip primitives', () => {
       const childRow = el.querySelector<HTMLElement>('[data-session-id="s-child"]')!;
       expect(childRow.textContent).toContain('⇄');
       const childCard = childRow.children[1] as HTMLElement;
-      expect(childCard.style.marginLeft).toBe('24px');
+      expect(childCard.style.marginLeft).toBe('22px');
 
       // 运行中状态：Child Worker 显示 PlanetOrbit 星轨（s-parent 无）
       expect(childRow.querySelector('[data-running="true"] .engine-orbit-ring')).not.toBeNull();

@@ -167,7 +167,7 @@ describe('SessionPickerModal · 组件交互与渲染（同构 Sidebar 树形导
     host.remove();
   });
 
-  it('展示树形缩进（24px 步进）、外置导轨贯穿线与切引擎 ⇄ 徽标，彻底根除 ↳ 并支持折叠', async () => {
+  it('展示树形缩进（22px 步进）、外置导轨贯穿线与切引擎 ⇄ 徽标，彻底根除 ↳ 并支持折叠', async () => {
     const sParent = meta('p1', { title: '主干任务', engine: 'codex', updatedAt: 4000 });
     const sFork = meta('f1', { parentId: 'p1', title: '派生分支', engine: 'codex', updatedAt: 3000 });
     const sGrand = meta('g1', { parentId: 'f1', title: '切换引擎分支', engine: 'kimi', updatedAt: 2000 });
@@ -208,15 +208,15 @@ describe('SessionPickerModal · 组件交互与渲染（同构 Sidebar 树形导
     expect(document.body.textContent).not.toContain('↳');
     expect(document.body.textContent).toContain('⇄');
 
-    // 契约 157 / 291：缩进由内层卡片 marginLeft = depth * 24 承担，导轨容器与卡片平级外置；
+    // 契约 157 / 291：缩进由内层卡片 marginLeft = depth * 22 承担，导轨容器与卡片平级外置；
     // 父卡自带 data-rail-connector；二级分支在有后续一级兄弟 f2 时包含 level=1 穿透纵线（left: 15px, inset-y-0）
     const p1Outer = document.body.querySelector('[data-session-id="p1"]') as HTMLElement;
     const f1Outer = document.body.querySelector('[data-session-id="f1"]') as HTMLElement;
     const g1Outer = document.body.querySelector('[data-session-id="g1"]') as HTMLElement;
     expect(p1Outer.querySelector('[data-rail-connector]')).toBeTruthy();
     expect((p1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('');
-    expect((f1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('24px');
-    expect((g1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('48px');
+    expect((f1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('22px');
+    expect((g1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('44px');
     const g1Rail = g1Outer.querySelector('div[aria-hidden="true"]')!;
     const g1Spans = [...g1Rail.querySelectorAll('span')] as HTMLElement[];
     expect(g1Spans.some((s) => s.className.includes('inset-y-0') && s.style.left === '15px')).toBe(true);

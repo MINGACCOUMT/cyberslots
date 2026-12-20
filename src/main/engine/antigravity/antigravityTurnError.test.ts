@@ -163,12 +163,18 @@ describe('classifyAntigravityTurnError', () => {
     expect(isAntigravityModelUnavailableDetail('selected model "foo"\nis not among the models available')).toBe(false);
     expect(isAntigravityModelUnavailableDetail('model "foo"\nrequires pro subscription')).toBe(false);
 
-    // O(N^3)/O(N^2) 回溯防护：重复关键词长单行必须在毫秒级返回 false
+    // O(N^3)/O(N^2) 回溯防护：重复关键词长单行必须线性返回。
+    // 实测依据（本机 Node 24）：线性实现隔离运行 <20ms（单跑 ~7ms），8 核满载/无插桩 CI <150ms；
+    // 修复前旧正则（3c109d67~1）在当前规模下实测退化：selected model×24k 单正则 ≈10,580ms（全模式组 ≈41,483ms）、
+    // model×42k 全模式组 ≈24,364ms、model requires×2k O(N³) >15,000ms。
+    // coverage v8 插桩通过 CS_SKIP_PERF_TESTS=1 跳过墙钟断言，无插桩取 2000ms 宽阈（仍稳定拦截 >10s 退化）。
     const redosStartMs = performance.now();
     expect(isAntigravityModelUnavailableDetail('model requires '.repeat(2_000))).toBe(false);
-    expect(isAntigravityModelUnavailableDetail('selected model '.repeat(8_000))).toBe(false);
-    expect(isAntigravityModelUnavailableDetail('model '.repeat(20_000))).toBe(false);
-    expect(performance.now() - redosStartMs).toBeLessThan(150);
+    expect(isAntigravityModelUnavailableDetail('selected model '.repeat(24_000))).toBe(false);
+    expect(isAntigravityModelUnavailableDetail('model '.repeat(42_000))).toBe(false);
+    if (process.env.CS_SKIP_PERF_TESTS !== '1') {
+      expect(performance.now() - redosStartMs).toBeLessThan(2_000);
+    }
   });
 
   it('agy 1.5.17 预付费余额不足归 quota，MODEL_CAPACITY_EXHAUSTED 归 transient', () => {
@@ -190,11 +196,16 @@ describe('classifyAntigravityTurnError', () => {
     );
     expect(prepaidAlt).toMatchObject({ code: 'antigravity-quota-exhausted', quotaExhausted: true });
 
-    // O(N^2) 回溯防护：重复 insufficient 或换行隔离不退化且不跨行拼接
+    // O(N^2) 回溯防护：重复 insufficient 或换行隔离不退化且不跨行拼接。
+    // 实测依据（本机 Node 24）：线性实现隔离运行 <20ms，满载/无插桩 CI <150ms；
+    // 修复前旧 O(N²) 正则（3c109d67~1）在 insufficient×25k 上实测退化 ≈12,886ms。
+    // coverage v8 插桩跳过墙钟断言，无插桩取 2000ms 宽阈（仍稳定拦截 >12s 退化）。
     const prepaidStartMs = performance.now();
-    expect(classifyAntigravityTurnError('insufficient '.repeat(10_000), DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
+    expect(classifyAntigravityTurnError('insufficient '.repeat(25_000), DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
     expect(classifyAntigravityTurnError(`${'insufficient '.repeat(5_000)}prepaid\nbalance`, DEFAULT_ANTIGRAVITY_QUOTA_CLASSIFIER).code).toBe('antigravity-turn-failed');
-    expect(performance.now() - prepaidStartMs).toBeLessThan(100);
+    if (process.env.CS_SKIP_PERF_TESTS !== '1') {
+      expect(performance.now() - prepaidStartMs).toBeLessThan(2_000);
+    }
   });
 
   it('transport error (ResourceExhausted, HTTP 429) 精确区分官方硬配额与通用 429', () => {

@@ -2,7 +2,7 @@
 /**
  * ScheduledView.boundTree — 桌面端定时任务「绑定对话」目标树回归：
  * 1. 按命名工作区（WorkspaceInfo）/ cwd 项目（正反斜杠归一）/ 聊天分组，支持组折叠与数量徽标；
- * 2. 复用 Sidebar 树形导轨与行架（24px 步进、外置导轨、祖先穿透 pass、卡内 connector、⇄ 切引擎，无 ↳）；
+ * 2. 复用 Sidebar 树形导轨与行架（22px 步进、外置导轨、祖先穿透 pass、卡内 connector、⇄ 切引擎，无 ↳）；
  * 3. 支持中间层未绑定（仅传 parentId 链穿过）自动重挂最近已绑定祖先，孤儿平滑兜底 root；
  * 4. 分支折叠/展开、单条 ✕ 移除与缺省 id 兜底展示；
  * 5. [ 选择对话 ] 仍正常唤起 W root SessionPickerModal。
@@ -196,14 +196,14 @@ describe('ScheduledView.boundTree · 桌面绑定目标树形分组与同构导�
     expect(idxC1).toBeLessThan(idxG1);
     expect(idxG1).toBeLessThan(idxC2);
 
-    // 缩进几何与导轨线（r1:0px, c1:24px, g1:48px, g1 带 level=1 pass 穿透线，父卡含 connector）
+    // 缩进几何与导轨线（r1:0px, c1:22px, g1:44px, g1 带 level=1 pass 穿透线，父卡含 connector）
     const r1Outer = document.body.querySelector('[data-session-id="r1"]') as HTMLElement;
     const c1Outer = document.body.querySelector('[data-session-id="c1"]') as HTMLElement;
     const g1Outer = document.body.querySelector('[data-session-id="g1"]') as HTMLElement;
     expect(r1Outer.querySelector('[data-rail-connector]')).toBeTruthy();
     expect((r1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('');
-    expect((c1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('24px');
-    expect((g1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('48px');
+    expect((c1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('22px');
+    expect((g1Outer.lastElementChild as HTMLElement).style.marginLeft).toBe('44px');
     const g1Spans = [...g1Outer.querySelectorAll('div[aria-hidden="true"] span')] as HTMLElement[];
     expect(g1Spans.some((s) => s.className.includes('inset-y-0') && s.style.left === '15px')).toBe(true);
   });
@@ -236,7 +236,7 @@ describe('ScheduledView.boundTree · 桌面绑定目标树形分组与同构导�
     const leafOuter = document.body.querySelector('[data-session-id="leaf"]') as HTMLElement;
     const orpOuter = document.body.querySelector('[data-session-id="orp"]') as HTMLElement;
     expect((ancOuter.lastElementChild as HTMLElement).style.marginLeft).toBe('');
-    expect((leafOuter.lastElementChild as HTMLElement).style.marginLeft).toBe('24px');
+    expect((leafOuter.lastElementChild as HTMLElement).style.marginLeft).toBe('22px');
     expect((orpOuter.lastElementChild as HTMLElement).style.marginLeft).toBe('');
   });
 

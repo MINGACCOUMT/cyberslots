@@ -351,7 +351,9 @@ describe('pollAntigravityFailureLog', () => {
     expect(longDetailKeepingResetMs).toMatchObject({ kind: 'quota' });
     expect(parseAntigravityQuotaResetMs(antigravityFailureError(longDetailKeepingResetMs).message)).toBe((4 * 3600 + 7 * 60 + 25) * 1000);
 
-    // 大量换行空白与带触发行尾随空格的畸形输入对 antigravityTerminalFailure 不应退化为 O(N^2)
+    // 大量换行空白与带触发行尾随空格的畸形输入对 antigravityTerminalFailure 不应退化为 O(N^2)。
+    // 实测依据：线性实现隔离运行 <15ms，满载/无插桩 CI <150ms，旧 O(N²) 回溯正则实测退化 >4,000ms；
+    // coverage v8 插桩通过 CS_SKIP_PERF_TESTS=1 跳过墙钟断言，无插桩取 2000ms 宽阈防共享 runner 假红。
     const termStartMs = performance.now();
     expect(antigravityTerminalFailure(`${'\n '.repeat(64_000)}x`)).toBeUndefined();
     expect(antigravityTerminalFailure(`⚠ agent executor error: ${' '.repeat(64_000)}\n${' '.repeat(64_000)}x`)).toBeUndefined();
@@ -361,7 +363,9 @@ describe('pollAntigravityFailureLog', () => {
     expect(antigravityTerminalFailure(`⚠ failed to construct executor: ${' '.repeat(64_000)}\u00A0`)).toBeUndefined();
     expect(antigravityTerminalFailure(`⚠ agent executor error: ${' '.repeat(64_000)}\rx`)).toBeUndefined();
     expect(antigravityTerminalFailure('⚠ agent executor error:   \n')).toBeUndefined();
-    expect(performance.now() - termStartMs).toBeLessThan(100);
+    if (process.env.CS_SKIP_PERF_TESTS !== '1') {
+      expect(performance.now() - termStartMs).toBeLessThan(2_000);
+    }
 
     // 第三方包装/上下文与未授权 429/ResourceExhausted 服务名绝不误升级为 quota 或触发 AntigravityRecovery.findFailover
     const bogusQuotaLines = [

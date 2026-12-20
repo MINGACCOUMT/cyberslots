@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EngineEvent } from '@shared/types';
 import { log } from '../../log/logger';
+import type { SessionManager } from '../SessionManager';
 import { KimiKapAdapter, type KapServerHostLike } from './KimiKapAdapter';
 import {
   createFakeKimiSession,
@@ -31,21 +32,38 @@ const state = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 
 const dirs: string[] = [];
+const managers: SessionManager[] = [];
+const disposables: Array<() => void | Promise<void>> = [];
+
+function createManagedSM(
+  ...args: Parameters<typeof createTestSessionManager>
+): ReturnType<typeof createTestSessionManager> {
+  const res = createTestSessionManager(...args);
+  managers.push(res.sm);
+  return res;
+}
 
 beforeEach(() => {
   state.dir = mkdtempSync(join(tmpdir(), 'kap-turn-error-order-'));
   dirs.push(state.dir);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const cleanup of disposables.splice(0).reverse()) {
+    await Promise.resolve().then(cleanup).catch(() => undefined);
+  }
+  for (const sm of managers.splice(0)) {
+    await sm.flushMessageWrites().catch(() => undefined);
+    await sm.disposeAll().catch(() => undefined);
+  }
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
   it('失败回合在 turn.ended 前送达 quotaExhausted 错误、不触发自动重试、去重尾随 notice、独立 post-turn notice 不丢、同会话下轮仍透出', async () => {
     const warnSpy = vi.spyOn(log, 'warn');
-    const { sm } = createTestSessionManager(state.dir, {
+    const { sm } = createManagedSM(state.dir, {
       errorRetry: {
         enabled: true,
         maxAttempts: 5,
@@ -62,6 +80,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
       updatedAt: 1,
     });
     const fake = createFakeKimiSession({ sessionId: 'kap-sess-1', cwd: state.dir });
+    disposables.push(() => fake.dispose());
     sessionManagerSeam(sm).sessions.set(
       sid,
       createTestLiveSession(meta, { adapter: fake.adapter, adapterLastUsedAt: Date.now() }),
@@ -75,6 +94,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
         lastError = event.message;
       }
     });
+    disposables.push(unsub);
 
     await fake.start();
     fake.events.length = 0;
@@ -258,13 +278,10 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
       .filter((m) => m.kind === 'error');
     expect(storedErrors.map((m) => m.message)).toEqual([quotaMsg, postTurnMsg, quotaMsg]);
     expect(sm.retryChainFor(sid)?.get()).toBeUndefined();
-
-    unsub();
-    await fake.dispose();
   });
 
   it('skill: 激活回合配额失败时 error 先于 turn.ended 到达且 turn.ended 保留 quotaExhausted=true', async () => {
-    const { sm } = createTestSessionManager(state.dir);
+    const { sm } = createManagedSM(state.dir);
     const sid = 'child-kimi-skill';
     const meta = makeTestSessionMeta(sid, 'kimi', {
       chatMode: 'chat',
@@ -280,6 +297,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
           ? { skills: [{ name: 'demo', description: 'Demo skill' }] }
           : undefined,
     });
+    disposables.push(() => fake.dispose());
     sessionManagerSeam(sm).sessions.set(
       sid,
       createTestLiveSession(meta, { adapter: fake.adapter, adapterLastUsedAt: Date.now() }),
@@ -287,6 +305,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
 
     const delivered: EngineEvent[] = [];
     const unsub = sm.subscribe(sid, (event) => delivered.push(event));
+    disposables.push(unsub);
 
     await fake.start();
     fake.events.length = 0;
@@ -354,13 +373,10 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
       .filter((m) => m.kind === 'error');
     expect(storedErrors.map((m) => m.message)).toEqual([quotaMsg]);
     expect(sm.retryChainFor(sid)?.get()).toBeUndefined();
-
-    unsub();
-    await fake.dispose();
   });
 
   it('skill: 激活回合丢失 turn.started 时 turn.ended 仍绑定并先发 error 再发 quotaExhausted=true', async () => {
-    const { sm } = createTestSessionManager(state.dir);
+    const { sm } = createManagedSM(state.dir);
     const sid = 'child-kimi-skill-drop';
     const meta = makeTestSessionMeta(sid, 'kimi', {
       chatMode: 'chat',
@@ -378,6 +394,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
         return undefined;
       },
     });
+    disposables.push(() => fake.dispose());
     sessionManagerSeam(sm).sessions.set(
       sid,
       createTestLiveSession(meta, { adapter: fake.adapter, adapterLastUsedAt: Date.now() }),
@@ -385,6 +402,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
 
     const delivered: EngineEvent[] = [];
     const unsub = sm.subscribe(sid, (event) => delivered.push(event));
+    disposables.push(unsub);
     await fake.start();
     fake.events.length = 0;
 
@@ -435,9 +453,6 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
     expect(errIdx).toBeGreaterThan(-1);
     expect(endedIdx).toBeGreaterThan(errIdx);
     expect(sm.retryChainFor(sid)?.get()).toBeUndefined();
-
-    unsub();
-    await fake.dispose();
   });
 
   it('skill: :activate HTTP 在 turn.ended(quotaExhausted) 后失败抛错时 catch 分支仍保留 quotaExhausted=true', async () => {
@@ -508,6 +523,7 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
       },
       (e) => events.push(e),
     );
+    disposables.push(() => adapter.dispose());
 
     await adapter.start();
     events.length = 0;
@@ -563,7 +579,5 @@ describe('Kimi KAP 错误事件先于 turn.ended 透出（全链路）', () => {
     const endedIdx = events.findIndex((e) => e.type === 'turn.ended');
     expect(errIdx).toBeGreaterThan(-1);
     expect(endedIdx).toBeGreaterThan(errIdx);
-
-    await adapter.dispose();
   });
 });

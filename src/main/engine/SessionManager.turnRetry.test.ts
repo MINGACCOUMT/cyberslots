@@ -31,9 +31,15 @@ const state = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 
 const dirs: string[] = [];
-afterEach(() => {
+const managers: SessionManager[] = [];
+afterEach(async () => {
   vi.useRealTimers();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  vi.restoreAllMocks();
+  for (const sm of managers.splice(0)) {
+    await sm.flushMessageWrites().catch(() => undefined);
+    await sm.disposeAll().catch(() => undefined);
+  }
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 beforeEach(() => {
   vi.useFakeTimers();
@@ -50,7 +56,9 @@ const ERROR_RETRY: AppSettings['errorRetry'] = {
 };
 
 function makeSM(): SessionManager {
-  return createTestSessionManager(state.dir, { errorRetry: ERROR_RETRY }).sm;
+  const { sm } = createTestSessionManager(state.dir, { errorRetry: ERROR_RETRY });
+  managers.push(sm);
+  return sm;
 }
 
 function injectSession(sm: SessionManager, id: string, engine: EngineId): void {
@@ -455,11 +463,6 @@ describe('SessionManager 回合重试的产出点退避基准', () => {
 });
 
 describe('SessionManager 429 限流 / 硬配额 / 立即重试', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
   it('硬配额 429（Token Plan 用量上限）即使 transient:true 也不起重试链', () => {
     const sm = makeSM();
     injectSession(sm, 's1', 'omp');
@@ -476,7 +479,6 @@ describe('SessionManager 429 限流 / 硬配额 / 立即重试', () => {
   });
 
   it('普通 429 使用长冷却（60s / 最多 3 次 / reason=rate-limit），策略设为 never 时不起链', () => {
-    vi.useFakeTimers();
     const smDelay = makeSM();
     injectSession(smDelay, 's1', 'omp');
     turnErrorOf(smDelay).set('s1', {
@@ -516,7 +518,6 @@ describe('SessionManager 429 限流 / 硬配额 / 立即重试', () => {
   });
 
   it('retryAutoRetryNow 在 waiting 态立即跳过冷却并防重复触发', async () => {
-    vi.useFakeTimers();
     const sm = makeSM();
     injectSession(sm, 's1', 'omp');
     const promptSpy = vi.spyOn(sm, 'prompt').mockResolvedValue({ delivered: true });
@@ -549,7 +550,6 @@ describe('SessionManager 429 限流 / 硬配额 / 立即重试', () => {
   });
 
   it('fireTurnRetry catch 只在 running 态补结算（不双扣 attempt），且 429 变为 502 后刷新 reason=transient', async () => {
-    vi.useFakeTimers();
     const sm = makeSM();
     injectSession(sm, 's1', 'omp');
     let rejectPrompt!: (e: Error) => void;
@@ -594,7 +594,6 @@ describe('SessionManager 429 限流 / 硬配额 / 立即重试', () => {
   });
 
   it('fireTurnRetry running 态抛 client 429 异常时走 evaluateTurnErrorRetry 写 rate-limit 冷却', async () => {
-    vi.useFakeTimers();
     const sm = makeSM();
     injectSession(sm, 's1', 'omp');
     // 先由普通 503 起链（maxAttempts=5），再在首次执行 prompt 时抛出 429 client 错误。

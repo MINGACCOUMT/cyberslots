@@ -596,7 +596,13 @@ describe('antigravityQuota', () => {
     expect(antigravityQuotaNotice(manyWarningHeadsWithValidTail)).toBe('⚠ 5-hour quota reached. Resets in 30m.');
     expect(isAntigravityQuotaNoticeText(manyWarningUnauth)).toBe(false);
     expect(isAntigravityQuotaNoticeText(manyWarningTerminated)).toBe(false);
-    expect(performance.now() - startMs).toBeLessThan(150);
+    // 墙钟 ReDoS 宽阈值实测依据（Node 24）：21 次线性调用累计扫描 ~43 万行，纯 Node 冷启 ~141ms（预热 ~86ms）、
+    // 单文件 Vitest 隔离运行 ~176ms，无插桩满载 CI 可超 200ms，Windows CI coverage v8 插桩实测 195–229ms；
+    // 旧 O(N²)/O(N³) 回溯正则（3c109d67~1）单条 malformedSpaces 即退化 ~6,345ms、malformedNewlines >40,000ms。
+    // coverage 插桩下通过 CS_SKIP_PERF_TESTS=1 跳过墙钟断言，无插桩取 2000ms 宽阈（仍具 >10× 正常余量且稳拦退化）。
+    if (process.env.CS_SKIP_PERF_TESTS !== '1') {
+      expect(performance.now() - startMs).toBeLessThan(2_000);
+    }
 
     // ⚠ 后携带大量空白再接已知包装头时，noticeOffset 不漏计前导 ⚠ 与空白长度，仍落在 2048 字符匹配窗内
     expect(

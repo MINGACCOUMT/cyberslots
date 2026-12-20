@@ -33,7 +33,11 @@ vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 const dirs: string[] = [];
 const managers: SessionManager[] = [];
 afterEach(async () => {
-  for (const sm of managers.splice(0)) await sm.flushMessageWrites().catch(() => undefined);
+  vi.useRealTimers();
+  for (const sm of managers.splice(0)) {
+    await sm.flushMessageWrites().catch(() => undefined);
+    await sm.disposeAll().catch(() => undefined);
+  }
   // 清理必须带重试：SessionManager 的落盘/日志是**异步收尾**（flush 之后仍可能有
   // atomic rename / 日志 append 在飞），Linux 下直接 rmSync 会偶发 ENOTEMPTY
   // 「Directory not empty」，表现为随机的 afterEach 假红（2026-11-13 实测 3/15）。
@@ -105,18 +109,24 @@ describe('SessionManager 本轮计时（手机端胶囊时长基准）', () => {
   it('★ 回合身份：开表即取号，换回合换号（消费侧据此允许回表）', () => {
     const sm = makeSM();
     injectSession(sm, 's1');
-    sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('running'));
-    const a = sm.turnElapsedFor('s1')!;
-    expect(typeof a.id).toBe('string');
-    expect(a.id.length).toBeGreaterThan(0);
-    sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('idle'));
-    sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('running'));
-    const b = sm.turnElapsedFor('s1')!;
-    expect(b.id).not.toBe(a.id);
-    // 新回合从 ~0 起（不是继承上一回合的累计）。留 50ms 容差：真实墙钟在两次
-    // 采样之间会走几毫秒，断言的是「回表到起跑附近」而非精确 0。
-    expect(b.ms).toBeLessThan(50);
-    expect(a.ms).toBeLessThan(50); // 首个回合同样从起跑附近开始
+    vi.useFakeTimers();
+    try {
+      sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('running'));
+      const a = sm.turnElapsedFor('s1')!;
+      expect(typeof a.id).toBe('string');
+      expect(a.id.length).toBeGreaterThan(0);
+      expect(a.ms).toBe(0);
+      // 推进首回合计时，确认换回合后会真正回表为 0 而非继承上轮累计。
+      vi.advanceTimersByTime(5_000);
+      expect(sm.turnElapsedFor('s1')?.ms).toBe(5_000);
+      sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('idle'));
+      sessionManagerSeam(sm).onEngineEvent('s1', statusEvent('running'));
+      const b = sm.turnElapsedFor('s1')!;
+      expect(b.id).not.toBe(a.id);
+      expect(b.ms).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('★ 已忙碌不重盖：running 期间的重复 status / turn.started 不推后起点', () => {
