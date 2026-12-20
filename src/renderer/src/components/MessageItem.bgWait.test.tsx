@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { clearTaskCardExpansion } from '../store/taskCardExpansion';
 import MessageItem from './MessageItem';
 import type { ToolCallContent, UnifiedMessage } from '../../../shared/types';
 
@@ -60,6 +61,7 @@ function remount(): void {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  clearTaskCardExpansion();
 });
 
 describe('桌面端后台任务等待卡卡头', () => {

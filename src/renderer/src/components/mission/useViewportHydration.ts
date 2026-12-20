@@ -119,6 +119,8 @@ export function useViewportHydration(opts: {
   rightRootRef: RefObject<HTMLElement | null>;
   candidates: readonly LiveHydrationCandidate[];
   composerOwnerSessionId: string | null;
+  /** 正在查看子代理执行过程大窗的会话：保留其轻量尾段不被 LRU 淘汰。 */
+  protectedTailSessionId?: string | null;
 }): {
   registerCardElement: (
     sessionId: string,
@@ -132,7 +134,7 @@ export function useViewportHydration(opts: {
   /** 手动触发/重试单张卡片加载（覆盖预算暂缓或错误态）。 */
   forceLoadCard: (sessionId: string) => void;
 } {
-  const { enabled, leftRootRef, rightRootRef, candidates, composerOwnerSessionId } = opts;
+  const { enabled, leftRootRef, rightRootRef, candidates, composerOwnerSessionId, protectedTailSessionId = null } = opts;
   const elementsRef = useRef<Map<string, { pane: HydrationPane; el: HTMLElement }>>(new Map());
   const activeVisibleSetRef = useRef<Set<string>>(new Set());
   const graceVisibleSetRef = useRef<Set<string>>(new Set());
@@ -151,6 +153,7 @@ export function useViewportHydration(opts: {
   candidatesRef.current = candidates;
   const composerOwnerRef = useRef(composerOwnerSessionId);
   composerOwnerRef.current = composerOwnerSessionId;
+  const lastProtectedTailRef = useRef<Set<string>>(new Set());
   const observersRef = useRef<{
     left?: IntersectionObserver;
     right?: IntersectionObserver;
@@ -336,7 +339,9 @@ export function useViewportHydration(opts: {
       for (const id of [...offscreenTimersRef.current.keys()]) {
         clearOffscreenTimer(id);
       }
-      setProtectedLiveTailIds(EMPTY_ID_SET);
+      const protectedWhenDisabled = protectedTailSessionId ? new Set([protectedTailSessionId]) : new Set<string>();
+      lastProtectedTailRef.current = protectedWhenDisabled;
+      setProtectedLiveTailIds(protectedWhenDisabled.size > 0 ? protectedWhenDisabled : EMPTY_ID_SET);
       setDeferredIds((prev) => (prev.size === 0 ? prev : EMPTY_ID_SET));
       return;
     }
@@ -368,8 +373,15 @@ export function useViewportHydration(opts: {
       }
     }
 
-    // 滚动进行中不发起新的冷读盘/水合请求（静置定时器会在 <=140ms 后触发唯一一次收敛）。
+    // 滚动进行中不发起新的冷读盘/水合请求（静置定时器会在 <=140ms 后触发唯一一次收敛）；
+    // 但若滚动期打开了大窗，仍须立即将该会话并入保护集防 LRU 淘汰。
     if (isScrollingRef.current) {
+      if (protectedTailSessionId && !lastProtectedTailRef.current.has(protectedTailSessionId)) {
+        const nextProtected = new Set(lastProtectedTailRef.current);
+        nextProtected.add(protectedTailSessionId);
+        lastProtectedTailRef.current = nextProtected;
+        setProtectedLiveTailIds(nextProtected);
+      }
       for (const id of [...pinnedSetRef.current]) {
         if (!allCandidateMap.has(id)) {
           setPinned(id, false);
@@ -485,6 +497,9 @@ export function useViewportHydration(opts: {
     // 3. 轻量尾段预览通道：覆盖全部静态卡 + 超预算降级的活跃卡，永不被对侧大卡 24 MiB 预算锁死。
     if (hasTailBridge) {
       const protectedTail = new Set<string>();
+      if (protectedTailSessionId) {
+        protectedTail.add(protectedTailSessionId);
+      }
       const leftTailActive: LiveHydrationCandidate[] = [];
       const rightTailActive: LiveHydrationCandidate[] = [];
 
@@ -512,6 +527,7 @@ export function useViewportHydration(opts: {
       rightTailActive.sort((a, b) => a.priority - b.priority);
       const orderedTail = interleaveByPane(leftTailActive, rightTailActive);
 
+      lastProtectedTailRef.current = protectedTail;
       setProtectedLiveTailIds(protectedTail);
       for (let i = 0; i < orderedTail.length; i += 1) {
         const cand = orderedTail[i]!;
@@ -536,12 +552,14 @@ export function useViewportHydration(opts: {
       }
       setDeferredIds((prev) => (prev.size === 0 ? prev : EMPTY_ID_SET));
     } else {
-      setProtectedLiveTailIds(EMPTY_ID_SET);
+      const protectedWhenNoTail = protectedTailSessionId ? new Set([protectedTailSessionId]) : new Set<string>();
+      lastProtectedTailRef.current = protectedWhenNoTail;
+      setProtectedLiveTailIds(protectedWhenNoTail.size > 0 ? protectedWhenNoTail : EMPTY_ID_SET);
       const nextDeferred: ReadonlySet<string> =
         skippedActiveIds.length > 0 ? new Set(skippedActiveIds) : EMPTY_ID_SET;
       setDeferredIds((prev) => (sameIdSet(prev, nextDeferred) ? prev : nextDeferred));
     }
-  }, [enabled, candidates, composerOwnerSessionId, visibleVersion, tailInvalidationSeq, setPinned, clearOffscreenTimer]);
+  }, [enabled, candidates, composerOwnerSessionId, protectedTailSessionId, visibleVersion, tailInvalidationSeq, setPinned, clearOffscreenTimer]);
 
   // 组件卸载时彻底归零引用计数、Observer、scroll 监听与定时器。
   useEffect(() => {
@@ -564,6 +582,7 @@ export function useViewportHydration(opts: {
       hydratedGenRef.current.clear();
       activeVisibleSetRef.current.clear();
       graceVisibleSetRef.current.clear();
+      lastProtectedTailRef.current = new Set();
       setProtectedLiveTailIds(EMPTY_ID_SET);
       resetLiveCardTurnLimits();
     };

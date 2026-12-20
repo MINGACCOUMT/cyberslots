@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import MessageItem from './MessageItem';
 import { SubagentTranscriptModal } from './SubagentTranscript';
+import { clearTaskCardExpansion } from '../store/taskCardExpansion';
 import type { UnifiedMessage } from '../../../shared/types';
 
 /** 终态子代理卡：既有转录（过程流）又有收卡摘要。 */
@@ -67,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  clearTaskCardExpansion();
 });
 
 describe('桌面端子代理卡结果摘要段', () => {

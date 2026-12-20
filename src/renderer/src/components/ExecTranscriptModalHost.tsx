@@ -18,21 +18,25 @@
  * `activeSessionId` 为 key 重建）。**终态绝不关窗** —— 终态只把转录折成 `Worked for`
  * 一行（`closed`），内容仍在，一点就开。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { SubagentTranscriptEntry, UnifiedMessage, WorkflowAgentState, WorkflowAgentTranscript } from '@shared/types';
 import { agentStateOfToolStatus } from '@shared/agentState';
 import { swarmMemberWorkflowState } from '@shared/swarmRail';
 import { hasToolCallFallbackSettled, isToolCallActive } from '@shared/toolCallActivity';
 import { shouldRenderSubagentResult, TRANSCRIPT_STALL_LIMIT, transcriptPollDelayMs } from '@shared/subagentTranscript';
-import { normalizeSubagentStats } from '@shared/taskCardViewModel';
+import { deriveTaskCardViewModel } from '@shared/taskCardViewModel';
 import { useChatStore } from '../store/chatStore';
+import { useLiveTailStore } from '../store/chatStoreLiveTail';
 import { useExecTranscriptStore } from '../store/execTranscriptStore';
 import { showToast } from '../store/toastStore';
 import { useT } from '../i18n';
 import { MOTION_MODAL, resolveMotionMs } from '../lib/motionTokens';
 import type { LayerScope } from '../layers/layerStore';
-import { SubagentTranscriptModal } from './SubagentTranscript';
+import { SubagentSection, SubagentTranscriptBody, SubagentTranscriptModal } from './SubagentTranscript';
+import { TaskCardNotices, TaskLegacyDetail } from './TaskCardDetailBlocks';
+import { TaskLegacyMembers } from './TaskLegacyMembers';
+import { ToolImages } from './stream/leaves/ToolImages';
 
 type ToolMsg = Extract<UnifiedMessage, { kind: 'tool_call' }>;
 
@@ -54,8 +58,11 @@ export default function ExecTranscriptModalHost({
 }): JSX.Element | null {
   const t = useT();
   const target = useExecTranscriptStore((s) => s.target);
-  // 单槽目标可能属于别的会话（侧栏切走但本 MessageList 仍在过渡帧里）：不是我的就不认。
-  const mine = target && target.sessionId === sessionId ? target : null;
+  // 单槽目标可能属于别的会话（侧栏切走但本 MessageList 仍在过渡帧里），且常驻挂载时 sessionId 可为空串。
+  const mine = sessionId && target && target.sessionId === sessionId ? target : null;
+  const targetKey = mine
+    ? `${mine.sessionId}\u0000${mine.msgId}\u0000${mine.kind}\u0000${mine.agentId ?? ''}`
+    : null;
   const msgId = mine?.msgId;
   const agentId = mine?.agentId;
   const kind = mine?.kind;
@@ -71,8 +78,17 @@ export default function ExecTranscriptModalHost({
       ? swarmSnapshot?.members?.find((m) => m.conversationId === agentId)
       : undefined;
 
+  const uiHydrated = useChatStore((s) => (messages ? true : s.ui[sessionId]?.hydrated === true));
   const storeMessages = useChatStore((s) => (messages ? undefined : s.ui[sessionId]?.messages));
-  const resolvedMessages = messages ?? storeMessages ?? EMPTY_MESSAGES;
+  const tailMessages = useLiveTailStore((s) => (messages ? undefined : s.entries[sessionId]?.messages));
+  const resolvedMessages = useMemo(() => {
+    if (messages) return messages;
+    if (uiHydrated) return storeMessages ?? EMPTY_MESSAGES;
+    // 与 useSessionCardModel 同源：未全量水合时优先尾段缓存（ui.messages 可能静默丢弃未锚定 op），再回落 ui.messages。
+    if (msgId && tailMessages?.some((m) => m.id === msgId)) return tailMessages;
+    if (msgId && storeMessages?.some((m) => m.id === msgId)) return storeMessages;
+    return tailMessages ?? storeMessages ?? EMPTY_MESSAGES;
+  }, [messages, uiHydrated, msgId, storeMessages, tailMessages]);
 
   const msg = useMemo(
     () => (msgId ? resolvedMessages.find((m): m is ToolMsg => m.id === msgId && m.kind === 'tool_call') : undefined),
@@ -85,10 +101,15 @@ export default function ExecTranscriptModalHost({
   const state = agent?.state;
   const cardActive = isToolCallActive(msg);
   const fallbackSettled = hasToolCallFallbackSettled(msg);
+  const legacyMembers = msg?.content?.subagent?.transcriptIds ?? [];
+  const legacyBatch = legacyMembers.length > 1;
+  // 批量旧卡未指定成员时进入「成员选择」模式，不替首个成员预发起轮询。
+  const isLegacyBatchPicker = kind === 'task' && legacyBatch && agentId === undefined;
   // task 卡的完整历史寻址键（首个成员；与卡上 sessionFile 同源）。workflow 卡沿用
   // store 里的 agentId。必须是原始字符串，不能把 msg 对象放进轮询 deps。
   const firstTranscriptId = msg?.content?.subagent?.transcriptIds?.[0];
-  const transcriptAgentId = kind === 'task' ? (agentId ?? firstTranscriptId) : agentId;
+  const transcriptAgentId =
+    kind === 'task' ? (isLegacyBatchPicker ? undefined : (agentId ?? firstTranscriptId)) : agentId;
   // workflow 卡：有 agent 快照就以「该子代理自己的状态 ∧ 卡（run）未终态」为准 —— 卡还
   // 开着但这条已经跑完 → 该折就折；反向成员状态卡在 running（agent-end 丢失）时，run
   // 终态（run-end 兜底收口）也能停表，杜绝无上界轮询。快照里找不到（老 run / 引擎未
@@ -116,16 +137,38 @@ export default function ExecTranscriptModalHost({
   const liveRef = useRef(live);
   liveRef.current = live;
 
-  // 真卸载（切会话）→ 关窗。依赖只有 (msgId, agentId)：绝不依赖 messages —— 每条消息
-  // 更新都会重跑 cleanup，那会把刚打开的大窗自己关掉。
-  // 换看另一个子代理时 cleanup 也会先跑，故必须比对「当前目标是否还是我这一个」再关。
+  // 无外部 messages prop（总控台实况板宿主）打开大窗期间，将目标会话提升为全量水合并 pin：
+  // 防止未水合会话在运行中持续产出新回合时，applyLiveTailOps 按轮数裁掉目标旧卡导致大窗永久停帧与轮询停表。
+  const hasExternalMessages = messages !== undefined;
+  const hasMine = mine != null;
   useEffect(() => {
-    if (!msgId) return;
+    if (hasExternalMessages || !hasMine || !sessionId) return;
+    const store = useChatStore.getState();
+    store.pinHistory(sessionId);
+    if (!store.ui[sessionId]?.hydrated) store.hydrateSession(sessionId);
+    return () => {
+      useChatStore.getState().unpinHistory(sessionId);
+    };
+  }, [hasExternalMessages, hasMine, sessionId]);
+
+  // 真卸载（切会话）→ 关窗。依赖只有 (sessionId, msgId, kind, agentId)：绝不依赖 messages —— 每条消息
+  // 更新都会重跑 cleanup，那会把刚打开的大窗自己关掉。
+  // 换看另一个子代理（或跨会话/过渡帧双宿主并存）时 cleanup 也会先跑，故必须比对完整目标键再关。
+  useEffect(() => {
+    if (!sessionId || !msgId) return;
     return () => {
       const cur = useExecTranscriptStore.getState().target;
-      if (cur && cur.msgId === msgId && cur.agentId === agentId) useExecTranscriptStore.getState().close();
+      if (
+        cur &&
+        cur.sessionId === sessionId &&
+        cur.msgId === msgId &&
+        cur.kind === kind &&
+        cur.agentId === agentId
+      ) {
+        useExecTranscriptStore.getState().close();
+      }
     };
-  }, [msgId, agentId]);
+  }, [sessionId, msgId, kind, agentId]);
 
   // 承载卡被回退/删除，或 Swarm 快照在 undo/切引擎/切号时被重置或移出成员 → 关窗。
   const swarmGone =
@@ -135,7 +178,9 @@ export default function ExecTranscriptModalHost({
       (swarmSnapshot.status === 'ok' &&
         Boolean(agentId) &&
         !swarmSnapshot.members?.some((m) => m.conversationId === agentId)));
-  const gone = !!mine && (swarmGone || (kind !== 'swarm' && resolvedMessages.length > 0 && !msg));
+  const authoritativeMessages = messages !== undefined || uiHydrated;
+  const gone =
+    !!mine && (swarmGone || (kind !== 'swarm' && authoritativeMessages && !msg));
   useEffect(() => {
     if (gone) useExecTranscriptStore.getState().close();
   }, [gone]);
@@ -159,7 +204,6 @@ export default function ExecTranscriptModalHost({
   const transcriptTargetKey = msgId && transcriptAgentId ? `${sessionId}|${msgId}|${transcriptAgentId}` : '';
   const dataFor =
     data && transcriptAgentId !== undefined && data.forId === transcriptAgentId ? data.data : undefined;
-  const legacyBatch = (msg?.content?.subagent?.transcriptIds?.length ?? 0) > 1;
   const hasInlineTranscript = Boolean(msg?.content?.progress?.transcript?.length);
   const taskDeferredRef =
     kind === 'task' && !legacyBatch && !hasInlineTranscript
@@ -182,7 +226,8 @@ export default function ExecTranscriptModalHost({
     status: 'loading' | 'loaded' | 'error';
     entries: readonly SubagentTranscriptEntry[];
   } | null>(null);
-  const deferredLoadedRef = useRef<{ identity: string; ref: string } | null>(null);
+  const [deferredRetryNonce, setDeferredRetryNonce] = useState(0);
+  const deferredLoadedRef = useRef<{ identity: string; ref: string; retryNonce: number } | null>(null);
 
   // task 卡外置转录按需读取：仅在打开 ⤢ 大窗且需要回退读取侧车时拉取，关窗立即释放。
   useEffect(() => {
@@ -194,6 +239,7 @@ export default function ExecTranscriptModalHost({
     const prevLoaded = deferredLoadedRef.current;
     if (
       prevLoaded &&
+      prevLoaded.retryNonce === deferredRetryNonce &&
       prevLoaded.identity === taskDeferredIdentity &&
       (prevLoaded.ref === taskDeferredRef || prevLoaded.ref === '__inline__')
     ) {
@@ -211,7 +257,7 @@ export default function ExecTranscriptModalHost({
       .then((entries) => {
         if (cancelled) return;
         if (entries && entries.length > 0) {
-          deferredLoadedRef.current = { identity: taskDeferredIdentity, ref: taskDeferredRef };
+          deferredLoadedRef.current = { identity: taskDeferredIdentity, ref: taskDeferredRef, retryNonce: deferredRetryNonce };
           setDeferredLive({ identity: taskDeferredIdentity, ref: taskDeferredRef, status: 'loaded', entries });
         } else {
           deferredLoadedRef.current = null;
@@ -226,7 +272,7 @@ export default function ExecTranscriptModalHost({
     return () => {
       cancelled = true;
     };
-  }, [shouldFetchDeferred, taskDeferredIdentity, taskDeferredRef, sessionId, msgId]);
+  }, [shouldFetchDeferred, taskDeferredIdentity, taskDeferredRef, sessionId, msgId, deferredRetryNonce]);
 
   // workflow/task/swarm 卡：按需读盘转录（运行中轮询刷新，支持 waiting→working 复醒续拉；终态/缺失停表）。
   useEffect(() => {
@@ -306,9 +352,40 @@ export default function ExecTranscriptModalHost({
             : dataFor?.tooLarge
               ? t('workflowProcessTooLarge')
               : undefined,
+        bodyOverride: undefined as ReactNode | undefined,
       };
     }
     if (!msg) return null;
+    if (kind === 'task' && isLegacyBatchPicker) {
+      return {
+        title: label,
+        name: undefined,
+        status: fallbackSettled ? undefined : agentStateOfToolStatus(msg.status),
+        closed: !live,
+        entries: [] as readonly SubagentTranscriptEntry[],
+        taskPrompt: undefined,
+        summary: undefined,
+        showSummary: false,
+        receipt: false,
+        statsPresent: false,
+        notice: undefined,
+        bodyOverride: (
+          <div className="min-h-0 flex-1 overflow-y-auto scroll-quiet">
+            <TaskCardNotices
+              detached={msg.content?.bgTracking === 'detached'}
+              fallbackSettled={fallbackSettled}
+              padded={false}
+            />
+            <TaskLegacyMembers
+              sessionId={sessionId}
+              msgId={msg.id}
+              members={legacyMembers}
+              active={cardActive}
+            />
+          </div>
+        ) as ReactNode,
+      };
+    }
     const summary = msg.content?.text;
     if (kind === 'task') {
       const deferredMatches = Boolean(
@@ -348,7 +425,7 @@ export default function ExecTranscriptModalHost({
               : dataFor?.tooLarge
                 ? t('workflowProcessTooLarge')
                 : undefined;
-        } else if (deferredWaiting) {
+        } else if (deferredWaiting || (dataFor === undefined && liveEntries.length === 0)) {
           notice = t('loading');
         } else if (dataFor?.unavailable || dataFor?.missing) {
           notice =
@@ -368,8 +445,32 @@ export default function ExecTranscriptModalHost({
       const entries = full ?? liveEntries;
       const taskPrompt = dataFor?.taskPrompt ?? (legacyBatch ? undefined : msg.content?.taskPrompt);
       const receipt = legacyBatch ? false : msg.content?.receipt;
-      const statsPresent = legacyBatch ? false : Boolean(normalizeSubagentStats(msg.content?.subagent?.stats));
       const effectiveSummary = legacyBatch ? undefined : summary;
+      const events = legacyBatch ? [] : (msg.content?.progress?.events ?? []);
+      const tail = legacyBatch ? undefined : msg.content?.progress?.tail;
+      const taskVm = deriveTaskCardViewModel({
+        title: msg.title,
+        status: msg.status,
+        active: cardActive,
+        open: true,
+        wait: msg.content?.bgWait === true,
+        receipt,
+        background: msg.content?.background,
+        bgTracking: msg.content?.bgTracking,
+        bgFallbackSettled: msg.content?.bgFallbackSettled,
+        taskPrompt,
+        taskPromptMissing: msg.content?.taskPromptMissing,
+        summary: effectiveSummary,
+        durationMs: msg.durationMs,
+        progressLine: msg.content?.progress?.line,
+        activity: msg.content?.progress?.activity,
+        eventsCount: events.length,
+        tailLength: tail?.length ?? 0,
+        transcript: entries,
+        transcriptDeferred: Boolean(taskDeferredRef && deferredWaiting),
+        subagent: msg.content?.subagent,
+      });
+      const statsPresent = legacyBatch ? false : taskVm.statsPresent;
       const showSummary =
         !deferredWaiting &&
         !awaitingPrimary &&
@@ -380,6 +481,84 @@ export default function ExecTranscriptModalHost({
           receipt,
           statsPresent,
         });
+      const hasFallbackContent =
+        !legacyBatch &&
+        entries.length === 0 &&
+        !taskPrompt &&
+        !deferredWaiting &&
+        !awaitingPrimary &&
+        (transcriptAgentId === undefined || dataFor !== undefined) &&
+        Boolean(
+          taskVm.expandedStats ||
+            events.length > 0 ||
+            tail?.length ||
+            (taskVm.showResult && effectiveSummary && !taskVm.briefOnly) ||
+            (taskVm.briefOnly && !taskVm.briefInBubble && effectiveSummary) ||
+            msg.content?.bgTracking === 'detached' ||
+            fallbackSettled ||
+            taskVm.statsMissing ||
+            (msg.content?.taskPromptMissing && !taskPrompt) ||
+            msg.content?.images?.length,
+        );
+      const showDeferredRetry = Boolean(taskDeferredRef && deferredFailed && !full);
+      const retryBanner = showDeferredRetry ? (
+        <div className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+          <span>{notice ?? t('workflowProcessUnavailable')}</span>
+          <button
+            type="button"
+            onClick={() => setDeferredRetryNonce((n) => n + 1)}
+            className="rounded px-1.5 py-0.5 text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+          >
+            {t('retry')}
+          </button>
+        </div>
+      ) : null;
+      const bodyOverride: ReactNode | undefined = hasFallbackContent ? (
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto scroll-quiet">
+          {retryBanner ?? (notice && <div className="text-[11px] text-ink-faint">{notice}</div>)}
+          <TaskCardNotices
+            detached={msg.content?.bgTracking === 'detached'}
+            fallbackSettled={fallbackSettled}
+            statsMissing={taskVm.statsMissing}
+            taskPromptMissing={Boolean(msg.content?.taskPromptMissing && !taskPrompt)}
+            padded={false}
+          />
+          {taskVm.briefOnly && !taskVm.briefInBubble && effectiveSummary && (
+            <SubagentSection bare label={t('subagentBrief')} text={effectiveSummary} sessionId={sessionId} />
+          )}
+          <TaskLegacyDetail
+            bare
+            stats={taskVm.expandedStats}
+            events={events}
+            tail={tail}
+            summary={effectiveSummary}
+            showResult={taskVm.showResult}
+            briefOnly={taskVm.briefOnly}
+            resultLabel={t(taskVm.resultLabelKey)}
+            sessionId={sessionId}
+          />
+          <ToolImages images={msg.content?.images} />
+        </div>
+      ) : showDeferredRetry ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+          {retryBanner}
+          <SubagentTranscriptBody
+            entries={entries}
+            closed={!live}
+            className="min-h-0 flex-1"
+            taskPrompt={taskPrompt}
+            taskPromptTruncated={msg.content?.taskPromptTruncated}
+            sessionId={sessionId}
+            after={
+              showSummary ? (
+                <div className="border-t border-line pt-2">
+                  <SubagentSection bare label={t('subagentResult')} text={effectiveSummary!} sessionId={sessionId} />
+                </div>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : undefined;
       return {
         title: label,
         // 引擎侧同级唯一子代理名（dsh catalog v3）：卡面与放大 header 的身份徽标。
@@ -394,6 +573,7 @@ export default function ExecTranscriptModalHost({
         receipt,
         statsPresent,
         notice,
+        bodyOverride,
       };
     }
     return {
@@ -414,6 +594,7 @@ export default function ExecTranscriptModalHost({
           : dataFor?.tooLarge
             ? t('workflowProcessTooLarge')
             : undefined,
+      bodyOverride: undefined as ReactNode | undefined,
     };
   }, [
     msg,
@@ -422,23 +603,29 @@ export default function ExecTranscriptModalHost({
     label,
     state,
     live,
+    cardActive,
     dataFor,
     transcriptAgentId,
     fallbackSettled,
     legacyBatch,
+    legacyMembers,
+    isLegacyBatchPicker,
     hasInlineTranscript,
     swarmMember,
     deferredLive,
     taskDeferredRef,
     taskDeferredIdentity,
     shouldFetchDeferred,
+    sessionId,
     t,
   ]);
-  const lastShown = useRef<typeof shown>(null);
-  if (shown) lastShown.current = shown;
+  const lastShown = useRef<{ key: string; view: NonNullable<typeof shown> } | null>(null);
+  if (shown && targetKey) lastShown.current = { key: targetKey, view: shown };
   const [, setReleasedTick] = useState(0);
   useEffect(() => {
-    if (shown != null || lastShown.current === null) return;
+    // 仅在 store 目标真正关闭（mine === null）后才按离场动画时长回收快照；
+    // 非权威态尾段 invalidate 导致的瞬时 msg 缺失不得卸载大窗或清空同目标快照。
+    if (mine != null || lastShown.current === null) return;
     const timer = setTimeout(() => {
       if (typeof window === 'undefined') return;
       if (lastShown.current !== null) {
@@ -447,8 +634,30 @@ export default function ExecTranscriptModalHost({
       }
     }, resolveMotionMs(MOTION_MODAL, 200) + 60);
     return () => clearTimeout(timer);
-  }, [shown]);
-  const view = shown ?? lastShown.current;
+  }, [mine]);
+  const matchedSnapshot =
+    lastShown.current && (!mine || lastShown.current.key === targetKey) ? lastShown.current.view : null;
+  const placeholderView: NonNullable<typeof shown> | null = mine
+    ? {
+        title: label,
+        name: undefined,
+        status: undefined,
+        closed: false,
+        entries: [] as readonly SubagentTranscriptEntry[],
+        taskPrompt: undefined,
+        summary: undefined,
+        showSummary: false,
+        receipt: undefined,
+        statsPresent: false,
+        notice: t('loading'),
+        bodyOverride: undefined,
+      }
+    : null;
+  // 新目标尚无消息数据时也按该目标键写入占位快照，防止立即关闭 B 时离场动画闪回上一个目标 A。
+  if (!shown && !matchedSnapshot && placeholderView && targetKey) {
+    lastShown.current = { key: targetKey, view: placeholderView };
+  }
+  const view = shown ?? matchedSnapshot ?? placeholderView;
   if (!view) return null;
   // task 卡：结果摘要与转录正文同源时不重复渲染（与卡内 `!receipt` 同款判据）。
   /** 停止 = 一次取消这张卡聚合的全部运行中子代理（引擎按 id 硬杀；已结束的 no-op）。 */
@@ -478,7 +687,7 @@ export default function ExecTranscriptModalHost({
 
   return (
     <SubagentTranscriptModal
-      open={shown != null}
+      open={mine != null}
       title={view.title}
       name={view.name}
       status={view.status}
@@ -495,6 +704,7 @@ export default function ExecTranscriptModalHost({
       cancelBusy={cancelBusy || cancelRequested}
       onCancel={() => void handleCancel()}
       fallbackScope={fallbackScope}
+      bodyOverride={view.bodyOverride}
       onClose={() => useExecTranscriptStore.getState().close()}
     />
   );

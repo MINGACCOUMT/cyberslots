@@ -7,6 +7,7 @@
  * 并发测试会反向扫描所有 `useStickToBottom` 调用方与宿主的直接浮层挂载，防止第 5/6 套私生视口漂移。
  */
 
+import type { ConversationSurfaceState } from './ConversationColumnShell';
 import {
   CHAT_CARD_RADIUS_PX,
   CHAT_OUTER_GUTTER_PX,
@@ -57,6 +58,8 @@ export interface ConversationSurfaceProfile {
   readonly questionPin: CapabilityToggle;
   readonly backToBottom: CapabilityToggle;
   readonly permissionSheet: CapabilityToggle;
+  /** 是否允许在宿主列内原地展开 subagent / 工作流明细；紧凑卡禁用后统一走窗口级 ExecTranscriptModalHost。 */
+  readonly inlineSubagentDetail: CapabilityToggle;
   readonly concentricGeometry: ConcentricGeometry;
 }
 
@@ -77,6 +80,7 @@ export const SURFACE_PROFILES: Record<UnifiedConversationSurface, ConversationSu
     questionPin: { enabled: true },
     backToBottom: { enabled: true },
     permissionSheet: { enabled: true },
+    inlineSubagentDetail: { enabled: true },
     concentricGeometry: {
       hostRadiusPx: null,
       outerGutterPx: CHAT_OUTER_GUTTER_PX,
@@ -100,6 +104,7 @@ export const SURFACE_PROFILES: Record<UnifiedConversationSurface, ConversationSu
     questionPin: { enabled: true },
     backToBottom: { enabled: true },
     permissionSheet: { enabled: true },
+    inlineSubagentDetail: { enabled: true },
     concentricGeometry: {
       hostRadiusPx: null,
       outerGutterPx: CHAT_OUTER_GUTTER_PX,
@@ -123,6 +128,7 @@ export const SURFACE_PROFILES: Record<UnifiedConversationSurface, ConversationSu
     questionPin: { enabled: true },
     backToBottom: { enabled: true },
     permissionSheet: { enabled: true },
+    inlineSubagentDetail: { enabled: true },
     concentricGeometry: {
       hostRadiusPx: MISSION_ZOOM_HOST_RADIUS_PX,
       outerGutterPx: MISSION_ZOOM_OUTER_GUTTER_PX,
@@ -152,6 +158,10 @@ export const SURFACE_PROFILES: Record<UnifiedConversationSurface, ConversationSu
     },
     backToBottom: { enabled: true },
     permissionSheet: { enabled: true },
+    inlineSubagentDetail: {
+      enabled: false,
+      reason: '400px 紧凑实况网格卡高度受限且多层内滚易裁切卡头/关闭入口，subagent 与工作流明细统一走窗口级 ExecTranscriptModalHost 大窗',
+    },
     concentricGeometry: {
       hostRadiusPx: MISSION_CARD_HOST_RADIUS_PX,
       outerGutterPx: MISSION_CARD_OUTER_GUTTER_PX,
@@ -203,6 +213,13 @@ export const REGISTERED_PORTAL_RESET_OWNERS = [
 
 export function resolveSurfaceProfile(surface: UnifiedConversationSurface): ConversationSurfaceProfile {
   return SURFACE_PROFILES[surface];
+}
+
+/** 脱离列壳单独挂载的原子单测场景（surface === null 且未跨 Portal）保持可原地展开；
+ *  跨 Portal 归零（isPortalReset === true）或紧凑卡则禁原地展开，防止静默继承。 */
+export function isInlineSubagentDetailEnabled(state: ConversationSurfaceState): boolean {
+  if (state.isPortalReset) return false;
+  return state.surface === null || SURFACE_PROFILES[state.surface].inlineSubagentDetail.enabled;
 }
 
 export function resolveComposerHostForSurface(

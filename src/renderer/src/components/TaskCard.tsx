@@ -18,13 +18,17 @@ import { resolveTaskCardAvatarPresentation, resolveXAgentCardEngine } from '@sha
 import { useT } from '../i18n';
 import { MOTION_PANE, resolveMotionMs } from '../lib/motionTokens';
 import { openExecTranscript } from '../store/execTranscriptStore';
+import { useTaskCardOpen } from '../store/taskCardExpansion';
 import { AgentOrbitRing } from './AgentOrbitRing';
 import { EngineIcon } from './EngineIcon';
 import { SubagentLivenessChip } from './SubagentLivenessChip';
 import { SubagentNameBadge } from './SubagentNameBadge';
 import { SubagentSection, SubagentStats, SubagentTranscript } from './SubagentTranscript';
+import { TaskCardNotices, TaskLegacyDetail } from './TaskCardDetailBlocks';
 import { TaskLegacyMembers } from './TaskLegacyMembers';
 import { Tip } from './Tip';
+import { useConversationSurfaceState } from './stream/ConversationColumnShell';
+import { isInlineSubagentDetailEnabled } from './stream/conversationSurface';
 import { Collapsible } from './stream/leaves/Collapsible';
 import { ToolImages } from './stream/leaves/ToolImages';
 
@@ -37,7 +41,12 @@ const TERMINAL_TEXT_CLASS: Record<Exclude<TaskCardTerminalBadge, 'none'>, string
 
 export function TaskCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { kind: 'tool_call' }>; sessionId: string }): JSX.Element {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const surfaceState = useConversationSurfaceState();
+  const inlineDetailEnabled = isInlineSubagentDetailEnabled(surfaceState);
+  const [storedOpen, setStoredOpen] = useTaskCardOpen(sessionId, msg.id);
+  // 紧凑宿主（mission-card）禁原地展开，统一走窗口级 ExecTranscriptModalHost 大窗；
+  // storedOpen 仍保留在外部 store，切换至 main / mission-zoom 后继续沿用既有展开态。
+  const open = inlineDetailEnabled && storedOpen;
   const c = msg.content;
   const active = isToolCallActive(msg);
   const tail = c?.progress?.tail;
@@ -181,10 +190,36 @@ export function TaskCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { ki
     wait,
     xagentEngine,
   });
+  const openModal = (preferFirstLegacyMember: boolean): void => {
+    const firstAgentId = !preferFirstLegacyMember && legacyBatch ? undefined : sub?.transcriptIds?.[0];
+    openExecTranscript({
+      sessionId,
+      msgId: msg.id,
+      kind: 'task',
+      ...(firstAgentId !== undefined ? { agentId: firstAgentId } : {}),
+      label: preferFirstLegacyMember && legacyBatch ? (legacyMembers[0] ?? t('subagentTask')) : (msg.title || t('subagentTask')),
+    });
+  };
   return (
-    <div className={`subagent-card-shell overflow-hidden rounded-lg border transition ${active ? 'border-accent/35' : 'border-line'}`}>
+    <div
+      data-task-card-mode={inlineDetailEnabled ? 'inline' : 'modal'}
+      className={`subagent-card-shell overflow-hidden rounded-lg border transition ${active ? 'border-accent/35' : 'border-line'}`}
+    >
       <button
-        onClick={() => hasDetail && setOpen(!open)}
+        aria-haspopup={!inlineDetailEnabled && hasDetail ? 'dialog' : undefined}
+        aria-label={
+          !inlineDetailEnabled && hasDetail
+            ? `${legacyBatch ? legacyMembers.join(' · ') : msg.title || t('subagentTask')} — ${t('subagentExpand')}`
+            : undefined
+        }
+        onClick={() => {
+          if (!hasDetail) return;
+          if (inlineDetailEnabled) {
+            setStoredOpen(!storedOpen);
+          } else {
+            openModal(false);
+          }
+        }}
         className={`flex w-full items-center gap-2 px-3 py-2 text-left ${showSweep ? 'card-sweep' : ''} ${hasDetail ? 'hover:bg-bg-hover' : 'cursor-default'}`}
       >
         {/* 左侧图标：子代理卡为 Bot + 执行态微型金色星环公转绕转（跨引擎子代理卡换成目标引擎字形 + A1 中性圆片分层）；
@@ -270,13 +305,22 @@ export function TaskCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { ki
           </span>
         )}
         {hasDetail &&
-          (open ? (
-            <ChevronDown size={12} className="shrink-0 self-center text-ink-faint" />
+          (inlineDetailEnabled ? (
+            open ? (
+              <ChevronDown size={12} className="shrink-0 self-center text-ink-faint" />
+            ) : (
+              <ChevronRight size={12} className="shrink-0 self-center text-ink-faint" />
+            )
           ) : (
-            <ChevronRight size={12} className="shrink-0 self-center text-ink-faint" />
+            <Tip content={t('subagentExpand')}>
+              <span aria-hidden className="shrink-0 self-center rounded p-0.5 text-ink-faint">
+                <Maximize2 size={12} />
+              </span>
+            </Tip>
           ))}
-        {/* ⤢ 放大：与「展开」解耦（展开是就地内嵌，放大进全屏只读模态）。 */}
-        {hasZoom && (
+        {/* ⤢ 放大：与「展开」解耦（展开是就地内嵌，放大进全屏只读模态）。
+            紧凑宿主（modal 模式）整行点击已直开大窗，不叠第二个 Maximize2 图标。 */}
+        {inlineDetailEnabled && hasZoom && (
           <Tip content={t('subagentExpand')}>
             <span
               role="button"
@@ -286,12 +330,12 @@ export function TaskCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { ki
                 e.stopPropagation();
                 // 大窗本体由消息流层的 ExecTranscriptModalHost 渲染（跨卡片折叠存活）——
                 // 本卡被折进 `Worked for` 后大窗照旧开着，修「完成后弹窗被自动关掉」。
-                openExecTranscript({ sessionId, msgId: msg.id, kind: 'task', ...(sub?.transcriptIds?.[0] !== undefined ? { agentId: sub.transcriptIds[0] } : {}), label: legacyBatch ? (legacyMembers[0] ?? t('subagentTask')) : (msg.title || t('subagentTask')) });
+                openModal(true);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.stopPropagation();
-                  openExecTranscript({ sessionId, msgId: msg.id, kind: 'task', ...(sub?.transcriptIds?.[0] !== undefined ? { agentId: sub.transcriptIds[0] } : {}), label: legacyBatch ? (legacyMembers[0] ?? t('subagentTask')) : (msg.title || t('subagentTask')) });
+                  openModal(true);
                 }
               }}
               className="shrink-0 self-center rounded p-0.5 text-ink-faint transition hover:bg-bg-hover hover:text-ink"
@@ -319,148 +363,108 @@ export function TaskCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { ki
           <SubagentStats stats={settledStats} compact />
         </div>
       )}
+      {inlineDetailEnabled && (
       <Collapsible open={open && hasDetail}>
         {legacyBatch ? (
           <>
             {/* 卡级诚实性说明保留（不是 last-writer 单成员字段）。 */}
-            {c?.bgTracking === 'detached' && (
-              <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentDetachedNote')}</p>
-            )}
-            {c?.bgFallbackSettled && (
-              <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentFallbackSettled')}</p>
-            )}
+            <TaskCardNotices
+              detached={c?.bgTracking === 'detached'}
+              fallbackSettled={c?.bgFallbackSettled}
+            />
             <TaskLegacyMembers sessionId={sessionId} msgId={msg.id} members={legacyMembers} active={active} />
           </>
         ) : (
           <>
-        {/* 无终态通道的卡：终态后微标已清，只有这句常驻说明留下「本应用并不知道它何时结束」的事实。 */}
-        {c?.bgTracking === 'detached' && (
-          <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentDetachedNote')}</p>
-        )}
-        {/* 兜底收尾（引擎自始至终没给终态，本应用按回合结束收敛）：如实说明，
-            「已完成」不能被读成引擎确认（真终态到达时该标已由折叠层擦除）。 */}
-        {c?.bgFallbackSettled && (
-          <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentFallbackSettled')}</p>
-        )}
-        {statsMissing && (
-          <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentStatsUnavailable')}</p>
-        )}
-        {/* 引擎未下发任务书：中性占位（不给内容、不猜）—— 避免展开后一片空白被误读成界面丢内容。 */}
-        {c?.taskPromptMissing && !c?.taskPrompt && (
-          <p className="px-3 py-2 text-[11px] leading-5 text-ink-faint">{t('subagentTaskPromptMissing')}</p>
-        )}
-        {/* 「任务」段（仅没有派发任务书承载的旧卡需要）：排在最前 —— 它是这张卡的输入，
-            不是结果。有任务书时由过程流首段呈现，不出此段。
-            本分支没有过程流容器代挂分隔线：上缘紧贴卡头（进行态是 `card-sweep` 金线，
-            同位叠线即双线）故只给上距、不挂 `border-t`，靠 `pt-2` 与卡头分段。 */}
-        {briefOnly && !briefInBubble && summary && (
-          <div className="px-3 py-2">
-            <SubagentSection bare label={t('subagentBrief')} text={summary} sessionId={sessionId} />
-          </div>
-        )}
-        {/* 子代理自己的对话流：与主对话同一条渲染管线（思考/工具组/工具卡/正文）。
-            有转录时以它为主视图 —— 旧的 events 摘要行随之让位（同一份数据的高保真版）。
-            与下方旧卡分支**互斥**（那里是 `transcript.length === 0`）：只有 stats 而无
-            转录的卡走下方旧面板，此处不含 `stats`，否则同一份用量会渲染两遍。 */}
-        {needsDeferredFetch && loadedDeferred === undefined ? (
-          <>
-            {c?.taskPrompt ? (
-              <SubagentTranscript
-                entries={[]}
-                closed={!active}
-                taskPrompt={c.taskPrompt}
-                taskPromptTruncated={c.taskPromptTruncated}
-                stats={expandedStats}
-                sessionId={sessionId}
-              />
-            ) : null}
-            <div className="border-t border-line bg-bg-panel px-3 py-2">
-              {!c?.taskPrompt && expandedStats && (
-                <div className="mb-2">
-                  <SubagentStats stats={expandedStats} />
-                </div>
-              )}
-              {deferredLoading ? (
-                <p className="text-[11.5px] text-ink-faint">{t('loading')}</p>
-              ) : deferredError ? (
-                <div className="flex items-center gap-2 text-[11.5px] text-ink-faint">
-                  <span>{t('workflowProcessUnavailable')}</span>
-                  <button
-                    type="button"
-                    onClick={() => setRetryNonce((n) => n + 1)}
-                    className="rounded px-1.5 py-0.5 text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-                  >
-                    {t('retry')}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            {deferredError && showResult && summary && !briefOnly && (
-              <SubagentSection label={resultLabel} text={summary} sessionId={sessionId} />
-            )}
-          </>
-        ) : (transcript.length > 0 || !!c?.taskPrompt) ? (
-          <>
-            <SubagentTranscript entries={transcript} closed={!active} taskPrompt={c?.taskPrompt} taskPromptTruncated={c?.taskPromptTruncated} stats={expandedStats} sessionId={sessionId} />
-            {/* 收卡摘要（子代理的结论，不属于过程流）：与旧版一致，仅展开时可见 ——
-                折叠态保持「只有标题行 + 进度行」的原样。任务书同文本的卡已在流首
-                渲染为「任务」段（briefOnly），此处不再重复。 */}
-            {showResult && summary && !briefOnly && (
-              /* 摘要段：走与「任务」段**同一个** SubagentSection（markdown + 左缘强调条 +
-                超阈值默认收起），不再就地手写第二份 —— 结果正文同样没有尺寸上限（数据层
-                已整体去截断，一条可到 MB 级），就地平铺会全量解析挂载。 */
-              <SubagentSection
-                label={resultLabel}
-                text={summary}
-                sessionId={sessionId}
-              />
-            )}
-          </>
-        ) : (
-          <div className="max-h-96 overflow-auto border-t border-line bg-bg-panel px-3 py-2">
-            {/* 性能指标（旧卡）：与有转录分支同款呈现、同款「用量」标签，排在面板首位
-                （AGENTS.md 契约 29）。与上方分支互斥（本支恒 `transcript.length === 0`），
-                故不会与 `SubagentTranscript` 内的那份重复渲染。 */}
-            {expandedStats && (
-              <div className="mb-2 border-b border-line pb-2">
-                <SubagentStats stats={expandedStats} />
+            <TaskCardNotices
+              detached={c?.bgTracking === 'detached'}
+              fallbackSettled={c?.bgFallbackSettled}
+              statsMissing={statsMissing}
+              taskPromptMissing={Boolean(c?.taskPromptMissing && !c?.taskPrompt)}
+            />
+            {/* 「任务」段（仅没有派发任务书承载的旧卡需要）：排在最前 —— 它是这张卡的输入，
+                不是结果。有任务书时由过程流首段呈现，不出此段。
+                本分支没有过程流容器代挂分隔线：上缘紧贴卡头（进行态是 `card-sweep` 金线，
+                同位叠线即双线）故只给上距、不挂 `border-t`，靠 `pt-2` 与卡头分段。 */}
+            {briefOnly && !briefInBubble && summary && (
+              <div className="px-3 py-2">
+                <SubagentSection bare label={t('subagentBrief')} text={summary} sessionId={sessionId} />
               </div>
             )}
-            {events.length > 0 && (
-              <div className="mb-2 border-b border-line pb-2">
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-faint">{t('subagentProcess')}</div>
-                <div className="space-y-0.5">
-                  {events.map((e, i) => (
-                    <div key={i} className={`flex gap-2 font-mono text-[11px] leading-5 ${e.kind === 'tool_call' || e.kind === 'tool_result' ? 'pl-3 text-ink-soft' : 'text-ink-faint'}`}>
-                      <span className="shrink-0 opacity-50">{e.kind === 'text' ? '·' : e.kind === 'think' ? '…' : e.kind === 'tool_call' ? '↳' : '↩'}</span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{e.title}{e.detail ? ' — ' + e.detail : ''}</span>
+            {/* 子代理自己的对话流：与主对话同一条渲染管线（思考/工具组/工具卡/正文）。
+                有转录时以它为主视图 —— 旧的 events 摘要行随之让位（同一份数据的高保真版）。
+                与下方旧卡分支**互斥**（那里是 `transcript.length === 0`）：只有 stats 而无
+                转录的卡走下方旧面板，此处不含 `stats`，否则同一份用量会渲染两遍。 */}
+            {needsDeferredFetch && loadedDeferred === undefined ? (
+              <>
+                {c?.taskPrompt ? (
+                  <SubagentTranscript
+                    entries={[]}
+                    closed={!active}
+                    taskPrompt={c.taskPrompt}
+                    taskPromptTruncated={c.taskPromptTruncated}
+                    stats={expandedStats}
+                    sessionId={sessionId}
+                  />
+                ) : null}
+                <div className="border-t border-line bg-bg-panel px-3 py-2">
+                  {!c?.taskPrompt && expandedStats && (
+                    <div className="mb-2">
+                      <SubagentStats stats={expandedStats} />
                     </div>
-                  ))}
+                  )}
+                  {deferredLoading ? (
+                    <p className="text-[11.5px] text-ink-faint">{t('loading')}</p>
+                  ) : deferredError ? (
+                    <div className="flex items-center gap-2 text-[11.5px] text-ink-faint">
+                      <span>{t('workflowProcessUnavailable')}</span>
+                      <button
+                        type="button"
+                        onClick={() => setRetryNonce((n) => n + 1)}
+                        className="rounded px-1.5 py-0.5 text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+                      >
+                        {t('retry')}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-            )}
-            {tail?.length ? (
-              <pre className="whitespace-pre-wrap font-mono text-[11.5px] leading-5 text-ink-faint">{tail.join('\n')}</pre>
-            ) : null}
-            {showResult && summary && !briefOnly && (
-              /* 摘要段：与「有转录」分支**同一件**（`SubagentSection` 的 `bare` 档 —— 本分支
-                 外面已有面板容器，跳过它的 chrome 以免双层 padding/border）。此前这里是就地
-                 手写的第二份 markdown 块：结果正文没有尺寸上限（数据层已整体去截断），平铺即
-                 全量解析挂载（对抗复核点名的漏网）。`bare` 档同样带「超阈值默认收起」。
-                 本分支 `transcript.length === 0` → `shouldRenderSubagentResult` 的转录覆盖判据恒 false，
-                 `briefOnly` 是本支唯一额外门控。 */
-              <SubagentSection
-                bare
-                label={resultLabel}
-                text={summary}
+                {deferredError && showResult && summary && !briefOnly && (
+                  <SubagentSection label={resultLabel} text={summary} sessionId={sessionId} />
+                )}
+              </>
+            ) : (transcript.length > 0 || !!c?.taskPrompt) ? (
+              <>
+                <SubagentTranscript entries={transcript} closed={!active} taskPrompt={c?.taskPrompt} taskPromptTruncated={c?.taskPromptTruncated} stats={expandedStats} sessionId={sessionId} />
+                {/* 收卡摘要（子代理的结论，不属于过程流）：与旧版一致，仅展开时可见 ——
+                    折叠态保持「只有标题行 + 进度行」的原样。任务书同文本的卡已在流首
+                    渲染为「任务」段（briefOnly），此处不再重复。 */}
+                {showResult && summary && !briefOnly && (
+                  /* 摘要段：走与「任务」段**同一个** SubagentSection（markdown + 左缘强调条 +
+                    超阈值默认收起），不再就地手写第二份 —— 结果正文同样没有尺寸上限（数据层
+                    已整体去截断，一条可到 MB 级），就地平铺会全量解析挂载。 */
+                  <SubagentSection
+                    label={resultLabel}
+                    text={summary}
+                    sessionId={sessionId}
+                  />
+                )}
+              </>
+            ) : (
+              <TaskLegacyDetail
+                stats={expandedStats}
+                events={events}
+                tail={tail}
+                summary={summary}
+                showResult={showResult}
+                briefOnly={briefOnly}
+                resultLabel={resultLabel}
                 sessionId={sessionId}
               />
             )}
-          </div>
-        )}
           </>
         )}
       </Collapsible>
+      )}
       <ToolImages images={c?.images} />
     </div>
   );

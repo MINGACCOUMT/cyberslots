@@ -382,6 +382,7 @@ export default function MissionControl(): JSX.Element {
     rightRootRef: rightScrollRef,
     candidates: hydrationCandidates,
     composerOwnerSessionId: composerOwner?.sessionId ?? null,
+    protectedTailSessionId: execTargetSessionId,
   });
 
   useCardGridFlip({
@@ -583,7 +584,11 @@ export default function MissionControl(): JSX.Element {
       useChatStore.getState().cancelWarmUpSessionDebounced?.(missionZoomSessionId);
       useChatStore.getState().setMissionZoomSessionId(null);
     }
-  }, [visibleIdSet, composerOwner, missionZoomSessionId]);
+    // 仅在会话真正归档或删除时关闭大窗；chained 切换折叠不影响已打开的执行过程查看。
+    if (execTargetSessionId && !liveSessionIds.has(execTargetSessionId)) {
+      useExecTranscriptStore.getState().close();
+    }
+  }, [visibleIdSet, liveSessionIds, composerOwner, missionZoomSessionId, execTargetSessionId]);
 
   // ---------------------------------------------------------- 键盘流
 
@@ -976,12 +981,11 @@ export default function MissionControl(): JSX.Element {
         onSentSuccess={handleSentSuccess}
       />
       <SwarmBoardModalHost />
-      {execTargetSessionId && (
-        <ExecTranscriptModalHost
-          sessionId={execTargetSessionId}
-          fallbackScope="window"
-        />
-      )}
+      {/* 常驻挂载：避免 StrictMode 下条件挂载首次 mount→cleanup→mount 同步 close() 导致 dev 下点 ⤢ 一闪自关，同时保住离场动画快照。 */}
+      <ExecTranscriptModalHost
+        sessionId={execTargetSessionId ?? ''}
+        fallbackScope="window"
+      />
     </div>
   );
 }

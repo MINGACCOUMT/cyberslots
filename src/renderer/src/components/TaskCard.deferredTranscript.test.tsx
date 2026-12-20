@@ -14,6 +14,7 @@ import type { SubagentTranscriptEntry, UnifiedMessage } from '@shared/types';
 import { TaskCard } from './TaskCard';
 import ExecTranscriptModalHost from './ExecTranscriptModalHost';
 import { useExecTranscriptStore } from '../store/execTranscriptStore';
+import { clearTaskCardExpansion } from '../store/taskCardExpansion';
 
 const mockChat = vi.hoisted(() => ({
   sessions: [{ id: 's1', status: 'idle' as const }],
@@ -103,6 +104,7 @@ afterEach(() => {
   }
   document.body.innerHTML = '';
   useExecTranscriptStore.setState({ target: null });
+  clearTaskCardExpansion();
   delete (window as unknown as { cyberslots?: unknown }).cyberslots;
   vi.restoreAllMocks();
 });

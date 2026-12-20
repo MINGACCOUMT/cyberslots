@@ -69,6 +69,8 @@ import { openExecTranscript } from '../store/execTranscriptStore';
 import { AgentOrbitRing } from './AgentOrbitRing';
 import { ACTIVITY_RAIL_AXIS_CLASS, RowIconSlot } from './RowIconSlot';
 import { Collapsible } from './stream/leaves/Collapsible';
+import { useConversationSurfaceState } from './stream/ConversationColumnShell';
+import { isInlineSubagentDetailEnabled } from './stream/conversationSurface';
 import { Tip } from './Tip';
 import { BrandSpinner } from './brand';
 
@@ -105,6 +107,8 @@ const CARD_STATUS_CLASS: Record<WorkflowStatusTone, string> = {
  *  一次 Workflow 工具调用下的大量子代理按 phase 分组展示，不再拆成几十张 TaskCard。 */
 export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, { kind: 'tool_call' }>; sessionId: string }): JSX.Element {
   const t = useT();
+  const surfaceState = useConversationSurfaceState();
+  const inlineDetailEnabled = isInlineSubagentDetailEnabled(surfaceState);
   // 展开态放**组件之外**（`@shared/workflowCardState`，双端同一份）：卡片是回合折叠的子树，
   // 子代理一终态 `foldFinishedTurns` 就把整条 tool_call 折进 `Worked for` 并**卸载**本卡 ——
   // 组件内 `useState` 会随卸载清零，用户展开后一折一展偏好就没了。键按会话 + 消息 id 隔离，
@@ -347,7 +351,9 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
             id={wfFailureId}
             data-workflow-failure-body="1"
             className={`whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-ink-soft ${
-              cardState.reasonOpen ? 'max-h-[240px] overflow-y-auto scroll-quiet' : 'line-clamp-2'
+              cardState.reasonOpen
+                ? `${inlineDetailEnabled ? 'max-h-[240px]' : 'max-h-[120px]'} overflow-y-auto scroll-quiet`
+                : 'line-clamp-2'
             }`}
           >
             {reasonText}
@@ -395,7 +401,9 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
       {descText && descOpen && (
         <div
           id={wfDescId}
-          className={`${showSweep && !hasMetaRow ? '' : 'border-t border-line/60 '}bg-bg-canvas/20 px-3.5 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap`}
+          className={`${showSweep && !hasMetaRow ? '' : 'border-t border-line/60 '}bg-bg-canvas/20 px-3.5 py-2 text-[11.5px] leading-relaxed text-ink-soft whitespace-pre-wrap ${
+            inlineDetailEnabled ? '' : 'max-h-[120px] overflow-y-auto scroll-quiet'
+          }`.trim()}
         >
           {descText}
         </div>
@@ -408,7 +416,7 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
           内容区滚动条走 `.scroll-quiet`。挂载 `scrollbarGutter: 'stable'` 常驻预留滚动条槽位，
           杜绝展开子代理列表生成垂直滚动条时可用宽度突变导致右侧指标横向左移抖动。 */}
       <div
-        className={`max-h-[440px] overflow-y-auto ${showSweep && !hasMetaRow && !(descText && descOpen) ? '' : 'border-t border-line/60 '}bg-bg-panel/40 pl-3.5 pr-2.5 py-2.5 space-y-3 scroll-quiet [scrollbar-gutter:stable]`}
+        className={`${inlineDetailEnabled ? 'max-h-[440px]' : 'max-h-[200px]'} overflow-y-auto ${showSweep && !hasMetaRow && !(descText && descOpen) ? '' : 'border-t border-line/60 '}bg-bg-panel/40 pl-3.5 pr-2.5 py-2.5 space-y-3 scroll-quiet [scrollbar-gutter:stable]`}
         style={{ scrollbarGutter: 'stable' }}
       >
         {/* 空态按生命周期分流（`workflowEmptyStateKey`）：终态零成员不再显示「等待子代理…」；
@@ -508,11 +516,17 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
                       <button
                         type="button"
                         onClick={() => {
+                          if (!inlineDetailEnabled) {
+                            openExec(agent.id, agent.label);
+                            return;
+                          }
                           if (!expandable) return;
                           setWorkflowAgentOpen(cardKey, agent.id, !agentOpen[agent.id]);
                         }}
-                        aria-expanded={expandable ? !!agentOpen[agent.id] : undefined}
-                        className={`flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2 pr-0 text-left text-[11.5px] ${expandable ? 'cursor-pointer' : 'cursor-default'}`}
+                        aria-expanded={inlineDetailEnabled && expandable ? !!agentOpen[agent.id] : undefined}
+                        aria-haspopup={!inlineDetailEnabled ? 'dialog' : undefined}
+                        aria-label={!inlineDetailEnabled ? `${agent.label} — ${t('workflowViewProcess')}` : undefined}
+                        className={`flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2 pr-0 text-left text-[11.5px] ${!inlineDetailEnabled || expandable ? 'cursor-pointer' : 'cursor-default'}`}
                       >
                         {/* 状态图标（14px 定宽插槽） */}
                         <RowIconSlot className="text-ink-faint">
@@ -580,37 +594,43 @@ export function WorkflowCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, 
                         </div>
 
                         {/* 快捷查看过程按钮的预留槽位（20px），保证非 hover 时也有自然呼吸留白 */}
-                        <div className="w-5 shrink-0" />
+                        {inlineDetailEnabled && <div className="w-5 shrink-0" />}
 
-                        {/* 展开折叠箭头：放置在行按钮最右侧末尾（pr-0），与 Step 标题行的 ChevronRight 绝对垂直对齐 */}
-                        {expandable ? (
-                          <ChevronRight
-                            size={11}
-                            className={`shrink-0 text-ink-faint transition-transform duration-150 ${agentOpen[agent.id] ? 'rotate-90' : ''}`}
-                          />
+                        {/* 展开折叠箭头 / modal 宿主下的单枚 Maximize2 入口（无嵌套按钮、不伪造折叠箭头） */}
+                        {inlineDetailEnabled ? (
+                          expandable ? (
+                            <ChevronRight
+                              size={11}
+                              className={`shrink-0 text-ink-faint transition-transform duration-150 ${agentOpen[agent.id] ? 'rotate-90' : ''}`}
+                            />
+                          ) : (
+                            <span className="w-[11px] shrink-0" />
+                          )
                         ) : (
-                          <span className="w-[11px] shrink-0" />
+                          <Maximize2 size={11} aria-hidden className="shrink-0 text-ink-faint" />
                         )}
                       </button>
 
-                      {/* 快捷「查看执行过程」：绝对定位在展开箭头左侧（right-[17px]），hover 该行时平滑显现 */}
-                      <Tip content={t('workflowViewProcess')} side="top">
-                        <button
-                          type="button"
-                          aria-label={t('workflowViewProcess')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openExec(agent.id, agent.label);
-                          }}
-                          className="pointer-events-none absolute right-[17px] top-1/2 -translate-y-1/2 flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint opacity-0 transition hover:bg-bg-hover hover:text-accent focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-                        >
-                          <Maximize2 size={11} />
-                        </button>
-                      </Tip>
+                      {/* 快捷「查看执行过程」：仅内联模式提供 hover 悬浮按钮（modal 模式整行已直开大窗）。 */}
+                      {inlineDetailEnabled && (
+                        <Tip content={t('workflowViewProcess')} side="top">
+                          <button
+                            type="button"
+                            aria-label={t('workflowViewProcess')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openExec(agent.id, agent.label);
+                            }}
+                            className="pointer-events-none absolute right-[17px] top-1/2 -translate-y-1/2 flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint opacity-0 transition hover:bg-bg-hover hover:text-accent focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                          >
+                            <Maximize2 size={11} />
+                          </button>
+                        </Tip>
+                      )}
                     </div>
 
                       {/* 结构化展开卡片（契约 43 同心圆角 rounded-xl 搭配内层 rounded-lg，告别生硬大黑字 pre） */}
-                      {agentOpen[agent.id] && (agent.promptPreview || agent.resultPreview) && (
+                      {inlineDetailEnabled && agentOpen[agent.id] && (agent.promptPreview || agent.resultPreview) && (
                         <div className="ml-5 my-2 space-y-2 rounded-2xl border border-line/50 bg-bg-canvas/50 p-2">
                           {agent.promptPreview && (
                             <div>

@@ -21,6 +21,7 @@
  * 与 `./stream/TranscriptPane`；本文件保留公开 API 名、卡内分段块（任务书/结果摘要）
  * 与大窗壳，并在调用点把宿主叶子注入内核（内核不得 import MessageItem，设计 §3.5）。
  */
+import type { ReactNode } from 'react';
 import { Square, X } from 'lucide-react';
 
 import type { SubagentTranscriptEntry, WorkflowAgentState } from '@shared/types';
@@ -226,6 +227,7 @@ export function SubagentTranscriptModal({
   onCancel,
   fallbackScope,
   source = 'subagent.transcript',
+  bodyOverride,
   onClose,
 }: {
   open: boolean;
@@ -255,6 +257,8 @@ export function SubagentTranscriptModal({
   onCancel?: () => void;
   fallbackScope?: LayerScope;
   source?: string;
+  /** 可选自定义主体（替换 SubagentTranscriptBody）：供批量成员选择与无转录旧卡摘要复用同一大窗壳。 */
+  bodyOverride?: ReactNode;
   onClose: () => void;
 }): JSX.Element | null {
   const t = useT();
@@ -322,24 +326,26 @@ export function SubagentTranscriptModal({
           </button>
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3">
-          <SubagentTranscriptBody
-            entries={entries}
-            closed={closed}
-            className="min-h-0 flex-1"
-            /* 任务书走 user 气泡（恒定置顶，截断小字由 Body 挂在气泡上方）；
-               结果摘要段仍走 `bare` —— 本容器已给 `px-4`，段再叠 `px-3` 会多缩进一格。 */
-            taskPrompt={taskPrompt}
-            taskPromptTruncated={taskPromptTruncated}
-            sessionId={sessionId}
-            notice={notice}
-            after={
-              shouldRenderSubagentResult({ summary, taskPrompt, entries, receipt, statsPresent }) ? (
-                <div className="border-t border-line pt-2">
-                  <SubagentSection bare label={t('subagentResult')} text={summary!} sessionId={sessionId} />
-                </div>
-              ) : undefined
-            }
-          />
+          {bodyOverride ?? (
+            <SubagentTranscriptBody
+              entries={entries}
+              closed={closed}
+              className="min-h-0 flex-1"
+              /* 任务书走 user 气泡（恒定置顶，截断小字由 Body 挂在气泡上方）；
+                 结果摘要段仍走 `bare` —— 本容器已给 `px-4`，段再叠 `px-3` 会多缩进一格。 */
+              taskPrompt={taskPrompt}
+              taskPromptTruncated={taskPromptTruncated}
+              sessionId={sessionId}
+              notice={notice}
+              after={
+                shouldRenderSubagentResult({ summary, taskPrompt, entries, receipt, statsPresent }) ? (
+                  <div className="border-t border-line pt-2">
+                    <SubagentSection bare label={t('subagentResult')} text={summary!} sessionId={sessionId} />
+                  </div>
+                ) : undefined
+              }
+            />
+          )}
         </div>
       </div>
     </ColumnOverlay>

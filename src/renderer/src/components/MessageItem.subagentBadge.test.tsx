@@ -13,11 +13,18 @@ import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ENGINE_GLYPH_PATHS } from '@shared/engineGlyphs';
+import { clearTaskCardExpansion } from '../store/taskCardExpansion';
 import MessageItem from './MessageItem';
 import type { UnifiedMessage } from '../../../shared/types';
 
-/** 模块级持有已挂载的 root：afterEach 先卸载再清场（防 React 在删 portal 容器时抛 NotFoundError）。 */
+/** 模块级持有已挂载的 root：顶层 afterEach 统一卸载、清场并重置外置展开态，避免任何 describe 跨用例泄漏。 */
 const roots: Root[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => { root.unmount(); });
+  document.body.innerHTML = '';
+  clearTaskCardExpansion();
+});
 
 function taskMsg(agentType?: string, title = '审计代码', sub?: Record<string, unknown>, extra?: Record<string, unknown>, overrides?: Partial<UnifiedMessage>): UnifiedMessage {
   return {
@@ -47,11 +54,6 @@ async function render(msg: UnifiedMessage): Promise<HTMLElement> {
 }
 
 describe('桌面端任务卡类别徽标', () => {
-  afterEach(() => {
-    for (const root of roots.splice(0)) act(() => { root.unmount(); });
-    document.body.innerHTML = '';
-  });
-
   it('命中内置角色 → 🔍 + 显示名，与模型徽标并存', async () => {
     const host = await render(taskMsg('explore'));
     expect(host.textContent).toContain('🔍');
@@ -216,11 +218,6 @@ describe('桌面端任务卡执行态微标（运行中 / 已派发不跟踪 / �
 });
 
 describe('桌面端任务卡完成态视觉区分与诚实性边界（契约 29）', () => {
-  afterEach(() => {
-    for (const root of roots.splice(0)) act(() => { root.unmount(); });
-    document.body.innerHTML = '';
-  });
-
   const iconCircle = (host: HTMLElement): HTMLElement | null =>
     host.querySelector('span[aria-hidden].rounded-full') as HTMLElement | null;
 
@@ -292,11 +289,6 @@ describe('桌面端任务卡完成态视觉区分与诚实性边界（契约 29�
 });
 
 describe('桌面端跨引擎子代理卡（xagent · 方案 A1）', () => {
-  afterEach(() => {
-    for (const root of roots.splice(0)) act(() => { root.unmount(); });
-    document.body.innerHTML = '';
-  });
-
   const iconCircle = (host: HTMLElement): HTMLElement | null =>
     host.querySelector('span[aria-hidden].rounded-full') as HTMLElement | null;
 

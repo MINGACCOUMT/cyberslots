@@ -175,7 +175,7 @@ export function findProfileCapabilityViolations(
 ): string[] {
   const issues: string[] = [];
   for (const [key, p] of Object.entries(profiles)) {
-    for (const capName of ['turnRail', 'questionPin', 'backToBottom', 'permissionSheet'] as const) {
+    for (const capName of ['turnRail', 'questionPin', 'backToBottom', 'permissionSheet', 'inlineSubagentDetail'] as const) {
       const cap = p[capName];
       if (!cap.enabled && !cap.reason.trim()) {
         issues.push(`${key}.${capName}: disabled capability missing non-empty reason`);
@@ -859,15 +859,17 @@ describe('桌面对话流宿主 ARCHITECTURE CONFORMANCE', () => {
       expect(exempt.reason.trim().length, exemptKey).toBeGreaterThan(0);
     }
 
-    // 反例自检：缺失 reason 的禁用能力必须被抓出
+    // 反例自检：缺失 reason 的禁用能力必须被抓出（含新增 inlineSubagentDetail）
     const badProfiles: Record<string, ConversationSurfaceProfile> = {
       main: {
         ...SURFACE_PROFILES.main,
         turnRail: { enabled: false, reason: '   ' },
+        inlineSubagentDetail: { enabled: false, reason: '' },
       },
     };
     expect(findProfileCapabilityViolations(badProfiles)).toEqual([
       'main.turnRail: disabled capability missing non-empty reason',
+      'main.inlineSubagentDetail: disabled capability missing non-empty reason',
     ]);
   });
 
