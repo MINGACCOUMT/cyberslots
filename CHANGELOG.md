@@ -3,10 +3,11 @@
 All notable changes to CyberSlots are documented in this file.
 Full commit logs and downloadable installers are published on [GitHub Releases](https://github.com/seeyaSisyphus/cyberslots/releases).
 
-## [1.3.0] - Unreleased
+## [1.3.0] - 2026-12-21
 
 ### New in this release
 
+- **Desktop voice input & hardened credential boundary** — dictate directly into the desktop composer with a live waveform overlay, cursor-aware insertion around mention pills, and trailing audio flush; long-lived speech keys stay strictly in the main process (only short-lived tokens or presigned URLs are issued, with redacted settings payloads).
 - **Session-level MCP for OpenCode & DSH** — both OpenCode and DSH can now use built-in and external MCP tools with per-session scoping, tool-level approvals and disables, and live config syncing.
 - **Per-session Codex providers & compact model labels** — pick a Codex provider per session without modifying `~/.codex/config.toml`; desktop and mobile model selectors show overflow-safe provider prefixes (toggleable per device), and Model Racing inherits the host session's provider.
 - **Smarter engine-switch handover & native Pi support** — switching engines now compacts file-edit snapshots into unified diffs with transparent reporting, calibrates token estimates to prevent false "history too large" warnings, moves handover seeds out of the main session index to shrink storage, and adds native Pi handover.
@@ -18,8 +19,11 @@ Full commit logs and downloadable installers are published on [GitHub Releases](
 
 ### Bug fixes
 
+- **DSH reconnect ordering & tail preservation** — fixed thinking and text interleaving after reconnects, stale baseline replays, and lost tail content when subagent streams close.
+- **Built-in browser `fill` & `wait_for` fixes** — editable combobox inputs are no longer misclassified as custom dropdowns, and `wait_for` works reliably under strict CSP policies without requiring `unsafe-eval`.
 - **Built-in browser memory exhaustion** — bounded network body capture and proactive pressure relief stop large responses from crashing the main process.
 - **Mission Control scroll lock & draft loss** — fixed live cards getting stuck at the top without following new output, and kept unsent drafts intact when cards move between sections on completion.
+- **Quick Zoom cross-session isolation** — switching sessions in Quick Zoom now resets view state so drafts and expanded sections never bleed into another conversation.
 - **Engine-switch overflow dialog isolation** — oversized-context prompts stay scoped to the originating session and no longer appear in new or unrelated chats.
 - **IME glitch after `@@` completion** — fixed the first typed character jumping to the end of the line after accepting an `@@` mention pill.
 - **Sidebar & Codex switching polish** — aligned branch-tree engine icons with root row text, streamlined the cross-engine subagent picker popover, and switched Codex providers smoothly without blocking rebuild prompts.
@@ -78,7 +82,7 @@ Full commit logs and downloadable installers are published on [GitHub Releases](
 - **Stale context after compaction** — context usage from before a compaction is now cleared on both desktop and mobile.
 - **Oh My Pi progress frames** — oversized tool-progress frames no longer stall the stream; envelope diagnostics and wire capture are bounded.
 
-[1.3.0]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.2.1...HEAD
+[1.3.0]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.1.2...v1.1.3
