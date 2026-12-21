@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { applyOps, applyOpsTolerant, diffMessages, messagesDigest, type MessageOp } from './messageOps';
+import { applyOps, applyOpsTolerant, diffMessages, MessageDigestAccumulator, messagesDigest, type MessageOp } from './messageOps';
 import { foldMessages, tryFoldTailAppend } from './messageFold';
 import type { EngineEvent, UnifiedMessage } from './types';
 
@@ -598,5 +598,76 @@ describe('patchTool 增量 op（500KB+ 子代理工具卡防写放大）', () =>
     const backwardOps = diffMessages([offloadedMsg], [inlineMsg]);
     expect(backwardOps.length).toBe(1);
     expect(applyOps([offloadedMsg], backwardOps)).toEqual([inlineMsg]);
+  });
+
+  it('MessageDigestAccumulator 与 messagesDigest 在增/改/删/截断/原位替换/metaCount 上逐字等价', () => {
+    const u1: UnifiedMessage = {
+      kind: 'user',
+      id: 'u1',
+      turnId: 1,
+      text: 'hi',
+      selections: [{ id: 's1', kind: 'code', path: 'a.ts', startLine: 1, endLine: 2, lang: 'ts', snippet: 'x' } as never],
+      createdAt: 1,
+    };
+    const t1: Extract<UnifiedMessage, { kind: 'text' }> = { kind: 'text', id: 't1', turnId: 1, text: 'abc', streaming: false, createdAt: 1 };
+    let msgs: UnifiedMessage[] = [u1, t1];
+    const acc = new MessageDigestAccumulator(msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // O(1) appendText 尾增量
+    msgs = [u1, { ...t1, text: 'abcdef' }];
+    acc.applyAppendTextDelta('t1', 3, 't1');
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // put(afterId: null) 原位替换 vs 新插头
+    const t1Rep = mk('t1', 'z');
+    msgs = [u1, t1Rep];
+    acc.applyUpsert(t1Rep, msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    const head = mk('h0', 'head');
+    msgs = [head, u1, t1Rep];
+    acc.applyUpsert(head, msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // remove 中间项与尾部项
+    msgs = [head, t1Rep];
+    acc.applyRemove(u1, msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    msgs = [head];
+    acc.applyRemove(t1Rep, msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // applyOps 混合与 truncate
+    const next = [head, mk('t2', 'hello'), mk('t3', 'world')];
+    const ops = diffMessages(msgs, next);
+    acc.applyOps(ops, next);
+    msgs = next;
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    const truncated = msgs.slice(0, 1);
+    acc.applyOps(diffMessages(msgs, truncated), truncated);
+    expect(acc.digest()).toBe(messagesDigest(truncated));
+  });
+
+  it('MessageDigestAccumulator 在重复 ID 替换与尾增量场景下与 messagesDigest 严格等价', () => {
+    const dup1 = mk('dup', 'a'); // len 1
+    const dup2 = mk('dup', 'bbbb'); // len 4
+    let msgs: UnifiedMessage[] = [dup1, dup2];
+    const acc = new MessageDigestAccumulator(msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // 原位替换第一条重复 ID：总字符 1+4=5 -> 2+4=6，不得错算为 3
+    const dup1Rep = mk('dup', 'cc');
+    msgs = [dup1Rep, dup2];
+    acc.applyUpsert(dup1Rep, msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
+
+    // 重复 ID 状态下 appendText 带 nextMessages 必须自动重建保持等价
+    const dup2Next = mk('dup', 'bbbb!!');
+    msgs = [dup1Rep, dup2Next];
+    acc.applyAppendTextDelta('dup', 2, 'dup', msgs);
+    expect(acc.digest()).toBe(messagesDigest(msgs));
   });
 });

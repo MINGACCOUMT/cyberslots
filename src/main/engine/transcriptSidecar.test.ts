@@ -14,7 +14,9 @@ import {
   copyTranscriptSidecars,
   guardUnoffloadedLargeFields,
   hasOffloadableTranscript,
+  inspectLargeKnownSubfields,
   inspectUnoffloadedLargeFields,
+  logLargeKnownSubfieldsIfNeeded,
   hydrateMessagesTranscriptsAsync,
   hydrateMessagesTranscriptsSync,
   isSafeSessionId,
@@ -241,6 +243,31 @@ describe('unoffloaded large field inspection', () => {
     expect(() => guardUnoffloadedLargeFields('s-strict', [large])).toThrow('unoffloaded large field');
     vi.stubEnv('CS_PERF_STRICT', '0');
     expect(() => guardUnoffloadedLargeFields('s-normal', [large])).not.toThrow();
+  });
+
+  it('inspectLargeKnownSubfields 仅只读采样已知终态大字段且在 CS_PERF_STRICT=1 下绝不抛错', () => {
+    const bigTool: Extract<UnifiedMessage, { kind: 'tool_call' }> = {
+      kind: 'tool_call',
+      id: 'tc-big',
+      turnId: 1,
+      toolCallId: 'call-big',
+      title: 'write',
+      toolKind: 'edit',
+      status: 'completed',
+      content: { diff: { path: 'a.ts', newText: 'a'.repeat(80 * 1024) }, text: 'small' },
+      createdAt: 1,
+    };
+    const runningTool: UnifiedMessage = { ...bigTool, id: 'tc-run', status: 'in_progress' };
+    const findings = inspectLargeKnownSubfields([bigTool, runningTool]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.messageId).toBe('tc-big');
+    expect(findings[0]!.fields).toContain('content.diff');
+    expect(findings[0]!.nodes).toBeLessThanOrEqual(128);
+    expect(inspectUnoffloadedLargeFields([bigTool])).toHaveLength(0);
+
+    vi.stubEnv('CS_PERF_STRICT', '1');
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(() => logLargeKnownSubfieldsIfNeeded('s-strict', [bigTool])).not.toThrow();
   });
 });
 

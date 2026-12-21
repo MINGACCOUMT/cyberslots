@@ -98,6 +98,100 @@ export function guardUnoffloadedLargeFields(sessionId: string, messages: readonl
   });
 }
 
+const KNOWN_LARGE_TOOL_SUBFIELDS = [
+  'input',
+  'diff',
+  'patch',
+  'text',
+  'taskPrompt',
+  'skillMd',
+  'findings',
+] as const;
+
+let lastKnownSubfieldWarnAt = 0;
+
+/**
+ * 独立只读已知大子字段巡检（绝不接入 `guardUnoffloadedLargeFields` / `CS_PERF_STRICT` 抛错链）：
+ * 仅量化终态消息中已知大字段（content.input/diff/patch/text/taskPrompt/skillMd/findings 与顶层 text）占比。
+ */
+export function inspectLargeKnownSubfields(
+  messages: readonly UnifiedMessage[],
+  minBytes = UNOFFLOADED_LARGE_FIELD_MIN_BYTES,
+): LargeMessageFieldInspection[] {
+  const findings: LargeMessageFieldInspection[] = [];
+  for (const message of messages) {
+    if ((message.kind === 'text' || message.kind === 'thinking') && message.streaming) continue;
+    if (message.kind === 'tool_call' && !isTerminalToolStatus(message.status)) continue;
+    const fields: string[] = [];
+    let totalBytes = 0;
+    let totalNodes = 0;
+    let truncated = false;
+    let remainingNodes = MESSAGE_FIELD_INSPECTION_MAX_NODES;
+    const sampleSubfield = (name: string, value: unknown): void => {
+      if (value === undefined || value === null || isSidecarBlobRef(value)) return;
+      if (remainingNodes <= 0) {
+        truncated = true;
+        return;
+      }
+      const sample = samplePayloadBytes(
+        value,
+        MESSAGE_FIELD_INSPECTION_MAX_DEPTH,
+        remainingNodes,
+        undefined,
+        -1,
+      );
+      remainingNodes = Math.max(0, remainingNodes - sample.nodes);
+      if (sample.bytes >= minBytes) {
+        if (fields.length < 8) fields.push(name);
+        totalBytes += sample.bytes;
+        totalNodes += sample.nodes;
+        if (sample.truncated) truncated = true;
+      }
+    };
+    if (message.kind === 'tool_call' && message.content && typeof message.content === 'object') {
+      const content = message.content as Record<string, unknown>;
+      for (const key of KNOWN_LARGE_TOOL_SUBFIELDS) {
+        sampleSubfield(`content.${key}`, content[key]);
+      }
+    } else if ('text' in message && typeof message.text === 'string') {
+      sampleSubfield('text', message.text);
+    }
+    if (fields.length > 0) {
+      findings.push({
+        messageId: message.id,
+        fields,
+        bytes: totalBytes,
+        nodes: totalNodes,
+        truncated,
+      });
+    }
+  }
+  return findings;
+}
+
+/** 节流记录已知大子字段元数据统计（只记字段名与估算字节，不落正文、不抛 strict 错误）。 */
+export function logLargeKnownSubfieldsIfNeeded(
+  sessionId: string,
+  messages: readonly UnifiedMessage[],
+): void {
+  if (!perfLoggingEnabled()) return;
+  const now = Date.now();
+  if (now - lastKnownSubfieldWarnAt < 60_000) return;
+  const findings = inspectLargeKnownSubfields(messages);
+  if (findings.length === 0) return;
+  lastKnownSubfieldWarnAt = now;
+  const first = findings[0]!;
+  log.info('perf.store', 'large known subfields observed', {
+    sessionId,
+    messageId: first.messageId,
+    fields: first.fields,
+    estimatedBytes: first.bytes,
+    sampledNodes: first.nodes,
+    truncated: first.truncated,
+    findingCount: findings.length,
+  });
+}
+
 /** 桌面 IPC 投影哨兵：主进程尚未完成后台侧车外置（如首次打开旧版 100 MB 会话）时，
  *  IPC 先剥离大转录并标此哨兵；用户点击展开时 `readTranscriptAsync` 直接从内存内联返回。
  *  本哨兵绝不写入磁盘快照。 */

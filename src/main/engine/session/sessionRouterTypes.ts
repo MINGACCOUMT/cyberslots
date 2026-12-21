@@ -38,7 +38,7 @@ export interface EventRouterHost {
   readonly sessions: Map<string, LiveSession>;
   readonly settings: { get: () => Pick<AppSettings, 'errorRetry' | 'notifications' | 'language'> };
   readonly messageStore: Pick<MessageStore, 'fold' | 'append' | 'flush' | 'snapshot' | 'digestOf'> &
-    Partial<Pick<MessageStore, 'getHydratedSync' | 'hydrateMessagesSync'>>;
+    Partial<Pick<MessageStore, 'getHydratedSync' | 'hydrateMessagesSync' | 'digestOfIfResident'>>;
   readonly changes: Pick<
     ChangeTracker,
     | 'noteTurnEnded'

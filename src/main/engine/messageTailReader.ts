@@ -26,6 +26,54 @@ export const TAIL_DIRECT_READ_BYTES = 512 * 1024;
 /** 大快照从文件尾渐进扩窗读取梯度（512 KiB → 3 MiB → 10 MiB）。 */
 export const TAIL_READ_WINDOWS = [512 * 1024, 3 * 1024 * 1024, 10 * 1024 * 1024] as const;
 
+const PREFIX_SCAN_CHUNK_BYTES = 256 * 1024;
+const PREFIX_SCAN_OVERLAP_BYTES = 32;
+const PERM_NEEDLE = Buffer.from('"permission"', 'utf8');
+const ASK_USER_NEEDLE = Buffer.from('"ask_user"', 'utf8');
+
+/**
+ * 共享前缀审批检查（无 journal 与有 journal 尾部读取器唯一真源）：
+ * 检查被局部尾扫省略的**全部**前缀——既包含当前窗口内的 `raw[0..prefixEndCharIndex)`，
+ * 也包含文件偏移 `[0, min(fileSize, windowOffset + 32))`（含跨窗口边界重叠区），
+ * 命中 `"permission"` / `"ask_user"` 即保守返回 true，交由流式冷读核按 `sliceRecentTurns` 精确拉回最早未答审批。
+ */
+export async function snapshotPrefixMayHaveApprovalAsync(
+  fh: Awaited<ReturnType<typeof open>>,
+  fileSize: number,
+  windowOffset: number,
+  raw: string,
+  prefixEndCharIndex?: number,
+): Promise<boolean> {
+  if (prefixEndCharIndex !== undefined && prefixEndCharIndex > 0) {
+    const pIdx = raw.indexOf('"permission"');
+    if (pIdx !== -1 && pIdx < prefixEndCharIndex) return true;
+    const aIdx = raw.indexOf('"ask_user"');
+    if (aIdx !== -1 && aIdx < prefixEndCharIndex) return true;
+  }
+  const scanEnd = Math.min(fileSize, windowOffset + PREFIX_SCAN_OVERLAP_BYTES);
+  if (windowOffset <= 0 || scanEnd <= 0) return false;
+  const buf = Buffer.allocUnsafe(PREFIX_SCAN_CHUNK_BYTES + PREFIX_SCAN_OVERLAP_BYTES);
+  let pos = 0;
+  let carry = 0;
+  while (pos < scanEnd) {
+    const toRead = Math.min(PREFIX_SCAN_CHUNK_BYTES, scanEnd - pos);
+    const { bytesRead } = await fh.read(buf, carry, toRead, pos);
+    if (bytesRead <= 0) break;
+    const view = buf.subarray(0, carry + bytesRead);
+    if (view.indexOf(PERM_NEEDLE) !== -1 || view.indexOf(ASK_USER_NEEDLE) !== -1) {
+      return true;
+    }
+    pos += bytesRead;
+    if (view.length > PREFIX_SCAN_OVERLAP_BYTES) {
+      view.copy(buf, 0, view.length - PREFIX_SCAN_OVERLAP_BYTES, view.length);
+      carry = PREFIX_SCAN_OVERLAP_BYTES;
+    } else {
+      carry = view.length;
+    }
+  }
+  return false;
+}
+
 const EMPTY_TAIL_RESULT: SessionMessagesTailResult = {
   messages: [],
   omittedTurns: 0,
@@ -86,6 +134,8 @@ interface ReverseScanOutcome {
   messages: UnifiedMessage[];
   /** 是否已确认在 `messages` 之前还存在更早消息（用于大文件局部扫描的 hasEarlier 判定）。 */
   hasEarlierBeforeBoundary: boolean;
+  /** `status === 'satisfied'` 时，当前窗口 `raw` 中位于保留首条消息之前的字符前缀结束下标。 */
+  prefixEndCharIndex?: number;
 }
 
 /** 尾部增量加载允许的最大单次请求轮数上限（支持长会话在实况卡内持续上滑展开）。 */
@@ -195,6 +245,7 @@ export function scanTailMessagesFromSnapshotText(raw: string, keepTurns: number)
             status: 'satisfied',
             messages: reversed.reverse(),
             hasEarlierBeforeBoundary: true,
+            prefixEndCharIndex: end + 1,
           };
         }
       }
@@ -291,6 +342,12 @@ export async function readRecentTurnsFromSnapshotFile(
         return finalizeFromFullMessages(outcome.messages, keepTurns, reconcile);
       }
       if (outcome.status === 'satisfied') {
+        if (
+          outcome.hasEarlierBeforeBoundary &&
+          (await snapshotPrefixMayHaveApprovalAsync(fh, size, offset, raw, outcome.prefixEndCharIndex))
+        ) {
+          return null;
+        }
         const unrepairedTurnEndIds = reconcile
           ? new Set(
               outcome.messages

@@ -377,6 +377,182 @@ export function applyOpsTolerant(
   return arr;
 }
 
+/** 单条消息对摘要的精确增量贡献（与 `messagesDigest` 唯一同源）。 */
+export interface MessageDigestContribution {
+  chars: number;
+  metaCount: number;
+}
+
+export function messageDigestContribution(m: UnifiedMessage): MessageDigestContribution {
+  let chars = 0;
+  let metaCount = 0;
+  const t = (m as { text?: string }).text ?? (m as { message?: string }).message;
+  if (typeof t === 'string') chars = t.length;
+  const sels = (m as { selections?: readonly unknown[] }).selections;
+  if (Array.isArray(sels)) metaCount += sels.length;
+  if ((m as { webDebugCard?: unknown }).webDebugCard) metaCount += 1;
+  return { chars, metaCount };
+}
+
+function formatDigest(count: number, lastId: string, chars: number, metaCount: number): string {
+  const base = `${count}:${lastId}:${chars}`;
+  return metaCount > 0 ? `${base}:m${metaCount}` : base;
+}
+
+/**
+ * 精确 4 元增量摘要累加器（与 `messagesDigest` 严格逐字等价）。
+ * - 尾追加 `appendText` 走 O(1) 增量；
+ * - `put(afterId: null)` 通过 `byId` 精准区分「原位替换」与「新插消息」；
+ * - 删尾 / `truncate` / `replaceAll` 明确维护有序一致态（必要时安全重建）。
+ */
+export class MessageDigestAccumulator {
+  private count = 0;
+  private chars = 0;
+  private metaCount = 0;
+  private lastId = '';
+  private hasDuplicateIds = false;
+  private byId = new Map<string, MessageDigestContribution>();
+
+  constructor(initial?: readonly UnifiedMessage[]) {
+    if (initial) this.reset(initial);
+  }
+
+  reset(messages: readonly UnifiedMessage[]): void {
+    this.count = messages.length;
+    this.chars = 0;
+    this.metaCount = 0;
+    this.lastId = messages[messages.length - 1]?.id ?? '';
+    this.hasDuplicateIds = false;
+    this.byId.clear();
+    for (const m of messages) {
+      const c = messageDigestContribution(m);
+      this.chars += c.chars;
+      this.metaCount += c.metaCount;
+      if (this.byId.has(m.id)) this.hasDuplicateIds = true;
+      this.byId.set(m.id, c);
+    }
+  }
+
+  /** 对单次 `appendText` 尾增量做 O(1) 推进（含重复 id 时回退安全重建）。 */
+  applyAppendTextDelta(
+    id: string,
+    addedChars: number,
+    nextLastId?: string,
+    nextMessages?: readonly UnifiedMessage[],
+  ): void {
+    if (this.hasDuplicateIds) {
+      if (nextMessages) this.reset(nextMessages);
+      return;
+    }
+    const prev = this.byId.get(id);
+    if (!prev) {
+      if (nextMessages) this.reset(nextMessages);
+      return;
+    }
+    prev.chars += addedChars;
+    this.chars += addedChars;
+    if (nextLastId !== undefined) this.lastId = nextLastId;
+  }
+
+  /** 同步单个新增/替换的消息变更（如 `append` / `patch`），O(1) 维护总和与 `lastId`。 */
+  applyUpsert(msg: UnifiedMessage, nextMessages: readonly UnifiedMessage[]): void {
+    if (this.hasDuplicateIds) {
+      this.reset(nextMessages);
+      return;
+    }
+    const prev = this.byId.get(msg.id);
+    const next = messageDigestContribution(msg);
+    if (prev && this.count === nextMessages.length) {
+      this.chars += next.chars - prev.chars;
+      this.metaCount += next.metaCount - prev.metaCount;
+      this.byId.set(msg.id, next);
+      this.lastId = nextMessages[nextMessages.length - 1]?.id ?? '';
+      return;
+    }
+    if (!prev && this.count + 1 === nextMessages.length) {
+      this.count += 1;
+      this.chars += next.chars;
+      this.metaCount += next.metaCount;
+      this.byId.set(msg.id, next);
+      this.lastId = nextMessages[nextMessages.length - 1]?.id ?? '';
+      return;
+    }
+    this.reset(nextMessages);
+  }
+
+  /** 同步单条 `remove`（若检测到重复 id 或计数偏差则退回精确重建）。 */
+  applyRemove(removed: UnifiedMessage, nextMessages: readonly UnifiedMessage[]): void {
+    if (this.hasDuplicateIds) {
+      this.reset(nextMessages);
+      return;
+    }
+    const prev = this.byId.get(removed.id);
+    if (!prev || this.count - 1 !== nextMessages.length) {
+      this.reset(nextMessages);
+      return;
+    }
+    this.count -= 1;
+    this.chars -= prev.chars;
+    this.metaCount -= prev.metaCount;
+    this.byId.delete(removed.id);
+    this.lastId = nextMessages[nextMessages.length - 1]?.id ?? '';
+  }
+
+  /** 同步一批 `MessageOp`（如 `fold` 慢路径）：遇 `truncate`/`remove` 或重复 id 安全重建。 */
+  applyOps(ops: readonly MessageOp[], nextMessages: readonly UnifiedMessage[]): void {
+    if (ops.length === 0) return;
+    if (this.hasDuplicateIds) {
+      this.reset(nextMessages);
+      return;
+    }
+    if (this.count !== nextMessages.length) {
+      for (const op of ops) {
+        if (op.op === 'truncate' || op.op === 'remove') {
+          this.reset(nextMessages);
+          return;
+        }
+      }
+    }
+    let expectedCount = this.count;
+    for (const op of ops) {
+      if (op.op === 'appendText') {
+        if (!this.byId.has(op.id)) {
+          this.reset(nextMessages);
+          return;
+        }
+        this.applyAppendTextDelta(op.id, op.text.length);
+        continue;
+      }
+      if (op.op === 'put') {
+        const prev = this.byId.get(op.id);
+        const next = messageDigestContribution(op.msg);
+        if (prev) {
+          this.chars += next.chars - prev.chars;
+          this.metaCount += next.metaCount - prev.metaCount;
+        } else {
+          expectedCount += 1;
+          this.chars += next.chars;
+          this.metaCount += next.metaCount;
+        }
+        this.byId.set(op.id, next);
+        continue;
+      }
+      this.reset(nextMessages);
+      return;
+    }
+    if (expectedCount !== nextMessages.length) {
+      this.reset(nextMessages);
+      return;
+    }
+    this.count = expectedCount;
+    this.lastId = nextMessages[nextMessages.length - 1]?.id ?? '';
+  }
+
+  digest(lastIdOverride?: string): string {
+    return formatDigest(this.count, lastIdOverride ?? this.lastId, this.chars, this.metaCount);
+  }
+}
+
 /**
  * 对账摘要（count:lastId:totalChars）：主进程消息库与渲染层视图同源比对用
  * （弱校验，查分叉不查内容）。主进程 messageStore.digestOf 与渲染层
@@ -386,12 +562,9 @@ export function messagesDigest(messages: UnifiedMessage[]): string {
   let chars = 0;
   let metaCount = 0;
   for (const m of messages) {
-    const t = (m as { text?: string }).text ?? (m as { message?: string }).message;
-    if (typeof t === 'string') chars += t.length;
-    const sels = (m as { selections?: readonly unknown[] }).selections;
-    if (Array.isArray(sels)) metaCount += sels.length;
-    if ((m as { webDebugCard?: unknown }).webDebugCard) metaCount += 1;
+    const c = messageDigestContribution(m);
+    chars += c.chars;
+    metaCount += c.metaCount;
   }
-  const base = `${messages.length}:${messages[messages.length - 1]?.id ?? ''}:${chars}`;
-  return metaCount > 0 ? `${base}:m${metaCount}` : base;
+  return formatDigest(messages.length, messages[messages.length - 1]?.id ?? '', chars, metaCount);
 }

@@ -370,4 +370,71 @@ describe('messageTailReader & MessageStore.getRecentTurnsForDesktopAsync', () =>
     expect(twentyFive!.hasEarlier).toBe(true);
     expect(twentyFive!.complete).toBe(false);
   });
+
+  it('★ 未答审批前缀检测：无 journal 大快照与有 journal 窗口内前缀均不得省略较早未答 permission', async () => {
+    const dir = makeTempDir();
+    const store = makeStore(dir);
+
+    // 1. 无 journal 场景：第 1 轮含未答 permission，尾部 2 轮可落入 32 KiB 窗口
+    const noJrnMsgs: UnifiedMessage[] = [
+      u('u-1', 1, '第 1 轮'),
+      {
+        kind: 'permission',
+        id: 'perm-1',
+        turnId: 1,
+        requestId: 'req-1',
+        title: 'Run shell',
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        createdAt: 101,
+      },
+      te('te-1', 1),
+      ...buildConversation(10, 1000).map((m, i) => ({ ...m, id: `nj-${i}`, turnId: m.turnId + 1 })),
+      u('u-12', 12, '最新问题'),
+      a('a-12', 12, '最新回答'),
+      te('te-12', 12),
+    ];
+    const noJrnFile = join(dir, 'no-jrn-perm.json');
+    writeFileSync(noJrnFile, JSON.stringify(noJrnMsgs), 'utf8');
+    // 直接局部读必须因前缀命中 `"permission"` 返回 null，交由非驻留冷读按 sliceRecentTurns 精确拉回
+    const directPartial = await readRecentTurnsFromSnapshotFile(noJrnFile, 2, undefined, {
+      directReadBytes: 8 * 1024,
+      readWindows: [32 * 1024],
+    });
+    expect(directPartial).toBeNull();
+    const noJrnTail = await store.getRecentTurnsForDesktopAsync('no-jrn-perm', 2);
+    expect(noJrnTail.messages.some((m) => m.id === 'perm-1')).toBe(true);
+    expect(store.peekLoaded('no-jrn-perm')).toBeUndefined();
+
+    // 2. 有 journal 且未答 permission 位于当前 512 KiB 窗口内、但在保留尾窗之前的场景
+    const jrnBase: UnifiedMessage[] = [
+      ...buildConversation(12, 16000), // ~580 KiB 无任何审批的前缀（超过 TAIL_DIRECT_READ_BYTES=512 KiB）
+      u('u-perm-win', 13, '窗口内更早未答审批回合'),
+      {
+        kind: 'permission',
+        id: 'perm-in-window',
+        turnId: 13,
+        requestId: 'req-win',
+        title: 'Approve edit',
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        createdAt: 1301,
+      },
+      te('te-13', 13),
+      u('u-14', 14, '倒数第二问'),
+      a('a-14', 14, '倒数第二答'),
+      te('te-14', 14),
+      u('u-15', 15, '最后一问'),
+      a('a-15', 15, '最后一答'),
+      te('te-15', 15),
+    ];
+    writeFileSync(join(dir, 'jrn-win-perm.json'), JSON.stringify(jrnBase), 'utf8');
+    writeFileSync(
+      join(dir, 'jrn-win-perm.journal.jsonl'),
+      JSON.stringify({ op: 'appendText', id: 'a-15', text: '（journal 追加）' }) + '\n',
+      'utf8',
+    );
+    const jrnTail = await store.getRecentTurnsForDesktopAsync('jrn-win-perm', 2);
+    expect(jrnTail.messages.some((m) => m.id === 'perm-in-window')).toBe(true);
+    expect(jrnTail.messages.some((m) => m.kind === 'text' && m.text.includes('journal 追加'))).toBe(true);
+    expect(store.peekLoaded('jrn-win-perm')).toBeUndefined();
+  }, 60000);
 });

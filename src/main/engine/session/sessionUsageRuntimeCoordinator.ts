@@ -292,9 +292,14 @@ export class SessionUsageRuntimeCoordinator {
     return { summary, ok, postStamp };
   }
 
-  usageSnapshotFor(sessionId: string): { used: number; size: number } | undefined {
+  liveUsageSnapshotFor(sessionId: string): { used: number; size: number } | undefined {
     const live = this.host.lastUsageSnapshot.get(sessionId);
-    if (live && live.size > 0) return live;
+    return live && live.size > 0 ? live : undefined;
+  }
+
+  usageSnapshotFor(sessionId: string): { used: number; size: number } | undefined {
+    const live = this.liveUsageSnapshotFor(sessionId);
+    if (live) return live;
     const s = this.host.sessions.get(sessionId);
     const meta = s?.meta;
     if (!meta) return undefined;

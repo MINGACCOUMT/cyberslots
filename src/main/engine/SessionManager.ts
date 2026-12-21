@@ -935,6 +935,18 @@ export class SessionManager implements SessionPort {
     this.subagentCoordinator.attachHostConfigProviders();
   }
 
+  /** 内存压力分级回收：仅向 memoryPressureRelief 上报真实完成释放的增量（不含 pending/scheduled/failed）。 */
+  reclaimMemory(level: 'warn' | 'critical'): Record<string, number> {
+    const search = this.persistenceCoordinator.reclaimSearchIndex(level);
+    const store = this.messageStore.reclaimMemory(level, this.desktopActiveSessionId);
+    return {
+      searchEntries: search.evictedEntries,
+      searchBytes: search.evictedBytes,
+      cleanEvicted: store.cleanEvicted,
+      dirtyCompleted: store.completedDelta,
+    };
+  }
+
   /** 启动清扫：旧版本曾把隔离会话的 worktree 检出路径（userData/worktrees/...） 持久化为工作区实体且只增不减。 */
   private sweepWorktreeWorkspaceEntities(): void {
     this.worktreeCoordinator.sweepWorktreeWorkspaceEntities();
@@ -2768,6 +2780,11 @@ export class SessionManager implements SessionPort {
     return this.usageRuntimeCoordinator.usageSnapshotFor(sessionId);
   }
 
+  /** 非阻塞读取实时上下文用量快照（零消息库读取，供远端预读 usageFallback 保持 lastUsageSnapshot 优先）。 */
+  liveUsageSnapshotFor(sessionId: string): { used: number; size: number } | undefined {
+    return this.usageRuntimeCoordinator.liveUsageSnapshotFor(sessionId);
+  }
+
   /** 切模型后把上下文窗口即时同步到双端：目录/习得值已知且与当前缓存不同 时，合成一帧带 origin:'model-switch' 的 usage.update（标记为桥接帧， 非引擎实时上报）。 */
   private syncContextWindowForModel(sessionId: string, modelId: string): void {
     this.usageRuntimeCoordinator.syncContextWindowForModel(sessionId, modelId);
@@ -2829,6 +2846,25 @@ export class SessionManager implements SessionPort {
 
   async getMessagesAsync(sessionId: string): Promise<UnifiedMessage[]> {
     return this.messageStore.getAsync(sessionId);
+  }
+
+  /** 非驻留异步冷读（供手机 digests / tail / outline / 用量扫描；绝不写入 MessageStore.states）。 */
+  async readMessagesColdAsync(sessionId: string): Promise<{ messages: UnifiedMessage[]; stamp: string; resident: boolean; degraded?: boolean }> {
+    if (!this.sessions.has(sessionId)) return { messages: [], stamp: '0', resident: false };
+    return this.messageStore.readMessagesColdAsync(sessionId);
+  }
+
+  /** 异步读取跨驻留态内容戳（零同步 fs、零 states 写入）。 */
+  readMessagesStampAsync(sessionId: string): Promise<string | undefined> {
+    return this.messageStore.readMessagesStampAsync(sessionId);
+  }
+
+  /** 无 journal 冷快照的有界反向摘要扫描（不满足则返回 null 由调用方回退 readMessagesColdAsync）。 */
+  scanColdDigestTailAsync(
+    sessionId: string,
+    isSatisfied: (reversed: readonly UnifiedMessage[], sawUser: boolean) => boolean,
+  ): Promise<{ messages: UnifiedMessage[]; stamp: string } | null> {
+    return this.messageStore.scanColdDigestTailAsync(sessionId, isSatisfied);
   }
 
   /** 全量还原外置侧车转录的同步读取（供手机 JSON 导出等同步完整导出路径）。 */
@@ -3041,7 +3077,7 @@ export class SessionManager implements SessionPort {
   /** 缓存条目的**内容新鲜度**（行命中与「缓存的 mtimeMs 是否可信」共用同一判据）： - 驻留：条目必须由**本代**（本进程）算出，且 `r<rev>` 与当前内容戳一致。 */
   private usageRowCacheFresh(
     sessionId: string,
-    hit: { resident?: boolean; gen?: string; stamp?: string; diskStamp?: string },
+    hit: { resident?: boolean; gen?: string; stamp?: string; diskStamp?: string; coldStamp?: string },
   ): boolean {
     return this.usageLedgerCoordinator.usageRowCacheFresh(sessionId, hit);
   }

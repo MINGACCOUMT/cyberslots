@@ -52,6 +52,8 @@ export interface UsageRowCacheEntry {
   gen?: string;
   stamp?: string;
   diskStamp?: string;
+  /** 冷态完整内容戳（含 journal 戳；跨进程内容寻址校验，journal 增长即失效）。 */
+  coldStamp?: string;
   resident?: boolean;
   fallbackModel?: string | undefined;
   fallbackEngine?: LedgerEngineId | undefined;
@@ -64,7 +66,12 @@ export interface UsageLedgerHost {
   readonly messageStore: Pick<
     MessageStore,
     'evictIfIdle' | 'isResident' | 'stamp' | 'diskStamp' | 'get' | 'mutatedAtOfIfResident'
-  >;
+  > & {
+    readMessagesColdAsync?: MessageStore['readMessagesColdAsync'];
+    readMessagesStampAsync?: MessageStore['readMessagesStampAsync'];
+    diskLatestMtimeMs?: MessageStore['diskLatestMtimeMs'];
+    diskFullStamp?: MessageStore['diskFullStamp'];
+  };
   readonly settings: { get: () => Pick<AppSettings, 'cnyRate' | 'usageGrouping'> };
   readonly userDataDir: string;
   readonly usageLedger: Pick<UsageLedger, 'entries'>;
@@ -194,6 +201,7 @@ export function extractUsageRows(
 
 /** 用量行缓存、台账读写对账与全量 usageStats 聚合协调器。 */
 export class SessionUsageLedgerCoordinator {
+  private readonly usageRowsInFlight = new Map<string, Promise<UsageRow[]>>();
   private readonly usageRowCacheGen = randomUUID();
   private readonly usageRowCache = new Map<string, UsageRowCacheEntry>();
   private persistUsageCacheTimer: NodeJS.Timeout | null = null;
@@ -315,31 +323,56 @@ export class SessionUsageLedgerCoordinator {
     this.warmupUsageRowCacheTimer.unref?.();
   }
 
+  private isColdUsageHitFresh(
+    hit: Pick<UsageRowCacheEntry, 'coldStamp' | 'diskStamp'>,
+    fullStamp: string,
+  ): boolean {
+    if (hit.coldStamp !== undefined) return hit.coldStamp === fullStamp;
+    return !fullStamp.includes('|') && hit.diskStamp !== undefined && hit.diskStamp === fullStamp;
+  }
+
   private async warmupUsageRowCache(): Promise<void> {
     const WARMUP_SESSIONS = 48;
     const targets = [...this.host.sessions.values()]
       .sort((a, b) => (b.meta.updatedAt ?? 0) - (a.meta.updatedAt ?? 0))
       .slice(0, WARMUP_SESSIONS);
+    const readStamp = this.host.messageStore.readMessagesStampAsync?.bind(this.host.messageStore);
     let checked = 0;
     let loaded = 0;
     for (const s of targets) {
       const id = s.meta.id;
-      const f = this.host.messagesFile(id);
-      let mtimeMs = 0;
-      try {
-        mtimeMs = statSync(f).mtimeMs;
-      } catch {
-        continue;
-      }
       const hit = this.usageRowCache.get(id);
-      const stale =
-        !hit ||
-        hit.fallbackModel !== s.meta.modelId ||
-        hit.fallbackEngine !== s.meta.engine ||
-        (hit.resident === false ? hit.mtimeMs !== mtimeMs : false);
+      let stale = true;
+      if (readStamp) {
+        const fullStamp = await readStamp(id);
+        if (fullStamp === undefined || fullStamp === '0') continue;
+        const resident = this.host.messageStore.isResident(id);
+        stale =
+          !hit ||
+          hit.fallbackModel !== s.meta.modelId ||
+          hit.fallbackEngine !== s.meta.engine ||
+          (resident ? !this.usageRowCacheFresh(id, hit) : !this.isColdUsageHitFresh(hit, fullStamp));
+      } else {
+        const f = this.host.messagesFile(id);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = statSync(f).mtimeMs;
+        } catch {
+          continue;
+        }
+        stale =
+          !hit ||
+          hit.fallbackModel !== s.meta.modelId ||
+          hit.fallbackEngine !== s.meta.engine ||
+          (hit.resident === false ? hit.mtimeMs !== mtimeMs : hit.gen !== this.usageRowCacheGen);
+      }
       if (stale) {
-        this.host.usageRows(id, s.meta.modelId, s.meta.engine);
-        loaded++;
+        try {
+          await this.usageRowsAsync(id, s.meta.modelId, s.meta.engine);
+          loaded++;
+        } catch (err) {
+          log.warn('session', 'warmup usage row cache skipped degraded session', { sessionId: id }, err);
+        }
       }
       this.host.messageStore.evictIfIdle(id);
       checked++;
@@ -367,7 +400,7 @@ export class SessionUsageLedgerCoordinator {
 
   usageRowCacheFresh(
     sessionId: string,
-    hit: { resident?: boolean; gen?: string; stamp?: string; diskStamp?: string },
+    hit: { resident?: boolean; gen?: string; stamp?: string; diskStamp?: string; coldStamp?: string },
   ): boolean {
     if (this.host.messageStore.isResident(sessionId)) {
       return (
@@ -377,7 +410,13 @@ export class SessionUsageLedgerCoordinator {
         hit.stamp === this.host.messageStore.stamp(sessionId)
       );
     }
-    return hit.diskStamp !== undefined && hit.diskStamp === this.host.messageStore.diskStamp(sessionId);
+    // 非驻留新鲜度必须涵盖非空 journal 内容戳：无 journal 时旧条目仍凭快照 diskStamp 跨重启命中，
+    // 一旦盘上新增 journal 则 `fullStamp` 含 `|`，旧 diskStamp 条目立即失效，防止绕过最新 mtime 或返回旧 rows。
+    const fullStamp = this.host.messageStore.diskFullStamp
+      ? this.host.messageStore.diskFullStamp(sessionId)
+      : this.host.messageStore.diskStamp(sessionId);
+    if (fullStamp === undefined) return false;
+    return this.isColdUsageHitFresh(hit, fullStamp);
   }
 
   usageRows(
@@ -410,7 +449,9 @@ export class SessionUsageLedgerCoordinator {
     }
     this.usageRowCache.set(sessionId, {
       mtimeMs:
-        this.host.messageStore.mutatedAtOfIfResident(sessionId) ?? this.host.diskMtimeMs(sessionId),
+        this.host.messageStore.mutatedAtOfIfResident(sessionId) ??
+        this.host.messageStore.diskLatestMtimeMs?.(sessionId) ??
+        this.host.diskMtimeMs(sessionId),
       gen: this.usageRowCacheGen,
       stamp: this.host.messageStore.stamp(sessionId),
       diskStamp: this.host.messageStore.diskStamp(sessionId),
@@ -424,13 +465,108 @@ export class SessionUsageLedgerCoordinator {
     return rows;
   }
 
+  /**
+   * 异步非驻留 `usageRowsAsync`：冷态走 `readMessagesColdAsync`（绝不写入 MessageStore.states），
+   * 驻留态走单调 `r<rev>` + `gen`，冷态走快照+journal 组合戳（兼顾无 journal 时跨重启复用），
+   * 带按会话 single-flight 与结束戳复核。
+   */
+  async usageRowsAsync(
+    sessionId: string,
+    fallbackModel?: string,
+    fallbackEngine?: LedgerEngineId,
+    sessionCreatedAt?: number,
+  ): Promise<UsageRow[]> {
+    const readCold = this.host.messageStore.readMessagesColdAsync?.bind(this.host.messageStore);
+    if (!readCold) {
+      return this.usageRows(sessionId, fallbackModel, fallbackEngine, sessionCreatedAt);
+    }
+    const readStamp = this.host.messageStore.readMessagesStampAsync?.bind(this.host.messageStore);
+    const hit = this.usageRowCache.get(sessionId);
+    if (hit && hit.fallbackModel === fallbackModel && hit.fallbackEngine === fallbackEngine && hit.sessionCreatedAt === sessionCreatedAt) {
+      const resident = this.host.messageStore.isResident(sessionId);
+      if (resident && this.usageRowCacheFresh(sessionId, hit)) {
+        return hit.rows;
+      }
+      if (!resident) {
+        const fullStamp = readStamp ? await readStamp(sessionId) : this.host.messageStore.diskStamp(sessionId);
+        // await 后必须复核驻留态：期间会话若刚加载并写入，绝不返回旧冷缓存。
+        if (!this.host.messageStore.isResident(sessionId) && fullStamp !== undefined && this.isColdUsageHitFresh(hit, fullStamp)) {
+          return hit.rows;
+        }
+      }
+    }
+    const inflightKey = `${sessionId}\0${fallbackModel ?? ''}\0${fallbackEngine ?? ''}\0${sessionCreatedAt ?? ''}`;
+    const existing = this.usageRowsInFlight.get(inflightKey);
+    if (existing) return existing;
+    const holder: { p?: Promise<UsageRow[]> } = {};
+    const p = (async (): Promise<UsageRow[]> => {
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const cold = await readCold(sessionId);
+          let rows: UsageRow[] = [];
+          let extractFailed = false;
+          try {
+            rows = extractUsageRows(
+              cold.messages,
+              fallbackModel,
+              0,
+              fallbackEngine,
+              sessionCreatedAt ?? this.host.sessions.get(sessionId)?.meta.createdAt,
+            );
+          } catch {
+            extractFailed = true;
+          }
+          const postStamp = readStamp ? await readStamp(sessionId) : this.host.messageStore.diskStamp(sessionId);
+          const nowResident = this.host.messageStore.isResident(sessionId);
+          const stillMatches = nowResident
+            ? cold.resident && postStamp === cold.stamp
+            : postStamp !== undefined && (cold.stamp === `c:${postStamp}|0` || cold.stamp === `c:${postStamp}`);
+          if ((cold.degraded || extractFailed || !stillMatches) && attempt < 2) continue;
+          if (cold.degraded || extractFailed || !stillMatches) {
+            throw new Error(`usage_rows_cold_read_degraded:${sessionId}`);
+          }
+          const hasJournal = Boolean(postStamp && postStamp.includes('|'));
+          this.usageRowCache.set(sessionId, {
+            mtimeMs: nowResident
+              ? (this.host.messageStore.mutatedAtOfIfResident(sessionId) ?? 0)
+              : (cold.mtimeMs ?? 0),
+            gen: this.usageRowCacheGen,
+            stamp: nowResident ? postStamp : undefined,
+            // 仅无 journal 时写快照 diskStamp（保持同步冷读跨重启命中）；含 journal 时留空防同步路径陈旧命中。
+            diskStamp: nowResident
+              ? this.host.messageStore.diskStamp(sessionId)
+              : (!hasJournal ? postStamp : undefined),
+            coldStamp: nowResident ? undefined : postStamp,
+            resident: nowResident,
+            fallbackModel,
+            fallbackEngine,
+            sessionCreatedAt,
+            rows,
+          });
+          this.schedulePersistUsageRowCache();
+          return rows;
+        }
+        throw new Error(`usage_rows_cold_read_degraded:${sessionId}`);
+      } finally {
+        if (this.usageRowsInFlight.get(inflightKey) === holder.p) {
+          this.usageRowsInFlight.delete(inflightKey);
+        }
+      }
+    })();
+    holder.p = p;
+    this.usageRowsInFlight.set(inflightKey, p);
+    return p;
+  }
+
   onMessagesReplaced(sessionId: string, messages: UnifiedMessage[]): void {
     try {
       const meta = this.host.sessions.get(sessionId)?.meta;
       const rows = extractUsageRows(messages, meta?.modelId, 0, meta?.engine, meta?.createdAt);
       this.usageRowCache.set(sessionId, {
         mtimeMs:
-          this.host.messageStore.mutatedAtOfIfResident(sessionId) ?? this.host.diskMtimeMs(sessionId),
+          this.host.messageStore.mutatedAtOfIfResident(sessionId) ??
+          this.host.messageStore.diskLatestMtimeMs?.(sessionId) ??
+          this.host.diskMtimeMs(sessionId),
         gen: this.usageRowCacheGen,
         stamp: this.host.messageStore.stamp(sessionId),
         diskStamp: this.host.messageStore.diskStamp(sessionId),
@@ -644,10 +780,15 @@ export class SessionUsageLedgerCoordinator {
           cached && this.usageRowCacheFresh(s.meta.id, cached) ? cached.mtimeMs : undefined;
         if (mtimeMs === undefined) mtimeMs = this.host.messageStore.mutatedAtOfIfResident(s.meta.id);
         if (mtimeMs === undefined) {
-          try {
-            mtimeMs = statSync(this.host.messagesFile(s.meta.id)).mtimeMs;
-          } catch {
-            continue;
+          if (this.host.messageStore.diskLatestMtimeMs) {
+            mtimeMs = this.host.messageStore.diskLatestMtimeMs(s.meta.id);
+            if (mtimeMs === undefined) continue;
+          } else {
+            try {
+              mtimeMs = statSync(this.host.messagesFile(s.meta.id)).mtimeMs;
+            } catch {
+              continue;
+            }
           }
         }
         if (mtimeMs < startTs) continue;

@@ -98,6 +98,40 @@ export class BoundedLruCache<K, V> {
     this.bytes = 0;
   }
 
+  /** 受控缩容（内存压力分级回收用）：按条目/字节上限或保留比例淘汰最久未使用且可淘汰的条目。 */
+  trimTo(opts: { maxEntries?: number; maxBytes?: number; ratio?: number }): {
+    evictedEntries: number;
+    evictedBytes: number;
+  } {
+    let targetEntries = opts.maxEntries ?? this.values.size;
+    let targetBytes = opts.maxBytes ?? this.bytes;
+    if (opts.ratio !== undefined) {
+      const clamped = Number.isFinite(opts.ratio) ? Math.min(1, Math.max(0, opts.ratio)) : 1;
+      targetEntries = Math.min(targetEntries, Math.floor(this.values.size * clamped));
+      targetBytes = Math.min(targetBytes, Math.floor(this.bytes * clamped));
+    }
+    let evictedEntries = 0;
+    let evictedBytes = 0;
+    while (this.values.size > targetEntries || this.bytes > targetBytes) {
+      const reason = this.values.size > targetEntries ? 'entries' : 'bytes';
+      let candidate: K | undefined;
+      for (const [key, entry] of this.values) {
+        if (this.options.canEvict?.(key, entry.value) === false) continue;
+        candidate = key;
+        break;
+      }
+      if (candidate === undefined) break;
+      const entry = this.values.get(candidate)!;
+      this.values.delete(candidate);
+      this.bytes -= entry.bytes;
+      this.evictions += 1;
+      evictedEntries += 1;
+      evictedBytes += entry.bytes;
+      this.options.onEvict?.(candidate, entry.value, reason);
+    }
+    return { evictedEntries, evictedBytes };
+  }
+
   stats(): BoundedLruCacheStats {
     return {
       entries: this.values.size,

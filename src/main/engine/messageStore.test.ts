@@ -5,7 +5,7 @@
  * 淘汰先快照、删除清理三文件、阈值压缩、digest 稳定、reconcile 加载期生效。
  * 环境：纯 node（dir 注入 tmp 目录，不依赖 electron）。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, UnifiedMessage } from '@shared/types';
 
 import { MessageStore } from './messageStore';
+import { latestMtimeFromStats, readSnapshotMessagesStreamingAsync } from './messageStoreRecovery';
 import * as transcriptSidecar from './transcriptSidecar';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -1483,5 +1484,355 @@ describe('messageStore', () => {
     });
     expect(await store.readTranscriptAsync('s-empty-arr', 't-empty')).toEqual(bigTx);
     expect(store.readTranscriptSync('s-empty-arr', 't-empty')).toEqual(bigTx);
+  }, 60000);
+
+  it('Batch 1: evict 快照写失败时绝不清空 messages/pendingLines，归还 states 且重试可落盘', async () => {
+    const { store, dir } = mkStore();
+    store.append('s-fail', textMsg('m1', 'hello'));
+    store.fold('s-fail', delta(1, 'world'));
+
+    let failOnce = true;
+    hookWriteSnapshot(store, (real) => async (id, msgs) => {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('ENOSPC simulated'), { code: 'ENOSPC' });
+      }
+      return real(id, msgs);
+    });
+
+    const ok1 = await store.evictWithResult('s-fail');
+    expect(ok1).toBe(false);
+    // 必须归还 states（绝不滞留 pendingEvict），消息零丢失
+    expect(store.isResident('s-fail')).toBe(true);
+    expect(store.residentStats().pendingEvict).toBe(0);
+    expect(store.get('s-fail').map((m) => m.id)).toEqual(['m1', store.get('s-fail')[1]!.id]);
+
+    // 重试淘汰成功落盘并清空内存
+    const ok2 = await store.evictWithResult('s-fail');
+    expect(ok2).toBe(true);
+    expect(store.isResident('s-fail')).toBe(false);
+    const disk = JSON.parse(readFileSync(snapFile(dir, 's-fail'), 'utf8')) as UnifiedMessage[];
+    expect(disk.some((m) => m.kind === 'text' && m.text === 'world')).toBe(true);
+  }, 60000);
+
+  it('Batch 1: evict 在 journal 追加失败时保留 messages 与 pendingLines', async () => {
+    const { store, dir } = mkStore();
+    store.append('s-jfail', textMsg('m1', 'keep-me'));
+    hookAppendPending(store, () => async () => {
+      throw Object.assign(new Error('EIO simulated'), { code: 'EIO' });
+    });
+
+    const ok = await store.evictWithResult('s-jfail');
+    expect(ok).toBe(false);
+    expect(store.isResident('s-jfail')).toBe(true);
+    expect(store.residentStats().pendingEvict).toBe(0);
+    expect(store.get('s-jfail')).toHaveLength(1);
+    expect(existsSync(snapFile(dir, 's-jfail'))).toBe(false);
+  }, 60000);
+
+  it('Batch 1: UTF-8 字节统计按 Buffer.byteLength 计中文（不按 UTF-16 length 低估）', async () => {
+    const { store, dir } = mkStore();
+    const chinese = '中'.repeat(1000);
+    store.append('s-utf8', textMsg('m1', chinese));
+    await store.snapshot('s-utf8', { awaitFresh: true });
+    const raw = readFileSync(snapFile(dir, 's-utf8'), 'utf8');
+    const utf8Len = Buffer.byteLength(raw, 'utf8');
+    expect(utf8Len).toBeGreaterThan(raw.length);
+    const estResident = store.residentBytes();
+    // 堆估算系数为 1.6 × UTF-8 磁盘字节
+    expect(estResident).toBeCloseTo(utf8Len * 1.6, 0);
+  }, 60000);
+
+  it('Batch 1: 冷载 lastSnapshotAt 取真实快照 mtimeMs，大历史冷却内不重压，legacy-offload 仍可一次瘦身', async () => {
+    const { store, dir } = mkStore();
+    const big = [textMsg('m1', 'x'.repeat(4 * 1024 * 1024 + 1024))];
+    writeFileSync(snapFile(dir, 's-cool'), JSON.stringify(big), 'utf8');
+    // 触发冷载
+    store.get('s-cool');
+    store.append('s-cool', textMsg('m2', 'after-load'));
+    let writes = 0;
+    hookWriteSnapshot(store, (real) => async (id, msgs) => {
+      writes += 1;
+      return real(id, msgs);
+    });
+    // mtimeMs 为刚刚（冷却窗内）：普通 auto/explicit 非 awaitFresh 应延后只冲 journal
+    await store.snapshot('s-cool', { reason: 'auto' });
+    expect(writes).toBe(0);
+    // legacy-offload 绕过冷却与 !dirty 早退
+    await store.snapshot('s-cool', { reason: 'legacy-offload' });
+    expect(writes).toBe(1);
+  }, 60000);
+
+  it('Batch 1: reclaimMemory 同步释放干净会话并将脏会话排入单并发异步排空（不虚报完成）', async () => {
+    const { store, dir } = mkStore();
+    writeFileSync(snapFile(dir, 's-clean'), JSON.stringify([textMsg('c1', 'clean')]), 'utf8');
+    store.get('s-clean');
+    store.append('s-d1', textMsg('d1', 'dirty1'));
+    store.append('s-d2', textMsg('d2', 'dirty2'));
+
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const entered = new Promise<void>((r) => {
+      firstEntered = r;
+    });
+    let blocked = true;
+    hookWriteSnapshot(store, (real) => async (id, msgs) => {
+      if (blocked) {
+        blocked = false;
+        firstEntered();
+        await gate;
+      }
+      return real(id, msgs);
+    });
+
+    const r = store.reclaimMemory('critical');
+    expect(r.cleanEvicted).toBe(1);
+    expect(store.isResident('s-clean')).toBe(false);
+    expect(r.scheduled).toBe(2);
+    expect(r.completed).toBe(0);
+    expect(r.pending).toBe(2);
+
+    await entered;
+    releaseFirst();
+    await vi.waitFor(() => {
+      expect(store.reclaimStats().completed).toBe(2);
+      expect(store.reclaimStats().pending).toBe(0);
+    }, { timeout: 5000, interval: 20 });
+    expect(store.isResident('s-d1')).toBe(false);
+    expect(store.isResident('s-d2')).toBe(false);
+  }, 60000);
+
+  it('Batch 2: readMessagesColdAsync 与含 journal 的实况尾读绝不写入 MessageStore.states', async () => {
+    const { store, dir } = mkStore();
+    const snap: UnifiedMessage[] = [
+      { kind: 'user', id: 'u1', turnId: 1, text: 'q1', createdAt: 1 },
+      textMsg('a1', 'old', 1),
+    ];
+    writeFileSync(
+      snapFile(dir, 's-cold'),
+      JSON.stringify([
+        snap[0],
+        snap[1],
+        { kind: 'turn_end', id: 'te1', turnId: 1, stopReason: 'end_turn', createdAt: 2 },
+      ]),
+      'utf8',
+    );
+    writeFileSync(
+      jrnlFile(dir, 's-cold'),
+      JSON.stringify({ op: 'appendText', id: 'a1', text: '+jrn' }) + '\n',
+      'utf8',
+    );
+
+    const cold = await store.readMessagesColdAsync('s-cold');
+    expect(cold.resident).toBe(false);
+    expect(store.isResident('s-cold')).toBe(false);
+    expect((cold.messages[1] as Extract<UnifiedMessage, { kind: 'text' }>).text).toBe('old+jrn');
+
+    const tail = await store.getRecentTurnsForDesktopAsync('s-cold', 1);
+    expect(store.isResident('s-cold')).toBe(false);
+    expect(tail.messages.some((m) => m.kind === 'text' && m.text === 'old+jrn')).toBe(true);
+
+    // digestOfIfResident 未驻留返回 undefined，驻留后与 digestOf 严格一致
+    expect(store.digestOfIfResident('s-cold')).toBeUndefined();
+    store.append('s-cold', textMsg('m2', 'tail', 2));
+    expect(store.digestOfIfResident('s-cold')).toBe(store.digestOf('s-cold'));
+  }, 60000);
+
+  it('Batch 2: scanColdDigestTailAsync 超预算/未命中 plan 时返回 null，绝不误报空 plan', async () => {
+    const { store, dir } = mkStore();
+    writeFileSync(
+      snapFile(dir, 's-no-plan'),
+      JSON.stringify([
+        { kind: 'user', id: 'u1', turnId: 1, text: 'q1', createdAt: 1 },
+        textMsg('a1', 'a'.repeat(5 * 1024 * 1024), 1),
+      ]),
+      'utf8',
+    );
+    const res = await store.scanColdDigestTailAsync('s-no-plan', (rev) =>
+      rev.some((m) => m.kind === 'plan'),
+    );
+    expect(res).toBeNull();
+    expect(store.isResident('s-no-plan')).toBe(false);
+  }, 60000);
+
+  it('Batch 1-2 回归：0 字节 journal 归一为空、损坏快照传播 degraded、reconciled 绕过 15s 冷却', async () => {
+    const { store, dir } = mkStore();
+    // 0 字节 journal 不得阻塞尾扫，也不得污染内容戳
+    writeFileSync(
+      snapFile(dir, 's-zero-jrn'),
+      JSON.stringify([
+        { kind: 'user', id: 'u1', turnId: 1, text: 'q1', createdAt: 1 },
+        { kind: 'plan', id: 'p1', turnId: 1, entries: [], createdAt: 1 },
+        textMsg('a1', 'ok', 1),
+      ]),
+      'utf8',
+    );
+    writeFileSync(jrnlFile(dir, 's-zero-jrn'), '', 'utf8');
+    const stamp = await store.readMessagesStampAsync('s-zero-jrn');
+    expect(stamp).toBeDefined();
+    expect(stamp!.includes('|')).toBe(false);
+    const tail = await store.scanColdDigestTailAsync('s-zero-jrn', (rev) => rev.some((m) => m.kind === 'plan'));
+    expect(tail).not.toBeNull();
+
+    // 损坏 JSON 与非数组 JSON 必须传播 degraded=true
+    writeFileSync(snapFile(dir, 's-corrupt'), '{"not":"an-array"}', 'utf8');
+    const corrupt = await store.readMessagesColdAsync('s-corrupt');
+    expect(corrupt.degraded).toBe(true);
+    expect(store.isResident('s-corrupt')).toBe(false);
+
+    // 大历史（>=4 MiB）经 reconcile 标脏后，snapshot() 必须一次性绕过 15s 冷却落盘
+    const { store: bigStore, dir: bigDir } = mkStore((msgs) =>
+      msgs.map((m) => (m.kind === 'text' && m.id === 'big-t1' ? { ...m, text: m.text + '!' } : m)),
+    );
+    const bigPayload = 'x'.repeat(4 * 1024 * 1024 + 1024);
+    writeFileSync(
+      snapFile(bigDir, 's-reconcile-big'),
+      JSON.stringify([
+        { kind: 'user', id: 'u1', turnId: 1, text: 'q', createdAt: 1 },
+        textMsg('big-t1', bigPayload, 1),
+      ]),
+      'utf8',
+    );
+    const loadedBig = bigStore.get('s-reconcile-big');
+    expect((loadedBig[1] as Extract<UnifiedMessage, { kind: 'text' }>).text.endsWith('!')).toBe(true);
+    await bigStore.snapshot('s-reconcile-big');
+    const persistedBig = JSON.parse(readFileSync(snapFile(bigDir, 's-reconcile-big'), 'utf8')) as UnifiedMessage[];
+    expect((persistedBig[1] as Extract<UnifiedMessage, { kind: 'text' }>).text.endsWith('!')).toBe(true);
+
+    // diskLatestMtimeMs 必须覆盖 snapshot 与非空 journal 的最新 mtime，忽略 0 字节 journal，并在非 ENOENT 异常时防跳过
+    const oldSec = Math.floor((Date.now() - 60_000) / 1000);
+    const newerSec = oldSec + 30;
+    const newestSec = oldSec + 50;
+    utimesSync(snapFile(dir, 's-zero-jrn'), oldSec, oldSec);
+    writeFileSync(jrnlFile(dir, 's-zero-jrn'), JSON.stringify({ op: 'appendText', id: 'a1', text: '!' }) + '\n', 'utf8');
+    utimesSync(jrnlFile(dir, 's-zero-jrn'), newerSec, newerSec);
+    const withJrnMtime = store.diskLatestMtimeMs('s-zero-jrn')!;
+    expect(Math.floor(withJrnMtime / 1000)).toBe(newerSec);
+    writeFileSync(jrnlFile(dir, 's-zero-jrn'), '', 'utf8');
+    utimesSync(jrnlFile(dir, 's-zero-jrn'), newestSec, newestSec);
+    const withEmptyJrnMtime = store.diskLatestMtimeMs('s-zero-jrn')!;
+    expect(Math.floor(withEmptyJrnMtime / 1000)).toBe(oldSec);
+    expect(latestMtimeFromStats({ mtimeMs: 100, size: 10 }, undefined)).toBeGreaterThan(100);
+  }, 60000);
+
+  it('★ Batch 1-2 Round 4：flushAll 遇快照首错须等 finally 新排 journal 链及失败后新追加均落盘后再抛错', async () => {
+    const { store, dir } = mkStore();
+    store.append('s-fail-snap', { kind: 'user', id: 'u1', turnId: 1, text: 'first', createdAt: 1 });
+    store.append('s-slow', { kind: 'user', id: 'su1', turnId: 1, text: 'slow-first', createdAt: 1 });
+    await store.flushAll();
+
+    // 非空目录占住 s-fail-snap 目标快照路径：rename 必然失败，但 journal 追加正常落盘
+    rmSync(snapFile(dir, 's-fail-snap'), { force: true });
+    mkdirSync(snapFile(dir, 's-fail-snap'), { recursive: true });
+    writeFileSync(join(snapFile(dir, 's-fail-snap'), 'blocker'), 'x', 'utf8');
+
+    const realOffload = transcriptSidecar.offloadTerminalTranscripts;
+    let releaseSlowGate!: () => void;
+    const slowGate = new Promise<void>((r) => {
+      releaseSlowGate = r;
+    });
+    let slowEntered!: () => void;
+    const slowEnteredPromise = new Promise<void>((r) => {
+      slowEntered = r;
+    });
+    let appendedInWritePhase = false;
+    const spy = vi
+      .spyOn(transcriptSidecar, 'offloadTerminalTranscripts')
+      .mockImplementation(async (baseDir, sid, msgs) => {
+        if (sid === 's-fail-snap' && !appendedInWritePhase) {
+          appendedInWritePhase = true;
+          // 此时初始 appendPendingInline 已完成，u2 必然留在 pendingLines，只能由 finally 的 flushJournalNow 落盘
+          store.append('s-fail-snap', {
+            kind: 'user',
+            id: 'u2',
+            turnId: 2,
+            text: 'queued-in-finally',
+            createdAt: 2,
+          });
+        } else if (sid === 's-slow') {
+          slowEntered();
+          await slowGate;
+        }
+        return realOffload(baseDir, sid, msgs);
+      });
+
+    try {
+      const failSnapPromise = store.snapshot('s-fail-snap').catch(() => undefined);
+      const slowSnapPromise = store.snapshot('s-slow');
+      await slowEnteredPromise;
+
+      const flushPromise = store.flushAll();
+      // 等待 s-fail-snap 快照失败且其 finally 新链落地，同时 flushAll 仍在等待 s-slow
+      await failSnapPromise;
+      // 在 s-fail-snap 已被记入失败状态后继续追加 u3（推进 st.rev），验证按 rev 豁免绝不漏冲 u3
+      store.append('s-fail-snap', {
+        kind: 'user',
+        id: 'u3',
+        turnId: 3,
+        text: 'after-failed-rev',
+        createdAt: 3,
+      });
+      releaseSlowGate();
+
+      let caughtErr: unknown;
+      try {
+        await flushPromise;
+      } catch (err) {
+        caughtErr = err;
+      }
+      await slowSnapPromise;
+      expect(caughtErr).toBeDefined();
+      const jrnRaw = readFileSync(jrnlFile(dir, 's-fail-snap'), 'utf8');
+      expect(jrnRaw).toContain('queued-in-finally');
+      expect(jrnRaw).toContain('after-failed-rev');
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60000);
+
+  it('★ Batch 2 Round 3：readSnapshotMessagesStreamingAsync 与 JSON.parse 严格等价（拒尾逗号与尾垃圾、支持跨 256 KiB 分块）', async () => {
+    const { dir } = mkStore();
+
+    // 1. 非法 JSON 尾逗号必须判损坏（与 JSON.parse 严格一致）
+    const trailingCommaFile = join(dir, 'trailing-comma.json');
+    writeFileSync(trailingCommaFile, '[{"kind":"user","id":"u1","turnId":1,"text":"hi","createdAt":1},]', 'utf8');
+    const tcRes = await readSnapshotMessagesStreamingAsync(trailingCommaFile);
+    expect(tcRes.snapshotCorrupt).toBe(true);
+    expect(tcRes.messages).toEqual([]);
+
+    // 2. 闭合 `]` 后尾随非空白垃圾必须判损坏
+    const trailingGarbageFile = join(dir, 'trailing-garbage.json');
+    writeFileSync(trailingGarbageFile, '[{"kind":"user","id":"u1","turnId":1,"text":"hi","createdAt":1}] trailing', 'utf8');
+    expect((await readSnapshotMessagesStreamingAsync(trailingGarbageFile)).snapshotCorrupt).toBe(true);
+
+    // 3. 空数组与 RFC 8259 空白正常通过
+    const emptyArrFile = join(dir, 'empty-arr.json');
+    writeFileSync(emptyArrFile, ' [ \r\n\t ] ', 'utf8');
+    const emptyRes = await readSnapshotMessagesStreamingAsync(emptyArrFile);
+    expect(emptyRes.snapshotCorrupt).toBe(false);
+    expect(emptyRes.messages).toEqual([]);
+
+    // 4. 跨 256 KiB 块边界、含转义引号/花括号与多字节中文的大数组与 JSON.parse 逐项等价
+    const bigMsgs: UnifiedMessage[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      bigMsgs.push({
+        kind: 'text',
+        id: `m-${i}`,
+        turnId: i + 1,
+        text: `第${i}条含引号\\"花括号}{反斜杠\\\\中文🚀` + '甲'.repeat(3000),
+        streaming: false,
+        createdAt: i + 1,
+      });
+    }
+    const bigFile = join(dir, 'chunked.json');
+    const serialized = JSON.stringify(bigMsgs);
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeGreaterThan(300 * 1024);
+    writeFileSync(bigFile, serialized, 'utf8');
+    const streamed = await readSnapshotMessagesStreamingAsync(bigFile);
+    expect(streamed.snapshotCorrupt).toBe(false);
+    expect(streamed.messages).toEqual(JSON.parse(serialized));
   }, 60000);
 });

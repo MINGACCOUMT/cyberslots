@@ -112,6 +112,83 @@ export async function writeJsonAtomic(file: string, value: unknown): Promise<voi
   await writeFileAtomic(file, JSON.stringify(value, null, 2));
 }
 
+const STREAM_WRITE_CHUNK_BYTES = 64 * 1024;
+const OPEN_BRACKET_BUF = Buffer.from('[', 'utf8');
+const COMMA_BUF = Buffer.from(',', 'utf8');
+const CLOSE_BRACKET_BUF = Buffer.from(']', 'utf8');
+
+async function writeAllBuffer(fh: fsp.FileHandle, buf: Buffer): Promise<number> {
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await fh.write(buf, offset, buf.length - offset);
+    if (bytesWritten <= 0) throw new Error('atomic stream write stalled with 0 bytesWritten');
+    offset += bytesWritten;
+  }
+  return offset;
+}
+
+/**
+ * 流式原子写 JSON 对象数组（输入为已按条序列化的 UTF-8 JSON 字符串列表）：
+ * 逐条编码为 UTF-8 Buffer，按 64 KiB 分块写入唯一临时文件并循环处理短写，
+ * 避免生成整包大字符串与整包大 Buffer 的双份峰值（亦绝不按 UTF-16 下标劈代理对）。
+ */
+export async function writeJsonArrayStringsAtomic(
+  file: string,
+  itemsJson: readonly string[],
+): Promise<{ bytes: number; tmpWriteMs: number; renameMs: number }> {
+  const tmp = uniqueTmp(file);
+  const tWrite0 = performance.now();
+  let fh: fsp.FileHandle | undefined;
+  let totalBytes = 0;
+  try {
+    fh = await fsp.open(tmp, 'w');
+    const activeFh = fh;
+    let pending: Buffer[] = [OPEN_BRACKET_BUF];
+    let pendingBytes = 1;
+    const flushPending = async (): Promise<void> => {
+      if (pendingBytes === 0) return;
+      const chunk = pending.length === 1 ? pending[0]! : Buffer.concat(pending, pendingBytes);
+      pending = [];
+      pendingBytes = 0;
+      totalBytes += await writeAllBuffer(activeFh, chunk);
+    };
+    const pushBuffer = async (buf: Buffer): Promise<void> => {
+      if (buf.length >= STREAM_WRITE_CHUNK_BYTES) {
+        await flushPending();
+        for (let offset = 0; offset < buf.length; offset += STREAM_WRITE_CHUNK_BYTES) {
+          const end = Math.min(buf.length, offset + STREAM_WRITE_CHUNK_BYTES);
+          totalBytes += await writeAllBuffer(activeFh, buf.subarray(offset, end));
+        }
+        return;
+      }
+      if (pendingBytes + buf.length > STREAM_WRITE_CHUNK_BYTES) {
+        await flushPending();
+      }
+      pending.push(buf);
+      pendingBytes += buf.length;
+    };
+    for (let i = 0; i < itemsJson.length; i += 1) {
+      if (i > 0) await pushBuffer(COMMA_BUF);
+      await pushBuffer(Buffer.from(itemsJson[i]!, 'utf8'));
+    }
+    await pushBuffer(CLOSE_BRACKET_BUF);
+    await flushPending();
+    await activeFh.close();
+    fh = undefined;
+    const tmpWriteMs = performance.now() - tWrite0;
+    const tRename0 = performance.now();
+    await renameWithRetry(tmp, file);
+    const renameMs = performance.now() - tRename0;
+    return { bytes: totalBytes, tmpWriteMs, renameMs };
+  } catch (err) {
+    if (fh) {
+      await fh.close().catch(() => undefined);
+    }
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 /** 损坏文件留证：复制为 <file>.corrupt-<yyyyMMdd-HHmmss>，同目录最多保留最近 5 份。 */
 export function retainCorruptCopy(file: string): string | undefined {
   const stamp = new Date()

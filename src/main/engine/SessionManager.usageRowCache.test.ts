@@ -171,4 +171,41 @@ describe('usageRowCache 新鲜度（跨进程代际）', () => {
     // 命中 = 没有走加载路径（磁盘戳是内容戳，跨进程仍然有效）。
     expect(isResident(sm2, 's1')).toBe(false);
   });
+
+  it('★ 快照未变但盘上新增当天 journal 时，旧 diskStamp 缓存必须失效且不得按旧 mtime 跳过', async () => {
+    const realNow = Date.now();
+    const yesterday = realNow - 26 * HOUR;
+    const todayTs = Math.max(dayStart(realNow) + 1_000, realNow - HOUR);
+    vi.useFakeTimers();
+    vi.setSystemTime(yesterday);
+    writeMessages('s-jrn', [{ turnId: 1, ts: yesterday, input: 1_000, output: 10 }]);
+    const sm1 = makeSM();
+    injectSession(sm1, 's-jrn', 'codex');
+    expect(sm1.usageStats({ startTs: yesterday - HOUR, endTs: yesterday + HOUR }).totals.inputTokens).toBe(1_000);
+    await persistCache(sm1);
+    expect(readCache().entries['s-jrn']!.mtimeMs).toBeLessThan(dayStart(realNow));
+
+    // 今天：快照文件原封不动，仅新增 journal 记录当天新回合。
+    vi.setSystemTime(realNow);
+    const todayTurn = {
+      kind: 'turn_end',
+      id: 't2',
+      turnId: 2,
+      stopReason: 'ok',
+      createdAt: todayTs,
+      usage: { inputTokens: 6_000, outputTokens: 30, cachedInputTokens: 0, apiCalls: 2 },
+      modelId: 'deepseek-chat',
+    };
+    writeFileSync(
+      join(state.dir, 'messages', 's-jrn.journal.jsonl'),
+      JSON.stringify({ op: 'put', id: 't2', afterId: 't1', msg: todayTurn }) + '\n',
+      'utf8',
+    );
+
+    const sm2 = makeSM();
+    injectSession(sm2, 's-jrn', 'codex');
+    const stats = sm2.usageStats({ startTs: dayStart(realNow), endTs: realNow + HOUR });
+    expect(stats.totals.inputTokens).toBe(6_000);
+    expect(stats.totals.requests).toBe(2);
+  });
 });

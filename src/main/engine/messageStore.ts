@@ -21,13 +21,13 @@
  *  4. 写路径全部经按会话串行的写链，journal append 与快照永不交错。
  */
 
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { appendFile, readFile, rm, stat } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { SessionMessagesTailResult } from '@shared/ipc';
 import { foldMessages, tryFoldTailAppend, type FoldCtx } from '@shared/messageFold';
-import { applyOps, applyOpsTolerant, diffMessages, messagesDigest, type MessageOp } from '@shared/messageOps';
+import { diffMessages, MessageDigestAccumulator, type MessageOp } from '@shared/messageOps';
 import { sliceRecentTurns } from '@shared/turnSlice';
 import type { EngineEvent, SubagentTranscriptEntry, UnifiedMessage } from '@shared/types';
 import { PerfBudgetViolationError } from '@shared/channelPerfPolicy';
@@ -36,8 +36,26 @@ import { PERF_BUDGETS, PERF_SLOW_OPS_PER_WINDOW, PERF_THROTTLE_MS, perfLoggingEn
 import { perfNow } from '@shared/perfWindow';
 
 import { log } from '../log/logger';
-import { retainCorruptCopy, writeFileAtomic } from '../util/atomicFile';
+import { reportPersistError, writeJsonArrayStringsAtomic } from '../util/atomicFile';
 import { normalizeKeepTurns, readRecentTurnsFromSnapshotFile } from './messageTailReader';
+import {
+  appendJournalFileWithRetry,
+  collectFlushPassChains,
+  computeFileStampAsync,
+  diskFullStampFromStats,
+  factsFromMessages,
+  isAnyStateBusyForFlush,
+  latestMtimeFromStats,
+  readColdRecoveryAsync,
+  readRawSnapshotAndJournalAsync,
+  readRecentTurnsWithJournalAsync,
+  replaySnapshotAndJournal,
+  scanJournalFacts,
+  scanSnapshotFacts,
+  scanSnapshotTailSatisfying,
+  type MessageLoadReconcile,
+  type MessageStartupFacts,
+} from './messageStoreRecovery';
 import {
   copyTranscriptSidecars,
   hasOffloadableTranscript,
@@ -46,6 +64,7 @@ import {
   hydrateMessagesTranscriptsSync,
   isSafeSessionId,
   isSafeSidecarRef,
+  logLargeKnownSubfieldsIfNeeded,
   offloadTerminalTranscripts,
   projectMessagesForDesktop,
   readTranscriptSidecarAsync,
@@ -54,6 +73,8 @@ import {
   transcriptSidecarDir,
   type ToolCallMsg,
 } from './transcriptSidecar';
+
+export type { MessageLoadReconcile, MessageStartupFacts };
 
 /** journal 攒批冲刷间隔（流式期的崩溃丢失窗口上限）。 */
 const JOURNAL_FLUSH_MS = 250;
@@ -81,7 +102,7 @@ const RESIDENT_STATS_HEAP_WARN_MB = 512;
 const RESIDENT_STATS_SNAP_COUNT_WARN = 10;
 const RESIDENT_STATS_SNAP_BYTES_WARN = 32 * 1024 * 1024;
 
-type SnapshotWriteReason = 'explicit' | 'auto' | 'evict' | 'replaceAll';
+type SnapshotWriteReason = 'explicit' | 'auto' | 'evict' | 'replaceAll' | 'reconciled' | 'legacy-offload';
 interface SnapshotWriteMeta {
   reason: SnapshotWriteReason;
   journalOps?: number;
@@ -90,183 +111,23 @@ interface SnapshotWriteMeta {
   offloadedBytes?: number;
 }
 
+interface SnapshotPrecomputed {
+  itemsJson: readonly string[];
+  stringifyMs: number;
+}
+
+export interface MessageStoreReclaimResult {
+  cleanEvicted: number;
+  queuedNow: number;
+  completedDelta: number;
+  scheduled: number;
+  pending: number;
+  completed: number;
+  failed: number;
+}
+
 function toMb(bytes: number): number {
   return Math.round((bytes / (1024 * 1024)) * 10) / 10;
-}
-
-/** Windows 下 journal 追加的瞬时占用错误（杀软/索引器持句柄）：退避重试。
- *  实证（2026-10-01 本机 `messageStore persist failed` 55 条）：`EPERM: operation
- *  not permitted, open '...journal.jsonl'` 会让**整批 ops 静默丢失** ——
- *  `flushJournalNow` 已在调用前清空 `pendingOps`，重试是这些 ops 唯一的生路。 */
-const APPEND_RETRY_DELAYS_MS = [60, 180, 450, 1000];
-
-async function appendFileWithRetry(file: string, lines: string): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await appendFile(file, lines, 'utf8');
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      const retriable =
-        process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY');
-      if (!retriable || attempt >= APPEND_RETRY_DELAYS_MS.length) throw err;
-      await new Promise<void>((resolve) => setTimeout(resolve, APPEND_RETRY_DELAYS_MS[attempt]!));
-    }
-  }
-}
-
-function quoteEscaped(raw: string, at: number): boolean {
-  let slashes = 0;
-  for (let i = at - 1; i >= 0 && raw[i] === '\\'; i--) slashes++;
-  return slashes % 2 === 1;
-}
-
-const TAIL_SCAN_MAX_BYTES = 4 * 1024 * 1024;
-const TAIL_SCAN_MAX_MESSAGES = 256;
-
-/** 只认对象数组；倒扫时跳过字符串内的括号，损坏或超预算一律按无候选降级。 */
-function findLastMessageInSnapshot(
-  raw: string,
-  accept: (message: UnifiedMessage) => boolean,
-): UnifiedMessage | undefined {
-  const floor = Math.max(0, raw.length - TAIL_SCAN_MAX_BYTES);
-  let candidates = 0;
-  let end = raw.length - 1;
-  while (end >= floor && raw.charCodeAt(end) <= 32) end--;
-  if (raw[end] === ']') end--;
-  while (end >= floor) {
-    while (end >= floor && raw.charCodeAt(end) <= 32) end--;
-    if (end < floor || raw[end] === ']') return undefined;
-    if (raw[end] !== '}') return undefined;
-    let depth = 0;
-    let inString = false;
-    let start = -1;
-    for (let i = end; i >= floor; i--) {
-      const ch = raw[i];
-      if (ch === '"' && !quoteEscaped(raw, i)) {
-        inString = !inString;
-        continue;
-      }
-      if (inString) continue;
-      if (ch === '}') depth++;
-      else if (ch === '{') {
-        depth--;
-        if (depth === 0) {
-          start = i;
-          break;
-        }
-      }
-    }
-    if (start < floor || ++candidates > TAIL_SCAN_MAX_MESSAGES) return undefined;
-    let message: UnifiedMessage;
-    try {
-      message = JSON.parse(raw.slice(start, end + 1)) as UnifiedMessage;
-    } catch {
-      return undefined;
-    }
-    if (accept(message)) return message;
-    end = start - 1;
-    while (end >= floor && raw.charCodeAt(end) <= 32) end--;
-    if (raw[end] === ',') end--;
-  }
-  return undefined;
-}
-
-export interface MessageStartupFacts {
-  hasHistory: boolean;
-  maxTurnId: number;
-  message?: UnifiedMessage;
-  degraded?: boolean;
-}
-
-function factsFromMessages(
-  messages: readonly UnifiedMessage[],
-  accept: (message: UnifiedMessage) => boolean,
-): MessageStartupFacts {
-  let maxTurnId = 0;
-  for (const message of messages) if (message.turnId > maxTurnId) maxTurnId = message.turnId;
-  return { hasHistory: messages.length > 0, maxTurnId, message: messages.findLast(accept) };
-}
-
-function maxTurnIdIn(text: string, current: number): number {
-  let max = current;
-  for (const match of text.matchAll(/"turnId"\s*:\s*(\d+)/g)) {
-    const turnId = Number(match[1]);
-    if (Number.isSafeInteger(turnId) && turnId <= 10_000_000 && turnId > max) max = turnId;
-  }
-  return max;
-}
-
-async function scanSnapshotFacts(
-  file: string,
-  accept: (message: UnifiedMessage) => boolean,
-): Promise<MessageStartupFacts> {
-  let hasHistory = false;
-  let maxTurnId = 0;
-  let carry = '';
-  let tailLength = 0;
-  const tailChunks: string[] = [];
-  try {
-    for await (const chunk of createReadStream(file, { encoding: 'utf8' })) {
-      const piece = String(chunk);
-      if (piece.includes('{')) hasHistory = true;
-      maxTurnId = maxTurnIdIn(carry + piece, maxTurnId);
-      carry = piece.slice(-32);
-      tailChunks.push(piece);
-      tailLength += piece.length;
-      while (tailLength > TAIL_SCAN_MAX_BYTES && tailChunks.length > 1) {
-        tailLength -= tailChunks[0]!.length;
-        tailChunks.shift();
-      }
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { hasHistory: false, maxTurnId: 0 };
-    log.warn('messageStore', 'startup snapshot read failed', { file }, err);
-    return { hasHistory: true, maxTurnId: 0, degraded: true };
-  }
-  const tail = tailChunks.join('').slice(-TAIL_SCAN_MAX_BYTES);
-  return { hasHistory, maxTurnId, message: findLastMessageInSnapshot(tail, accept) };
-}
-
-async function scanJournalFacts(
-  file: string,
-  accept: (message: UnifiedMessage) => boolean,
-): Promise<MessageStartupFacts & { blockFallback?: boolean; removedIds?: ReadonlySet<string> }> {
-  let raw: string;
-  try {
-    raw = await readFile(file, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { hasHistory: false, maxTurnId: 0 };
-    log.warn('messageStore', 'startup journal read failed', { file }, err);
-    return { hasHistory: true, maxTurnId: 0, degraded: true };
-  }
-  const lines = raw.split('\n');
-  const removedIds = new Set<string>();
-  let blockFallback = false;
-  let message: UnifiedMessage | undefined;
-  for (let i = lines.length - 1, scanned = 0; i >= 0 && scanned < TAIL_SCAN_MAX_MESSAGES; i--, scanned++) {
-    const line = lines[i]!.trim();
-    if (!line) continue;
-    let op: MessageOp;
-    try {
-      op = JSON.parse(line) as MessageOp;
-    } catch {
-      break;
-    }
-    if (op.op === 'remove') {
-      removedIds.add(op.id);
-      continue;
-    }
-    if (op.op === 'truncate') {
-      blockFallback = true;
-      break;
-    }
-    if (op.op === 'put' && !removedIds.has(op.id) && accept(op.msg)) {
-      message = op.msg;
-      break;
-    }
-  }
-  return { hasHistory: lines.some((line) => line.trim().length > 0), maxTurnId: maxTurnIdIn(raw, 0), message, blockFallback, removedIds };
 }
 
 interface SessionState {
@@ -304,14 +165,24 @@ interface SessionState {
   legacyOffloadTimer?: ReturnType<typeof setTimeout>;
   /** 冷却期间是否收到过非 awaitFresh 显式压缩请求（如大历史 turn.ended）：到期只要仍脏就落一次快照。 */
   deferredCompactPending: boolean;
+  /** 加载期 reconcile 改写过内容：下一次非 awaitFresh 快照允许一次性绕过大历史 15s 冷却落盘。 */
+  reconciledPending?: boolean;
+  /** 精确 4 元增量摘要累加器（与 messagesDigest 严格同源，O(1) 回答 turn.ended 对账）。 */
+  digestAcc?: MessageDigestAccumulator;
   /** 按会话串行的写链：journal append 与 snapshot 统一排队，保证顺序。 */
   chain: Promise<void>;
 }
 
+export interface ColdReadMessagesResult {
+  messages: UnifiedMessage[];
+  stamp: string;
+  resident: boolean;
+  mtimeMs?: number;
+  degraded?: boolean;
+}
+
 /** 加载期整理钩子（孤儿 streaming 收敛、碎段合并等），由 SessionManager 注入；
  *  读路径不再回写磁盘——整理结果标 dirty，随下次快照落地。 */
-export type MessageLoadReconcile = (messages: UnifiedMessage[], sessionId: string) => UnifiedMessage[];
-
 export class MessageStore {
   constructor(
     private readonly dir: () => string,
@@ -359,6 +230,15 @@ export class MessageStore {
   private static readonly MAX_CONCURRENT_LEGACY_OFFLOADS = 1;
   private activeLegacyOffloads = 0;
   private readonly legacyOffloadQueue: string[] = [];
+  /** 内存压力单并发脏会话异步淘汰队列与真实成败计数（完成前绝不虚报 reclaimed）。 */
+  private readonly dirtyDrainQueue: string[] = [];
+  private dirtyDrainActive = false;
+  private dirtyDrainPromise: Promise<void> | null = null;
+  private dirtyDrainScheduled = 0;
+  private dirtyDrainCompleted = 0;
+  private dirtyDrainReportedCompleted = 0;
+  private dirtyDrainFailed = 0;
+  private shuttingDown = false;
 
   /** 快照与常驻统计观测计数（随 writeSnapshot / enforceResidentCapFully 输出结构化日志）。 */
   private totalSnapshots = 0;
@@ -481,13 +361,15 @@ export class MessageStore {
         }
 
         if (this.deleting.has(sessionId) || tailToken.abortedByDelete) return empty;
-        if (hasJournal) break;
-
-        const tail = await readRecentTurnsFromSnapshotFile(
-          this.snapshotFile(sessionId),
-          keepTurns,
-          this.reconcile ? (msgs) => this.reconcile!(msgs, sessionId) : undefined,
-        );
+        const reconcileFn = this.reconcile ? (msgs: UnifiedMessage[]) => this.reconcile!(msgs, sessionId) : undefined;
+        const tail = hasJournal
+          ? await readRecentTurnsWithJournalAsync(
+              this.snapshotFile(sessionId),
+              this.journalFile(sessionId),
+              keepTurns,
+              reconcileFn,
+            )
+          : await readRecentTurnsFromSnapshotFile(this.snapshotFile(sessionId), keepTurns, reconcileFn);
         if (
           this.deleting.has(sessionId) ||
           tailToken.abortedByDelete ||
@@ -525,37 +407,147 @@ export class MessageStore {
         break;
       }
 
-      for (let fb = 0; fb < 4; fb += 1) {
-        if (this.deleting.has(sessionId) || tailToken.abortedByDelete) return empty;
-        const fbDelGen = this.deleteGen.get(sessionId) ?? 0;
-        const cold = this.isColdLoad(sessionId);
-        const startedAt = perfNow();
-        const st = await this.stateAsync(sessionId);
-        if (cold) this.noteColdLoad(sessionId, startedAt, st);
-        if (
-          this.deleting.has(sessionId) ||
-          tailToken.abortedByDelete ||
-          (this.deleteGen.get(sessionId) ?? 0) !== fbDelGen
-        ) {
-          return empty;
-        }
-        if (this.states.get(sessionId) !== st) {
-          continue;
-        }
-        return sliceResident(st.messages);
+      // 无 journal 快路径全部重试耗尽或文件损坏超出局部窗口：走只读非驻留冷读核（不写入 states，守契约 797）。
+      const coldFallback = await this.readMessagesColdAsync(sessionId);
+      if (this.deleting.has(sessionId) || tailToken.abortedByDelete) return empty;
+      if (coldFallback.degraded) {
+        return { messages: [], omittedTurns: null, hasEarlier: true, complete: false };
       }
-      const finalResident = this.states.get(sessionId);
-      if (finalResident && !this.deleting.has(sessionId) && !tailToken.abortedByDelete) {
-        finalResident.lastUsedAt = Date.now();
-        return sliceResident(finalResident.messages);
-      }
-      return empty;
+      return sliceResident(coldFallback.messages);
     } finally {
       tokenSet.delete(tailToken);
       if (tokenSet.size === 0 && this.activeTailReads.get(sessionId) === tokenSet) {
         this.activeTailReads.delete(sessionId);
       }
     }
+  }
+
+  /**
+   * 共享只读非驻留冷读核：绝不写入 `this.states`！
+   * 四态分派（resident / pendingEvict / loadingStates / cold），并发期间复核 deleteGen / stateGen / pendingEvictRev / 磁盘戳。
+   */
+  async readMessagesColdAsync(sessionId: string): Promise<ColdReadMessagesResult> {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (this.deleting.has(sessionId)) {
+        return { messages: [], stamp: '0', resident: false };
+      }
+      const delGenAtStart = this.deleteGen.get(sessionId) ?? 0;
+      const stateGenAtStart = this.stateGen.get(sessionId) ?? 0;
+
+      const resident = this.states.get(sessionId);
+      if (resident) {
+        return { messages: resident.messages.slice(), stamp: `r${resident.rev}`, resident: true };
+      }
+      const pending = this.pendingEvict.get(sessionId);
+      if (pending) {
+        await pending.chain.catch(() => undefined);
+        continue;
+      }
+      const inflight = this.loadingStates.get(sessionId);
+      if (inflight) {
+        const st = await inflight;
+        if (this.deleting.has(sessionId) || (this.deleteGen.get(sessionId) ?? 0) !== delGenAtStart) {
+          return { messages: [], stamp: '0', resident: false };
+        }
+        if (this.states.get(sessionId) !== st) continue;
+        return { messages: st.messages.slice(), stamp: `r${st.rev}`, resident: true };
+      }
+
+      const cold = await readColdRecoveryAsync({
+        sessionId,
+        snapFile: this.snapshotFile(sessionId),
+        jrnFile: this.journalFile(sessionId),
+        reconcile: this.reconcile,
+      });
+      if (this.deleting.has(sessionId) || (this.deleteGen.get(sessionId) ?? 0) !== delGenAtStart) {
+        return { messages: [], stamp: '0', resident: false };
+      }
+      const lateResident = this.states.get(sessionId);
+      if (lateResident) {
+        return { messages: lateResident.messages.slice(), stamp: `r${lateResident.rev}`, resident: true };
+      }
+      if (
+        this.pendingEvict.has(sessionId) ||
+        this.loadingStates.has(sessionId) ||
+        (this.stateGen.get(sessionId) ?? 0) !== stateGenAtStart
+      ) {
+        continue;
+      }
+
+      const [postSnap, postJrn] = await Promise.all([
+        computeFileStampAsync(this.snapshotFile(sessionId)),
+        computeFileStampAsync(this.journalFile(sessionId), { emptyAsZero: true }),
+      ]);
+      if (
+        postSnap.stamp !== cold.snapStamp ||
+        postJrn.stamp !== cold.jrnStamp ||
+        this.pendingEvict.has(sessionId) ||
+        (this.stateGen.get(sessionId) ?? 0) !== stateGenAtStart
+      ) {
+        continue;
+      }
+
+      const stamp = `c:${cold.snapStamp ?? 'u'}|${cold.jrnStamp ?? 'u'}`;
+      return {
+        messages: cold.messages,
+        stamp,
+        resident: false,
+        mtimeMs: cold.latestMtimeMs,
+        ...(cold.degraded ? { degraded: true } : {}),
+      };
+    }
+
+    const fallbackResident = this.states.get(sessionId);
+    if (fallbackResident) {
+      return { messages: fallbackResident.messages.slice(), stamp: `r${fallbackResident.rev}`, resident: true };
+    }
+    return { messages: [], stamp: '0', resident: false, degraded: true };
+  }
+
+  /** 异步读取跨驻留态内容戳（零同步 fs、零 states 写入；冷态包含 journal 戳防陈旧命中）。 */
+  async readMessagesStampAsync(sessionId: string): Promise<string | undefined> {
+    const st = this.states.get(sessionId) ?? this.pendingEvict.get(sessionId);
+    if (st) return `r${st.rev}`;
+    const [snap, jrn] = await Promise.all([
+      computeFileStampAsync(this.snapshotFile(sessionId)),
+      computeFileStampAsync(this.journalFile(sessionId), { emptyAsZero: true }),
+    ]);
+    if (snap.stamp === undefined || jrn.stamp === undefined) return undefined;
+    return jrn.stamp === '0' ? snap.stamp : `${snap.stamp}|${jrn.stamp}`;
+  }
+
+  /** 无 journal 冷快照的有界反向摘要扫描（不满足条件返回 null，绝不误报空 plan）。 */
+  async scanColdDigestTailAsync(
+    sessionId: string,
+    isSatisfied: (reversed: readonly UnifiedMessage[], sawUser: boolean) => boolean,
+  ): Promise<{ messages: UnifiedMessage[]; stamp: string } | null> {
+    if (this.states.has(sessionId) || this.pendingEvict.has(sessionId) || this.deleting.has(sessionId)) return null;
+    const delGenAtStart = this.deleteGen.get(sessionId) ?? 0;
+    const stateGenAtStart = this.stateGen.get(sessionId) ?? 0;
+    const [snapMeta, jrnMeta] = await Promise.all([
+      computeFileStampAsync(this.snapshotFile(sessionId)),
+      computeFileStampAsync(this.journalFile(sessionId), { emptyAsZero: true }),
+    ]);
+    if (jrnMeta.stamp !== '0' || snapMeta.stamp === undefined) return null;
+    if (snapMeta.stamp === '0') return { messages: [], stamp: '0' };
+    const scan = await scanSnapshotTailSatisfying(this.snapshotFile(sessionId), isSatisfied);
+    if (!scan) return null;
+    const [postSnap, postJrn] = await Promise.all([
+      computeFileStampAsync(this.snapshotFile(sessionId)),
+      computeFileStampAsync(this.journalFile(sessionId), { emptyAsZero: true }),
+    ]);
+    if (
+      this.deleting.has(sessionId) ||
+      (this.deleteGen.get(sessionId) ?? 0) !== delGenAtStart ||
+      this.states.has(sessionId) ||
+      this.pendingEvict.has(sessionId) ||
+      (this.stateGen.get(sessionId) ?? 0) !== stateGenAtStart ||
+      postSnap.stamp !== snapMeta.stamp ||
+      postJrn.stamp !== '0'
+    ) {
+      return null;
+    }
+    return { messages: scan.messages, stamp: snapMeta.stamp };
   }
 
   /** 按需异步读取单张工具卡的完整子代理转录（支持内联与外置侧车，数据零截断）。 */
@@ -683,21 +675,51 @@ export class MessageStore {
    *  用途：驻留期算出的结果也记一份磁盘戳，**冷态查询即可直接命中** ——
    *  否则冷会话每次都判 miss 并重新加载，而加载又挤掉别人，形成「每次查询
    *  全量重解析」的抖动（用量面板跨多会话聚合时尤甚）。 */
-  diskStamp(sessionId: string): string | undefined {
-    const f = this.snapshotFile(sessionId);
+  private statSnapshotSync(f: string): { mtimeMs: number; size: number } | null | undefined {
     try {
-      if (!existsSync(f)) return '0';
       const s = statSync(f);
-      return `m${Math.floor(s.mtimeMs)}:${s.size}`;
-    } catch {
-      return undefined;
+      return { mtimeMs: Number(s.mtimeMs), size: Number(s.size) };
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined;
     }
   }
 
-  /** 轻量对账摘要（count:lastId:totalChars）：委托 @shared/messageOps
-   *  单一真源（渲染层视图对账用同一实现，防口径分叉）。 */
+  diskStamp(sessionId: string): string | undefined {
+    const s = this.statSnapshotSync(this.snapshotFile(sessionId));
+    if (s === null) return '0';
+    if (s === undefined) return undefined;
+    return `m${Math.floor(s.mtimeMs)}:${s.size}`;
+  }
+
+  /** 冷态完整磁盘内容戳（与 `readMessagesStampAsync` 严格同口径：无/空 journal 返回快照戳，非空 journal 追加 `|jrnStamp`）。 */
+  diskFullStamp(sessionId: string): string | undefined {
+    return diskFullStampFromStats(
+      this.statSnapshotSync(this.snapshotFile(sessionId)),
+      this.statSnapshotSync(this.journalFile(sessionId)),
+    );
+  }
+
+  /** 返回快照与非空 journal 的最新磁盘 mtime（复用既有 statSnapshotSync，零新增同步 fs 签点）。 */
+  diskLatestMtimeMs(sessionId: string): number | undefined {
+    return latestMtimeFromStats(
+      this.statSnapshotSync(this.snapshotFile(sessionId)),
+      this.statSnapshotSync(this.journalFile(sessionId)),
+    );
+  }
+
+  /** 轻量对账摘要（count:lastId:totalChars[:mN]）：驻留期走 O(1) 累加器，与 @shared/messageOps 唯一同源。 */
   digestOf(sessionId: string): string {
-    return messagesDigest(this.state(sessionId).messages);
+    const st = this.state(sessionId);
+    if (!st.digestAcc) st.digestAcc = new MessageDigestAccumulator(st.messages);
+    return st.digestAcc.digest();
+  }
+
+  /** 非阻塞摘要读取：仅在会话驻留时 O(1) 返回；未驻留绝不触发同步冷载（返回 undefined）。 */
+  digestOfIfResident(sessionId: string): string | undefined {
+    const st = this.states.get(sessionId);
+    if (!st) return undefined;
+    if (!st.digestAcc) st.digestAcc = new MessageDigestAccumulator(st.messages);
+    return st.digestAcc.digest();
   }
 
   /** 是否已在内存（SessionManager 的淘汰/统计判定用）。 */
@@ -720,6 +742,16 @@ export class MessageStore {
       st.messages = fast.next;
       st.rev += 1;
       st.lastMutatedAt = Date.now();
+      if (st.digestAcc && fast.ops.length === 1 && fast.ops[0]!.op === 'appendText') {
+        st.digestAcc.applyAppendTextDelta(
+          fast.ops[0]!.id,
+          fast.ops[0]!.text.length,
+          st.messages[st.messages.length - 1]?.id,
+          st.messages,
+        );
+      } else {
+        st.digestAcc?.applyOps(fast.ops, st.messages);
+      }
       this.queueJournal(sessionId, st, fast.ops);
       return fast.ops;
     }
@@ -745,6 +777,7 @@ export class MessageStore {
     st.messages = next;
     st.rev += 1;
     st.lastMutatedAt = Date.now();
+    st.digestAcc?.applyOps(ops, st.messages);
     this.queueJournal(sessionId, st, ops);
     return ops;
   }
@@ -761,7 +794,8 @@ export class MessageStore {
       arr[existing] = msg;
       st.messages = arr;
       st.rev += 1;
-    st.lastMutatedAt = Date.now();
+      st.lastMutatedAt = Date.now();
+      st.digestAcc?.applyUpsert(msg, st.messages);
       this.queueJournal(sessionId, st, [{ op: 'put', id: msg.id, afterId: null, msg }]);
       return;
     }
@@ -770,6 +804,7 @@ export class MessageStore {
     st.messages = [...st.messages, msg];
     st.rev += 1;
     st.lastMutatedAt = Date.now();
+    st.digestAcc?.applyUpsert(msg, st.messages);
     this.queueJournal(sessionId, st, [op]);
   }
 
@@ -778,9 +813,11 @@ export class MessageStore {
     const st = this.state(sessionId);
     const idx = st.messages.findIndex((m) => m.id === id);
     if (idx < 0) return false;
+    const removed = st.messages[idx]!;
     st.messages = st.messages.filter((m) => m.id !== id);
     st.rev += 1;
     st.lastMutatedAt = Date.now();
+    st.digestAcc?.applyRemove(removed, st.messages);
     this.queueJournal(sessionId, st, [{ op: 'remove', id }]);
     return true;
   }
@@ -797,6 +834,7 @@ export class MessageStore {
     st.messages = arr;
     st.rev += 1;
     st.lastMutatedAt = Date.now();
+    st.digestAcc?.applyUpsert(next, st.messages);
     this.queueJournal(sessionId, st, [{ op: 'put', id, afterId: null, msg: next }]);
     return true;
   }
@@ -809,6 +847,7 @@ export class MessageStore {
     st.messages = st.messages.slice(0, idx + 1);
     st.rev += 1;
     st.lastMutatedAt = Date.now();
+    st.digestAcc?.reset(st.messages);
     this.queueJournal(sessionId, st, [{ op: 'truncate', afterId }]);
     return true;
   }
@@ -827,6 +866,7 @@ export class MessageStore {
     st.rev += 1;
     st.lastMutatedAt = Date.now();
     st.dirty = true;
+    st.digestAcc?.reset(st.messages);
     const copyFrom = opts?.copyTranscriptsFrom;
     this.enqueue(sessionId, st, () =>
       this.runSnapshotPass(sessionId, st, { reason: 'replaceAll', flushBefore: false, copyFrom }),
@@ -853,17 +893,53 @@ export class MessageStore {
    *  刻意**不**顺手快照：journal 本身就是完整的崩溃恢复体（重放可还原），
    *  退出时逐会话快照会让大历史会话拖慢退出；快照由 turn.ended/淘汰/阈值负责。 */
   async flushAll(): Promise<void> {
-    for (const [id, st] of this.states) {
-      this.clearAutoSnapTimer(st);
-      this.clearLegacyOffloadTimer(st);
-      this.flushJournalNow(id, st);
+    this.shuttingDown = true;
+    this.dirtyDrainQueue.length = 0;
+    let firstError: unknown;
+    let quiescent = false;
+    /** 按捕获时刻的 `st.rev` 记录失败批次，避免永久豁免失败会话后续新追加的 pendingLines。 */
+    const failedStateRev = new Map<SessionState, number>();
+    const settledChains = new WeakSet<Promise<void>>();
+    try {
+      for (let pass = 0; pass < 8; pass += 1) {
+        for (const [id, st] of this.states) {
+          this.clearAutoSnapTimer(st);
+          this.clearLegacyOffloadTimer(st);
+          if (failedStateRev.get(st) !== st.rev) this.flushJournalNow(id, st);
+        }
+        const { captured, chainEntries } = collectFlushPassChains(
+          this.states.values(),
+          this.pendingEvict.values(),
+          this.dirtyDrainPromise,
+          settledChains,
+        );
+        const settled = await Promise.allSettled(chainEntries.map((e) => e.promise));
+        for (let i = 0; i < settled.length; i += 1) {
+          const entry = chainEntries[i]!;
+          settledChains.add(entry.promise);
+          const r = settled[i]!;
+          if (r.status === 'rejected') {
+            firstError ??= r.reason;
+            if (entry.st && entry.revAtCapture !== undefined) {
+              failedStateRev.set(entry.st, entry.revAtCapture);
+            }
+          }
+        }
+        // 捕获首错后绝不提前退出：必须继续排空失败链 finally 新挂入的写链、后续新写入及其他会话直至静止。
+        if (
+          this.pendingEvict.size === 0 &&
+          !this.dirtyDrainActive &&
+          !isAnyStateBusyForFlush(this.states.values(), captured, failedStateRev)
+        ) {
+          quiescent = true;
+          break;
+        }
+      }
+    } finally {
+      this.shuttingDown = false;
     }
-    // 在飞淘汰同样要等：它们的快照写链尚未落地，漏等会在退出路径丢尾部数据
-    // （evict 现在由常驻预算高频触发，不再是 close/suspend 的稀有时刻）。
-    await Promise.allSettled([
-      ...[...this.states.values()].map((st) => st.chain),
-      ...[...this.pendingEvict.values()].map((st) => st.chain),
-    ]);
+    if (firstError !== undefined) throw firstError;
+    if (!quiescent) throw new Error('MessageStore.flushAll did not reach quiescent state');
   }
 
   /** 全量快照（原子写 .json 完成后才重置 journal —— 顺序红线），串行链尾执行。
@@ -877,20 +953,24 @@ export class MessageStore {
   async snapshot(sessionId: string, opts?: { awaitFresh?: boolean; reason?: SnapshotWriteReason }): Promise<void> {
     const st = this.states.get(sessionId);
     if (!st) return;
-    const reason = opts?.reason ?? 'explicit';
+    const reason = opts?.reason ?? (st.reconciledPending ? 'reconciled' : 'explicit');
+    const isLegacyOffload = reason === 'legacy-offload';
     // 大历史（>=4 MiB 且已有磁盘快照）的非 awaitFresh 压缩（含 turn.ended 触发）：
     //  1) 干净态直接零写入跳过（避免 58 MB 空转 stringify/重写）；
     //  2) 15s 冷却窗内且 journal 未破 2x 硬上限时：立即冲刷 journal 保障崩溃安全，并延后到冷却到期再压快照。
-    if (!opts?.awaitFresh && st.bytes >= LARGE_SNAPSHOT_COOLDOWN_MIN_BYTES && st.lastSnapshotAt > 0) {
+    //  `legacy-offload` 绕过 !dirty 与冷却；`reconciled` 一次性绕过 15s 冷却把加载期整理尽快落盘。
+    if (!opts?.awaitFresh && !isLegacyOffload && st.bytes >= LARGE_SNAPSHOT_COOLDOWN_MIN_BYTES && st.lastSnapshotAt > 0) {
       if (!st.dirty) return;
-      const { bytes: bytesLimit } = this.snapshotThresholds(st.bytes);
-      const hardBytesLimit = bytesLimit * AUTO_SNAPSHOT_HARD_BYTES_MULTIPLIER;
-      const elapsed = Date.now() - st.lastSnapshotAt;
-      if (elapsed < AUTO_SNAPSHOT_COOLDOWN_MS && st.journalBytes <= hardBytesLimit) {
-        this.flushJournalNow(sessionId, st);
-        st.deferredCompactPending = true;
-        this.armAutoSnapTimer(sessionId, st, AUTO_SNAPSHOT_COOLDOWN_MS - elapsed);
-        return;
+      if (reason !== 'reconciled') {
+        const { bytes: bytesLimit } = this.snapshotThresholds(st.bytes);
+        const hardBytesLimit = bytesLimit * AUTO_SNAPSHOT_HARD_BYTES_MULTIPLIER;
+        const elapsed = Date.now() - st.lastSnapshotAt;
+        if (elapsed < AUTO_SNAPSHOT_COOLDOWN_MS && st.journalBytes <= hardBytesLimit) {
+          this.flushJournalNow(sessionId, st);
+          st.deferredCompactPending = true;
+          this.armAutoSnapTimer(sessionId, st, AUTO_SNAPSHOT_COOLDOWN_MS - elapsed);
+          return;
+        }
       }
     }
     this.clearAutoSnapTimer(st);
@@ -922,8 +1002,18 @@ export class MessageStore {
   /** 淘汰内存驻留（快照先行，不变量 1；仅在会话不忙时由 SessionManager 调用）。
    *  返回写链 promise —— 调用方/测试需要等落盘完成时可 await。 */
   evict(sessionId: string): Promise<void> {
+    return this.evictWithResult(sessionId).then(() => undefined);
+  }
+
+  /** 淘汰内存驻留并返回真实成败：仅当快照完整落盘或会话原本干净时返回 true；
+   *  落盘失败时保留原 state 的 messages/pendingLines/dirty 并归还 states（绝不滞留 pendingEvict）。 */
+  evictWithResult(sessionId: string): Promise<boolean> {
+    return this.evictWithOutcome(sessionId).then((r) => r === 'evicted');
+  }
+
+  private evictWithOutcome(sessionId: string): Promise<'evicted' | 'revived' | 'failed'> {
     const st = this.states.get(sessionId);
-    if (!st) return Promise.resolve();
+    if (!st) return Promise.resolve('evicted');
     this.evictionsSinceStats += 1;
     this.bumpStateGen(sessionId);
     if (st.flushTimer) {
@@ -935,32 +1025,43 @@ export class MessageStore {
     // rev 单调下限：`load()` 会从 0 起算，内容戳因此回退（缓存误命中/签名倒退）。
     const floor = this.revFloor.get(sessionId) ?? 0;
     if (st.rev > floor) this.revFloor.set(sessionId, st.rev);
-    // **干净且无在飞快照的会话（绝大多数）**：无需快照，同步释放即可。这条快路径必须存在 ——
-    // 否则常驻上限会被「在飞淘汰」计数卡住而无法收敛。
-    // 若干净会话正有后台快照在飞（如存量转录外置），则必须并入 pendingEvict 等链落地，
-    // 绝不可直接摘表导致并发新 state 双链互覆或 delete() 漏等。
+    // **干净且无在飞快照的会话（绝大多数）**：无需快照，同步释放即可。
     if (!st.dirty && !st.snapInFlight) {
       this.states.delete(sessionId);
       st.messages = [];
       st.pendingLines = [];
-      return Promise.resolve();
+      return Promise.resolve('evicted');
     }
 
     // **脏会话或有在飞快照**：移入 pendingEvict 独占串行链，待快照落地并在同一同步
-    // finally 块内完成摘表与数组释放（消除 pendingEvict.delete 与清空数组间的微任务窗）。
+    // finally 块内完成摘表与数组释放（或失败归还 states）。
     const needEvictSnap = st.dirty;
     this.states.delete(sessionId);
     this.pendingEvict.set(sessionId, st);
+    let resolveResult!: (outcome: 'evicted' | 'revived' | 'failed') => void;
+    let rejectResult!: (err: unknown) => void;
+    const resultPromise = new Promise<'evicted' | 'revived' | 'failed'>((resolve, reject) => {
+      resolveResult = resolve;
+      rejectResult = reject;
+    });
     this.enqueue(sessionId, st, async () => {
+      let persistedOk = true;
+      let strictErr: unknown;
       try {
         if (st.dirty && (needEvictSnap || this.states.get(sessionId) !== st)) {
           await this.runSnapshotPass(sessionId, st, { reason: 'evict', flushBefore: true });
         }
+      } catch (err) {
+        persistedOk = false;
+        if (err instanceof PerfBudgetViolationError) strictErr = err;
+        throw err;
       } finally {
-        this.finalizeEvict(sessionId, st);
+        const outcome = this.finalizeEvict(sessionId, st, persistedOk);
+        if (strictErr !== undefined) rejectResult(strictErr);
+        else resolveResult(outcome);
       }
     });
-    return this.waitForChain(st);
+    return resultPromise;
   }
 
   /** 删除会话：连快照、journal、undo 备份与外置转录侧车目录一起清（修复孤儿残留）。 */
@@ -1057,11 +1158,21 @@ export class MessageStore {
     if (nextResident) st.messages = nextResident;
   }
 
-  private finalizeEvict(sessionId: string, st: SessionState): void {
+  private finalizeEvict(sessionId: string, st: SessionState, persistedOk: boolean): 'evicted' | 'revived' | 'failed' {
     const prevFloor = this.revFloor.get(sessionId) ?? 0;
     if (st.rev > prevFloor) this.revFloor.set(sessionId, st.rev);
     if (this.pendingEvict.get(sessionId) === st) {
       this.pendingEvict.delete(sessionId);
+    }
+    if (!persistedOk) {
+      // 落盘失败（如 ENOSPC / rename 失败）：绝不清空 messages 与 pendingLines，保持脏态；
+      // 未删除且无新 state 占位时唯一归还原 st 回 states（绝不滞留 pendingEvict）。
+      st.dirty = true;
+      if (!this.deleting.has(sessionId) && !this.states.has(sessionId)) {
+        this.states.set(sessionId, st);
+      }
+      this.bumpStateGen(sessionId);
+      return 'failed';
     }
     // 复活过的对象已在 states 中被正常读写，绝不可清空；未复活者在此同步清空，
     // 且与 pendingEvict.delete 处于同一同步块，彻底消除复活空数组微任务窗。
@@ -1069,13 +1180,15 @@ export class MessageStore {
       st.messages = [];
       st.pendingLines = [];
       this.bumpStateGen(sessionId);
+      return 'evicted';
     }
+    return 'revived';
   }
 
   /** 两阶段快照（snapshot / replaceAll / evict 统一口径）：
    *  - Phase 1（异步、零状态修改）：按需复制/原子写入不可变侧车文件；
    *  - Phase 2（严格同步、无 await）：先回填未变卡片引用，再同 tick 捕获 epoch / 水位 /
-   *    st.messages 并完成 JSON.stringify，彻底杜绝「磁盘已外置、内存仍内联、journal 写错位 delta」；
+   *    按条同步生成 itemsJson: string[]（无整包 22.7MB 拼串），杜绝状态错位；
    *  - 写盘落地后按水位重置旧 journal，仅补写快照之后新到的 ops。 */
   private async runSnapshotPass(
     sessionId: string,
@@ -1092,21 +1205,30 @@ export class MessageStore {
       }
       const offloaded = await offloadTerminalTranscripts(this.dir(), sessionId, st.messages);
       guardUnoffloadedLargeFields(sessionId, st.messages);
-      // ── Phase 2（严格同步，直到 writeSnapshot 内 JSON.stringify 完成前严禁 await）──
+      logLargeKnownSubfieldsIfNeeded(sessionId, st.messages);
+      // ── Phase 2（严格同步，直到 itemsJson 生成完成前严禁 await）──
       this.applyOffloadReplacements(st, offloaded.replacements);
       const epoch = st.rev;
       const opsAtStart = st.journalOps;
       const bytesAtStart = st.journalBytes;
       const pendingAtEpoch = st.pendingLines.length;
       st.snapshotWatermark = pendingAtEpoch;
-      const snapshot = st.messages;
-      await this.writeSnapshot(sessionId, snapshot, {
-        reason: opts.reason,
-        journalOps: opsAtStart,
-        journalBytes: bytesAtStart,
-        offloadedCards: offloaded.offloadedCards,
-        offloadedBytes: offloaded.offloadedBytes,
-      });
+      const tStringify = performance.now();
+      const itemsJson = st.messages.map((m) => JSON.stringify(m));
+      const stringifyMs = performance.now() - tStringify;
+      await this.writeSnapshot(
+        sessionId,
+        st.messages,
+        {
+          reason: opts.reason,
+          journalOps: opsAtStart,
+          journalBytes: bytesAtStart,
+          offloadedCards: offloaded.offloadedCards,
+          offloadedBytes: offloaded.offloadedBytes,
+        },
+        { itemsJson, stringifyMs },
+      );
+      st.reconciledPending = false;
       st.journalOps = Math.max(0, st.journalOps - opsAtStart);
       st.journalBytes = Math.max(0, st.journalBytes - bytesAtStart);
       if (st.rev !== epoch) {
@@ -1253,6 +1375,7 @@ export class MessageStore {
           raw.jrnRaw,
           raw.snapReadErr,
           raw.jrnReadErr,
+          raw.snapMtimeMs,
         );
         loaded.lastUsedAt = Date.now();
         this.states.set(sessionId, loaded);
@@ -1364,6 +1487,96 @@ export class MessageStore {
     if (this.pendingEvict.has(sessionId)) return;
     if (this.protectedFromEvict?.(sessionId)) return;
     this.evict(sessionId);
+  }
+
+  /**
+   * 内存压力分级回收：同步释放干净空闲会话，将空闲脏会话入队单并发异步排空器。
+   * 显式区分 scheduled / pending / completed / failed，完成前绝不虚报 reclaimed。
+   */
+  reclaimMemory(level: 'warn' | 'critical', protectId?: string): MessageStoreReclaimResult {
+    const completedDelta = this.dirtyDrainCompleted - this.dirtyDrainReportedCompleted;
+    this.dirtyDrainReportedCompleted = this.dirtyDrainCompleted;
+    if (this.shuttingDown) {
+      return {
+        cleanEvicted: 0,
+        queuedNow: 0,
+        completedDelta,
+        scheduled: this.dirtyDrainScheduled,
+        pending: this.dirtyDrainQueue.length + (this.dirtyDrainActive ? 1 : 0),
+        completed: this.dirtyDrainCompleted,
+        failed: this.dirtyDrainFailed,
+      };
+    }
+    let cleanEvicted = 0;
+    for (let guard = 0; guard < 128; guard += 1) {
+      const cleanVictim = this.pickVictim(protectId, { cleanOnly: true });
+      if (!cleanVictim) break;
+      void this.evict(cleanVictim);
+      cleanEvicted += 1;
+    }
+    const dirtyLimit = level === 'critical' ? Number.POSITIVE_INFINITY : 4;
+    let queuedNow = 0;
+    for (const [id, st] of this.states) {
+      if (queuedNow >= dirtyLimit) break;
+      if (id === protectId || !st.dirty || this.pendingEvict.has(id) || this.deleting.has(id)) continue;
+      if (this.protectedFromEvict?.(id)) continue;
+      if (!this.dirtyDrainQueue.includes(id)) {
+        this.dirtyDrainQueue.push(id);
+        this.dirtyDrainScheduled += 1;
+        queuedNow += 1;
+      }
+    }
+    this.drainDirtyReclaimQueue(protectId);
+    return {
+      cleanEvicted,
+      queuedNow,
+      completedDelta,
+      scheduled: this.dirtyDrainScheduled,
+      pending: this.dirtyDrainQueue.length + (this.dirtyDrainActive ? 1 : 0),
+      completed: this.dirtyDrainCompleted,
+      failed: this.dirtyDrainFailed,
+    };
+  }
+
+  private drainDirtyReclaimQueue(protectId?: string): void {
+    if (this.shuttingDown || this.dirtyDrainActive || this.dirtyDrainQueue.length === 0) return;
+    const nextId = this.dirtyDrainQueue.shift()!;
+    const st = this.states.get(nextId);
+    if (
+      nextId === protectId ||
+      this.deleting.has(nextId) ||
+      this.protectedFromEvict?.(nextId) ||
+      !st ||
+      !st.dirty ||
+      this.pendingEvict.has(nextId)
+    ) {
+      this.drainDirtyReclaimQueue(protectId);
+      return;
+    }
+    this.dirtyDrainActive = true;
+    const task = this.evictWithOutcome(nextId)
+      .then((outcome) => {
+        if (outcome === 'evicted') this.dirtyDrainCompleted += 1;
+        else if (outcome === 'failed') this.dirtyDrainFailed += 1;
+      })
+      .catch(() => {
+        this.dirtyDrainFailed += 1;
+      })
+      .finally(() => {
+        this.dirtyDrainActive = false;
+        if (this.dirtyDrainPromise === task) this.dirtyDrainPromise = null;
+        this.drainDirtyReclaimQueue(protectId);
+      });
+    this.dirtyDrainPromise = task;
+  }
+
+  reclaimStats(): { scheduled: number; pending: number; completed: number; failed: number } {
+    return {
+      scheduled: this.dirtyDrainScheduled,
+      pending: this.dirtyDrainQueue.length + (this.dirtyDrainActive ? 1 : 0),
+      completed: this.dirtyDrainCompleted,
+      failed: this.dirtyDrainFailed,
+    };
   }
 
   /** 常驻体量（**按堆估算**，供预算判定与观测）：磁盘字节 × 放大系数。 */
@@ -1479,8 +1692,10 @@ export class MessageStore {
     const snapFile = this.snapshotFile(sessionId);
     let snapRaw: string | undefined;
     let snapReadErr: unknown;
+    let snapMtimeMs = 0;
     if (existsSync(snapFile)) {
       try {
+        snapMtimeMs = this.statSnapshotSync(snapFile)?.mtimeMs ?? 0;
         snapRaw = readFileSync(snapFile, 'utf8');
       } catch (err) {
         snapReadErr = err;
@@ -1496,33 +1711,11 @@ export class MessageStore {
         jrnReadErr = err;
       }
     }
-    return this.buildLoadedState(sessionId, snapRaw, jrnRaw, snapReadErr, jrnReadErr);
+    return this.buildLoadedState(sessionId, snapRaw, jrnRaw, snapReadErr, jrnReadErr, snapMtimeMs);
   }
 
-  private async readRawFilesAsync(sessionId: string): Promise<{
-    snapRaw: string | undefined;
-    jrnRaw: string | undefined;
-    snapReadErr: unknown;
-    jrnReadErr: unknown;
-  }> {
-    const snapFile = this.snapshotFile(sessionId);
-    const jrnFile = this.journalFile(sessionId);
-    const [snapRes, jrnRes] = await Promise.all([
-      readFile(snapFile, 'utf8').then(
-        (raw) => ({ raw, err: undefined as unknown }),
-        (err) => ({ raw: undefined as string | undefined, err: (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : err }),
-      ),
-      readFile(jrnFile, 'utf8').then(
-        (raw) => ({ raw, err: undefined as unknown }),
-        (err) => ({ raw: undefined as string | undefined, err: (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : err }),
-      ),
-    ]);
-    return {
-      snapRaw: snapRes.raw,
-      jrnRaw: jrnRes.raw,
-      snapReadErr: snapRes.err,
-      jrnReadErr: jrnRes.err,
-    };
+  private async readRawFilesAsync(sessionId: string) {
+    return readRawSnapshotAndJournalAsync(this.snapshotFile(sessionId), this.journalFile(sessionId));
   }
 
   private buildLoadedState(
@@ -1531,112 +1724,39 @@ export class MessageStore {
     jrnRaw: string | undefined,
     snapReadErr?: unknown,
     jrnReadErr?: unknown,
+    snapMtimeMs = 0,
   ): SessionState {
-    let messages: UnifiedMessage[] = [];
-    let snapshotCorrupt = false;
-    /** 常驻体量估算：快照原始字节（最接近堆占用的可观测量，且零额外开销）。 */
-    let snapshotBytes = 0;
-    const snapFile = this.snapshotFile(sessionId);
-    if (snapReadErr !== undefined) {
-      snapshotCorrupt = true;
-      log.error('messageStore', 'snapshot corrupt, keep evidence and replay journal', { sessionId }, snapReadErr);
-      retainCorruptCopy(snapFile);
-    } else if (snapRaw !== undefined) {
-      try {
-        snapshotBytes = snapRaw.length;
-        const parsed = JSON.parse(snapRaw) as unknown;
-        if (Array.isArray(parsed)) messages = parsed as UnifiedMessage[];
-      } catch (err) {
-        // 快照损坏：留证后从空快照起放 journal —— 注意 journal 里快照后的增量
-        // （appendText/原位替换）锚在快照内容上，只能宽容重放、能捞多少捞多少。
-        snapshotCorrupt = true;
-        log.error('messageStore', 'snapshot corrupt, keep evidence and replay journal', { sessionId }, err);
-        retainCorruptCopy(snapFile);
-      }
-    }
-    const jrnFile = this.journalFile(sessionId);
-    let replayedJournal = false;
-    if (jrnReadErr !== undefined) {
-      log.error('messageStore', 'journal read failed', { sessionId }, jrnReadErr);
-    } else if (jrnRaw !== undefined) {
-      let badTail = false;
-      const lines = jrnRaw.split('\n');
-      const ops: MessageOp[] = [];
-      for (const line of lines) {
-        const t = line.trim();
-        if (!t) continue;
-        try {
-          ops.push(JSON.parse(t) as MessageOp);
-        } catch {
-          // 崩溃残行/损坏行：停在这里，之前已解析的 ops 仍是合法前缀。
-          badTail = true;
-          break;
-        }
-      }
-      if (ops.length > 0) {
-        replayedJournal = true;
-        if (snapshotCorrupt) {
-          messages = applyOpsTolerant(messages, ops, (op) => {
-            log.warn('messageStore', 'snapshot lost journal anchor; salvaging complete message', {
-              sessionId,
-              messageId: op.id,
-              afterId: op.afterId,
-            });
-            return 'append';
-          });
-        } else {
-          // 快照完好 + 锚丢失 = 中间丢 op 的真损坏： strict 重放，抛错则保快照。
-          try {
-            messages = applyOps(messages, ops);
-          } catch (err) {
-            badTail = true;
-            log.error('messageStore', 'journal strict replay failed; keep snapshot only', { sessionId }, err);
-          }
-        }
-      }
-      if (badTail) {
-        log.warn('messageStore', 'journal has corrupt tail/anchor; evidence retained', { sessionId });
-        retainCorruptCopy(jrnFile);
-      }
-    }
-    let reconciled = false;
-    if (this.reconcile) {
-      try {
-        const next = this.reconcile(messages, sessionId);
-        if (next !== messages) {
-          messages = next;
-          reconciled = true;
-        }
-      } catch (err) {
-        log.error('messageStore', 'load reconcile failed', { sessionId }, err);
-      }
-    }
+    const rec = replaySnapshotAndJournal({
+      sessionId,
+      snapFile: this.snapshotFile(sessionId),
+      jrnFile: this.journalFile(sessionId),
+      snapRaw,
+      jrnRaw,
+      snapReadErr,
+      jrnReadErr,
+      reconcile: this.reconcile,
+      retainEvidence: true,
+    });
     return {
-      messages,
+      messages: rec.messages,
       // rev 必须**单调**：归零会让 `r<rev>` 内容戳回退，usageRowCache 误命中旧行、
       // 手机端签名倒退（跨驻留态缓存键因此统一为 stamp()，rev 仅是同驻留态内的版本）。
       rev: this.revFloor.get(sessionId) ?? 0,
       lastMutatedAt: Date.now(),
       lastUsedAt: Date.now(),
-      bytes: snapshotBytes,
-      // 整理若有改动 → 标 dirty 随下次快照落地（读路径不回写磁盘：此处只标脏，
-      // 真正落盘交给随后的 turn.ended / 淘汰 / 阈值快照）。
-      // ⚠ 必须如实标脏：恒 false 会让整理结果**永不落盘**（`evict` 只在 dirty
-      // 时快照），于是每次加载都重跑同一份整理 —— 对幂等格无碍，对
-      // 「累计口径 → 逐回合增量」这类**依赖原始形态**的修复则是灾难：
-      // 内存已是增量、磁盘仍是累计，修复按磁盘原始形态重跑一次，磁盘值被
-      // 当成「本次的累计快照」再差分一遍（值被连乘削掉）。见
-      // `claude/cumulativeUsageRepair`。
-      // journal 重放同样标脏：淘汰前必须把增量固化进快照，维持「未驻留 ⇒ 快照完整」。
-      dirty: reconciled || replayedJournal,
+      bytes: rec.snapshotBytes + rec.journalBytes,
+      // 整理或 journal 重放均如实标脏，随后续 turn.ended / 淘汰 / 阈值快照落地。
+      dirty: rec.reconciled || rec.replayedJournal,
+      digestAcc: new MessageDigestAccumulator(rec.messages),
       pendingLines: [],
       journalOps: 0,
-      journalBytes: 0,
-      lastSnapshotAt: 0,
+      journalBytes: rec.journalBytes,
+      lastSnapshotAt: snapMtimeMs > 0 ? snapMtimeMs : 0,
       snapshotCount: 0,
       snapInFlight: false,
       snapshotWatermark: 0,
       deferredCompactPending: false,
+      reconciledPending: rec.reconciled,
       chain: Promise.resolve(),
     };
   }
@@ -1674,7 +1794,7 @@ export class MessageStore {
       const cur = this.states.get(nextId);
       if (!cur || cur.snapInFlight || !hasOffloadableTranscript(cur.messages)) continue;
       this.activeLegacyOffloads += 1;
-      void this.snapshot(nextId, { reason: 'auto' })
+      void this.snapshot(nextId, { reason: 'legacy-offload' })
         .catch(() => undefined)
         .finally(() => {
           this.activeLegacyOffloads -= 1;
@@ -1725,7 +1845,7 @@ export class MessageStore {
 
   /** 自动压缩快照调度：按当前快照体量自适应阈值 + 大历史（>=4 MiB）最小冷却间隔。 */
   private maybeScheduleAutoSnapshot(sessionId: string, st: SessionState): void {
-    if (st.snapInFlight) return;
+    if (this.shuttingDown || st.snapInFlight) return;
     const { ops: opsLimit, bytes: bytesLimit } = this.snapshotThresholds(st.bytes);
     if (st.journalOps <= opsLimit && st.journalBytes <= bytesLimit) return;
 
@@ -1748,7 +1868,7 @@ export class MessageStore {
     for (const op of ops) {
       const line = JSON.stringify(op);
       st.pendingLines.push(line);
-      addedBytes += line.length + 1;
+      addedBytes += Buffer.byteLength(line, 'utf8') + 1;
     }
     st.dirty = true;
     st.journalOps += ops.length;
@@ -1773,7 +1893,7 @@ export class MessageStore {
     const lines = tail.join('\n') + '\n';
     mkdirSync(this.dir(), { recursive: true });
     try {
-      await appendFileWithRetry(this.journalFile(sessionId), lines);
+      await appendJournalFileWithRetry(this.journalFile(sessionId), lines);
     } catch (err) {
       st.pendingLines = [...tail, ...st.pendingLines];
       st.dirty = true;
@@ -1795,7 +1915,7 @@ export class MessageStore {
     this.enqueue(sessionId, st, async () => {
       mkdirSync(this.dir(), { recursive: true });
       try {
-        await appendFileWithRetry(this.journalFile(sessionId), lines);
+        await appendJournalFileWithRetry(this.journalFile(sessionId), lines);
       } catch (err) {
         // 落盘彻底失败时把原序列放回缓冲头，由下次冲刷点重试。
         st.pendingLines = [...batch, ...st.pendingLines];
@@ -1826,26 +1946,34 @@ export class MessageStore {
         });
         return;
       }
-      // 其他落盘失败只记日志（与旧 saveMessages 同口径：best-effort，不炸引擎事件流）。
-      log.error('messageStore', 'persist failed', { sessionId }, err);
+      // 其他落盘失败记日志并经节流通知器上报（ENOSPC 可见告警；不炸引擎事件流）。
+      reportPersistError('messageStore', this.snapshotFile(sessionId), err);
     });
   }
 
-  /** Phase 2 写盘：首个 await 之前同步完成 JSON.stringify（与 epoch/水位同源），再原子落盘。 */
+  /** Phase 2 写盘：首个 await 之前同步按条生成 itemsJson，再流式原子落盘（记录分段耗时与真实 UTF-8 字节）。 */
   private async writeSnapshot(
     sessionId: string,
     messages: UnifiedMessage[],
     meta?: SnapshotWriteMeta,
+    precomputed?: SnapshotPrecomputed,
   ): Promise<void> {
     mkdirSync(this.dir(), { recursive: true });
     const t0 = performance.now();
-    const tStringify = performance.now();
-    const payload = JSON.stringify(messages);
-    const stringifyMs = performance.now() - tStringify;
-    await writeFileAtomic(this.snapshotFile(sessionId), payload);
+    let itemsJson: readonly string[];
+    let stringifyMs: number;
+    if (precomputed) {
+      itemsJson = precomputed.itemsJson;
+      stringifyMs = precomputed.stringifyMs;
+    } else {
+      const tStringify = performance.now();
+      itemsJson = messages.map((m) => JSON.stringify(m));
+      stringifyMs = performance.now() - tStringify;
+    }
+    const writeRes = await writeJsonArrayStringsAtomic(this.snapshotFile(sessionId), itemsJson);
     this.bumpStateGen(sessionId);
-    const writeMs = performance.now() - t0;
-    const bytes = payload.length;
+    const writeMs = precomputed ? stringifyMs + (performance.now() - t0) : performance.now() - t0;
+    const bytes = writeRes.bytes;
     const st = this.states.get(sessionId) ?? this.pendingEvict.get(sessionId);
     let sessionCount = 1;
     if (st) {
@@ -1878,6 +2006,8 @@ export class MessageStore {
       messages: messages.length,
       bytes,
       stringifyMs: Math.round(stringifyMs * 10) / 10,
+      tmpWriteMs: Math.round(writeRes.tmpWriteMs * 10) / 10,
+      renameMs: Math.round(writeRes.renameMs * 10) / 10,
       writeMs: Math.round(writeMs * 10) / 10,
       ...(offloadedCards > 0
         ? { offloadedCards, offloadedBytes: meta?.offloadedBytes ?? 0 }

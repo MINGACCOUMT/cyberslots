@@ -60,4 +60,31 @@ describe('BoundedLruCache', () => {
     expect(() => makeCache({ maxEntries: 0 })).toThrow(RangeError);
     expect(() => makeCache({ maxBytes: 0 })).toThrow(RangeError);
   });
+
+  it('trimTo supports ratio, maxEntries, maxBytes, and honors canEvict', () => {
+    const evicted: Array<[string, string]> = [];
+    const cache = new BoundedLruCache<string, string>({
+      maxEntries: 10,
+      maxBytes: 100,
+      sizeOf: (_key, value) => value.length,
+      canEvict: (key) => key !== 'pin',
+      onEvict: (key, _val, reason) => evicted.push([key, reason]),
+    });
+    cache.set('pin', '11');
+    cache.set('a', '222');
+    cache.set('b', '333');
+    cache.set('c', '444');
+    const r1 = cache.trimTo({ ratio: 0.5 });
+    expect(r1.evictedEntries).toBe(2);
+    expect(cache.has('pin')).toBe(true);
+    expect(cache.has('a')).toBe(false);
+    expect(cache.has('b')).toBe(false);
+    expect(cache.has('c')).toBe(true);
+
+    const r2 = cache.trimTo({ ratio: 0 });
+    expect(r2.evictedEntries).toBe(1);
+    expect(cache.has('c')).toBe(false);
+    expect(cache.has('pin')).toBe(true);
+    expect(evicted.some(([k]) => k === 'pin')).toBe(false);
+  });
 });

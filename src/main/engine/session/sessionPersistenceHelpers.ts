@@ -651,6 +651,11 @@ export class SessionPersistenceCoordinator {
     this.searchIndexCache.delete(sessionId);
   }
 
+  /** 内存压力分级裁剪搜索索引（warn 留 50%，critical 清空）。 */
+  reclaimSearchIndex(level: 'warn' | 'critical'): { evictedEntries: number; evictedBytes: number } {
+    return this.searchIndexCache.trimTo({ ratio: level === 'critical' ? 0 : 0.5 });
+  }
+
   async search(req: SessionSearchRequest): Promise<SearchHit[]> {
     const q = req.query.trim().toLowerCase();
     if (!q) return [];

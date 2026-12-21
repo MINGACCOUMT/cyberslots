@@ -475,7 +475,10 @@ export class SessionEventRouter {
       this.host.messageStore.flush(sessionId);
       void this.host.messageStore.snapshot(sessionId);
       if (envelope && envelope.resync !== true) {
-        const digest = this.host.messageStore.digestOf(sessionId);
+        const digest =
+          typeof this.host.messageStore.digestOfIfResident === 'function'
+            ? this.host.messageStore.digestOfIfResident(sessionId)
+            : this.host.messageStore.digestOf(sessionId);
         const last = this.host.getBatchQueue().at(-1);
         if (last && last !== envelope && last.event.type === 'user.echo') {
           envelope.digest = undefined;
