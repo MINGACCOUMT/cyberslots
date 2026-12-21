@@ -136,13 +136,65 @@ describe('resolveAntigravity', () => {
       installType: 'native',
     });
   });
+
+  it('Windows：自动探测官方 install.ps1 落点 %LOCALAPPDATA%\\agy\\bin\\agy.exe', () => {
+    const agy = 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const files = new Map<string, string>([['c:\\users\\alice\\appdata\\local\\agy\\bin\\agy.exe', '']]);
+    const fsStub: CliResolveFileSystem = {
+      isFile: (p) => files.has(win32.normalize(p).toLowerCase()),
+      accessExecutable: () => undefined,
+      readFile: () => Buffer.from(''),
+      realpath: (p) => p,
+    };
+    const opts = {
+      platform: 'win32' as const,
+      env: {
+        USERPROFILE: 'C:\\Users\\alice',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+        APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+        Path: 'C:\\Windows\\System32',
+        PATHEXT: '.EXE;.CMD',
+      },
+      fileSystem: fsStub,
+    };
+    expect(findAntigravityBinary(undefined, opts)).toBe(agy);
+    expect(resolveAntigravityCli(['acp'], undefined, opts)).toMatchObject({
+      command: agy,
+      args: ['acp'],
+      installType: 'native',
+    });
+  });
+
+  it('Windows：用户 PATH 里的 %VAR% 字面量条目按 env 展开后命中', () => {
+    const agy = 'D:\\Tools\\agy\\bin\\agy.exe';
+    const files = new Map<string, string>([['d:\\tools\\agy\\bin\\agy.exe', '']]);
+    const fsStub: CliResolveFileSystem = {
+      isFile: (p) => files.has(win32.normalize(p).toLowerCase()),
+      accessExecutable: () => undefined,
+      readFile: () => Buffer.from(''),
+      realpath: (p) => p,
+    };
+    const opts = {
+      platform: 'win32' as const,
+      env: {
+        USERPROFILE: 'C:\\Users\\alice',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+        APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+        AGY_TOOLS: 'D:\\Tools\\agy',
+        Path: '%AGY_TOOLS%\\bin',
+        PATHEXT: '.EXE;.CMD',
+      },
+      fileSystem: fsStub,
+    };
+    expect(findAntigravityBinary(undefined, opts)).toBe(agy);
+  });
 });
 
 describe('resolveAntigravity · 未安装（Windows spawn EINVAL 事故面）', () => {
-  const envKeys = ['PATH', 'HOME', 'USERPROFILE', 'APPDATA'] as const;
+  const envKeys = ['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'] as const;
   const savedEnv = new Map<string, string | undefined>();
 
-  /** 把定位面收敛到一个空目录：PATH/HOME/APPDATA 全指过去，确保本机真装的 agy 不干扰。 */
+  /** 把定位面收敛到一个空目录：PATH/HOME/APPDATA/LOCALAPPDATA 全指过去，确保本机真装的 agy 不干扰。 */
   function isolateLocations(): void {
     const empty = mkdtempSync(join(tmpdir(), 'agy-resolve-empty-'));
     dirs.push(empty);
