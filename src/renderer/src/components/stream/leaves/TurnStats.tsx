@@ -18,7 +18,19 @@ import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useT } from '../../../i18n';
 import { antigravityModelsForSession } from '../../../store/antigravityCatalogLoader';
 import { useChatStore } from '../../../store/chatStore';
+import { useBootstrapDisplayLabel } from '../../../store/bootstrapDisplayClient';
+import {
+  EMPTY_ANTIGRAVITY_MODELS,
+  EMPTY_CODEX_CATALOG,
+  EMPTY_KIMI_MODELS,
+  EMPTY_PI_MODELS,
+  useEngineLabelsContext,
+  useSessionEffortContext,
+  useSessionMetaContext,
+} from '../MessageContexts';
 import { Tip } from '../../Tip';
+
+const RESIZE_THROTTLE_MS = 200;
 
 const DEFAULT_GAP_PX = 6;
 const DEFAULT_DOT_PX = 7;
@@ -91,20 +103,43 @@ export function TurnStats({
   turnMetrics?: TurnMetrics;
 }): JSX.Element | null {
   const t = useT();
-  const engine = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.engine);
-  const sessionMeta = useChatStore((s) => s.sessions.find((m) => m.id === sessionId));
-  const sessionModelId = sessionMeta?.modelId;
-  const sessionAgySlot = sessionMeta?.antigravityAccountSlot;
-  const sessionModels = useChatStore((s) => s.ui[sessionId]?.models);
-  const sessionEffort = useChatStore((s) => s.efforts[sessionId]);
-  const codexCatalog = useChatStore((s) => s.codexCatalog);
-  const codexDefaultEffort = useChatStore((s) => s.codexDefaultEffort);
-  const opencodeCatalog = useChatStore((s) => s.opencodeCatalog);
-  const ompCatalog = useChatStore((s) => s.ompCatalog);
-  const dshCatalog = useChatStore((s) => s.dshCatalog);
-  const piModels = useChatStore((s) => s.piModels);
-  const agySlotModels = useChatStore((s) => antigravityModelsForSession(s, sessionAgySlot));
-  const agyPoolModels = useChatStore((s) => s.antigravityModels);
+  const metaCtx = useSessionMetaContext(sessionId);
+  const labelsCtx = useEngineLabelsContext();
+  const effortCtx = useSessionEffortContext(sessionId);
+
+  const storeMeta = useChatStore((s) => (metaCtx.provided ? undefined : s.sessions.find((m) => m.id === sessionId)));
+  const storeModels = useChatStore((s) => (metaCtx.provided ? undefined : s.ui[sessionId]?.models));
+  const storeEffort = useChatStore((s) => (effortCtx.provided ? undefined : s.efforts[sessionId]));
+  const storeThinking = useChatStore((s) => (effortCtx.provided ? undefined : s.ui[sessionId]?.thinking));
+  const storeCodexCatalog = useChatStore((s) => (labelsCtx.provided ? undefined : s.codexCatalog));
+  const storeCodexDefaultEffort = useChatStore((s) => (labelsCtx.provided ? undefined : s.codexDefaultEffort));
+  const storeOpencodeCatalog = useChatStore((s) => (labelsCtx.provided ? undefined : s.opencodeCatalog));
+  const storeOmpCatalog = useChatStore((s) => (labelsCtx.provided ? undefined : s.ompCatalog));
+  const storeDshCatalog = useChatStore((s) => (labelsCtx.provided ? undefined : s.dshCatalog));
+  const storePiModels = useChatStore((s) => (labelsCtx.provided ? undefined : s.piModels));
+  const storeAgyPoolModels = useChatStore((s) => (labelsCtx.provided ? undefined : s.antigravityModels));
+  const storeKimiModels = useChatStore((s) => (labelsCtx.provided ? undefined : s.kimiModels));
+  const storeClaudeLabels = useChatStore((s) => (labelsCtx.provided ? undefined : s.claudeModelLabels));
+  const storeLang = useChatStore((s) => (labelsCtx.provided ? undefined : (s.settings?.language ?? 'zh')));
+
+  const engine = metaCtx.provided ? metaCtx.engine : storeMeta?.engine;
+  const sessionModelId = metaCtx.provided ? metaCtx.modelId : storeMeta?.modelId;
+  const sessionAgySlot = metaCtx.provided ? metaCtx.antigravityAccountSlot : storeMeta?.antigravityAccountSlot;
+  const storeAgySlotModels = useChatStore((s) =>
+    metaCtx.provided ? EMPTY_ANTIGRAVITY_MODELS : antigravityModelsForSession(s, sessionAgySlot),
+  );
+  const sessionModels = metaCtx.provided ? metaCtx.models : storeModels;
+  const sessionEffort = effortCtx.provided ? effortCtx.effort : storeEffort;
+  const codexCatalog = (labelsCtx.provided ? labelsCtx.codexCatalog : storeCodexCatalog) ?? EMPTY_CODEX_CATALOG;
+  const codexDefaultEffort = labelsCtx.provided ? labelsCtx.codexDefaultEffort : storeCodexDefaultEffort;
+  const opencodeCatalog = labelsCtx.provided ? labelsCtx.opencodeCatalog : storeOpencodeCatalog;
+  const ompCatalog = labelsCtx.provided ? labelsCtx.ompCatalog : storeOmpCatalog;
+  const dshCatalog = labelsCtx.provided ? labelsCtx.dshCatalog : storeDshCatalog;
+  const piModels = (labelsCtx.provided ? labelsCtx.piModels : storePiModels) ?? EMPTY_PI_MODELS;
+  const agySlotModels = metaCtx.provided
+    ? (metaCtx.agySlotModels ?? EMPTY_ANTIGRAVITY_MODELS)
+    : storeAgySlotModels;
+  const agyPoolModels = labelsCtx.provided ? (labelsCtx.antigravityModels ?? EMPTY_ANTIGRAVITY_MODELS) : storeAgyPoolModels;
   const agyLabelModels = useMemo(
     () =>
       antigravityAccountPoolSupported(msg.engine ?? engine)
@@ -112,10 +147,10 @@ export function TurnStats({
         : agySlotModels,
     [msg.engine, engine, agySlotModels, agyPoolModels],
   );
-  const ompThinking = useChatStore((s) => s.ui[sessionId]?.thinking);
-  const kimiModels = useChatStore((s) => s.kimiModels);
-  const claudeLabels = useChatStore((s) => s.claudeModelLabels);
-  const lang = useChatStore((s) => s.settings?.language ?? 'zh');
+  const ompThinking = effortCtx.provided ? effortCtx.thinking : storeThinking;
+  const kimiModels = (labelsCtx.provided ? labelsCtx.kimiModels : storeKimiModels) ?? EMPTY_KIMI_MODELS;
+  const claudeLabels = labelsCtx.provided ? labelsCtx.claudeModelLabels : storeClaudeLabels;
+  const lang = labelsCtx.provided ? (labelsCtx.lang ?? 'zh') : (storeLang ?? 'zh');
   // 两个独立反馈态（正文 / 结论）用 key 区分，不再各声明一个 useState。
   const { isCopied, copy: copyText } = useCopyFeedback();
   const [infoOpen, setInfoOpen] = useState(false);
@@ -147,6 +182,13 @@ export function TurnStats({
   const hasStats = statsParts.length > 0;
   const hasConclusion = Boolean(conclusionText);
   const rendered = parts.length > 0 || Boolean(turnMetrics);
+  const infoEngine = msg.engine ?? engine;
+  const infoModelId = msg.modelId ?? sessionModelId ?? '';
+  const infoAgySlot =
+    antigravityAccountPoolSupported(infoEngine) && sessionAgySlot !== undefined
+      ? `#account-${sessionAgySlot}`
+      : undefined;
+  const bootstrapFallbackLabel = useBootstrapDisplayLabel(infoEngine, infoModelId, labelsCtx.cliPaths, infoAgySlot);
 
   useLayoutEffect(() => {
     if (!rendered || !hasStats) return;
@@ -198,15 +240,52 @@ export function TurnStats({
       setLayout((prev) => (wrapLayoutsEqual(prev, next) ? prev : next));
     };
 
-    check();
+    let lastCheckAt = Number.NEGATIVE_INFINITY;
+    let lastMeasuredWidth = 0;
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const runCheck = (): void => {
+      const w = containerRef.current?.clientWidth ?? 0;
+      if (w > 0) {
+        lastMeasuredWidth = w;
+        lastCheckAt = Date.now();
+      }
+      check();
+    };
 
+    runCheck();
+
+    const scheduleCheck = (): void => {
+      const w = containerRef.current?.clientWidth ?? 0;
+      if (w > 0 && w === lastMeasuredWidth) return;
+      const now = Date.now();
+      // leading + trailing 节流（契约 706③ + 800）：首帧有效宽度与窗外首次变化立即响应，窗内连续拖拽合并至尾沿。
+      if ((lastMeasuredWidth === 0 && w > 0) || now - lastCheckAt >= RESIZE_THROTTLE_MS) {
+        if (resizeTimer !== undefined) {
+          clearTimeout(resizeTimer);
+          resizeTimer = undefined;
+        }
+        runCheck();
+        return;
+      }
+      if (resizeTimer !== undefined) return;
+      resizeTimer = setTimeout(() => {
+        resizeTimer = undefined;
+        runCheck();
+      }, Math.min(RESIZE_THROTTLE_MS, Math.max(0, RESIZE_THROTTLE_MS - (now - lastCheckAt))));
+    };
     if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
-      const ro = new ResizeObserver(check);
+      const ro = new ResizeObserver(scheduleCheck);
       ro.observe(containerRef.current);
-      return () => ro.disconnect();
+      return () => {
+        ro.disconnect();
+        if (resizeTimer !== undefined) clearTimeout(resizeTimer);
+      };
     }
-    window.addEventListener('resize', check);
-    return () => window.removeEventListener('resize', check);
+    window.addEventListener('resize', scheduleCheck);
+    return () => {
+      window.removeEventListener('resize', scheduleCheck);
+      if (resizeTimer !== undefined) clearTimeout(resizeTimer);
+    };
   }, [rendered, hasStats, hasConclusion, statsKey, stoppedText, statsParts.length]);
 
   // 行内统计为空但仍有单回合指标时照常渲染：ⓘ 信息卡是这些指标的唯一入口，
@@ -221,10 +300,9 @@ export function TurnStats({
         ? t('turnStatsHintCtx')
         : undefined;
 
-  // 回合快照优先（turn_end 创建时盖章），旧消息回退会话当前引擎/模型/思考深度。
-  const infoEngine = msg.engine ?? engine;
-  const infoModelId = msg.modelId ?? sessionModelId ?? '';
-  const infoModel = modelDisplayLabel(infoEngine, infoModelId, {
+  // 回合快照优先（turn_end 创建时盖章），旧消息回退会话当前引擎/模型/思考深度；
+  // 目录尚未水合且回落原始 slug 时，仅用于展示层尝试 Display-Only 兜底名（绝不进入模型选项）。
+  const resolvedInfoModel = modelDisplayLabel(infoEngine, infoModelId, {
     codexCatalog,
     ompCatalog,
     opencodeCatalog,
@@ -236,6 +314,8 @@ export function TurnStats({
     claudeLabels,
     lang,
   });
+  const infoModel =
+    resolvedInfoModel === infoModelId && bootstrapFallbackLabel ? bootstrapFallbackLabel : resolvedInfoModel;
   // 思考深度回退：按会话当前状态重算生效档（与 EffortPicker/sendPromptTo 同一解析）。
   const currentEffort = resolveEffectiveEffort({
     engine: infoEngine,

@@ -9,7 +9,7 @@
  *  4. 积累批注后点「根据批注重审方案」发给 AI 重新规划
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, Copy, Download, GitBranch, NotebookText, Play, RefreshCw, Trash2, X } from 'lucide-react';
 
 import { sessionPolicyFor } from '@shared/sessionPolicy';
@@ -37,7 +37,9 @@ import { isPlanWorktreeIsolateBusy, usePlanWorktreeIsolate } from '../hooks/useP
 import {
   downloadMarkdown,
   extractPlanTitle,
+  parsePlanImplementState,
   resolvePlanImplementState,
+  serializePlanImplementState,
   resolvePlanImplementTipKey,
 } from '../planDoc';
 import { BrandSpinner } from './brand';
@@ -87,40 +89,22 @@ export default function PlanDocPanel({
     const m = s.sessions.find((x) => x.id === sessionId);
     return m ? sessionPolicyFor(m).allowWriteControlOps : true;
   });
-  const isRaceRole = useRaceStore((s) =>
-    Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
+  const isRaceRole = useRaceStore((s) => s.raceRoleSessionIds.has(sessionId));
+  // 单个原始值 selector（避免 3 次全量消息扫描与对象引用 React #185）。
+  const implementStateKey = useChatStore((s) =>
+    serializePlanImplementState(
+      resolvePlanImplementState({
+        status: s.sessions.find((m) => m.id === sessionId)?.status,
+        sending: !!s.sending[sessionId],
+        dispatching: !!s.dispatching[sessionId],
+        messages: s.ui[sessionId]?.messages,
+        planText: text,
+      }),
+    ),
   );
-  // 会话在途（running/sending/dispatching）时禁用「按此计划实施」。
-  // awaiting 态分流（见 resolvePlanImplementState，与 PlanDocCard 同源）：
-  //   - 无未答卡（opencode plan_exit）：放行答 Yes 解铃；
-  //   - 唯一未答卡正是本计划的 planReview 卡且恰有一个 allow_once 选项：放行并直接代理批准；
-  //   - 多个 allow_once 选项 / 其他未答卡：保持禁用并给出准确提示（不再一律误写「执行中」）。
-  const blockReason = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: text,
-    }).blockReason,
-  );
-  const proxyRequestId = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: text,
-    }).proxyRequestId,
-  );
-  const proxyOptionId = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: text,
-    }).proxyOptionId,
+  const { blockReason, proxyRequestId, proxyOptionId } = useMemo(
+    () => parsePlanImplementState(implementStateKey),
+    [implementStateKey],
   );
   // 「在 Worktree 中实施」专门用于替代源会话的 awaiting 计划审批，仅在运行/启动/投递或隔离在途时禁用。
   const isolateActionBusy = useChatStore((s) => {

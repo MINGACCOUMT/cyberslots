@@ -763,5 +763,25 @@ describe('useStickToBottom · 契约 220 比例恢复与 createScrollPositionCac
     expect(api!.atBottom).toBe(true);
     vi.useRealTimers();
   });
+
+  it('jumpToTop 同一次写入同步四基准（契约 856）：跳转打断贴底且不被后续 resize 拉回底部', async () => {
+    await render();
+    const el = scroller();
+    geo(el, 2000, 200, 1800);
+    await fireScroll(el);
+    expect(api!.atBottom).toBe(true);
+
+    await act(async () => {
+      api!.jumpToTop(400, 'auto');
+    });
+    expect(api!.atBottom).toBe(false);
+    expect(scrollTop).toBe(400);
+
+    // 后续内容增长（流式追加）：不得把视口拽回底部
+    geo(el, 2600, 200, 400);
+    await fireResize();
+    expect(scrollTop).toBe(400);
+    expect(api!.atBottom).toBe(false);
+  });
 });
 

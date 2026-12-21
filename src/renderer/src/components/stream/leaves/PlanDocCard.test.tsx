@@ -911,4 +911,41 @@ describe('PlanDocCard 1A 并排按钮', () => {
       useChatStore.setState({ setPlanPreview: origSetPlanPreview });
     }
   });
+
+  it('Batch 4: 存在 2 张未答卡且末条正是 planReview 时，仍必须返回 pending-approval（绝不误放行代理批准）', () => {
+    const msg = makePlanMsg();
+    const otherPerm: UnifiedMessage = {
+      id: 'perm-other',
+      kind: 'permission',
+      createdAt: 2,
+      turnId: 1,
+      requestId: 'req-other',
+      title: 'Run shell',
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    };
+    const planPerm: UnifiedMessage = {
+      id: 'perm-plan',
+      kind: 'permission',
+      createdAt: 3,
+      turnId: 1,
+      requestId: 'req-plan',
+      title: 'Plan Review',
+      body: msg.text,
+      planReview: true,
+      options: [
+        { optionId: 'approve', name: 'Approve', kind: 'allow_once' },
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+      ],
+    };
+    const state = resolvePlanImplementState({
+      status: 'awaiting',
+      sending: false,
+      dispatching: false,
+      planText: msg.text,
+      messages: [msg, otherPerm, planPerm],
+    });
+    expect(state.blockReason).toBe('pending-approval');
+    expect(state.proxyRequestId).toBeUndefined();
+    expect(state.proxyOptionId).toBeUndefined();
+  });
 });

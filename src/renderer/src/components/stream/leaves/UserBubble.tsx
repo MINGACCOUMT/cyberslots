@@ -27,6 +27,7 @@ import { webDebugCardKindI18nKey } from '@shared/webDebugCard';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useT, type MsgKey } from '../../../i18n';
 import { useChatStore } from '../../../store/chatStore';
+import { useUserBubbleStatusContext } from '../MessageContexts';
 import { useRaceStore } from '../../../store/raceStore';
 import { ATTACHMENT_IMAGE_RE, escapeAttr, splitChipMarkers } from '../../../chipMarkers';
 import { isAnnotationSelection, isCodeSelection, isTerminalSelection, selectionLineCount, serializeSelections } from '../../../selections';
@@ -416,11 +417,17 @@ export function resolveUndoEnabled(gate: UndoGate, persistedInStore: boolean | u
  *  还原文件、截断消息，并把提问回填输入框。另附 hover 复制提问按钮。 */
 export function UserBubble({ msg, sessionId, readOnly }: { msg: Extract<UnifiedMessage, { kind: 'user' }>; sessionId: string; readOnly?: boolean }): JSX.Element {
   const t = useT();
-  const status = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.status);
-  const archived = useChatStore((s) => !!s.sessions.find((m) => m.id === sessionId)?.archived);
-  const sending = useChatStore((s) => !!s.sending[sessionId]);
-  const dispatching = useChatStore((s) => !!s.dispatching[sessionId]);
-  const undoing = useChatStore((s) => !!s.undoing[sessionId]);
+  const statusCtx = useUserBubbleStatusContext(sessionId);
+  const storeStatus = useChatStore((s) => (statusCtx.provided ? undefined : s.sessions.find((m) => m.id === sessionId)?.status));
+  const storeArchived = useChatStore((s) => (statusCtx.provided ? false : !!s.sessions.find((m) => m.id === sessionId)?.archived));
+  const storeSending = useChatStore((s) => (statusCtx.provided ? false : !!s.sending[sessionId]));
+  const storeDispatching = useChatStore((s) => (statusCtx.provided ? false : !!s.dispatching[sessionId]));
+  const storeUndoing = useChatStore((s) => (statusCtx.provided ? false : !!s.undoing[sessionId]));
+  const status = statusCtx.provided ? statusCtx.status : storeStatus;
+  const archived = statusCtx.provided ? Boolean(statusCtx.archived) : storeArchived;
+  const sending = statusCtx.provided ? Boolean(statusCtx.sending) : storeSending;
+  const dispatching = statusCtx.provided ? Boolean(statusCtx.dispatching) : storeDispatching;
+  const undoing = statusCtx.provided ? Boolean(statusCtx.undoing) : storeUndoing;
   const [undoOpen, setUndoOpen] = useState(false);
   useEffect(() => {
     // 归档后立即收起已打开的回退确认框（双保险；入口本身已隐藏）。
@@ -453,9 +460,7 @@ export function UserBubble({ msg, sessionId, readOnly }: { msg: Extract<UnifiedM
   const [preview, setPreview] = useState<UndoPreview | null | undefined>(undefined);
   // 赛马角色会话：提问由编排器发出，回退会截断角色历史/还原文件，
   // 直接打断赛马状态机 —— 不提供「回退到此处」（泳道与主视图打开都隐藏）。
-  const isRaceRole = useRaceStore((s) =>
-    Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
-  );
+  const isRaceRole = useRaceStore((s) => s.raceRoleSessionIds.has(sessionId));
   // 忙碌判据含主进程来源的投递在途（dispatching）：见 canUndoMessage 注释。
   const busy = status === 'running' || status === 'awaiting' || sending || dispatching;
   // steer 注入前主进程已拍快照（changeTracker markPrompt），可完整回退；

@@ -38,15 +38,20 @@ export function resolvePlanImplementState(input: {
     return { proxyRequestId: undefined, proxyOptionId: undefined, blockReason: 'running' };
   }
   if (input.status === 'awaiting') {
-    const open = (input.messages ?? []).filter(
-      (m) => (m.kind === 'permission' || m.kind === 'ask_user') && m.answeredOptionId === undefined,
-    );
-    if (open.length === 0) {
+    let openCount = 0;
+    let only: Extract<UnifiedMessage, { kind: 'permission' | 'ask_user' }> | undefined;
+    for (const m of input.messages ?? []) {
+      if ((m.kind === 'permission' || m.kind === 'ask_user') && m.answeredOptionId === undefined) {
+        openCount += 1;
+        if (openCount === 1) only = m;
+        else break;
+      }
+    }
+    if (openCount === 0) {
       // opencode plan_exit 无普通审批卡，靠本按钮答 Yes 解铃。
       return { proxyRequestId: undefined, proxyOptionId: undefined, blockReason: 'none' };
     }
-    const only = open.length === 1 ? open[0] : undefined;
-    if (only?.kind === 'permission' && isPlanReviewSurface(only) && only.body === input.planText) {
+    if (openCount === 1 && only?.kind === 'permission' && isPlanReviewSurface(only) && only.body === input.planText) {
       const allowOnceOpts = only.options.filter((o) => o.kind === 'allow_once');
       if (allowOnceOpts.length === 1) {
         return {
@@ -66,6 +71,27 @@ export function resolvePlanImplementState(input: {
     return { proxyRequestId: undefined, proxyOptionId: undefined, blockReason: 'pending-approval' };
   }
   return { proxyRequestId: undefined, proxyOptionId: undefined, blockReason: 'none' };
+}
+
+/** 将 PlanImplementState 序列化为无损原始值键（单次扫描 + 零对象引用，免疫 React #185）。 */
+export function serializePlanImplementState(state: PlanImplementState): string {
+  return JSON.stringify([state.blockReason, state.proxyRequestId ?? null, state.proxyOptionId ?? null]);
+}
+
+export function parsePlanImplementState(key: string): PlanImplementState {
+  try {
+    const parsed = JSON.parse(key) as [PlanImplementBlockReason?, (string | null)?, (string | null)?];
+    if (Array.isArray(parsed)) {
+      return {
+        blockReason: (parsed[0] || 'none') as PlanImplementBlockReason,
+        proxyRequestId: typeof parsed[1] === 'string' ? parsed[1] : undefined,
+        proxyOptionId: typeof parsed[2] === 'string' ? parsed[2] : undefined,
+      };
+    }
+  } catch {
+    // fall through
+  }
+  return { blockReason: 'none', proxyRequestId: undefined, proxyOptionId: undefined };
 }
 
 /** 根据禁用原因解析准确的 Tooltip i18n 键；无需提示时返回 undefined。 */

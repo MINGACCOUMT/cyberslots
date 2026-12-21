@@ -48,7 +48,8 @@ vi.mock('../store/chatStore', () => {
 });
 
 vi.mock('../store/raceStore', () => ({
-  useRaceStore: (selector: (s: { races: Record<string, never> }) => unknown): unknown => selector({ races: {} }),
+  useRaceStore: (selector: (s: { races: Record<string, never>; raceRoleSessionIds: ReadonlySet<string> }) => unknown): unknown =>
+    selector({ races: {}, raceRoleSessionIds: new Set() }),
 }));
 
 /** 读盘转录：运行中返回两条、终态返回三条 —— 用例靠条数差证明「终态后仍在拉新数据」。

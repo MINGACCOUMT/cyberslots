@@ -92,6 +92,10 @@ export interface StickToBottomApi {
   /** 一键回到底部：先恢复跟随再平滑滚动（途中新内容由 ResizeObserver 接管）。 */
   scrollToBottom: () => void;
   /**
+   * 外部程序化跳转（刻度条 / 吸顶提问胶囊）：同一次写入同步粘性打断与位置基准（契约 856）。
+   */
+  jumpToTop: (top: number, behavior?: ScrollBehavior) => void;
+  /**
    * 外部程序化跳转（点刻度条 / 吸顶提问胶囊跳某条消息）前调用：置粘性打断并解除
    * 跟随，防止跳转落点被在途推流（drip + ResizeObserver）立刻拽回底部。
    */
@@ -703,12 +707,37 @@ export function useStickToBottom<T>(
     }
   };
 
+  const jumpToTop = (top: number, behavior: ScrollBehavior = 'smooth'): void => {
+    const el = scrollRef.current;
+    const clampedTop = Math.max(0, top);
+    pendingRestoreRatio.current = null;
+    restoreResolved.current = false;
+    switchGuard.current = false;
+    interrupted.current = true;
+    upwardGesture.current = false;
+    downwardIntent.current = false;
+    downwardAccum.current = 0;
+    stickToBottom.current = false;
+    setAtBottom(false);
+    if (!el) return;
+    if (behavior === 'smooth' && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: clampedTop, behavior: 'smooth' });
+      lastWritten.current = clampedTop;
+    } else {
+      el.scrollTop = clampedTop;
+      lastWritten.current = el.scrollTop;
+    }
+    prevScrollTop.current = el.scrollTop;
+    opts.current.onPersist?.(el, false);
+  };
+
   return {
     scrollRef,
     contentRef,
     atBottom,
     onScroll,
     scrollToBottom,
+    jumpToTop,
     interrupt: interruptFn,
     acknowledgePrependScroll,
   };

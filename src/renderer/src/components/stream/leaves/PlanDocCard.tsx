@@ -3,7 +3,7 @@
  * 从 MessageItem.tsx 抽出至 stream/leaves/（设计 §3.5 宿主叶子）。
  */
 
-import { useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Check, Copy, Download, GitBranch, Lightbulb, Maximize2, Minimize2, Play, X } from 'lucide-react';
 
 import type { UnifiedMessage } from '@shared/types';
@@ -14,7 +14,9 @@ import { useT } from '../../../i18n';
 import {
   downloadMarkdown,
   extractPlanTitle,
+  parsePlanImplementState,
   resolvePlanImplementState,
+  serializePlanImplementState,
   resolvePlanImplementTipKey,
 } from '../../../planDoc';
 import { useChatStore } from '../../../store/chatStore';
@@ -46,32 +48,20 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   // 卡时放行；running / 在途投递 / 仍有别的待答卡时保持禁用。
   // 与 PlanDocPanel 同源：awaiting 且唯一未答卡正是本计划的 planReview 单方案审批卡时直接代理批准，
   // 其余禁用场景按真实原因展示准确 Tip（不再把待授权误写为「执行中」）。
-  const blockReason = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: msg.text,
-    }).blockReason,
+  const implementStateKey = useChatStore((s) =>
+    serializePlanImplementState(
+      resolvePlanImplementState({
+        status: s.sessions.find((m) => m.id === sessionId)?.status,
+        sending: !!s.sending[sessionId],
+        dispatching: !!s.dispatching[sessionId],
+        messages: s.ui[sessionId]?.messages,
+        planText: msg.text,
+      }),
+    ),
   );
-  const proxyRequestId = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: msg.text,
-    }).proxyRequestId,
-  );
-  const proxyOptionId = useChatStore((s) =>
-    resolvePlanImplementState({
-      status: s.sessions.find((m) => m.id === sessionId)?.status,
-      sending: !!s.sending[sessionId],
-      dispatching: !!s.dispatching[sessionId],
-      messages: s.ui[sessionId]?.messages,
-      planText: msg.text,
-    }).proxyOptionId,
+  const { blockReason, proxyRequestId, proxyOptionId } = useMemo(
+    () => parsePlanImplementState(implementStateKey),
+    [implementStateKey],
   );
   // 「在 Worktree 中实施」专门用于替代源会话的 awaiting 计划审批，仅在运行/启动/投递或隔离在途时禁用。
   const isolateActionBusy = useChatStore((s) => {
@@ -80,9 +70,7 @@ export function PlanDocCard({ msg, sessionId }: { msg: Extract<UnifiedMessage, {
   });
   // 赛马角色会话：实施走赛马自己的「定稿→Builder」链路，隐藏旁路
   // 「按此计划实施」按钮；赛马视图无右侧预览面板，点卡改开弹窗预览。
-  const isRaceRole = useRaceStore((s) =>
-    Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
-  );
+  const isRaceRole = useRaceStore((s) => s.raceRoleSessionIds.has(sessionId));
   const isSidechat = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.sidechat === true);
   const allowWriteOps = useChatStore((s) => {
     const m = s.sessions.find((x) => x.id === sessionId);

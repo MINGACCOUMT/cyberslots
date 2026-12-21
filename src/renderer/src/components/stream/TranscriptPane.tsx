@@ -24,6 +24,7 @@ import type { SubagentTranscriptEntry } from '@shared/types';
 
 import { useStickToBottom } from '../../hooks/useStickToBottom';
 import { useT } from '../../i18n';
+import { UserBubbleStatusContext } from './MessageContexts';
 import { TailWindowed } from './TailWindowed';
 import {
   TranscriptItem,
@@ -179,6 +180,10 @@ export function TranscriptPane({
     // 有任务书：复位到顶部且不进入贴底跟随（首屏先读派发内容），直到用户自己滚回底缘。
     initialPosition: taskPrompt ? 'top' : 'bottom',
   });
+  const readOnlyBubbleStatus = useMemo(
+    () => ({ provided: true, sessionId, status: 'idle' as const, archived: true, sending: false, dispatching: false, undoing: false }),
+    [sessionId],
+  );
   if (!items.length && !taskPrompt?.trim() && !before && !after) {
     // 无正文但有降级说明：仍渲染，让说明可见（否则模态落进通用「无输出」空态，
     // 与「记录已被清理」语义不符）。有 before/after 时由它们承载，不进此分支。
@@ -193,6 +198,7 @@ export function TranscriptPane({
       style={style}
     >
       <div ref={stick.contentRef} className="flex min-w-0 flex-col gap-2">
+        <UserBubbleStatusContext.Provider value={readOnlyBubbleStatus}>
         {notice && <div className="text-[11px] text-ink-faint">{notice}</div>}
         {before}
         {promptHead && (
@@ -215,6 +221,7 @@ export function TranscriptPane({
           }
         />
         {after}
+        </UserBubbleStatusContext.Provider>
       </div>
     </div>
   );

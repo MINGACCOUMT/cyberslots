@@ -21,6 +21,7 @@ import type { TurnUsageCost, TurnUsageCostRequest, UnifiedMessage } from '@share
 import { toolGroupSummary } from '@shared/turnFold';
 import { summarizeTurnMetrics, type TurnMetrics } from '@shared/usageSummary';
 import { useChatStore } from '../store/chatStore';
+import { antigravityModelsForSession } from '../store/antigravityCatalogLoader';
 import { useLatchedNearViewport } from '../hooks/useLatchedNearViewport';
 import MessageItem, { Collapsible, RowIconSlot, ShellCard, SnapshotRun, ThinkingBlock, ToolLine } from './MessageItem';
 import { ACTIVITY_RAIL_AXIS_CLASS } from './RowIconSlot';
@@ -30,6 +31,12 @@ import { ActivityPreview, ActivityWindow } from './stream/ActivityWindow';
 import { ToolImages } from './stream/leaves/ToolImages';
 import { ToolRow } from './stream/ToolRow';
 import { StreamFoldContext, useFoldDefaults } from './stream/StreamFoldContext';
+import {
+  EngineLabelsContext,
+  SessionEffortContext,
+  SessionMetaContext,
+  UserBubbleStatusContext,
+} from './stream/MessageContexts';
 import { WorkedRow } from './stream/WorkedRow';
 import { BrandSpinner } from './brand';
 import { buildTurnConclusions } from './turnConclusion';
@@ -41,7 +48,12 @@ import {
   type RenderItemOf,
 } from '@shared/turnFold';
 import { collectPreSwitchErrorIds } from '@shared/engineSwitch';
-import { buildRenderItems, renderItemEqual, renderItemIds } from '@shared/streamItems';
+import { renderItemEqual, renderItemIds } from '@shared/streamItems';
+import {
+  buildRenderItemsIncremental,
+  createStreamItemsIncrementalCache,
+  type StreamItemsIncrementalCache,
+} from '@shared/streamItemsIncremental';
 import { isToolCallActive } from '@shared/toolCallActivity';
 import { foldDefaults, resolveFoldProfile } from '@shared/transcriptFold';
 import {
@@ -77,6 +89,11 @@ function turnMetricsEqual(a: TurnMetrics, b: TurnMetrics): boolean {
   );
 }
 
+const EMPTY_TURN_ENDS: UnifiedMessage[] = [];
+const EMPTY_TURN_COST_REQUESTS: TurnUsageCostRequest[] = [];
+const EMPTY_TURN_COST_STATE = { turnEnds: EMPTY_TURN_ENDS, requests: EMPTY_TURN_COST_REQUESTS };
+const EMPTY_TURN_COSTS: Record<string, TurnUsageCost> = Object.freeze({});
+
 function collectTurnEndIds(items: readonly RenderItem[], out: string[] = []): string[] {
   for (const it of items) {
     if (it.type === 'msg' && it.msg.kind === 'turn_end') out.push(it.msg.id);
@@ -96,10 +113,34 @@ function MessageList({
   fetchTurnCosts?: boolean;
   disableTranscriptHost?: boolean;
 }): JSX.Element {
+  // 订阅原始值字段而非 sessionMeta 整对象：sessions 列表克隆刷新时不击穿 MessageList / TurnStats memo。
   const status = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.status);
+  const sessionEngine = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.engine);
+  const sessionModelId = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.modelId);
+  const sessionAgySlot = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.antigravityAccountSlot);
+  const archived = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.archived === true);
+  const sessionModels = useChatStore((s) => s.ui[sessionId]?.models);
+  const agySlotModels = useChatStore((s) => antigravityModelsForSession(s, sessionAgySlot));
+  const sessionEffort = useChatStore((s) => s.efforts[sessionId]);
+  const sessionThinking = useChatStore((s) => s.ui[sessionId]?.thinking);
+  const codexCatalog = useChatStore((s) => s.codexCatalog);
+  const codexDefaultEffort = useChatStore((s) => s.codexDefaultEffort);
+  const opencodeCatalog = useChatStore((s) => s.opencodeCatalog);
+  const ompCatalog = useChatStore((s) => s.ompCatalog);
+  const dshCatalog = useChatStore((s) => s.dshCatalog);
+  const piModels = useChatStore((s) => s.piModels);
+  const antigravityModels = useChatStore((s) => s.antigravityModels);
+  const kimiModels = useChatStore((s) => s.kimiModels);
+  const claudeModelLabels = useChatStore((s) => s.claudeModelLabels);
+  const claudeCliPath = useChatStore((s) => s.settings?.claudeCliPath);
+  const dshCliPath = useChatStore((s) => s.settings?.dshCliPath);
+  const piCliPath = useChatStore((s) => s.settings?.piCliPath);
+  const antigravityCliPath = useChatStore((s) => s.settings?.antigravityCliPath);
+  const lang = useChatStore((s) => s.settings?.language ?? 'zh');
   // 启动期已发送（prompt 在途等引擎就绪）也算进行态 — 否则用户发完
   // 首条消息到回合真正开始的 1~5s 窗口内界面像死机。
   const sending = useChatStore((s) => !!s.sending[sessionId]);
+  const undoing = useChatStore((s) => !!s.undoing[sessionId]);
   const bgPending = useChatStore((s) => s.ui[sessionId]?.bgPending);
   const bgTaskActive = useChatStore((s) => hasActiveBackgroundWork(undefined, s.ui[sessionId]?.backgroundTasks?.tasks));
   const bgActive = hasActiveBackgroundWork(bgPending) || bgTaskActive;
@@ -115,18 +156,15 @@ function MessageList({
   // 发送前 sending、投递期 dispatching 与 idle/closed/error 都不算 —— 否则历史
   // 缺 turn_end 的会话会被误判成仍在跑。
   const turnActive = status === 'running' || status === 'awaiting';
-  // 单条回答费用：收集当前消息流里的 turn_end 快照，交给主进程按当前
-  // 费率表批量计算。仅当 turn_end 消息引用集合真变化时重建请求与序列化，
-  // 普通流式 text.delta 零数组分配、零 JSON.stringify、零 IPC。
+  // 单条回答费用：仅当 turn_end 引用集合真变化时重建请求数组；
+  // 删掉 JSON.stringify 版本串，直接以稳定引用 turnCostRequests 作依赖，
+  // 且 ref 快照仅在提交后 useLayoutEffect 回写（满足契约 856 + 流式零 IPC / 零 stringify）。
   const prevTurnCostRef = useRef<{
     turnEnds: UnifiedMessage[];
     requests: TurnUsageCostRequest[];
-    version: string;
-  }>({ turnEnds: [], requests: [], version: '[]' });
-  const { requests: turnCostRequests, version: turnCostVersion } = useMemo(() => {
-    if (!fetchTurnCosts) {
-      return { turnEnds: [] as UnifiedMessage[], requests: [] as TurnUsageCostRequest[], version: '[]' };
-    }
+  }>(EMPTY_TURN_COST_STATE);
+  const turnCostState = useMemo(() => {
+    if (!fetchTurnCosts) return EMPTY_TURN_COST_STATE;
     const turnEnds: UnifiedMessage[] = [];
     for (const m of messages) {
       if (m.kind === 'turn_end') turnEnds.push(m);
@@ -148,17 +186,19 @@ function MessageList({
         resolvedModel: te.resolvedModel,
       };
     });
-    const next = { turnEnds, requests, version: JSON.stringify(requests) };
-    prevTurnCostRef.current = next;
-    return next;
+    return { turnEnds, requests };
   }, [messages, fetchTurnCosts]);
+  useLayoutEffect(() => {
+    prevTurnCostRef.current = turnCostState;
+  }, [turnCostState]);
+  const turnCostRequests = turnCostState.requests;
   const userPricing = useChatStore((s) => s.settings?.userPricing);
   const pricingExcluded = useChatStore((s) => s.settings?.pricingExcluded);
-  const [turnCosts, setTurnCosts] = useState<Record<string, TurnUsageCost>>({});
+  const [turnCosts, setTurnCosts] = useState<Record<string, TurnUsageCost>>(EMPTY_TURN_COSTS);
   useEffect(() => {
     let alive = true;
     if (!fetchTurnCosts || turnCostRequests.length === 0) {
-      setTurnCosts({});
+      setTurnCosts((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_TURN_COSTS));
       return () => {
         alive = false;
       };
@@ -175,14 +215,11 @@ function MessageList({
     return () => {
       alive = false;
     };
-  }, [sessionId, turnCostVersion, userPricing, pricingExcluded, fetchTurnCosts]);
+  }, [sessionId, turnCostRequests, userPricing, pricingExcluded, fetchTurnCosts]);
 
   // 流式热路径：buildStream / 回合折叠 / 结论提取 / 活动判定都是 O(n)
   // 遍历，只在 messages 引用变化（尾替换/边界折叠）时重算；否则每次无关
   // store 更新（usage/models/草稿等）都会整段重扫长历史。
-  // 旧消息兜底：会话已真正消停（无运行回合、无后台存活/待接续）时，允许折叠层
-  // 把缺 backgroundKind/backgroundPending 的历史自发回合当作任务链终点；新消息
-  // 带精确字段时该位不参与判定。
   const taskRunSettled =
     status !== undefined &&
     status !== 'starting' &&
@@ -191,15 +228,25 @@ function MessageList({
     !sending &&
     !dispatching &&
     !bgActive;
-  const items = useMemo(
-    () => buildRenderItems(messages, { taskRunSettled, goalActive, retryPending, turnActive }),
+  const streamCacheRef = useRef<StreamItemsIncrementalCache<UnifiedMessage>>(
+    createStreamItemsIncrementalCache<UnifiedMessage>(),
+  );
+  const streamResult = useMemo(
+    () =>
+      buildRenderItemsIncremental(
+        messages,
+        { taskRunSettled, goalActive, retryPending, turnActive },
+        streamCacheRef.current,
+      ),
     [messages, taskRunSettled, goalActive, retryPending, turnActive],
   );
+  useLayoutEffect(() => {
+    streamCacheRef.current = streamResult.nextCache;
+  }, [streamResult]);
+  const items = streamResult.items;
   const turnConclusions = useMemo(() => buildTurnConclusions(messages), [messages]);
   const preSwitchErrorIds = useMemo(() => collectPreSwitchErrorIds(messages), [messages]);
-  // 单回合过程指标（API 调用 / LLM 时间 / 工具调用与耗时）：回答信息 tip 用，
-  // 与 summarizeMessages 同源（@shared/usageSummary）；逐 id 值相等复用旧对象引用，
-  // 避免流式每帧产出新对象击穿历史 turn_end 的 MessageItemMemo。
+  // 单回合过程指标：逐 id 值相等复用旧对象引用，ref 回写移至提交后 useLayoutEffect（契约 856）。
   const prevTurnMetricsRef = useRef<Map<string, TurnMetrics>>(new Map());
   const turnMetrics = useMemo(() => {
     const raw = summarizeTurnMetrics(messages);
@@ -215,81 +262,134 @@ function MessageList({
         stabilized.set(id, metrics);
       }
     }
-    if (allSame) return prev;
-    prevTurnMetricsRef.current = stabilized;
-    return stabilized;
+    return allSame ? prev : stabilized;
   }, [messages]);
-  // 「详细过程（CLI 风格）」折叠默认值：按**本会话当前引擎** × 桌面设置 ×
-  // Ctrl+O 会话临时覆盖解析（真源 @shared/transcriptFold），useMemo 稳定引用后
-  // 包住整棵列表 —— 五层折叠全部读 Context，切换设置/快捷键后未点过的节点立即跟随。
-  const sessionEngine = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.engine);
+  useLayoutEffect(() => {
+    prevTurnMetricsRef.current = turnMetrics;
+  }, [turnMetrics]);
+  // 「详细过程（CLI 风格）」折叠默认值：按本会话当前引擎 × 桌面设置 × Ctrl+O 覆盖解析。
   const verboseTranscript = useChatStore((s) => s.settings?.verboseTranscript);
   const foldOverride = useChatStore((s) => s.foldProfileOverride[sessionId]);
   const fold = useMemo(
     () => foldDefaults(resolveFoldProfile(verboseTranscript, sessionEngine, foldOverride), 'desktop'),
     [verboseTranscript, sessionEngine, foldOverride],
   );
-  // Working… 准入判据（可见进行态 ⊕ 流尾未收尾回合）已收口到共享真源，随渲染现算。
+  const metaCtxValue = useMemo(
+    () => ({
+      provided: true,
+      sessionId,
+      engine: sessionEngine,
+      modelId: sessionModelId,
+      antigravityAccountSlot: sessionAgySlot,
+      models: sessionModels,
+      agySlotModels,
+    }),
+    [sessionId, sessionEngine, sessionModelId, sessionAgySlot, sessionModels, agySlotModels],
+  );
+  const cliPaths = useMemo(
+    () => ({ claudeCliPath, dshCliPath, piCliPath, antigravityCliPath }),
+    [claudeCliPath, dshCliPath, piCliPath, antigravityCliPath],
+  );
+  const labelsCtxValue = useMemo(
+    () => ({
+      provided: true,
+      codexCatalog,
+      codexDefaultEffort,
+      opencodeCatalog,
+      ompCatalog,
+      dshCatalog,
+      piModels,
+      antigravityModels,
+      kimiModels,
+      claudeModelLabels,
+      cliPaths,
+      lang,
+    }),
+    [
+      codexCatalog,
+      codexDefaultEffort,
+      opencodeCatalog,
+      ompCatalog,
+      dshCatalog,
+      piModels,
+      antigravityModels,
+      kimiModels,
+      claudeModelLabels,
+      cliPaths,
+      lang,
+    ],
+  );
+  const effortCtxValue = useMemo(
+    () => ({ provided: true, sessionId, effort: sessionEffort, thinking: sessionThinking }),
+    [sessionId, sessionEffort, sessionThinking],
+  );
+  const bubbleStatusCtxValue = useMemo(
+    () => ({ provided: true, sessionId, status, archived, sending, dispatching, undoing }),
+    [sessionId, status, archived, sending, dispatching, undoing],
+  );
+  // 零新增 DOM 包裹层（保护 prependScrollAnchor 直接子项、RaceLane/StreamViewport gap 与 offsetTop 基准）。
   return (
-    <StreamFoldContext.Provider value={fold}>
-      {items.map((it) =>
-        it.type === 'msg' ? (
-          <div key={it.msg.id} data-msg-id={it.msg.id}>
-            <MessageItem
-              msg={it.msg}
-              sessionId={sessionId}
-              conclusionText={it.msg.kind === 'turn_end' ? (turnConclusions.get(it.msg.id) ?? '') : undefined}
-              turnCost={it.msg.kind === 'turn_end' ? turnCosts[it.msg.id] : undefined}
-              turnMetrics={it.msg.kind === 'turn_end' ? turnMetrics.get(it.msg.id) : undefined}
-              historicalPreSwitch={it.msg.kind === 'error' && preSwitchErrorIds.has(it.msg.id) ? true : undefined}
-            />
-          </div>
-        ) : it.type === 'tools' ? (
-          <div
-            key={it.id}
-            data-tool-group=""
-            data-msg-id={it.entries[0]!.id}
-            data-message-ids={it.entries.map((e) => e.id).join(' ')}
-          >
-            <ToolGroupMemo
-              entries={it.entries}
-              holdOpen={it.holdOpen}
-              awaiting={status === 'awaiting'}
-              bgActive={bgActive}
-              highlightId={highlightId}
-              highlightNonce={highlightNonce}
-            />
-          </div>
-        ) : (
-          <div
-            key={`worked-${it.key}`}
-            data-msg-id={renderItemHeadId(it)}
-            data-message-ids={renderItemIds(it).join(' ')}
-            data-worked-group=""
-          >
-            <WorkedForMemo
-              durationMs={it.durationMs}
-              stageCount={it.stageCount}
-              items={it.items}
-              sessionId={sessionId}
-              turnConclusions={turnConclusions}
-              turnCosts={turnCosts}
-              turnMetrics={turnMetrics}
-              highlightId={highlightId}
-              highlightNonce={highlightNonce}
-            />
-          </div>
-        ),
-      )}
-      {/* Working… 准入与手机端同源（@shared/turnFold.shouldShowWorkingTail）：除「无可见
-          进行态」外还必须「流尾确有未收尾回合」——只按会话状态门控时，状态投影晚于
-          消息流落地（推送乱序/丢帧）会在「已停止」统计行下留一行虚假进行态（契约 8
-          双端同构；2026-10-13 真机报障）。 */}
-      {(status === 'running' || status === 'awaiting' || sending || dispatching) && shouldShowWorkingTail(messages, { turnActive }) && <ActivityIndicator />}
-      {/* 子代理执行过程大窗宿主：挂在**折叠之上**（本层正是折叠的决策者），故卡片被折进
-          `Worked for` 后大窗照旧存活 —— 修「subagent 完成后弹窗被自动关掉」。 */}
-      {!disableTranscriptHost && <ExecTranscriptModalHost sessionId={sessionId} messages={messages} />}
-    </StreamFoldContext.Provider>
+    <SessionMetaContext.Provider value={metaCtxValue}>
+      <EngineLabelsContext.Provider value={labelsCtxValue}>
+        <SessionEffortContext.Provider value={effortCtxValue}>
+          <UserBubbleStatusContext.Provider value={bubbleStatusCtxValue}>
+            <StreamFoldContext.Provider value={fold}>
+              {items.map((it) =>
+                it.type === 'msg' ? (
+                  <div key={it.msg.id} data-msg-id={it.msg.id}>
+                    <MessageItem
+                      msg={it.msg}
+                      sessionId={sessionId}
+                      conclusionText={it.msg.kind === 'turn_end' ? (turnConclusions.get(it.msg.id) ?? '') : undefined}
+                      turnCost={it.msg.kind === 'turn_end' ? turnCosts[it.msg.id] : undefined}
+                      turnMetrics={it.msg.kind === 'turn_end' ? turnMetrics.get(it.msg.id) : undefined}
+                      historicalPreSwitch={it.msg.kind === 'error' && preSwitchErrorIds.has(it.msg.id) ? true : undefined}
+                    />
+                  </div>
+                ) : it.type === 'tools' ? (
+                  <div
+                    key={it.id}
+                    data-tool-group=""
+                    data-msg-id={it.entries[0]!.id}
+                    data-message-ids={it.entries.map((e) => e.id).join(' ')}
+                  >
+                    <ToolGroupMemo
+                      entries={it.entries}
+                      holdOpen={it.holdOpen}
+                      awaiting={status === 'awaiting'}
+                      bgActive={bgActive}
+                      highlightId={highlightId}
+                      highlightNonce={highlightNonce}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    key={`worked-${it.key}`}
+                    data-msg-id={renderItemHeadId(it)}
+                    data-message-ids={renderItemIds(it).join(' ')}
+                    data-worked-group=""
+                  >
+                    <WorkedForMemo
+                      durationMs={it.durationMs}
+                      stageCount={it.stageCount}
+                      items={it.items}
+                      sessionId={sessionId}
+                      turnConclusions={turnConclusions}
+                      turnCosts={turnCosts}
+                      turnMetrics={turnMetrics}
+                      highlightId={highlightId}
+                      highlightNonce={highlightNonce}
+                    />
+                  </div>
+                ),
+              )}
+              {(status === 'running' || status === 'awaiting' || sending || dispatching) && shouldShowWorkingTail(messages, { turnActive }) && <ActivityIndicator />}
+              {!disableTranscriptHost && <ExecTranscriptModalHost sessionId={sessionId} messages={messages} />}
+            </StreamFoldContext.Provider>
+          </UserBubbleStatusContext.Provider>
+        </SessionEffortContext.Provider>
+      </EngineLabelsContext.Provider>
+    </SessionMetaContext.Provider>
   );
 }
 

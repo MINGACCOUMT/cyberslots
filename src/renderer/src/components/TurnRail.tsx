@@ -31,6 +31,7 @@ function TurnRail({
   messages: messagesProp,
   compactHit,
   onBeforeJump,
+  onJumpToTop,
 }: {
   sessionId: string;
   scrollRef: React.RefObject<HTMLDivElement>;
@@ -40,6 +41,8 @@ function TurnRail({
   compactHit?: boolean;
   /** 跳转前回调：置粘性打断，防止落点被在途推流（drip + ResizeObserver）拽回底部。 */
   onBeforeJump?: () => void;
+  /** 可选统一滚动端口（收口到 useStickToBottom.jumpToTop，遵守契约 856）。 */
+  onJumpToTop?: (top: number, behavior?: ScrollBehavior) => void;
 }): JSX.Element | null {
   const t = useT();
   const { surface, isPortalReset } = useConversationSurfaceState();
@@ -254,9 +257,14 @@ function TurnRail({
     const scroller = scrollRef.current;
     const node = scroller?.querySelector(`[data-msg-id="${escapeCssAttrValue(id)}"]`);
     if (scroller && node instanceof HTMLElement) {
-      // 先打断跟随再跳：跳转是「用户明确要看历史」的意图，落点不得被在途推流拽回。
-      onBeforeJump?.();
-      scroller.scrollTo({ top: Math.max(0, node.offsetTop - 14), behavior: 'smooth' });
+      const top = Math.max(0, node.offsetTop - 14);
+      if (onJumpToTop) {
+        onJumpToTop(top, 'smooth');
+      } else {
+        // 先打断跟随再跳：跳转是「用户明确要看历史」的意图，落点不得被在途推流拽回。
+        onBeforeJump?.();
+        scroller.scrollTo({ top, behavior: 'smooth' });
+      }
     }
     setHoveredTurnId(null);
   };

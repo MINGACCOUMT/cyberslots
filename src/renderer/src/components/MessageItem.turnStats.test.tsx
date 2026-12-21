@@ -3,7 +3,7 @@
  */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import MessageItem from './MessageItem';
 import { useChatStore } from '../store/chatStore';
@@ -244,10 +244,16 @@ describe('TurnStats · 桌面端窄宽自适应从上行 token 换行', () => {
       expect(rows[1]!.querySelectorAll('[data-stat-sep]').length).toBe(1);
       expect(rows[1]!.textContent?.startsWith('·')).toBe(false);
 
-      // 拖拽变宽后自动恢复单行
-      await act(async () => {
-        mock.setWidth(520);
-      });
+      // 拖拽变宽后（经 200ms 尾沿节流）自动恢复单行
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          mock.setWidth(520);
+          vi.advanceTimersByTime(250);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
       expect(statsRoot.classList.contains('flex-col')).toBe(false);
       expect(statsRoot.querySelectorAll('[data-stat-row]')).toHaveLength(1);
     } finally {
@@ -281,9 +287,15 @@ describe('TurnStats · 桌面端窄宽自适应从上行 token 换行', () => {
       expect(rows[0]!.textContent?.startsWith('↑ 3.93M (91.8%)')).toBe(true);
 
       // 变宽恢复单行时保留「已停止 · ↑ ...」之间的桥接点号
-      await act(async () => {
-        mock.setWidth(560);
-      });
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          mock.setWidth(560);
+          vi.advanceTimersByTime(250);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
       expect(statsRoot.classList.contains('flex-col')).toBe(false);
       expect(statsRoot.textContent).toContain('已停止·↑ 3.93M (91.8%)');
     } finally {

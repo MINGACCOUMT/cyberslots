@@ -463,9 +463,7 @@ function QuestionCard({
   const isPlanReview = isPlanReviewSurface(msg);
   const archived = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.archived === true);
   const hasWorktree = useChatStore((s) => Boolean(s.sessions.find((m) => m.id === sessionId)?.worktree));
-  const isRaceRole = useRaceStore((s) =>
-    Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
-  );
+  const isRaceRole = useRaceStore((s) => s.raceRoleSessionIds.has(sessionId));
   const planDocMessageId = useChatStore((s) =>
     isPlanReview ? resolvePlanDocMessageId(s.ui[sessionId]?.messages, msg.requestId, msg.body) : undefined,
   );
@@ -880,9 +878,7 @@ function ApprovalCard({
   const isPlanReview = isPlanReviewSurface(msg);
   const archived = useChatStore((s) => s.sessions.find((m) => m.id === sessionId)?.archived === true);
   const hasWorktree = useChatStore((s) => Boolean(s.sessions.find((m) => m.id === sessionId)?.worktree));
-  const isRaceRole = useRaceStore((s) =>
-    Object.values(s.races).some((g) => Object.values(g.sessions).includes(sessionId)),
-  );
+  const isRaceRole = useRaceStore((s) => s.raceRoleSessionIds.has(sessionId));
   const planDocMessageId = useChatStore((s) =>
     isPlanReview ? resolvePlanDocMessageId(s.ui[sessionId]?.messages, msg.requestId, msg.body) : undefined,
   );

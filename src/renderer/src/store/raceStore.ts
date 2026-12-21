@@ -42,6 +42,8 @@ import { useTrustStore } from './trustStore';
 interface RaceState {
   /** raceId → 主进程权威只读视图模型（严格按 `(producerEpoch, seq)` 单调更新）。 */
   races: Record<string, RaceViewModel>;
+  /** 全部赛马角色会话 id 的稳定引用集合（随 races 变化重建，供消息流/审批卡 O(1) 查询）。 */
+  raceRoleSessionIds: ReadonlySet<string>;
   /** raceId → 最近消费版本游标（供丢帧检测与慢拉回落防回归）。 */
   raceCursors: Record<string, RaceSnapshotCursor>;
   /** 当前全屏打开的赛马视图；null = 不在赛马视图。 */
@@ -123,8 +125,19 @@ let unsubscribe: (() => void) | undefined;
 
 const STAGE_FLASH_MS = 2600;
 const OVERRIDE_REJECT_MS = 4500;
+const EMPTY_RACE_ROLE_SESSION_IDS: ReadonlySet<string> = new Set();
 let flashSeq = 0;
 let overrideRejectSeq = 0;
+
+function deriveRaceRoleSessionIds(races: Record<string, RaceViewModel>): ReadonlySet<string> {
+  const next = new Set<string>();
+  for (const g of Object.values(races)) {
+    for (const sid of Object.values(g.sessions)) {
+      if (sid) next.add(sid);
+    }
+  }
+  return next.size === 0 ? EMPTY_RACE_ROLE_SESSION_IDS : next;
+}
 
 function flashStage(set: SetFn, raceId: string, stage: RaceStage): void {
   const seq = ++flashSeq;
@@ -146,8 +159,10 @@ function applyPulledViewModel(set: SetFn, vm: RaceViewModel): void {
     } else {
       delete nextCursors[vm.id];
     }
+    const nextRaces = { ...s.races, [vm.id]: vm };
     return {
-      races: { ...s.races, [vm.id]: vm },
+      races: nextRaces,
+      raceRoleSessionIds: deriveRaceRoleSessionIds(nextRaces),
       raceCursors: nextCursors,
     };
   });
@@ -157,20 +172,24 @@ function clearRaceTransientError(set: SetFn, raceId: string): void {
   set((s) => {
     const cur = s.races[raceId];
     if (!cur?.error && s.errorDismissed[raceId] === undefined) return {};
+    const nextRaces = cur?.error
+      ? {
+          ...s.races,
+          [raceId]: {
+            ...cur,
+            error: undefined,
+            banner:
+              cur.banner.kind === 'error'
+                ? { ...cur.banner, kind: (cur.interrupted ? 'halted' : 'none') as 'halted' | 'none', message: undefined }
+                : cur.banner,
+          },
+        }
+      : undefined;
     return {
-      ...(cur?.error
+      ...(nextRaces
         ? {
-            races: {
-              ...s.races,
-              [raceId]: {
-                ...cur,
-                error: undefined,
-                banner:
-                  cur.banner.kind === 'error'
-                    ? { ...cur.banner, kind: cur.interrupted ? 'halted' : 'none', message: undefined }
-                    : cur.banner,
-              },
-            },
+            races: nextRaces,
+            raceRoleSessionIds: deriveRaceRoleSessionIds(nextRaces),
           }
         : {}),
       errorDismissed: { ...s.errorDismissed, [raceId]: undefined },
@@ -235,8 +254,10 @@ function applyRaceEnvelope(set: SetFn, envelope: RaceEventEnvelope): void {
           }
         : viewModel;
     const clearDismiss = event.type === 'race.error' || !resolvedVm.error;
+    const nextRaces = { ...s.races, [raceId]: resolvedVm };
     return {
-      races: { ...s.races, [raceId]: resolvedVm },
+      races: nextRaces,
+      raceRoleSessionIds: deriveRaceRoleSessionIds(nextRaces),
       raceCursors: nextCursors,
       ...(clearDismiss ? { errorDismissed: { ...s.errorDismissed, [raceId]: undefined } } : {}),
     };
@@ -248,6 +269,7 @@ function applyRaceEnvelope(set: SetFn, envelope: RaceEventEnvelope): void {
 
 export const useRaceStore = create<RaceState>((set, get) => ({
   races: {},
+  raceRoleSessionIds: EMPTY_RACE_ROLE_SESSION_IDS,
   raceCursors: {},
   activeRaceId: null,
   raceViews: {},
@@ -280,7 +302,7 @@ export const useRaceStore = create<RaceState>((set, get) => ({
         if (verdict.nextCursor) cursors[vm.id] = verdict.nextCursor;
       }
     }
-    set({ races, raceCursors: cursors });
+    set({ races, raceRoleSessionIds: deriveRaceRoleSessionIds(races), raceCursors: cursors });
     unsubscribe?.();
     unsubscribe = window.cyberslots.onRaceEvent((envelope) => applyRaceEnvelope(set, envelope));
   },

@@ -7,7 +7,7 @@
  * offsetTop 测量方式与 TurnRail 一致（scroller 为 relative 定位父）。
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { formatPinnedQuestionDocuments, formatPinnedQuestionSelections, isPinnableQuestion } from '@shared/questionPin';
 import { escapeCssAttrValue } from '@shared/turnOutline';
@@ -23,12 +23,20 @@ import { uploadedDocumentNames } from './UserDocumentChips';
 
 const RESIZE_THROTTLE_MS = 200;
 
+interface QuestionOffsetEntry {
+  id: string;
+  text: string;
+  offsetTop: number;
+  offsetHeight: number;
+}
+
 function QuestionPin({
   sessionId,
   scrollRef,
   messages: messagesProp,
   columnLayout: columnLayoutProp,
   onBeforeJump,
+  onJumpToTop,
 }: {
   sessionId: string;
   scrollRef: React.RefObject<HTMLDivElement>;
@@ -38,6 +46,8 @@ function QuestionPin({
   columnLayout?: ChatColumnMode;
   /** 跳转前回调：置粘性打断，防止落点被在途推流（drip + ResizeObserver）拽回底部。 */
   onBeforeJump?: () => void;
+  /** 可选统一滚动端口（收口到 useStickToBottom.jumpToTop，遵守契约 856）。 */
+  onJumpToTop?: (top: number, behavior?: ScrollBehavior) => void;
 }): JSX.Element | null {
   const t = useT();
   const { surface, isPortalReset } = useConversationSurfaceState();
@@ -61,6 +71,8 @@ function QuestionPin({
   // 判据（含「纯图片提问也算一问」「赛马结果不算提问」）唯一真源是 @shared/questionPin；
   // 仅当可钉住用户提问的 (id, text) 列表真正变化时才换数组引用，避免流式 assistant delta
   // 每 16ms 触发 useEffect 同步 querySelector + offsetTop 强制回流。
+  const offsetTableRef = useRef<QuestionOffsetEntry[]>([]);
+  const cachedMetricsRef = useRef<{ pinH: number; sbw: number }>({ pinH: 32, sbw: 0 });
   const prevUserMsgsRef = useRef<Array<Extract<UnifiedMessage, { kind: 'user' }>>>([]);
   const userMsgs = useMemo(() => {
     const next = (messages ?? []).filter(
@@ -80,82 +92,142 @@ function QuestionPin({
     ) {
       return prev;
     }
-    prevUserMsgsRef.current = next;
     return next;
   }, [messages]);
+  // 契约 856：跨渲染快照仅在提交后的 useLayoutEffect 同步（严禁 render/useMemo 期写 ref）。
+  useLayoutEffect(() => {
+    prevUserMsgsRef.current = userMsgs;
+  }, [userMsgs]);
 
-  // 当前钉住的提问 = 底缘已越过视口上缘的最后一条 user 消息；
-  // 同时盯住下一条提问：它的顶缘进入胶囊区域时计算上推位移，避免重叠。
-  const update = useCallback(() => {
+  // 200ms 节流重建偏移表 + 缓存 pinH/sbw（消除 rAF 滚动帧内的 querySelector 与布局回流）。
+  const rebuildTable = useCallback(() => {
     const scroller = scrollRef.current;
-    if (!scroller) return;
-    const line = scroller.scrollTop + 8;
-    let cur: { id: string; text: string } | null = null;
-    let nextTop: number | undefined; // 下一条提问顶缘相对视口的 y
+    if (!scroller) {
+      offsetTableRef.current = [];
+      return;
+    }
+    const table: QuestionOffsetEntry[] = [];
     for (const m of userMsgs) {
       const node = scroller.querySelector(`[data-msg-id="${escapeCssAttrValue(m.id)}"]`);
       if (!(node instanceof HTMLElement)) continue;
-      if (node.offsetTop + node.offsetHeight < line) {
-        const label = formatSessionLinkPlainText(m.text, m.sessionLinks).replace(/\s+/g, ' ').trim();
-        const docLabel = formatPinnedQuestionDocuments(
-          uploadedDocumentNames(m.attachments),
-          undefined,
-          t('pinnedQuestionDocument'),
-        );
-        cur = {
-          id: m.id,
-          text: label || formatPinnedQuestionSelections(m.selections) || docLabel || t('pinnedQuestionImage'),
-        };
-      } else {
-        nextTop = node.offsetTop - scroller.scrollTop;
-        break;
+      const label = formatSessionLinkPlainText(m.text, m.sessionLinks).replace(/\s+/g, ' ').trim();
+      const docLabel = formatPinnedQuestionDocuments(
+        uploadedDocumentNames(m.attachments),
+        undefined,
+        t('pinnedQuestionDocument'),
+      );
+      table.push({
+        id: m.id,
+        text: label || formatPinnedQuestionSelections(m.selections) || docLabel || t('pinnedQuestionImage'),
+        offsetTop: node.offsetTop,
+        offsetHeight: node.offsetHeight,
+      });
+    }
+    offsetTableRef.current = table;
+    const pinH = pinRef.current?.offsetHeight ?? cachedMetricsRef.current.pinH;
+    const nextSbw = scroller.offsetWidth - scroller.clientWidth;
+    cachedMetricsRef.current = { pinH: pinH > 0 ? pinH : 32, sbw: nextSbw };
+    setSbw((prev) => (prev === nextSbw ? prev : nextSbw));
+  }, [userMsgs, scrollRef, t]);
+
+  const zeroRebuildCountRef = useRef(0);
+
+  // rAF 滚动帧仅二分查偏移表（零 DOM querySelector / 零 offsetTop 强制回流）。
+  const updateFromTable = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let table = offsetTableRef.current;
+    // 首帧未排完版（或 jsdom 挂载后才注入 offsetTop/offsetHeight）时惰性补建；隐藏容器连续 2 帧全 0 熔断防空扫。
+    if (
+      table.length > 0 &&
+      zeroRebuildCountRef.current < 2 &&
+      table.every((e) => e.offsetTop === 0 && e.offsetHeight === 0)
+    ) {
+      zeroRebuildCountRef.current += 1;
+      rebuildTable();
+      table = offsetTableRef.current;
+      if (table.some((e) => e.offsetTop !== 0 || e.offsetHeight !== 0)) {
+        zeroRebuildCountRef.current = 0;
       }
     }
+    const line = scroller.scrollTop + 8;
+    let lo = 0;
+    let hi = table.length - 1;
+    let idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const entry = table[mid]!;
+      if (entry.offsetTop + entry.offsetHeight < line) {
+        idx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const cur = idx >= 0 ? { id: table[idx]!.id, text: table[idx]!.text } : null;
+    const nextEntry = table[idx + 1];
+    const nextTop = nextEntry ? nextEntry.offsetTop - scroller.scrollTop : undefined;
     setPinned((prev) => (prev?.id === cur?.id && prev?.text === cur?.text ? prev : cur));
-    // 胶囊占据顶部 8px(mt-2) + 自身高度；下一条提问顶缘侵入该区域（含 6px
-    // 间隙）时按侵入量上推，直到它越过顶缘接棒。
-    const pinH = pinRef.current?.offsetHeight ?? 32;
+    const livePinH = pinRef.current?.offsetHeight;
+    if (livePinH && livePinH > 0 && Math.abs(livePinH - cachedMetricsRef.current.pinH) > 1) {
+      cachedMetricsRef.current.pinH = livePinH;
+    }
+    const pinH = cachedMetricsRef.current.pinH;
     setPush(cur && nextTop != null ? Math.min(0, nextTop - (8 + pinH + 6)) : 0);
-    setSbw(scroller.offsetWidth - scroller.clientWidth);
-  }, [userMsgs, scrollRef, t]);
+  }, [scrollRef, rebuildTable]);
+
+  const update = useCallback(() => {
+    zeroRebuildCountRef.current = 0;
+    rebuildTable();
+    updateFromTable();
+  }, [rebuildTable, updateFromTable]);
 
   const updateRef = useRef(update);
   updateRef.current = update;
+  const updateFromTableRef = useRef(updateFromTable);
+  updateFromTableRef.current = updateFromTable;
 
-  // 滚动（rAF 节流）+ 内容高度变化（200ms 节流，避免流式期每 16ms 撞 scrollTop 写入触发强制同步回流）。
+  // 滚动（rAF 查表）+ 内容高度变化（200ms 节流重建偏移表）+ 换会话强制重建。
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
     let raf = 0;
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    const runRaf = (): void => {
+    const runScrollRaf = (): void => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => updateRef.current());
+      raf = requestAnimationFrame(() => updateFromTableRef.current());
     };
     const runResize = (): void => {
       if (resizeTimer !== undefined) return;
       resizeTimer = setTimeout(() => {
         resizeTimer = undefined;
-        runRaf();
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => updateRef.current());
       }, RESIZE_THROTTLE_MS);
     };
-    runRaf();
-    scroller.addEventListener('scroll', runRaf, { passive: true });
+    updateRef.current();
+    scroller.addEventListener('scroll', runScrollRaf, { passive: true });
     const content = scroller.firstElementChild;
     const ro = new ResizeObserver(runResize);
     if (content) ro.observe(content);
     return () => {
-      scroller.removeEventListener('scroll', runRaf);
+      scroller.removeEventListener('scroll', runScrollRaf);
       ro.disconnect();
       cancelAnimationFrame(raf);
       if (resizeTimer !== undefined) clearTimeout(resizeTimer);
     };
-  }, [scrollRef]);
+  }, [scrollRef, sessionId]);
 
-  // 消息增删（新提问/回退截断）立即重算，不等下一次滚动。
+  // 消息增删（新提问/回退截断）立即重建偏移表并重算，不等下一次滚动。
   useEffect(() => {
     updateRef.current();
   }, [userMsgs]);
+
+  // 胶囊挂载/换文案后刷新 cachedMetricsRef.pinH（不阻塞滚动热路径）。
+  useLayoutEffect(() => {
+    const h = pinRef.current?.offsetHeight;
+    if (h && h > 0) cachedMetricsRef.current.pinH = h;
+  }, [pinned?.id, pinned?.text]);
 
   if (!pinned) return null;
 
@@ -163,9 +235,14 @@ function QuestionPin({
     const scroller = scrollRef.current;
     const node = scroller?.querySelector(`[data-msg-id="${escapeCssAttrValue(pinned.id)}"]`);
     if (scroller && node instanceof HTMLElement) {
-      // 先打断跟随再跳：回看本轮提问是「用户明确要看历史」的意图，落点不得被拽回。
-      onBeforeJump?.();
-      scroller.scrollTo({ top: Math.max(0, node.offsetTop - 14), behavior: 'smooth' });
+      const top = Math.max(0, node.offsetTop - 14);
+      if (onJumpToTop) {
+        onJumpToTop(top, 'smooth');
+      } else {
+        // 先打断跟随再跳：回看本轮提问是「用户明确要看历史」的意图，落点不得被拽回。
+        onBeforeJump?.();
+        scroller.scrollTo({ top, behavior: 'smooth' });
+      }
     }
   };
 

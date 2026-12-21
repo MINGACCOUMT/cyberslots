@@ -382,6 +382,8 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
         }
         return;
       }
+      // 刻意离开底部并先置粘性打断（契约 856）：阻止会话切换 guard 与在途推流把视图拽回底部。
+      stick.interrupt();
       const beforeRect = el.getBoundingClientRect();
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
       if (el.closest('[data-worked-group], [data-tool-group], [data-snapshot-group]')) {
@@ -406,9 +408,6 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
           el.classList.remove('search-flash');
         }, 2000),
       );
-      // 刻意离开底部并置粘性打断：阻止会话切换 guard（500ms 强制贴底）与在途推流
-      // （drip + ResizeObserver）把视图拽回底部。
-      stick.interrupt();
       useChatStore.setState({ searchHighlight: null }); // 消费即清
     };
     timer = setTimeout(tryScroll, delays[0]!);

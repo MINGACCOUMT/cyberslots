@@ -30,7 +30,8 @@ export interface StreamViewportProps {
   sessionId: string;
   messages: UnifiedMessage[];
   /** 受控滚动句柄：各宿主按自身历史/可见切片与缓存策略拥有 useStickToBottom 实例。 */
-  stick: Pick<StickToBottomApi, 'scrollRef' | 'contentRef' | 'atBottom' | 'onScroll' | 'scrollToBottom' | 'interrupt'>;
+  stick: Pick<StickToBottomApi, 'scrollRef' | 'contentRef' | 'atBottom' | 'onScroll' | 'scrollToBottom' | 'interrupt'> &
+    Partial<Pick<StickToBottomApi, 'jumpToTop'>>;
   onScroll?: UIEventHandler<HTMLDivElement>;
   onBeforeJump?: () => void;
   scrollerStyle?: CSSProperties;
@@ -72,7 +73,20 @@ export function StreamViewport({
   const contextSurface = useOptionalConversationSurface();
   const stickInterruptRef = useRef(stick.interrupt);
   stickInterruptRef.current = stick.interrupt;
+  const stickJumpRef = useRef(stick.jumpToTop);
+  stickJumpRef.current = stick.jumpToTop;
+  const onBeforeJumpRef = useRef(onBeforeJump);
+  onBeforeJumpRef.current = onBeforeJump;
   const fallbackBeforeJump = useCallback(() => stickInterruptRef.current(), []);
+  const handleJumpToTop = useCallback((top: number, behavior?: ScrollBehavior) => {
+    onBeforeJumpRef.current?.();
+    if (stickJumpRef.current) {
+      stickJumpRef.current(top, behavior);
+    } else {
+      if (!onBeforeJumpRef.current) stickInterruptRef.current();
+      stick.scrollRef.current?.scrollTo({ top: Math.max(0, top), behavior: behavior ?? 'smooth' });
+    }
+  }, [stick.scrollRef]);
 
   if (surfaceProp && contextSurface && surfaceProp !== contextSurface) {
     throw new Error(
@@ -147,6 +161,7 @@ export function StreamViewport({
             scrollRef={stick.scrollRef}
             compactHit={profile.turnRail.compactHit}
             onBeforeJump={resolvedBeforeJump}
+            onJumpToTop={handleJumpToTop}
           />
         )}
         {profile.questionPin.enabled && (
@@ -155,6 +170,7 @@ export function StreamViewport({
             messages={messages}
             scrollRef={stick.scrollRef}
             onBeforeJump={resolvedBeforeJump}
+            onJumpToTop={handleJumpToTop}
           />
         )}
         {profile.backToBottom.enabled && (

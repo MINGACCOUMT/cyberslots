@@ -37,7 +37,8 @@ vi.mock('../store/chatStore', () => {
 });
 
 vi.mock('../store/raceStore', () => ({
-  useRaceStore: (selector: (s: { races: Record<string, never> }) => unknown): unknown => selector({ races: {} }),
+  useRaceStore: (selector: (s: { races: Record<string, never>; raceRoleSessionIds: ReadonlySet<string> }) => unknown): unknown =>
+    selector({ races: {}, raceRoleSessionIds: new Set() }),
 }));
 
 const roots: Root[] = [];
