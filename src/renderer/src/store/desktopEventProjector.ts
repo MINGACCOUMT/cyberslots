@@ -970,6 +970,8 @@ export function applyDesktopEnvelope(
   applyDesktopEnvelopeBatch(set, get, host, [envelope]);
 }
 
+const STATUS_SETTLING_IDLE = new Set<string>(['idle', 'error', 'closed']);
+
 function processDesktopEnvelope(
   set: DesktopSetFn,
   get: DesktopGetFn,
@@ -999,8 +1001,12 @@ function processDesktopEnvelope(
   const fallbackPermissionMode: PermissionMode =
     metaPatch?.permissionMode ?? sessionMeta?.permissionMode ?? 'default';
 
-  // 单次 mutateUi 原子合并 lastActivityAt + ops + runtimePatch，消除每信封 2–3 次连续 set() 广播风暴。
+  // 单次 mutateUi 原子合并 lastActivityAt + ops + runtimePatch + session.status 时间戳/待审批，消除每信封 2–4 次连续 set() 广播。
   const now = Date.now();
+  const isStatusEvent = event.type === 'session.status';
+  const wasTurnBusy = isStatusEvent ? host.sessionTurnBusy(get, sessionId) : false;
+  const statusEnteringBusy = isStatusEvent && !wasTurnBusy && host.isBusyStatus(event.status);
+  const statusSettlingIdle = isStatusEvent && STATUS_SETTLING_IDLE.has(event.status);
   host.mutateUi(set, sessionId, (ui) => {
     let next: SessionUiState = { ...ui, lastActivityAt: now };
     if (ops?.length) {
@@ -1024,6 +1030,14 @@ function processDesktopEnvelope(
     if (!isQueueOnly) {
       next = applyLightweightProjections(next, event);
     }
+    if (statusEnteringBusy) {
+      next = { ...next, turnStartedAt: now };
+    } else if (statusSettlingIdle) {
+      const nextPending = findPendingRequest(next.messages);
+      if (next.turnStartedAt !== undefined || next.pendingRequest !== nextPending) {
+        next = { ...next, turnStartedAt: undefined, pendingRequest: nextPending };
+      }
+    }
     return next;
   });
 
@@ -1036,7 +1050,6 @@ function processDesktopEnvelope(
 
   switch (event.type) {
     case 'session.status': {
-      const wasTurnBusy = host.sessionTurnBusy(get, sessionId);
       // 仅真正进入回合或终态（running/awaiting/error/closed）才解除衔接闩；
       // starting / idle（含冷启动完成或 OMP 权限重启就绪）不提前废除本轮代次或闩锁，
       // 正常/异常未进入 running 的收尾由 turn.ended 或 session.dispatching(false) 负责解除。
@@ -1048,10 +1061,13 @@ function processDesktopEnvelope(
       if (settlesDispatchAck) clearPromptDispatchEpoch(sessionId);
       set((s) => {
         const prevStatus = s.sessions.find((m) => m.id === sessionId)?.status;
-        const base = s.sessions.map((m) => (m.id === sessionId ? { ...m, status: event.status } : m));
         const nextDispatchAcked = settlesDispatchAck
           ? clearDispatchAckRecord(s.dispatchAcked, sessionId)
           : s.dispatchAcked;
+        if (prevStatus === event.status && nextDispatchAcked === s.dispatchAcked) return s;
+        const base = prevStatus === event.status
+          ? s.sessions
+          : s.sessions.map((m) => (m.id === sessionId ? { ...m, status: event.status } : m));
         return {
           sessions:
             event.status === 'running' && prevStatus !== 'running'
@@ -1060,18 +1076,10 @@ function processDesktopEnvelope(
           ...(nextDispatchAcked !== s.dispatchAcked ? { dispatchAcked: nextDispatchAcked } : {}),
         };
       });
-      if (!wasTurnBusy && host.isBusyStatus(event.status)) {
-        host.mutateUi(set, sessionId, (ui) => ({ ...ui, turnStartedAt: Date.now() }));
-      }
-      if (event.status === 'idle' || event.status === 'error' || event.status === 'closed') {
+      if (statusSettlingIdle) {
         const hadTurnEnded = host.activityTerminalSessions.has(sessionId);
         host.activityTerminalSessions.add(sessionId);
         host.clearActivity(set, get, sessionId);
-        host.mutateUi(set, sessionId, (ui) => {
-          const nextPending = findPendingRequest(ui.messages);
-          if (ui.turnStartedAt === undefined && ui.pendingRequest === nextPending) return ui;
-          return { ...ui, turnStartedAt: undefined, pendingRequest: nextPending };
-        });
         host.clearCancelling(set, sessionId);
         host.scheduleEvictHistories?.(set, get);
         void get().refreshWorktreePending();

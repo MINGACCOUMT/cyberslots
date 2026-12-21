@@ -169,11 +169,16 @@ export async function assertSpawnCwd(cwd: string): Promise<void> {
   if (!st.isDirectory()) throw new WorkspaceMissingError(cwd, 'file');
 }
 
+/** 单个会话 meta 的**广播**投影：剥掉 contextSeed 与协议级交接待注入标记。 */
+export function projectMetaForBroadcast(meta: SessionMeta): SessionMeta {
+  return metaNeedsBroadcastStrip(meta) ? stripMetaForBroadcast(meta) : meta;
+}
+
 /** 会话 meta 的**广播**投影：剥掉 contextSeed 与协议级交接待注入标记，并过滤内部 XAgent 子会话。 */
 export function projectMetasForBroadcast(metas: SessionMeta[]): SessionMeta[] {
   return metas
     .filter((m) => m.derivedKind !== 'xagent')
-    .map((m) => (metaNeedsBroadcastStrip(m) ? stripMetaForBroadcast(m) : m));
+    .map(projectMetaForBroadcast);
 }
 
 export interface EngineManagerSharedDeps {

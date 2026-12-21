@@ -13,6 +13,7 @@ import { exportSessionToMarkdown } from '../engine/sessionExport';
 import type { OutboxMoveDirection } from '../outbox';
 import { trustService } from '../trust/trustService';
 import { MAX_MARK_READ_BATCH } from '../app/sessionDispatch';
+import { projectMetaForBroadcast } from '../engine/session/sessionTypes';
 import { handleIpc as handle } from '../util/ipcHandle';
 import { waitForDarwinLoginShellEnv } from '../platform/loginShellPath';
 import type { IpcRegisterContext } from './types';
@@ -20,11 +21,11 @@ import type { IpcRegisterContext } from './types';
 export function registerSessionIpc({ sessions, settings, apps, xagent }: IpcRegisterContext): void {
   handle(IPC.sessionCreate, async (_e, req: SessionCreateRequest) => {
     await waitForDarwinLoginShellEnv();
-    return sessions.create(req);
+    return projectMetaForBroadcast(await sessions.create(req));
   });
   handle(IPC.trustCheck, (_e, req: TrustCheckRequest) => trustService.isTrusted(req.engine, req.cwd));
   handle(IPC.trustConfirm, (_e, req: TrustConfirmRequest) => trustService.confirm(req.engine, req.cwd));
-  handle(IPC.sessionList, () => sessions.list().filter((m) => m.derivedKind !== 'xagent'));
+  handle(IPC.sessionList, () => sessions.listForBroadcast());
   handle(IPC.sessionPrompt, async (_e, req: SessionPromptRequest) => {
     await waitForDarwinLoginShellEnv();
     return apps.sessionDispatch.prompt({
@@ -146,15 +147,15 @@ export function registerSessionIpc({ sessions, settings, apps, xagent }: IpcRegi
     );
   });
   // fork / 切引擎产出新会话时挂「定时任务去向」rail：收口在 SessionDispatchAppService。
-  handle(IPC.sessionFork, (_e, sessionId: string, opts?: { sidechat?: boolean }) =>
-    apps.sessionDispatch.forkSession(sessionId, opts),
+  handle(IPC.sessionFork, async (_e, sessionId: string, opts?: { sidechat?: boolean }) =>
+    projectMetaForBroadcast(await apps.sessionDispatch.forkSession(sessionId, opts)),
   );
   // 切引擎预检：纯测量（不建会话/不建 worktree），双端据此决定是否弹决策框。
   handle(IPC.sessionEngineSwitchPlan, (_e, sessionId: string, engine: EngineId, opts?: EngineSwitchOptions) =>
     sessions.planEngineSwitch(sessionId, engine, opts),
   );
-  handle(IPC.sessionForkEngine, (_e, sessionId: string, engine: EngineId, opts?: EngineSwitchOptions) =>
-    apps.sessionDispatch.forkToEngine(sessionId, engine, opts),
+  handle(IPC.sessionForkEngine, async (_e, sessionId: string, engine: EngineId, opts?: EngineSwitchOptions) =>
+    projectMetaForBroadcast(await apps.sessionDispatch.forkToEngine(sessionId, engine, opts)),
   );
   handle(IPC.sessionCompact, (_e, sessionId: string) => sessions.compact(sessionId));
   handle(IPC.sessionContinue, (_e, sessionId: string) => sessions.continueTurn(sessionId));

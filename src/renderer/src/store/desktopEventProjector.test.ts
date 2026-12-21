@@ -1450,9 +1450,23 @@ describe('desktopEventProjector batch coalescing & sequence continuity', () => {
     await expect(sendFail).rejects.toThrow('ipc rejected');
     expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
 
+    // 桌面 IPC 统一传 ack='dispatch'，故无显式入参时回执成功同样点亮衔接闩；
+    // delivered:false 时不点亮衔接闩且不向旧调用方额外抛错。
     const sendSync = useChatStore.getState().sendPromptTo(SID, 'sync');
     resolvePrompt({ delivered: true });
     await sendSync;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBe(true);
+
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], dispatchAcked: {} });
+    const sendAborted = useChatStore.getState().sendPromptTo(SID, 'aborted');
+    resolvePrompt({ delivered: false });
+    await sendAborted;
+    expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
+
+    useChatStore.setState({ sessions: [baseSession({ status: 'idle' })], dispatchAcked: {} });
+    const sendUntrusted = useChatStore.getState().sendPromptTo(SID, 'untrusted');
+    rejectPrompt(new Error('UNTRUSTED_WORKSPACE'));
+    await sendUntrusted;
     expect(useChatStore.getState().dispatchAcked?.[SID]).toBeUndefined();
   });
 });
