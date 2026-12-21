@@ -22,7 +22,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { Archive, Check, ChevronRight, CircleAlert, CircleHelp, GitBranch, Lock, MessagesSquare, Pencil, Pin, PinOff, Unlock } from 'lucide-react';
+import { Archive, Check, ChevronRight, CircleAlert, CircleHelp, GitBranch, Lock, MessagesSquare, Pencil, Pin, PinOff, Trash2, Unlock } from 'lucide-react';
 
 import { timeAgo } from '@shared/format';
 import { isHostRaceBadgeDismissed, type RaceViewModel } from '@shared/raceViewModel';
@@ -36,7 +36,8 @@ import {
 import type { SessionMeta } from '@shared/types';
 
 import { useChatStore } from '../../store/chatStore';
-import { runSingleSessionArchive } from '../../store/chatStoreManageActions';
+import { runSingleSessionArchive, runSingleSessionDelete, sessionActionBlockedKey } from '../../store/chatStoreManageActions';
+import { summarizeDesktopSessionDeleteWarning } from '../hostRaceDeleteWarn';
 import { useSidebarLayoutStore } from '../../store/sidebarLayoutStore';
 import { useEscClose } from '../../hooks/useEscClose';
 import { useRaceStore } from '../../store/raceStore';
@@ -467,19 +468,10 @@ export function SessionRow({
           ? t('sidechatBadgeUnreadTip')
           : t('sidechatBadgeRunningTip');
   const blocked = activity.archiveBlocked;
-  const archiveTitle = meta.locked
-    ? t('archiveBlockedLocked')
-    : activity.raceActive
-      ? t('archiveBlockedRace')
-      : activity.sidechatActive
-        ? t('archiveBlockedSidechat')
-        : meta.status === 'awaiting'
-          ? t('archiveBlockedAwaiting')
-          : meta.status === 'starting' || (activity.inFlight && meta.status !== 'running')
-            ? t('archiveBlockedStarting')
-            : meta.status === 'running'
-              ? t('archiveBlockedRunning')
-              : undefined;
+  const archiveTitleKey = sessionActionBlockedKey(meta, activity, 'archive');
+  const archiveTitle = archiveTitleKey ? t(archiveTitleKey) : undefined;
+  const deleteTitleKey = sessionActionBlockedKey(meta, activity, 'delete');
+  const deleteTitle = deleteTitleKey ? t(deleteTitleKey) : undefined;
   // 隔离 worktree 待合流状态（分支徽标高亮数据源）：冲突中（merging）琥珀、
   // 有待合流提交或未提交改动（ahead/dirty）金色、干净/无数据中性灰。表更新时
   // 只有本会话条目引用变化才触发本行重渲染（zustand selector 引用比较）。
@@ -506,9 +498,20 @@ export function SessionRow({
   // 向下展开锚在行底边下方、向上翻转锚在行顶边上方，两向均留 4px 间隙。
   const [ctxOpen, setCtxOpen] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  useEscClose(ctxOpen, () => setCtxOpen(false));
-  // 归档在菜单内的一次性确认态（与行内二段确认同语义，不共用计时器）。
-  const [ctxConfirmArchive, setCtxConfirmArchive] = useState(false);
+  // 归档/删除在菜单内共享互斥的一次性确认态（与行内归档二段确认不共用计时器）。
+  const [ctxConfirmAction, setCtxConfirmAction] = useState<'archive' | 'delete' | null>(null);
+  const closeCtx = (): void => {
+    setCtxOpen(false);
+    setCtxConfirmAction(null);
+  };
+  useEscClose(ctxOpen, closeCtx);
+  const ctxConfirmArchive = !blocked && ctxConfirmAction === 'archive';
+  const ctxConfirmDelete = !blocked && ctxConfirmAction === 'delete';
+  // 懒读赛马警告：仅右键菜单打开时读取，避免随无关赛马流式帧重渲染整行。
+  const ctxDeleteWarnText = useMemo(
+    () => (ctxOpen ? summarizeDesktopSessionDeleteWarning(useRaceStore.getState().races, meta.id, t).warningText : null),
+    [ctxOpen, meta.id, t],
+  );
   // —— F2 / 菜单「重命名」的原位内联编辑 ——
   const [renaming, setRenaming] = useState(false);
   const sessionLinkEnabled = useSessionLinkStore((s) => s.settings.enabled);
@@ -537,7 +540,7 @@ export function SessionRow({
     return () => cancelAnimationFrame(id);
   }, [renaming]);
 
-  // 侧栏不提供删除 — 只能归档；彻底删除去「已归档」页操作。
+  // 行内悬浮按钮仅保留归档（二段确认）；直接删除位于右键菜单「归档对话」下方（原地二段确认）。
   const onArchive = (e: React.MouseEvent): void => {
     e.stopPropagation();
     if (blocked) return;
@@ -553,7 +556,7 @@ export function SessionRow({
   };
 
   const startRename = (): void => {
-    setCtxOpen(false);
+    closeCtx();
     renameCancelled.current = false;
     setDraft(meta.title);
     setRenaming(true);
@@ -580,24 +583,32 @@ export function SessionRow({
     commitRename();
   };
 
-  // 行级动作（右键菜单四项）：一律走 store 的单例 action，不在行内另存副本。
+  // 行级动作（右键菜单五项）：一律走 store 的单例 action，不在行内另存副本。
   const onMenuPin = (): void => {
-    setCtxOpen(false);
+    closeCtx();
     void useChatStore.getState().pinSession(meta.id, !meta.pinned);
   };
   const onMenuLock = (): void => {
-    setCtxOpen(false);
+    closeCtx();
     void useChatStore.getState().lockSession(meta.id, !meta.locked);
   };
   const onMenuArchive = (): void => {
     if (blocked) return;
     if (!ctxConfirmArchive) {
-      setCtxConfirmArchive(true);
+      setCtxConfirmAction('archive');
       return;
     }
-    setCtxOpen(false);
-    setCtxConfirmArchive(false);
+    closeCtx();
     runSingleSessionArchive(archiveSession, meta.id, true);
+  };
+  const onMenuDelete = (): void => {
+    if (blocked) return;
+    if (!ctxConfirmDelete) {
+      setCtxConfirmAction('delete');
+      return;
+    }
+    closeCtx();
+    runSingleSessionDelete(useChatStore.getState().requestDeleteSession, meta.id);
   };
 
   const menuItemCls =
@@ -634,7 +645,7 @@ export function SessionRow({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        setCtxConfirmArchive(false);
+        setCtxConfirmAction(null);
         setCtxOpen(true);
       }}
       cardClassName={`group relative flex min-w-0 flex-1 cursor-pointer items-baseline gap-2 rounded-md py-1.5 pl-2 pr-1 text-ui text-ink transition-colors ${
@@ -811,8 +822,8 @@ export function SessionRow({
         </span>
       </SessionTreeRowShell>
 
-      {/* 右键上下文菜单：不增加行内常驻拥挤元素，高频动作（置顶/重命名/锁定/归档）
-          走指针锚定的 PopoverSurface（airspace 统一收口，契约 445）。 */}
+      {/* 右键上下文菜单：不增加行内常驻拥挤元素，高频动作（置顶/重命名/锁定/归档/删除）
+          走目标行矩形锚定的 PopoverSurface（airspace 统一收口，契约 445）。 */}
       <PopoverSurface
         open={ctxOpen}
         anchorRef={cardRef}
@@ -823,24 +834,24 @@ export function SessionRow({
         z="z-50"
         backdropZ="z-10"
         animated={false}
-        onDismiss={() => setCtxOpen(false)}
+        onDismiss={closeCtx}
         source="sidebar.sessionMenu"
-        className="w-44 max-h-[min(70vh,430px)] overflow-y-auto overscroll-contain scroll-quiet rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl"
+        className="w-max min-w-44 max-w-[min(18rem,calc(100vw-16px))] max-h-[min(70vh,430px)] overflow-y-auto overscroll-contain scroll-quiet rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl"
       >
         <button onClick={onMenuPin} className={`${menuItemCls} text-ink hover:bg-bg-hover`}>
-          {meta.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+          {meta.pinned ? <PinOff size={13} className="shrink-0" /> : <Pin size={13} className="shrink-0" />}
           {meta.pinned ? t('unpinChat') : t('pinChat')}
         </button>
         <button
           onClick={startRename}
           className={`${menuItemCls} text-ink hover:bg-bg-hover`}
         >
-          <Pencil size={13} />
+          <Pencil size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{t('renameChat')}</span>
           <span className="shrink-0 text-[10.5px] text-ink-faint">F2</span>
         </button>
         <button onClick={onMenuLock} className={`${menuItemCls} text-ink hover:bg-bg-hover`}>
-          {meta.locked ? <Unlock size={13} /> : <Lock size={13} />}
+          {meta.locked ? <Unlock size={13} className="shrink-0" /> : <Lock size={13} className="shrink-0" />}
           {meta.locked ? t('unlockChat') : t('lockChat')}
         </button>
         <button
@@ -850,14 +861,37 @@ export function SessionRow({
             ? 'cursor-not-allowed text-ink-faint/50'
             : ctxConfirmArchive
               ? 'bg-warn/15 text-warn'
-              : 'text-err hover:bg-bg-hover'
+              : 'text-ink hover:bg-bg-hover'
             }`}
         >
-          {ctxConfirmArchive ? <Check size={13} /> : <Archive size={13} />}
+          {ctxConfirmArchive ? <Check size={13} className="shrink-0" /> : <Archive size={13} className="shrink-0" />}
           <span className="min-w-0 flex-1 truncate">
             {blocked ? (archiveTitle ?? t('archiveBlockedBusy')) : ctxConfirmArchive ? t('confirmArchive') : t('archiveChat')}
           </span>
         </button>
+        <Tip
+          content={blocked ? (deleteTitle ?? t('deleteBlockedBusy')) : (ctxDeleteWarnText ?? undefined)}
+          side="right"
+        >
+          <button
+            onClick={onMenuDelete}
+            disabled={blocked}
+            onMouseLeave={() => {
+              if (ctxConfirmDelete) setCtxConfirmAction(null);
+            }}
+            className={`${menuItemCls} ${blocked
+              ? 'cursor-not-allowed text-ink-faint/50'
+              : ctxConfirmDelete
+                ? 'bg-warn/15 text-warn'
+                : 'text-err hover:bg-bg-hover'
+              }`}
+          >
+            {ctxConfirmDelete ? <Check size={13} className="shrink-0" /> : <Trash2 size={13} className="shrink-0" />}
+            <span className="min-w-0 flex-1 truncate">
+              {ctxConfirmDelete ? t('confirmDelete') : t('deleteChat')}
+            </span>
+          </button>
+        </Tip>
       </PopoverSurface>
     </>
   );

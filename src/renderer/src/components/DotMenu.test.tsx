@@ -10,7 +10,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Archive, FolderPlus, Layers, Pencil } from 'lucide-react';
+import { Archive, FolderPlus, Layers, Pencil, Trash2 } from 'lucide-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import DotMenu from './DotMenu';
@@ -131,6 +131,45 @@ describe('DotMenu 图标防挤压与交互契约', () => {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('closeOnConfirm=true 时二次确认执行后自动关闭菜单', async () => {
+    const onDelete = vi.fn();
+    const onOpenChange = vi.fn();
+    const { container } = await mount(
+      <DotMenu
+        onOpenChange={onOpenChange}
+        items={[
+          {
+            icon: <Trash2 size={13} />,
+            label: 'Delete chat',
+            confirmLabel: 'Click again to delete',
+            danger: true,
+            closeOnConfirm: true,
+            onClick: onDelete,
+          },
+        ]}
+      />,
+    );
+
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.click();
+    });
+
+    const panel = document.body.querySelector('div.z-20') as HTMLElement;
+    const deleteBtn = [...panel.querySelectorAll('button')].find((b) => b.textContent?.includes('Delete chat'))!;
+    await act(async () => {
+      deleteBtn.click();
+    });
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(deleteBtn.textContent).toContain('Click again to delete');
+
+    await act(async () => {
+      deleteBtn.click();
+    });
+    expect(onDelete).toHaveBeenCalledOnce();
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 });
