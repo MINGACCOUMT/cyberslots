@@ -4,7 +4,7 @@
  * 设计不变量（V2+）：
  *  - 绝不修改 `~/.codex/config.toml`：切换仅作用于单条会话的 `meta.codexProviderId`；
  *  - 与 `setModel` 共用 `runSerializedModelWrite` 锁、与 runtime 启动/切号共用 `serializeProviderHandover` 锁，杜绝竞态；
- *  - 有历史消息或已绑定引擎线程时默认直接重建并携带本地历史继续；仅显式传 `confirmRebuild: false` 时以 `CONFIRM_REBUILD_REQUIRED` 拒绝；
+ *  - 有真实对话历史（或待 fork 上下文）时默认直接重建并携带本地历史继续；新建预热空会话（虽有预热 engineSessionId 但无对话消息）免重建公告与种子，静默重启新 Provider 线程；仅显式传 `confirmRebuild: false` 且有历史时以 `CONFIRM_REBUILD_REQUIRED` 拒绝；
  *  - 写盘走严格 `persistMetasOrThrow()`，失败同步回滚全部已改字段；
  *  - 关闭旧进程在 `handovering` 态下执行（保留 Outbox 队列与后台任务、不广播 `destroyed`）。
  */
@@ -376,7 +376,10 @@ export async function switchCodexSessionProvider(
       return;
     }
 
-    const hadHistory = Boolean(s.meta.engineSessionId) || host.getMessages(sessionId).length > 0;
+    // 新建空会话在预热期即会分配 engineSessionId，不能把预热线程 ID 当作对话历史；
+    // 仅当存在非系统对话消息或待续接的 fork 上下文时才走重建公告与上下文种子流程（空会话仍照常清 engineSessionId 并关闭旧进程）。
+    const hadHistory =
+      Boolean(s.meta.forkPendingFromId) || host.getMessages(sessionId).some((m) => m.kind !== 'system');
     if (hadHistory && req.confirmRebuild === false) {
       throw new ProviderSwitchConfirmRequiredError(providerLabelNow, resolved.modelId);
     }

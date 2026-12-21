@@ -697,7 +697,7 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
                     ...(result.pinned !== false ? { codexProviderId: result.providerId } : {}),
                     modelId: result.modelId,
                     effort: result.effort,
-                    ...(result.rebuiltThread ? { engineSessionId: undefined, engineSessionCwd: undefined } : {}),
+                    ...(providerChanged ? { engineSessionId: undefined, engineSessionCwd: undefined } : {}),
                   }
                 : item,
             ),

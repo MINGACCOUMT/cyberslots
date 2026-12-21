@@ -39,6 +39,8 @@ export const INIT_TIMEOUT_MS = 30_000;
 export const SUBAGENT_PROGRESS_LINE_TAIL = 8 * 1024;
 /** 本程序打开 `-c features.default_mode_request_user_input=true` 时 codex 的例行提示。 */
 export const UNDER_DEV_FEATURES_RE = /under-development features enabled/i;
+/** 第三方 Provider 模型未登记在 Codex model_catalog_json 或内置模型表时，codex 回落默认元数据的例行提示。 */
+export const MODEL_METADATA_FALLBACK_RE = /model metadata for .+ not found\.?\s*defaulting to fallback metadata/i;
 
 /** 引擎告警去重表上限（同一会话每条只报一次）。 */
 export const SURFACED_WARNING_MAX = 32;

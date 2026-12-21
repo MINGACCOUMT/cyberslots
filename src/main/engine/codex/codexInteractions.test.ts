@@ -266,7 +266,7 @@ describe('CodexInteractions', () => {
     await expect(pending).resolves.toEqual({ answers: {} });
   });
 
-  it('deduplicates warnings and filters under-development noise', () => {
+  it('deduplicates warnings and filters under-development and fallback-metadata noise', () => {
     const { host, events } = createHost();
     const interactions = new CodexInteractions(host);
 
@@ -274,10 +274,29 @@ describe('CodexInteractions', () => {
       method: 'configWarning',
       summary: 'Under-development features enabled: multi_agent',
     });
+    interactions.surfaceEngineWarning({
+      method: 'warning',
+      summary:
+        'Model metadata for `k3.1-pro` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.',
+    });
+    interactions.surfaceEngineWarning({
+      method: 'warning',
+      summary: "Model metadata for 'deepseek-chat' not found. Defaulting to fallback metadata.",
+    });
     interactions.surfaceEngineWarning({ method: 'configWarning', summary: 'Custom MCP server warning' });
     interactions.surfaceEngineWarning({ method: 'configWarning', summary: 'Custom MCP server warning' });
+    interactions.surfaceEngineWarning({ method: 'warning', summary: 'Provider rate limit approaching' });
     const notices = events.filter((e) => e.type === 'system.notice');
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ type: 'system.notice', turnId: -1 });
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toMatchObject({
+      type: 'system.notice',
+      turnId: -1,
+      text: expect.stringContaining('Custom MCP server warning'),
+    });
+    expect(notices[1]).toMatchObject({
+      type: 'system.notice',
+      turnId: -1,
+      text: expect.stringContaining('Provider rate limit approaching'),
+    });
   });
 });

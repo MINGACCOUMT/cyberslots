@@ -22,6 +22,7 @@ import {
   type QuestionSettleReason,
 } from '../lifecycle/questionFlowController';
 import {
+  MODEL_METADATA_FALLBACK_RE,
   SURFACED_WARNING_MAX,
   UNDER_DEV_FEATURES_RE,
   type PendingApproval,
@@ -124,6 +125,10 @@ export class CodexInteractions {
     if (!summary) return;
     if (UNDER_DEV_FEATURES_RE.test(summary)) {
       log.debug('engine.codex', 'under-development feature notice suppressed', { method: w.method });
+      return;
+    }
+    if (MODEL_METADATA_FALLBACK_RE.test(summary)) {
+      log.debug('engine.codex', 'model metadata fallback notice suppressed', { method: w.method });
       return;
     }
     const key = `${w.method}:${summary}`;

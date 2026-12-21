@@ -177,6 +177,63 @@ describe('switchCodexSessionProvider', () => {
     expect(l2.meta.effort).toBe('high');
   });
 
+  it('treats pre-warmed empty session (with engineSessionId and no conversation messages) as zero-turn without rebuild notice', async () => {
+    const home = makeCodexHome(VALID_MULTI_TOML);
+    const { host, live, spies } = makeHost({
+      home,
+      meta: { engineSessionId: 'thr_prewarm', engineSessionCwd: '/tmp/ws' },
+      messages: [{ kind: 'system', id: 'sys-1', turnId: -1, text: 'startup info', createdAt: 1 }],
+    });
+
+    const res = await switchCodexSessionProvider(host, {
+      sessionId: 's1',
+      providerId: 'deepseek',
+      modelId: 'deepseek-chat',
+      confirmRebuild: false,
+    });
+
+    expect(res).toMatchObject({
+      sessionId: 's1',
+      providerId: 'deepseek',
+      providerLabel: 'DeepSeek',
+      modelId: 'deepseek-chat',
+      rebuiltThread: false,
+      pinned: true,
+    });
+    expect(live.meta.codexProviderId).toBe('deepseek');
+    expect(live.meta.modelId).toBe('deepseek-chat');
+    expect(live.meta.engineSessionId).toBeUndefined();
+    expect(live.meta.engineSessionCwd).toBeUndefined();
+    expect(spies.seedHistoryFor).not.toHaveBeenCalled();
+    expect(spies.appendSystemText).not.toHaveBeenCalled();
+    expect(spies.close).toHaveBeenCalledWith('s1');
+    expect(spies.forward).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        type: 'session.meta',
+        patch: expect.objectContaining({ engineSessionId: '', engineSessionCwd: '' }),
+      }),
+    );
+
+    // 仍有未落盘的 forkPendingFromId 时，即便消息为空仍按有上下文处理
+    const { host: forkHost, spies: forkSpies } = makeHost({
+      home,
+      meta: { forkPendingFromId: 'thr_parent_fork' },
+      messages: [],
+    });
+    await expect(
+      switchCodexSessionProvider(forkHost, {
+        sessionId: 's1',
+        providerId: 'deepseek',
+        modelId: 'deepseek-chat',
+        confirmRebuild: false,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof ProviderSwitchConfirmRequiredError && err.code === CONFIRM_REBUILD_REQUIRED_CODE,
+    );
+    expect(forkSpies.close).not.toHaveBeenCalled();
+  });
+
   it('rebuilds directly by default when session has history, and only rejects on explicit confirmRebuild: false', async () => {
     const home = makeCodexHome(VALID_MULTI_TOML);
     const { host, live, spies } = makeHost({
