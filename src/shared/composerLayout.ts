@@ -85,7 +85,7 @@ export const COMPOSER_DEFAULT_PLACEMENTS: Readonly<
     expand: 'auto',
     permission: 'inline',
     plan: 'inline',
-    prompts: 'inline',
+    prompts: 'menu',
     goal: 'inline',
     swarm: 'inline',
     tower: 'inline',

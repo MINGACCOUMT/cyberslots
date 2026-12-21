@@ -131,7 +131,7 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
     const container = mount(settings, vi.fn());
 
     expect(container.querySelector('button[aria-label="引擎"]')).toBeNull();
-    expect(zoneItems(container, 'menu')).toEqual(['files', 'expand', 'sessionLink']);
+    expect(zoneItems(container, 'menu')).toEqual(['files', 'expand', 'prompts', 'sessionLink']);
     expect(zoneItems(container, 'inline')).toEqual(['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent']);
 
     const inlineZone = container.querySelector<HTMLElement>('[data-composer-zone="inline"]')!;
@@ -181,7 +181,7 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
       composerLayout: {
         desktop: {
           placements: { files: 'inline' },
-          order: ['expand', 'files', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+          order: ['expand', 'files', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
         },
       },
     });
@@ -203,7 +203,7 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
     expect(commit).toHaveBeenLastCalledWith({
       composerLayout: {
         desktop: {
-          order: ['files', 'swarm', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+          order: ['files', 'expand', 'permission', 'plan', 'swarm', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
         },
       },
     });
@@ -230,6 +230,7 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',

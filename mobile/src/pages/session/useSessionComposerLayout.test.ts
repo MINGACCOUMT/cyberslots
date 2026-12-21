@@ -207,6 +207,7 @@ describe('默认档案与菜单归属', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'tower',
       'race',

@@ -314,14 +314,16 @@ describe('共享 composerLayout 接线：files/expand 与菜单归属', () => {
     expect(res.barGoal).toBe(true);
     expect(res.hideEffort).toBe(false);
     expect(res.barContextRing).toBe(true);
-    // files 与 sessionLink 默认只进菜单；expand=auto 且无长文时也不内联，但菜单常驻。
+    // files、prompts 与 sessionLink 默认只进菜单；expand=auto 且无长文时也不内联，但菜单常驻。
     expect(res.hideFiles).toBe(true);
     expect(res.barFiles).toBe(false);
+    expect(res.hidePrompts).toBe(true);
+    expect(res.barPrompts).toBe(false);
     expect(res.hideSessionLink).toBe(true);
     expect(res.barSessionLink).toBe(false);
     expect(res.hideExpand).toBe(true);
     expect(res.barExpand).toBe(false);
-    expect(res.menuActions).toEqual(['files', 'expand', 'sessionLink']);
+    expect(res.menuActions).toEqual(['files', 'expand', 'prompts', 'sessionLink']);
   });
 
   it('files=inline：宽屏直显且菜单不重复；窄屏收回菜单', () => {
@@ -445,11 +447,12 @@ describe('共享 composerLayout 接线：files/expand 与菜单归属', () => {
     const res = resolveComposerBarLayout({
       cardWidth: 2000,
       present,
-      supported: { sessionLink: false },
+      supported: { sessionLink: false, prompts: false },
       ...DESKTOP_BASE,
     });
     expect(res.barPlan).toBe(false);
     expect(res.menuActions).not.toContain('plan');
+    expect(res.menuActions).not.toContain('prompts');
     expect(res.menuActions).not.toContain('sessionLink');
 
     const collapsed = resolveAddMenuCollapsedState({
@@ -458,6 +461,7 @@ describe('共享 composerLayout 接线：files/expand 与菜单归属', () => {
       goalOn: false,
     });
     expect(collapsed.planVisible).toBe(false);
+    expect(collapsed.promptsCollapsedVisible).toBe(false);
     expect(collapsed.sessionLinkCollapsedVisible).toBe(false);
     expect(collapsed.goalCollapsedVisible).toBe(false);
     expect(collapsed.hasAnyCollapsed).toBe(false);

@@ -44,7 +44,7 @@ import {
   type ComposerLayout,
 } from './composerLayout';
 
-const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'];
+const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'];
 
 function solveDesktop(
   cardWidth: number,
@@ -122,6 +122,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       expect(getComposerDefaultPlacement('desktop', action)).toBe('inline');
     }
     expect(getComposerDefaultPlacement('desktop', 'files')).toBe('menu');
+    expect(getComposerDefaultPlacement('desktop', 'prompts')).toBe('menu');
     expect(getComposerDefaultPlacement('desktop', 'sessionLink')).toBe('menu');
     expect(getComposerDefaultPlacement('desktop', 'expand')).toBe('auto');
     expect(getComposerDefaultPlacement('desktop', 'photos')).toBeNull();
@@ -343,8 +344,8 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
   it('desktop 支持区内排序及 + 菜单 ↔ 输入框底栏跨区移位并生成最小稀疏补丁', () => {
     const defaultZones = resolveComposerWysiwygZones(undefined, 'desktop');
     expect(defaultZones).toEqual({
-      menu: ['files', 'expand', 'sessionLink'],
-      inline: ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'],
+      menu: ['files', 'expand', 'prompts', 'sessionLink'],
+      inline: ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'],
     });
 
     // 把 files 从 menu 拖入 inline 的 permission 之前
