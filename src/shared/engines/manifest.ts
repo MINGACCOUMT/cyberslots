@@ -102,6 +102,8 @@ export interface EngineReadOnlySpec {
   readonly failClosed?: boolean;
 }
 
+export type EngineCliPathSettingKey = 'claudeCliPath' | 'dshCliPath' | 'piCliPath' | 'antigravityCliPath';
+
 export type OnboardingEngineStatus = 'checking' | 'ready' | 'needs-auth' | 'missing';
 
 export interface EngineOnboardingReading {
@@ -188,6 +190,8 @@ export interface EngineManifest<Id extends EngineId = EngineId> {
   readonly hidesApproxTokens: boolean;
   readonly glyphScale: number;
   readonly defaultCliChannel: 'npm' | 'native';
+  /** 可选自定义 CLI 路径设置键（用于 Display-Only 展示缓存的 cliIdentity 隔离）。 */
+  readonly cliPathSettingKey?: EngineCliPathSettingKey;
   readonly documentChannel?: 'kimiKap' | 'opencodePdf';
   readonly handoverSinglePromptLimit?: number;
   /** 目标引擎的 `/compact` 是否支持在活跃上下文已超模型窗口时分片/降预算压缩（仅 `omp` 为 true）。 */

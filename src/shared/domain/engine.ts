@@ -439,6 +439,7 @@ export interface KimiConfigSnapshot {
   home: string;
   configPath: string;
   exists: boolean;
+  probeState?: ProbeFreshnessState;
   /** CLI 版本（npm 包 package.json 快路径，兜底 `kimi --version` 探测）。 */
   version?: string;
   defaultModel?: string;
@@ -487,7 +488,18 @@ export interface CodexConfigProvider {
   requiresOpenaiAuth?: boolean;
 }
 
+import {
+  isClaudeAuthed,
+  isCodexAuthed,
+  type ClaudeAuthMethod,
+  type CodexAuthMode,
+  type ProbeFreshnessState,
+} from '../engineAuth';
+export { isClaudeAuthed, isCodexAuthed, type ClaudeAuthMethod, type CodexAuthMode, type ProbeFreshnessState };
+
 export interface CodexConfigSnapshot {
+  installed?: boolean;
+  probeState?: ProbeFreshnessState;
   home: string;
   configPath: string;
   exists: boolean;
@@ -497,7 +509,9 @@ export interface CodexConfigSnapshot {
   reasoningEffort?: string;
   /** 配置里的 model_provider（未设 = 内置 openai）。 */
   activeProvider?: string;
-  authMode: 'chatgpt' | 'apikey' | 'none';
+  authMode: CodexAuthMode;
+  authProbeState?: ProbeFreshnessState;
+  catalogProbeState?: ProbeFreshnessState;
   /** 运行时探针回报的 `requiresOpenaiAuth`（false 表示当前内置 provider 如 ollama 无需 OpenAI 鉴权）。 */
   requiresOpenaiAuth?: boolean;
   providers: CodexConfigProvider[];
@@ -585,6 +599,7 @@ export interface OpencodeCatalog {
 /** opencode CLI 只读快照（静态探测，不启动 server）。 */
 export interface OpencodeConfigSnapshot {
   installed: boolean;
+  probeState?: ProbeFreshnessState;
   version?: string;
   cliPath?: string;
   /** 全局 opencode.json（~/.config/opencode）存在性 — 仅展示，永不写入。 */
@@ -670,6 +685,7 @@ export interface DshCatalog {
  *  写入本会话自己的新会话文件（见 `src/main/engine/codec/dshCodec`）。 */
 export interface DshConfigSnapshot {
   installed: boolean;
+  probeState?: ProbeFreshnessState;
   version?: string;
   cliPath?: string;
   /** 解析到的 DSH_HOME（env DSH_HOME > ~/.dsh）— 仅展示。 */
@@ -695,6 +711,7 @@ export interface PiConfigModelView {
 /** Pi CLI 只读快照（目录/凭据由 Pi 管理；`models` 为进程内缓存，无会话时为空）。 */
 export interface PiConfigSnapshot {
   installed: boolean;
+  probeState?: ProbeFreshnessState;
   version?: string;
   cliPath?: string;
   error?: string;
@@ -736,6 +753,7 @@ export interface OmpCatalog {
 /** omp CLI 只读快照（静态探测，不进会话）。永不写入 ~/.omp。 */
 export interface OmpConfigSnapshot {
   installed: boolean;
+  probeState?: ProbeFreshnessState;
   version?: string;
   cliPath?: string;
   /** ~/.omp/agent 存在性（已初始化/登录过的痕迹）— 仅展示。 */
@@ -748,12 +766,14 @@ export interface OmpConfigSnapshot {
  *  认证真源是 CLI 自身（OAuth token / ANTHROPIC_API_KEY），本程序不管理凭据。 */
 export interface ClaudeConfigSnapshot {
   installed: boolean;
+  probeState?: ProbeFreshnessState;
   version?: string;
   cliPath?: string;
   /** 已登录（OAuth）或检测到 ANTHROPIC_API_KEY — 仅展示布尔态，绝不外泄凭据。 */
   loggedIn?: boolean;
-  /** 认证方式：oauth（claude login）/ apikey（ANTHROPIC_API_KEY 环境变量）/ none。 */
-  authMethod?: 'oauth' | 'apikey' | 'none';
+  /** 认证方式：oauth（claude login）/ apikey（ANTHROPIC_API_KEY 环境变量）/ none / unknown（未探测或探测失败）。 */
+  authMethod?: 'oauth' | 'apikey' | 'none' | 'unknown';
+  authProbeState?: ProbeFreshnessState;
   /** 第三方网关自定义模型映射（settings.json env 的 ANTHROPIC_MODEL /
    *  ANTHROPIC_DEFAULT_*_MODEL(_NAME)、ANTHROPIC_CUSTOM_MODEL_OPTION
    *  （下发模型 id，NAME 仅作展示名优先）

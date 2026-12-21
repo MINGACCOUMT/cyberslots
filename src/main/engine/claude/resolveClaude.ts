@@ -15,9 +15,11 @@
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import { stat as statAsync } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 
+import { BoundedLruCache } from '@shared/boundedCache';
 import { errorActualTypeOf } from '@shared/errorDetail';
 import type { ClaudeConfigSnapshot } from '@shared/types';
 import { stripModelVariantSuffix } from '@shared/modelName';
@@ -365,39 +367,60 @@ function probeVersionAsync(explicitEntry?: string): Promise<string | undefined> 
   return cliProbe.versionAsync(explicitEntry);
 }
 
-type ClaudeAuthStatus = { loggedIn: boolean; authMethod: 'oauth' | 'apikey' | 'none' };
+type ClaudeAuthStatus = {
+  loggedIn: boolean | undefined;
+  authMethod: 'oauth' | 'apikey' | 'none' | 'unknown';
+  probeState: 'fresh' | 'unknown';
+};
+
+const CLAUDE_AUTH_CACHE_SUCCESS_TTL_MS = 60_000;
+const CLAUDE_AUTH_CACHE_NEGATIVE_TTL_MS = 15_000;
+const claudeAuthCache = new BoundedLruCache<
+  string,
+  { at: number; status: ClaudeAuthStatus }
+>({
+  maxEntries: 32,
+  maxBytes: 32 * 1024,
+  sizeOf: () => 256,
+});
+
+async function statFpAsync(file: string): Promise<string> {
+  try {
+    const s = await statAsync(file);
+    return `${Math.floor(s.mtimeMs)}:${s.size}`;
+  } catch {
+    return '0';
+  }
+}
 
 function parseAuthStatus(out: string, status: number | null): ClaudeAuthStatus {
   const text = out.trim();
   // 尽力从输出里抠出 JSON 段（老版本可能夹带其它行）。
   const parsed = parseClaudeAuthJsonTail(text);
   if (parsed && typeof parsed.loggedIn === 'boolean') {
-    if (!parsed.loggedIn) return { loggedIn: false, authMethod: 'none' };
-    // 官方 `claude auth status`（claude-code/src/cli/handlers/auth.ts）对 claude.ai 订阅返回
-    // `"claude.ai"`，对 OAuth token 返回 `"oauth_token"`（旧版含 `"oauth"`），API key / 3P
-    // 返回 `"api_key"` / `"api_key_helper"` / `"third_party"`。
+    if (!parsed.loggedIn) return { loggedIn: false, authMethod: 'none', probeState: 'fresh' };
     const method = String(parsed.authMethod ?? '').trim().toLowerCase();
     const oauth = method.includes('oauth') || method === 'claude.ai' || method === 'claudeai';
-    return { loggedIn: true, authMethod: oauth ? 'oauth' : 'apikey' };
+    return { loggedIn: true, authMethod: oauth ? 'oauth' : 'apikey', probeState: 'fresh' };
   }
-  // 无 JSON 但退出码 0 且输出含肯定 logged in 字样 → 视为已登录（oauth）；
-  // 排除 "not logged in" / "Logged in: false" / "Authenticated: no" 等否定形态。
   if (
     status === 0 &&
     !/\bnot\s+(?:logged\s+in|authenticated)\b/i.test(text) &&
     !/\b(?:logged\s+in|authenticated)\s*[:=]\s*(?:false|no|0)\b/i.test(text) &&
     /\b(?:logged\s+in|authenticated)\b/i.test(text)
   ) {
-    return { loggedIn: true, authMethod: 'oauth' };
+    return { loggedIn: true, authMethod: 'oauth', probeState: 'fresh' };
   }
-  return { loggedIn: false, authMethod: 'none' };
+  if (status !== 0 && !text) {
+    return { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' };
+  }
+  return { loggedIn: false, authMethod: 'none', probeState: 'fresh' };
 }
 
 /** 探测登录/认证方式：优先看 ANTHROPIC_API_KEY 环境变量（apikey），
- *  否则调 `claude auth status`（返回 JSON {loggedIn, authMethod}）。
- *  auth 子命令是较新版本才有，解析失败一律回落 none（不阻塞）。 */
+ *  否则调 `claude auth status`（返回 JSON {loggedIn, authMethod}）。 */
 function probeAuth(explicitEntry?: string): ClaudeAuthStatus {
-  if (process.env.ANTHROPIC_API_KEY) return { loggedIn: true, authMethod: 'apikey' };
+  if (process.env.ANTHROPIC_API_KEY) return { loggedIn: true, authMethod: 'apikey', probeState: 'fresh' };
   try {
     const spec = resolveClaudeCli(['auth', 'status'], explicitEntry);
     const res = spawnSync(spec.command, spec.args, {
@@ -407,23 +430,61 @@ function probeAuth(explicitEntry?: string): ClaudeAuthStatus {
       timeout: 10_000,
       env: claudeSpawnEnv(spec),
     });
+    if (res.error) return { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' };
     return parseAuthStatus(res.stdout ?? '', res.status);
   } catch {
-    /* auth 探测失败 — 回落 none */
+    /* auth 探测失败 — 返回 unknown（绝不负缓存为未登录） */
   }
-  return { loggedIn: false, authMethod: 'none' };
+  return { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' };
 }
 
-async function probeAuthAsync(explicitEntry?: string): Promise<ClaudeAuthStatus> {
-  if (process.env.ANTHROPIC_API_KEY) return { loggedIn: true, authMethod: 'apikey' };
+async function probeAuthAsync(explicitEntry?: string, force = false): Promise<ClaudeAuthStatus> {
+  if (process.env.ANTHROPIC_API_KEY) return { loggedIn: true, authMethod: 'apikey', probeState: 'fresh' };
   try {
     const spec = resolveClaudeCli(['auth', 'status'], explicitEntry);
-    const res = await spawnProbe({ ...spec, env: claudeSpawnEnv(spec) }, 10_000);
-    return parseAuthStatus(res.stdout, res.status);
+    const env = claudeSpawnEnv(spec);
+    const claudeDir = claudeConfigDir();
+    const [settingsFp, credsFp] = await Promise.all([
+      statFpAsync(join(claudeDir, 'settings.json')),
+      statFpAsync(join(claudeDir, '.credentials.json')),
+    ]);
+    const cacheKey = [
+      explicitEntry?.trim() ?? '',
+      spec.command,
+      spec.args.join('\u0001'),
+      claudeDir,
+      env.ANTHROPIC_API_KEY ? '1' : '0',
+      env.ANTHROPIC_BASE_URL ?? '',
+      env.ANTHROPIC_AUTH_TOKEN ? '1' : '0',
+      env.CLAUDE_CODE_OAUTH_TOKEN ? '1' : '0',
+      env.CLAUDE_CODE_USE_BEDROCK ?? '',
+      env.CLAUDE_CODE_USE_VERTEX ?? '',
+      env.AWS_PROFILE ?? '',
+      env.ANTHROPIC_VERTEX_PROJECT_ID ?? '',
+      settingsFp,
+      credsFp,
+    ].join('\0');
+    if (!force) {
+      const hit = claudeAuthCache.get(cacheKey);
+      if (hit) {
+        const ttl = hit.status.loggedIn === true ? CLAUDE_AUTH_CACHE_SUCCESS_TTL_MS : CLAUDE_AUTH_CACHE_NEGATIVE_TTL_MS;
+        if (Date.now() - hit.at < ttl) return hit.status;
+      }
+    }
+    const res = await spawnProbe({ ...spec, env }, 10_000);
+    if (res.timedOut || res.aborted) {
+      return { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' };
+    }
+    const status = parseAuthStatus(res.stdout, res.status);
+    // 仅缓存确定的 fresh 结论；unknown 绝不负缓存。
+    if (status.probeState === 'fresh') {
+      claudeAuthCache.set(cacheKey, { at: Date.now(), status });
+    }
+    return status;
   } catch {
-    /* auth 探测失败 — 回落 none */
+    /* auth 探测失败 — 返回 unknown */
   }
-  return { loggedIn: false, authMethod: 'none' };
+  return { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' };
 }
 
 /** Claude 别名槽位（alias → env 键后缀），Fable 与 sonnet/opus/haiku 同构。 */
@@ -633,6 +694,11 @@ function buildClaudeSnapshot(
     if (snap.installed && auth) {
       snap.loggedIn = auth.loggedIn;
       snap.authMethod = auth.authMethod;
+      snap.authProbeState = auth.probeState;
+    } else if (!snap.installed && cliProbe.wasInconclusive(explicitEntry)) {
+      snap.probeState = 'unknown';
+      snap.authMethod = 'unknown';
+      snap.authProbeState = 'unknown';
     }
   } catch (err) {
     snap.error = err instanceof Error ? err.message : String(err);
@@ -647,14 +713,25 @@ export function readClaudeSnapshot(explicitEntry?: string): ClaudeConfigSnapshot
 }
 
 /** UI 快照版：版本 + auth 探测均走异步 spawn，不阻塞 Electron 主进程。 */
-export async function readClaudeSnapshotAsync(explicitEntry?: string): Promise<ClaudeConfigSnapshot> {
+export async function readClaudeSnapshotAsync(
+  explicitEntry?: string,
+  opts?: { skipAuthProbe?: boolean; force?: boolean },
+): Promise<ClaudeConfigSnapshot> {
   const version = await probeVersionAsync(explicitEntry);
-  const auth = version !== undefined ? await probeAuthAsync(explicitEntry) : undefined;
+  const auth: ClaudeAuthStatus | undefined =
+    version === undefined
+      ? undefined
+      : opts?.skipAuthProbe
+        ? process.env.ANTHROPIC_API_KEY
+          ? { loggedIn: true, authMethod: 'apikey', probeState: 'fresh' }
+          : { loggedIn: undefined, authMethod: 'unknown', probeState: 'unknown' }
+        : await probeAuthAsync(explicitEntry, opts?.force);
   return buildClaudeSnapshot(explicitEntry, version, auth);
 }
 
-/** 测试/重探用：清版本缓存与 settings env 缓存。 */
+/** 测试/重探用：清版本缓存、auth 缓存与 settings env 缓存。 */
 export function resetClaudeProbeCache(): void {
   claudeEnvCache = undefined;
+  claudeAuthCache.clear();
   cliProbe.reset();
 }

@@ -338,6 +338,9 @@ function buildOmpSnapshot(explicitPath: string | undefined, version: string | un
     // 探不到版本时附上根因（典型：omp 18.14.0 要求 Bun >= 1.4.4）。只作展示，
     // 不改 installed 语义 —— 引擎可用性仍以「能起 CLI」为准。
     if (snap.installed === false) {
+      if (cliProbe.wasInconclusive(explicitPath)) {
+        snap.probeState = 'unknown';
+      }
       const probeError = cliProbe.lastError();
       if (probeError) snap.error = probeError;
     }

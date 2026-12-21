@@ -19,7 +19,7 @@ import {
   type SwitchProviderRequest,
   type SwitchProviderResult,
 } from '@shared/codexProvider';
-import type { EngineEvent, SessionMeta, UnifiedMessage } from '@shared/types';
+import { isCodexAuthed, type EngineEvent, type SessionMeta, type UnifiedMessage } from '@shared/types';
 import {
   discoverCodexProviderCatalog,
   readCodexProvidersSummary,
@@ -169,7 +169,7 @@ function validateCodexProviderTarget(codexHome: string | undefined, providerId: 
     ? (customEntry.ready ?? customEntry.hasKey)
     : isBuiltinLocal
       ? true
-      : authMode !== 'none';
+      : isCodexAuthed(authMode);
   if (!ready) {
     throw new Error(
       L(

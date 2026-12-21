@@ -40,6 +40,7 @@ export const DSH_MANIFEST = {
   hidesApproxTokens: false,
   glyphScale: 1,
   defaultCliChannel: 'npm',
+  cliPathSettingKey: 'dshCliPath',
   overflowCompactSupported: false,
   cwdBoundResume: true,
   worktreeForkNativeCwdSafe: false,

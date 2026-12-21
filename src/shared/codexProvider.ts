@@ -10,6 +10,7 @@
  */
 
 import type { CodexCatalogModel, CodexConfigProvider, CodexConfigSnapshot, EngineId } from './domain/engine';
+import { isCodexAuthed } from './engineAuth';
 import { engineManifest } from './engines';
 import type { ModelDisplayParts } from './modelCatalog';
 import { PROVIDER_DISPLAY_NAMES } from './modelCatalog';
@@ -67,6 +68,8 @@ export interface SessionProviderChoice {
   readonly id: string;
   readonly label: string;
   readonly ready: boolean;
+  /** 认证探针尚未确认（如 fast 档或超时降级），UI 应给中性提示且允许浏览模型。 */
+  readonly authUnknown?: boolean;
   readonly authKind?: CodexProviderAuthKind;
   readonly isDefault?: boolean;
   readonly isBuiltin?: boolean;
@@ -227,7 +230,7 @@ export function codexProviderDisplayLabel(
 export function buildCodexSessionProviderScope(input: {
   snapshot: Pick<
     CodexConfigSnapshot,
-    'activeProvider' | 'providers' | 'authMode' | 'requiresOpenaiAuth' | 'model' | 'providerConfigIssue'
+    'activeProvider' | 'providers' | 'authMode' | 'authProbeState' | 'requiresOpenaiAuth' | 'model' | 'providerConfigIssue'
   > | null | undefined;
   sessionProviderId?: string;
 }): SessionProviderScope | undefined {
@@ -244,11 +247,14 @@ export function buildCodexSessionProviderScope(input: {
     !hasCustomOpenAiTable &&
     (activeConfigProvider === DEFAULT_CODEX_PROVIDER_ID ||
       current === DEFAULT_CODEX_PROVIDER_ID ||
-      snap.authMode !== 'none');
+      isCodexAuthed(snap.authMode));
 
   if (includeBuiltinOpenAi) {
     seen.add(DEFAULT_CODEX_PROVIDER_ID);
-    const openAiReady = snap.authMode !== 'none' || (activeConfigProvider === DEFAULT_CODEX_PROVIDER_ID && snap.requiresOpenaiAuth === false);
+    const authUnknown = snap.authMode === 'unknown' || snap.authProbeState === 'unknown';
+    const openAiReady =
+      isCodexAuthed(snap.authMode) ||
+      (activeConfigProvider === DEFAULT_CODEX_PROVIDER_ID && snap.requiresOpenaiAuth === false);
     choices.push({
       id: DEFAULT_CODEX_PROVIDER_ID,
       label: codexProviderDisplayLabel(DEFAULT_CODEX_PROVIDER_ID),
@@ -257,7 +263,9 @@ export function buildCodexSessionProviderScope(input: {
       isBuiltin: true,
       ...(activeConfigProvider === DEFAULT_CODEX_PROVIDER_ID ? { isDefault: true } : {}),
       ...(activeConfigProvider === DEFAULT_CODEX_PROVIDER_ID && snap.model ? { defaultModel: snap.model } : {}),
-      ...(!openAiReady ? { unavailableReason: 'openai-auth-missing' } : {}),
+      // 认证探针尚未确认时（unknown）不得谎报 openai-auth-missing，改透 authUnknown。
+      ...(!openAiReady && authUnknown ? { authUnknown: true } : {}),
+      ...(!openAiReady && !authUnknown ? { unavailableReason: 'openai-auth-missing' } : {}),
     });
   }
 

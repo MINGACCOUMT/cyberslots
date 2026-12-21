@@ -8,7 +8,7 @@ import { ENGINE_LABELS, LEGACY_ENGINE_ID_OMP_RPC } from '@shared/types';
 import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { isSafeCronTaskId, safeCronTaskIdOrNull, sanitizeCronTaskId } from '@shared/cronTaskId';
 import { estimateSeedTokens } from '@shared/seedTokens';
-import { engineAvailabilityFromSnapshot } from '@shared/engineAvailability';
+import { mergeEngineAvailabilityFromSnapshot } from '@shared/engineAvailability';
 import type { SessionManager } from '../engine/SessionManager';
 import type { SettingsStore } from '../config/settings';
 import { readEngineConfigs } from '../config/engineConfigs';
@@ -364,7 +364,7 @@ export async function probeCronEngineUsable(settings: SettingsStore, engine: Eng
       piCliPath: s.piCliPath,
       antigravityCliPath: s.antigravityCliPath,
     });
-    return engineAvailabilityFromSnapshot(snap)[engine];
+    return mergeEngineAvailabilityFromSnapshot(null, snap)[engine];
   } catch {
     return true;
   }

@@ -41,6 +41,7 @@ export const ANTIGRAVITY_MANIFEST = {
   hidesApproxTokens: false,
   glyphScale: 0.935,
   defaultCliChannel: 'native',
+  cliPathSettingKey: 'antigravityCliPath',
   handoverSinglePromptLimit: 57_600,
   overflowCompactSupported: false,
   cwdBoundResume: true,

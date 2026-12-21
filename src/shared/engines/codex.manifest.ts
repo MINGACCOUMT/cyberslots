@@ -1,4 +1,5 @@
 import type { CodexConfigProvider, CodexConfigSnapshot } from '../domain/engine';
+import { isCodexAuthed } from '../engineAuth';
 import type { EngineManifest } from './manifest';
 
 /** 返回 Codex 当前生效（`activeProvider ?? 'openai'`）的自定义 provider 条目（未定义自定义项时为 undefined）。 */
@@ -23,9 +24,9 @@ export function codexSnapshotAuthed(
   if (activeCustom) {
     if (activeCustom.invalidReason) return false;
     const ready = activeCustom.ready ?? activeCustom.hasKey;
-    return ready || (c.requiresOpenaiAuth !== false && c.authMode !== 'none');
+    return ready || (c.requiresOpenaiAuth !== false && isCodexAuthed(c.authMode));
   }
-  return c.authMode !== 'none' || c.requiresOpenaiAuth === false;
+  return isCodexAuthed(c.authMode) || c.requiresOpenaiAuth === false;
 }
 
 export const CODEX_MANIFEST = {
@@ -90,9 +91,13 @@ export const CODEX_MANIFEST = {
     readStatus: (snap) => {
       const c = snap.codex;
       const version = c?.version;
+      if (c?.probeState === 'unknown') return { status: 'checking', version };
       // codexTrustWrite 会在未装 Codex CLI 时也创建 ~/.codex/config.toml，因此不能再用 exists
       // 作为安装判据；只要未探测到 CLI 版本（version === undefined），一律判 missing。
       if (version === undefined) return { status: 'missing', version };
+      if (!codexSnapshotAuthed(c) && (c.authMode === 'unknown' || c.authProbeState === 'unknown')) {
+        return { status: 'checking', version };
+      }
       return { status: codexSnapshotAuthed(c) ? 'ready' : 'needs-auth', version };
     },
   },

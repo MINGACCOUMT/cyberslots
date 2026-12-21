@@ -41,6 +41,7 @@ export const PI_MANIFEST = {
   hidesApproxTokens: false,
   glyphScale: 1.315,
   defaultCliChannel: 'npm',
+  cliPathSettingKey: 'piCliPath',
   overflowCompactSupported: false,
   cwdBoundResume: true,
   worktreeForkNativeCwdSafe: false,

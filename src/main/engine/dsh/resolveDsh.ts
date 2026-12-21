@@ -529,6 +529,9 @@ export async function readDshSnapshotAsync(input: DshResolveInput): Promise<DshC
       snap.installed = true;
     } else {
       snap.installed = version !== undefined;
+      if (!snap.installed && cliProbe.wasInconclusive(input)) {
+        snap.probeState = 'unknown';
+      }
     }
   } catch (err) {
     snap.error = err instanceof Error ? err.message : String(err);

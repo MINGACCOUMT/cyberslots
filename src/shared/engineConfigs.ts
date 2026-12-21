@@ -1,4 +1,5 @@
 import type { AntigravityConfigSnapshot } from './antigravity';
+import type { ProbeFreshnessState } from './engineAuth';
 import type {
   ClaudeConfigSnapshot,
   CodexConfigSnapshot,
@@ -14,7 +15,7 @@ export interface EngineConfigsSnapshot {
   codex: CodexConfigSnapshot;
   opencode: OpencodeConfigSnapshot;
   omp: OmpConfigSnapshot;
-  antigravity: AntigravityConfigSnapshot;
+  antigravity: AntigravityConfigSnapshot & { probeState?: ProbeFreshnessState };
   claude: ClaudeConfigSnapshot;
   dsh: DshConfigSnapshot;
   pi: PiConfigSnapshot;

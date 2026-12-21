@@ -36,7 +36,7 @@ const MAX_MODEL_LIST_PAGES = 10;
 /** `getAuthStatus` 在上游已标 DEPRECATED，探针仅作纯本地优先尝试，不支持时自动降级 `account/read`，不记 compatAudit 误报。 */
 const PROBE_SKIP_REJECTED_METHOD_AUDIT: ReadonlySet<string> = new Set(['getAuthStatus']);
 
-export type CodexAuthMode = 'chatgpt' | 'apikey' | 'none';
+export type CodexAuthMode = 'chatgpt' | 'apikey' | 'none' | 'unknown';
 
 /** 归一化上游 `AuthMode` / `auth.json` `auth_mode` / `account.type`（兼容 camelCase 与 snake_case）。 */
 export function normalizeCodexAuthMode(raw: unknown): CodexAuthMode {
@@ -451,7 +451,7 @@ export function probeCodexRuntimeAsync(opts: CodexRuntimeProbeOptions = {}): Pro
     } catch (err) {
       const message = errorMessage(err);
       log.warn('engine.codex', 'codex runtime catalog/auth probe failed', { home, providerId, error: message });
-      const failed: CodexRuntimeProbeResult = { models: [], authMode: 'none', error: message };
+      const failed: CodexRuntimeProbeResult = { models: [], authMode: 'unknown', error: message };
       if (useCache && gen === currentProbeGeneration(bucket) && inputFingerprint(home, opts.version, providerId) === inputFp) {
         cachedEntries.set(bucket, {
           home,

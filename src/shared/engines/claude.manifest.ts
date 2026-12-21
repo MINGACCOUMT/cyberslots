@@ -66,6 +66,7 @@ export const CLAUDE_MANIFEST = {
   hidesApproxTokens: false,
   glyphScale: 0.814,
   defaultCliChannel: 'npm',
+  cliPathSettingKey: 'claudeCliPath',
   overflowCompactSupported: false,
   cwdBoundResume: false,
   worktreeForkNativeCwdSafe: true,
@@ -84,7 +85,11 @@ export const CLAUDE_MANIFEST = {
     configHint: '~/.claude',
     readStatus: (snap) => {
       const c = snap.claude;
+      if (c?.probeState === 'unknown') return { status: 'checking', version: c?.version };
       if (!c?.installed) return { status: 'missing', version: c?.version };
+      if (c.authProbeState === 'unknown' || c.authMethod === 'unknown') {
+        return { status: 'checking', version: c.version };
+      }
       if (c.loggedIn === false) return { status: 'needs-auth', version: c.version };
       return { status: 'ready', version: c.version };
     },

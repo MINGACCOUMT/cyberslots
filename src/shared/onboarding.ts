@@ -45,6 +45,10 @@ export function resolveOnboardingEngineState(
   if (!snap) {
     return { status: availability[id] ? 'ready' : 'missing' };
   }
+  const entry = snap[id] as { probeState?: string; version?: string } | undefined;
+  if (entry?.probeState === 'unknown') {
+    return { status: 'checking', version: entry.version };
+  }
   const reading = manifest.onboarding.readStatus(snap);
   // 若外部探测标记可用（例如定制配置），避免在引导中把可用引擎误降级为 missing。
   if (availability[id] && reading.status === 'missing') {
@@ -80,12 +84,13 @@ export function summarizeOnboardingEngines(
     else if (reading.status === 'missing') missing.push(id);
   }
 
+  const anyChecking = checking || entries.some((e) => e.status === 'checking');
   return {
     entries,
     ready,
     needsAuth,
     missing,
     checking,
-    anyUsable: checking || ready.length > 0,
+    anyUsable: anyChecking || ready.length > 0,
   };
 }

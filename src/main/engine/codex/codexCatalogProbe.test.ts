@@ -423,7 +423,7 @@ describe('probeCodexRuntimeAsync 分页、纯本地只读约束、缓存与并�
       await vi.advanceTimersByTimeAsync(60);
       const res = await p;
       expect(res.models).toEqual([]);
-      expect(res.authMode).toBe('none');
+      expect(res.authMode).toBe('unknown');
       expect(res.error).toContain('timed out');
     } finally {
       vi.useRealTimers();

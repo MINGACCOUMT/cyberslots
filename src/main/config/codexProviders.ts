@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parse as tomlParse } from 'smol-toml';
+import { isCodexAuthed } from '@shared/domain/engine';
 
 import {
   CODEX_BUILTIN_NON_OPENAI_PROVIDERS,
@@ -264,7 +265,7 @@ function classifyProviderAuth(
   if (requiresOpenaiAuth === true) {
     return {
       authKind: 'openai-auth',
-      ready: authMode !== 'none',
+      ready: isCodexAuthed(authMode),
       requiresOpenaiAuth,
     };
   }
@@ -809,7 +810,7 @@ export function discoverCodexProviderCatalog(
     const ready = entry
       ? (entry.ready ?? entry.hasKey)
       : providerId === DEFAULT_CODEX_PROVIDER_ID
-        ? authMode !== 'none'
+        ? isCodexAuthed(authMode)
         : true;
     const profileModels: CodexCatalogModel[] = (entry?.profileModels ?? []).map((slug) => ({ slug }));
     const defaultModel = entry?.profileModel ?? (isDefaultProvider ? parsed.topModel : undefined);
@@ -857,7 +858,7 @@ export function discoverCodexProviderCatalog(
         force: opts.force,
       });
       const probeReady =
-        ready || runtime.authMode !== 'none' || runtime.requiresOpenaiAuth === false;
+        ready || isCodexAuthed(runtime.authMode) || runtime.requiresOpenaiAuth === false;
       if (!runtime.error && runtime.models.length > 0) {
         return {
           providerId,

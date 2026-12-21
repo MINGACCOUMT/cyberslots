@@ -23,7 +23,9 @@ import type {
   KimiConfigSnapshot,
 } from '@shared/types';
 import { clearObservedEngineVersion, recordObservedEngineVersion } from '../engine/cliUpdateState';
+import { isCodexAuthed } from '@shared/domain/engine';
 import { codexActiveCustomProvider } from '@shared/engines/codex.manifest';
+import { resolveSystemNodeAsync } from '../engine/systemNode';
 import { readOpencodeSnapshotAsync } from '../engine/opencode/resolveOpencode';
 import { L } from '../i18n';
 import { log } from '../log/logger';
@@ -63,6 +65,7 @@ type Json = Record<string, unknown>;
 
 const versionCache = new Map<string, { value?: string; failedAt?: number; fingerprint?: string }>();
 const versionProbes = new Map<string, Promise<string | undefined>>();
+const versionInconclusive = new Map<string, boolean>();
 const VERSION_FAIL_TTL = 300_000;
 /** 作废代数：作废前发出的在途探测不得再把结果写回（替换窗口的失败读数）。 */
 let versionGeneration = 0;
@@ -74,6 +77,7 @@ export function invalidateEngineConfigVersionCache(): void {
   versionGeneration++;
   versionCache.clear();
   versionProbes.clear();
+  versionInconclusive.clear();
   invalidateCodexRuntimeProbe();
   invalidateCodexProviderCatalogCache();
 }
@@ -151,23 +155,36 @@ function probeCliVersionAsync(key: 'codex' | 'kimi'): Promise<string | undefined
   const gen = versionGeneration;
   const probe = (async () => {
     if (ctx.pkgVersion) {
-      if (gen === versionGeneration) versionCache.set(key, { value: ctx.pkgVersion, fingerprint: ctx.fingerprint });
+      if (gen === versionGeneration) {
+        versionInconclusive.set(key, false);
+        versionCache.set(key, { value: ctx.pkgVersion, fingerprint: ctx.fingerprint });
+      }
       return ctx.pkgVersion;
     }
     try {
       const spec = key === 'codex' ? resolveCodexCli(['--version']) : resolveKimiCli(['--version']);
       const env = key === 'codex' ? codexSpawnEnv((spec as { managedRoot?: string }).managedRoot) : kimiSpawnEnv(undefined, spec.command);
       const res = await spawnProbe({ command: spec.command, args: spec.args, shell: spec.shell, env }, 10_000);
+      if (res.timedOut || res.aborted) {
+        if (gen === versionGeneration) versionInconclusive.set(key, true);
+        return undefined;
+      }
       // 输出形如 `codex-cli 0.48.0` / `kimi-code 0.30.1-rc.1` — 抠第一个完整 semver。
       const ver = parseCliSemver(res.stdout ?? '');
       if (ver) {
-        if (gen === versionGeneration) versionCache.set(key, { value: ver, fingerprint: ctx.fingerprint });
+        if (gen === versionGeneration) {
+          versionInconclusive.set(key, false);
+          versionCache.set(key, { value: ver, fingerprint: ctx.fingerprint });
+        }
         return ver;
       }
     } catch {
       /* 探测失败 — 落失败缓存 */
     }
-    if (gen === versionGeneration) versionCache.set(key, { failedAt: Date.now(), fingerprint: ctx.fingerprint });
+    if (gen === versionGeneration) {
+      versionInconclusive.set(key, false);
+      versionCache.set(key, { failedAt: Date.now(), fingerprint: ctx.fingerprint });
+    }
     return undefined;
   })().finally(() => {
     if (versionProbes.get(key) === probe) versionProbes.delete(key);
@@ -420,7 +437,13 @@ export function readKimiConfig(): KimiConfigSnapshot {
 
 /** UI 快照版：版本探测走异步 spawn，不阻塞 Electron 主进程。 */
 export function readKimiConfigAsync(): Promise<KimiConfigSnapshot> {
-  return probeCliVersionAsync('kimi').then(readKimiConfigCore);
+  return probeCliVersionAsync('kimi').then((version) => {
+    const snap = readKimiConfigCore(version);
+    if (version === undefined && versionInconclusive.get('kimi')) {
+      snap.probeState = 'unknown';
+    }
+    return snap;
+  });
 }
 
 /** 合成 kimi 模型的思考档位面板值域 —— 规则与 KAP 目录侧共用
@@ -483,7 +506,10 @@ function readCodexConfigCore(version: string | undefined, useRuntimeCache = true
   }
   const applyRuntimeFallback = (runtime: CodexRuntimeProbeResult | undefined): void => {
     if (!runtime || runtime.error) return;
-    if (snap.authMode === 'none' && runtime.authMode !== 'none') {
+    if (runtime.authDegraded && !isCodexAuthed(snap.authMode)) {
+      snap.authMode = 'unknown';
+      snap.authProbeState = 'unknown';
+    } else if (snap.authMode === 'none' && isCodexAuthed(runtime.authMode)) {
       snap.authMode = runtime.authMode;
     }
     if (runtime.requiresOpenaiAuth !== undefined) {
@@ -493,6 +519,7 @@ function readCodexConfigCore(version: string | undefined, useRuntimeCache = true
       snap.catalogModels = runtime.models;
     }
   };
+  snap.installed = version !== undefined;
   if (!snap.exists) {
     if (useRuntimeCache && version !== undefined) {
       applyRuntimeFallback(getCachedCodexRuntime(home, version));
@@ -539,23 +566,47 @@ export function readCodexConfig(): CodexConfigSnapshot {
  *  经只读 `codex app-server` 探针补齐模型目录与登录态（按指纹缓存、8s 硬超时）。 */
 export async function readCodexConfigAsync(opts?: {
   force?: boolean;
+  skipRuntimeProbe?: boolean;
   probeRuntime?: (probeOpts: CodexRuntimeProbeOptions) => Promise<CodexRuntimeProbeResult>;
 }): Promise<CodexConfigSnapshot> {
   const version = await probeCliVersionAsync('codex');
   const snap = readCodexConfigCore(version, false);
+  if (version === undefined) {
+    if (versionInconclusive.get('codex')) {
+      snap.probeState = 'unknown';
+      snap.authMode = 'unknown';
+      snap.authProbeState = 'unknown';
+      snap.catalogProbeState = 'unknown';
+    }
+    return snap;
+  }
   const needsCatalog = !snap.catalogModels?.length;
-  // 仅当当前激活的 provider（缺省为 openai）显式命中一个已配密钥的自定义 provider 时才免除登录态探测；
-  // 含未激活备用 [model_providers.xxx] 且实际走内置 openai + Keyring 的场景仍须触发探针。
   const activeCustom = codexActiveCustomProvider(snap);
   const activeCustomHasKey =
     activeCustom !== undefined && !activeCustom.invalidReason && (activeCustom.ready ?? activeCustom.hasKey) === true;
-  const needsAuth = snap.authMode === 'none' && snap.requiresOpenaiAuth !== false && !activeCustomHasKey;
+  const needsAuth = !isCodexAuthed(snap.authMode) && snap.requiresOpenaiAuth !== false && !activeCustomHasKey;
+  if (opts?.skipRuntimeProbe) {
+    if (needsAuth) {
+      snap.authMode = 'unknown';
+      snap.authProbeState = 'unknown';
+    } else {
+      snap.authProbeState = 'fresh';
+    }
+    snap.catalogProbeState = needsCatalog ? 'unknown' : 'fresh';
+    return snap;
+  }
   if (version !== undefined && (needsCatalog || needsAuth)) {
     const probe = opts?.probeRuntime ?? probeCodexRuntimeAsync;
     const runtime = await probe({ home: snap.home, version, force: opts?.force });
     if (!runtime.error) {
-      if (snap.authMode === 'none' && runtime.authMode !== 'none') {
-        snap.authMode = runtime.authMode;
+      if (runtime.authDegraded && needsAuth) {
+        snap.authMode = 'unknown';
+        snap.authProbeState = 'unknown';
+      } else {
+        if (!isCodexAuthed(snap.authMode) && isCodexAuthed(runtime.authMode)) {
+          snap.authMode = runtime.authMode;
+        }
+        snap.authProbeState = 'fresh';
       }
       if (runtime.requiresOpenaiAuth !== undefined) {
         snap.requiresOpenaiAuth = runtime.requiresOpenaiAuth;
@@ -563,7 +614,17 @@ export async function readCodexConfigAsync(opts?: {
       if (!snap.catalogModels?.length && runtime.models.length > 0) {
         snap.catalogModels = runtime.models;
       }
+      snap.catalogProbeState = 'fresh';
+    } else {
+      if (needsAuth) {
+        snap.authMode = 'unknown';
+        snap.authProbeState = 'unknown';
+      }
+      if (needsCatalog) snap.catalogProbeState = 'unknown';
     }
+  } else {
+    snap.authProbeState = 'fresh';
+    snap.catalogProbeState = 'fresh';
   }
   return snap;
 }
@@ -593,7 +654,7 @@ function agentsFlag(doc: Json): boolean | undefined {
 
 function observeEngineSnapshot<T extends object>(engine: EngineId, promise: Promise<T>): Promise<T> {
   return promise.then((snap) => {
-    const rec = snap as { cliVersion?: unknown; version?: unknown };
+    const rec = snap as { cliVersion?: unknown; version?: unknown; installed?: unknown };
     const ver =
       typeof rec.cliVersion === 'string' && rec.cliVersion.trim()
         ? rec.cliVersion
@@ -601,13 +662,35 @@ function observeEngineSnapshot<T extends object>(engine: EngineId, promise: Prom
           ? rec.version
           : undefined;
     if (ver) recordObservedEngineVersion(engine, ver);
-    else clearObservedEngineVersion(engine);
+    // 仅在明确确认未安装（installed === false 且非 unknown 占位/超时）时清空已观察版本。
+    else if (rec.installed === false && (rec as { probeState?: unknown }).probeState !== 'unknown') {
+      clearObservedEngineVersion(engine);
+    }
     return snap;
   });
 }
 
-/** 读全部引擎的只读快照。所有 CLI 版本/auth 探测均走异步 spawn，绝不
- *  在 Electron 主进程事件循环里 spawnSync；设置页打开/选择器展开走此路径。 */
+function settleEngineProbe<T>(p: Promise<T>, budgetMs: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), budgetMs);
+    timer.unref?.();
+  });
+  return Promise.race([p, guard]).then(
+    (val) => {
+      if (timer) clearTimeout(timer);
+      return val;
+    },
+    () => {
+      if (timer) clearTimeout(timer);
+      return fallback;
+    },
+  );
+}
+
+/** 读全部引擎（或指定子集）的只读快照。
+ *  `tier: 'fast'` 在总预算内预热全量异步 systemNode（零 spawnSync）并跳过重型 codex app-server 与 claude auth status；
+ *  超时或未请求子集占位统一携带 `probeState: 'unknown'`，绝不折叠为确定未安装/空目录。 */
 export async function readEngineConfigs(opts?: {
   claudeCliPath?: string;
   dshCliPath?: string;
@@ -615,30 +698,103 @@ export async function readEngineConfigs(opts?: {
   piCliPath?: string;
   antigravityCliPath?: string;
   force?: boolean;
+  tier?: 'fast' | 'full';
+  engines?: readonly EngineId[];
 }): Promise<EngineConfigsSnapshot> {
-  const [kimi, codex, opencode, omp, antigravity, claude, dsh, pi] = await Promise.all([
-    observeEngineSnapshot('kimi', readKimiConfigAsync()),
-    observeEngineSnapshot('codex', readCodexConfigAsync({ force: opts?.force })),
-    observeEngineSnapshot('opencode', readOpencodeSnapshotAsync()),
-    observeEngineSnapshot('omp', readOmpSnapshotAsync()),
-    observeEngineSnapshot('antigravity', readAntigravityCliSnapshotAsync(opts?.antigravityCliPath)),
-    observeEngineSnapshot('claude', readClaudeSnapshotAsync(opts?.claudeCliPath)),
-    observeEngineSnapshot('dsh', readDshSnapshotAsync({ cliPath: opts?.dshCliPath, sourceDir: opts?.dshSourceDir })),
-    // Pi：只读版本/可执行路径（模型目录与凭据由 Pi 自身管理，本程序不读 `~/.pi`）。
-    observeEngineSnapshot('pi', readPiSnapshotAsync(opts?.piCliPath)),
-  ]);
-  return {
-    kimi,
-    codex,
-    opencode,
-    // oh-my-pi 的唯一接入形态（omp）：版本/登录/模型目录读数均来自同一份
-    // `~/.omp` 快照。
-    omp,
-    antigravity,
-    claude,
-    dsh,
-    pi,
+  const tier = opts?.tier ?? 'full';
+  const fast = tier === 'fast';
+  const totalBudgetMs = fast ? 3_500 : 12_000;
+  const deadline = Date.now() + totalBudgetMs;
+  const wanted = opts?.engines ? new Set<EngineId>(opts.engines) : undefined;
+  const want = (id: EngineId): boolean => !wanted || wanted.has(id);
+
+  // 预热异步系统 Node 多槽缓存（计入总预算，覆盖全部依赖 systemNode 的引擎 env var，零 spawnSync）。
+  const prewarmVars: string[] = [];
+  if (want('pi')) prewarmVars.push('PI_NODE');
+  if (want('dsh')) prewarmVars.push('DSH_NODE');
+  if (want('kimi')) prewarmVars.push('KIMI_NODE');
+  if (want('opencode')) prewarmVars.push('OPENCODE_NODE');
+  if (want('antigravity')) prewarmVars.push('AGY_NODE');
+  if (prewarmVars.length > 0) {
+    const prewarmBudget = Math.min(fast ? 1_200 : 2_500, Math.max(200, deadline - Date.now()));
+    await Promise.all(prewarmVars.map((v) => resolveSystemNodeAsync(v, prewarmBudget).catch(() => undefined)));
+  }
+
+  const remainingBudgetMs = Math.max(300, deadline - Date.now());
+  const codexHome = join(homedir(), '.codex');
+  const dshDefaultHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
+  const unknownKimi: KimiConfigSnapshot = {
+    home: join(homedir(), '.kimi-code'),
+    exists: false,
+    probeState: 'unknown',
+    configPath: join(homedir(), '.kimi-code', 'config.toml'),
+    providers: [],
   };
+  const unknownCodex: CodexConfigSnapshot = {
+    exists: false,
+    probeState: 'unknown',
+    configPath: join(codexHome, 'config.toml'),
+    home: codexHome,
+    authMode: 'unknown',
+    authProbeState: 'unknown',
+    catalogProbeState: 'unknown',
+    providers: [],
+  };
+  const unknownOpencode = { installed: false, probeState: 'unknown' as const };
+  const unknownOmp = { installed: false, probeState: 'unknown' as const };
+  const unknownAntigravity = { installed: false, probeState: 'unknown' as const };
+  const unknownClaude = {
+    installed: false,
+    probeState: 'unknown' as const,
+    authMethod: 'unknown' as const,
+    authProbeState: 'unknown' as const,
+  };
+  const unknownDsh = { installed: false, probeState: 'unknown' as const, home: dshDefaultHome };
+  const unknownPi = { installed: false, probeState: 'unknown' as const };
+
+  const [kimi, codex, opencode, omp, antigravity, claude, dsh, pi] = await Promise.all([
+    want('kimi')
+      ? settleEngineProbe(observeEngineSnapshot('kimi', readKimiConfigAsync()), remainingBudgetMs, unknownKimi)
+      : Promise.resolve(unknownKimi),
+    want('codex')
+      ? settleEngineProbe(
+          observeEngineSnapshot('codex', readCodexConfigAsync({ force: opts?.force, skipRuntimeProbe: fast })),
+          remainingBudgetMs,
+          unknownCodex,
+        )
+      : Promise.resolve(unknownCodex),
+    want('opencode')
+      ? settleEngineProbe(observeEngineSnapshot('opencode', readOpencodeSnapshotAsync()), remainingBudgetMs, unknownOpencode)
+      : Promise.resolve(unknownOpencode),
+    want('omp')
+      ? settleEngineProbe(observeEngineSnapshot('omp', readOmpSnapshotAsync()), remainingBudgetMs, unknownOmp)
+      : Promise.resolve(unknownOmp),
+    want('antigravity')
+      ? settleEngineProbe(
+          observeEngineSnapshot('antigravity', readAntigravityCliSnapshotAsync(opts?.antigravityCliPath)),
+          remainingBudgetMs,
+          unknownAntigravity,
+        )
+      : Promise.resolve(unknownAntigravity),
+    want('claude')
+      ? settleEngineProbe(
+          observeEngineSnapshot('claude', readClaudeSnapshotAsync(opts?.claudeCliPath, { skipAuthProbe: fast, force: opts?.force })),
+          remainingBudgetMs,
+          unknownClaude,
+        )
+      : Promise.resolve(unknownClaude),
+    want('dsh')
+      ? settleEngineProbe(
+          observeEngineSnapshot('dsh', readDshSnapshotAsync({ cliPath: opts?.dshCliPath, sourceDir: opts?.dshSourceDir })),
+          remainingBudgetMs,
+          unknownDsh,
+        )
+      : Promise.resolve(unknownDsh),
+    want('pi')
+      ? settleEngineProbe(observeEngineSnapshot('pi', readPiSnapshotAsync(opts?.piCliPath)), remainingBudgetMs, unknownPi)
+      : Promise.resolve(unknownPi),
+  ]);
+  return { kimi, codex, opencode, omp, antigravity, claude, dsh, pi };
 }
 
 // ---------------------------------------------------------------- utils

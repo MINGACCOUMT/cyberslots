@@ -6,6 +6,20 @@ export function engineAvailabilityFromSnapshot(snap: EngineConfigsSnapshot): Eng
   return mapEngineManifests((m) => m.availableInSnapshot(snap));
 }
 
+/** 合并配置快照可用性：对 `probeState === 'unknown'`（超时/未请求占位）保留既有可用性，绝不把未知折叠成不可用。 */
+export function mergeEngineAvailabilityFromSnapshot(
+  prev: PartialEngineMap<boolean> | null | undefined,
+  snap: EngineConfigsSnapshot,
+): EngineMap<boolean> {
+  return mapEngineManifests((m) => {
+    const entry = snap?.[m.id] as { probeState?: string } | undefined;
+    if (entry?.probeState === 'unknown') {
+      return prev?.[m.id] ?? true;
+    }
+    return m.availableInSnapshot(snap);
+  });
+}
+
 /**
  * 把 `engine.listAvailable` 返回的列表收敛为双端可用的可用性字典：
  * - 空列表或非数组（探测未回/旧夹具）返回 `null`，避免加载态误隐藏；
