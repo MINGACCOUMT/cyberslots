@@ -41,7 +41,7 @@ describe('dock/rail 菜单 airspace 迁移', () => {
     expect(text).toContain('source="rail.term"');
     expect(text).toContain('align="left-end"');
     expect(text).toContain('animated={false}');
-    expect(text).toContain("if (e.key === 'Escape') setOpen(false);");
+    expect(text).toContain('useEscClose(open, () => setOpen(false));');
   });
 
   it('OpenInRail 走 PopoverSurface left-end、animated=false、保留 useEscClose', () => {

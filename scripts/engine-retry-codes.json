@@ -1,6 +1,6 @@
 {
   "note": "引擎错误码 → 重试判定冻结表（由 turnRetry.engineCodes.test.ts 生成）。改语义需显式 refresh 并评审 diff。",
-  "generatedAt": "2026-11-25T23:51:28.758Z",
+  "generatedAt": "2026-12-21T00:20:27.467Z",
   "rows": [
     {
       "code": "antigravity-account-restricted",
@@ -542,6 +542,17 @@
       "reason": "not-retryable",
       "files": [
         "src/main/engine/kimi/kapCommon.ts"
+      ]
+    },
+    {
+      "code": "unauthorized",
+      "hints": [
+        "none"
+      ],
+      "retryable": false,
+      "reason": "not-retryable",
+      "files": [
+        "src/main/engine/mcp/SessionMcpRouter.ts"
       ]
     },
     {

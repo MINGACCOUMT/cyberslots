@@ -1759,8 +1759,8 @@ describe('SessionManager 引擎正名迁移（omp-rpc → omp）', () => {
     // resolveOmpResumeTarget 续接（解不出时也靠 wasResume=true 触发降级补种）。
     // 删掉 = 首启空白 + 历史不重播。
     expect(restored.engineSessionId).toBe('acp-session-id');
-    // omp 无 plan 轴：迁移后必须按新引擎重新判定。
-    expect(restored.planMode).toBe(false);
+    // omp 已接入原生 RPC Plan 模式（19.8.3+）：迁移按新引擎重判后 planMode 保留 true。
+    expect(restored.planMode).toBe(true);
 
     // persistMetas 是 200ms 防抖：等它落盘后从磁盘复核（证明迁移不是只改内存）。
     await new Promise((r) => setTimeout(r, 350));

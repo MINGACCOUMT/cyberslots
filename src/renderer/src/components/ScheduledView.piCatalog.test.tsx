@@ -35,6 +35,16 @@ const PI_MODEL = {
   defaultEffort: 'max',
 };
 
+// 多 Provider 才渲染分组头（205e3d3e：单 Provider 列表平铺）；补第二条跨 Provider 模型保留分组覆盖。
+const PI_MODEL_OTHER = {
+  slug: 'openai/gpt-x',
+  provider: 'openai',
+  modelID: 'gpt-x',
+  displayName: 'GPT X',
+  efforts: ['low', 'high'],
+  defaultEffort: 'high',
+};
+
 const TASK: CronTask = {
   id: 't-pi',
   name: 'Pi 定时任务',
@@ -106,7 +116,7 @@ afterEach(() => {
 describe('ScheduledView · Pi 冷目录到达', () => {
   it('★ 模型下拉复用共享 ModelList：pi provider 组头 + 短名 + 哨兵在首', async () => {
     await act(async () => {
-      useChatStore.setState({ piModels: [PI_MODEL] as never });
+      useChatStore.setState({ piModels: [PI_MODEL, PI_MODEL_OTHER] as never });
     });
     await flush();
 
@@ -122,10 +132,10 @@ describe('ScheduledView · Pi 冷目录到达', () => {
     // 组头只对非空 group 渲染；无「跟随默认」哨兵行。
     expect(
       [...menu!.querySelectorAll('[data-model-group-header]')].map((g) => g.getAttribute('data-model-group-header')),
-    ).toEqual(['anthropic']);
+    ).toEqual(['anthropic', 'openai']);
     expect(
       [...menu!.querySelectorAll('[data-model-option]')].map((o) => o.getAttribute('data-value')),
-    ).toEqual([PI_MODEL.slug]);
+    ).toEqual([PI_MODEL.slug, PI_MODEL_OTHER.slug]);
   });
 
   it('★ piModels 到达后 effort 值域立即刷新（冷目录期先保留已存档，不误报「不支持思考档」）', async () => {

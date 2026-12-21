@@ -194,9 +194,9 @@ describe('engine.settingsCatalog — omp 模型展示面', () => {
     const catalog = (await makeRpc().handle('engine.settingsCatalog', {}, ctx)) as RemoteEngineSettingsCatalog;
     const row = catalog['omp']?.visibility?.rows[0];
     expect(row).toMatchObject({ slug: 'prov/x', providerID: 'prov', providerName: 'Prov Friendly', label: 'Model X' });
-    // 选择面 label 是预拼串（omp 系用 provider slug 拼，与 opencode 用 providerName 不同）；
+    // 选择面 label 是预拼串（优先 providerName 友好名，缺省回落 provider slug）；
     // 管理面绝不能复用它 —— 展示名本身可能含 " / "，切了就劈成两半。
-    expect(catalog['omp']?.models[0]?.label).toBe('prov / Model X');
+    expect(catalog['omp']?.models[0]?.label).toBe('Prov Friendly / Model X');
     expect(row?.label).not.toContain(' / ');
   });
 });

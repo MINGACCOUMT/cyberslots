@@ -535,6 +535,7 @@ describe('engine.settingsCatalog — pi 冷启动探针 / 预算 / 重试与自�
         efforts: ['off', 'low', 'high', 'max'],
         defaultEffort: 'max',
         provider: 'anthropic',
+        providerLabel: 'anthropic',
       },
     ]);
   });

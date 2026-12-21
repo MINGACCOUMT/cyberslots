@@ -1665,13 +1665,40 @@ function normalizeTurnEndOrder(summary: unknown): Json {
   }
   // ② `session.status` 是幂等的 UI 信号：与哪次回合终态/收卡相邻取决于收口时机。
   //    只放弃**位置**、保留各状态**条数**（idle 另按既有字段兼容）。
+  //    但「上一回合 turn.ended 与下一回合 turn.started 之间的 idle」会被紧随的
+  //    turn.started 折叠（running→running 合并，取决于 WS 帧与 prompt finally 的调度），
+  //    属于时序非不变量：两侧统一剔除这类回合交界 idle 后再计数。
   const events = out.events;
   if (Array.isArray(events)) {
     const list = events as Json[];
-    const idle = list.filter((entry) => entry.type === 'session.status' && entry.status === 'idle');
+    const isIdle = (entry: Json): boolean => entry.type === 'session.status' && entry.status === 'idle';
+    const prevNonStatus = (index: number): Json | undefined => {
+      for (let i = index - 1; i >= 0; i -= 1) {
+        if (list[i]?.type !== 'session.status') return list[i];
+      }
+      return undefined;
+    };
+    const nextNonStatus = (index: number): Json | undefined => {
+      for (let i = index + 1; i < list.length; i += 1) {
+        if (list[i]?.type !== 'session.status') return list[i];
+      }
+      return undefined;
+    };
+    const effective = list.filter((entry, index) => {
+      if (!isIdle(entry)) return true;
+      const prev = prevNonStatus(index);
+      const next = nextNonStatus(index);
+      const betweenTurns =
+        prev !== undefined &&
+        (prev.type === 'turn.ended' || prev.kind === 'turn_end') &&
+        next !== undefined &&
+        next.type === 'turn.started';
+      return !betweenTurns;
+    });
+    const idle = effective.filter(isIdle);
     out.idleStatusCount = idle.length;
     const statusCounts: Record<string, number> = {};
-    for (const entry of list) {
+    for (const entry of effective) {
       if (entry.type !== 'session.status' || typeof entry.status !== 'string') continue;
       statusCounts[entry.status] = (statusCounts[entry.status] ?? 0) + 1;
     }

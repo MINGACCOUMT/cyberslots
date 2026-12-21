@@ -341,10 +341,11 @@ describe('Desktop M3 controls (§4.1b - §4.4)', () => {
       races: { 'r-undeliv': undeliv },
     });
 
-    const el = mount(<RoleTuneDialog />);
+    mount(<RoleTuneDialog />);
     await flush();
-    expect(el.querySelector('[data-tune-role="builder"]')).not.toBeNull();
-    expect(el.querySelector('[data-testid="race-reopen-rounds-value"]')?.textContent).toBe('4');
+    // DialogFrame/OverlaySurface 走 portalLayer 挂到 body 顶层：查 document 而不是 mount 容器。
+    expect(document.querySelector('[data-tune-role="builder"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="race-reopen-rounds-value"]')?.textContent).toBe('4');
 
     const saveBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('追加 4 轮续修'))!;
     await act(async () => {
