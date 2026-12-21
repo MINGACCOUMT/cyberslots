@@ -3,20 +3,30 @@
  */
 
 import type { EngineInfo, RemoteEngineSettingsCatalog } from '@shared/remote';
+import { ENGINE_IDS } from '@shared/engines';
+import type { EngineId } from '@shared/types';
 import { queryOmpQuota } from '../usage/ompQuota';
 import { getProviderQuotas } from '../usage/providerQuota';
 import { antigravityAccountRpc } from './antigravityAccounts';
 import { antigravityWarmupRpc } from './antigravityWarmupRpc';
+import { RemoteError } from './deviceRegistry';
 import * as deviceHandlers from './rpcDeviceHandlers';
 import { defineRpcRoutes, type RpcRouteTable } from './rpcRoutes';
 import type { RpcCtx, RpcDeps } from './rpcShared';
+
+const VALID_ENGINE_IDS = new Set<string>(ENGINE_IDS);
 
 export interface RpcEngineRouteHost {
   deps: RpcDeps;
   deviceHost: () => deviceHandlers.RpcDeviceHost;
   engineList: (force: boolean) => Promise<EngineInfo[]>;
   // refresh=true 只绕聚合缓存（手机端「重试」按钮）；force 仍走全量重探。
-  engineSettingsCatalog: (force: boolean, ctx?: RpcCtx, refresh?: boolean) => Promise<RemoteEngineSettingsCatalog>;
+  engineSettingsCatalog: (
+    force: boolean,
+    ctx?: RpcCtx,
+    refresh?: boolean,
+    engines?: EngineId[],
+  ) => Promise<RemoteEngineSettingsCatalog>;
 }
 
 export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
@@ -26,9 +36,16 @@ export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
 
   return defineRpcRoutes({
     'engine.listAvailable': (params) => host.engineList(params.force === true),
-    'engine.settingsCatalog': (params, ctx) =>
-      // refresh=true 只绕聚合缓存（手机端「重试」按钮）；force 仍走全量重探。
-      host.engineSettingsCatalog(params.force === true, ctx, params.refresh === true),
+    'engine.settingsCatalog': (params, ctx) => {
+      let engines: EngineId[] | undefined;
+      if (params.engines !== undefined) {
+        if (!Array.isArray(params.engines)) {
+          throw new RemoteError(-32602, 'invalid_params: engines');
+        }
+        engines = params.engines.filter((x): x is EngineId => typeof x === 'string' && VALID_ENGINE_IDS.has(x));
+      }
+      return host.engineSettingsCatalog(params.force === true, ctx, params.refresh === true, engines);
+    },
     'usage.stats': (params) => deviceHandlers.usageStats(host.deviceHost(), params),
     'usage.providerQuota': (params) => getProviderQuotas(params.force === true),
     'usage.ompQuota': (params) => queryOmpQuota(params.force === true),

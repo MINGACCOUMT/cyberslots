@@ -8,6 +8,7 @@
  * 依赖方向（D3 守卫）：位于 `src/main/engine`，不反向依赖 `src/main/remote/**`；
  * Antigravity 多槽预热函数由调用方经 {@link EngineCatalogDeps.warmAntigravity} 注入。
  */
+import { BoundedLruCache } from '@shared/boundedCache';
 import { antigravityAccountPoolSupported, type AntigravityAccountSlotId } from '@shared/antigravity';
 import type { PiCatalogSnapshot } from '@shared/ipc';
 import type {
@@ -18,7 +19,7 @@ import type {
   SessionMeta,
 } from '@shared/types';
 import { ENGINE_LABELS, OMP_BASE_EFFORTS } from '@shared/types';
-import { engineAvailabilityFromSnapshot } from '@shared/engineAvailability';
+import { mergeEngineAvailabilityFromSnapshot } from '@shared/engineAvailability';
 import { collectProviderNames, hiddenModelSlugs, modelProviderLabel } from '@shared/modelCatalog';
 import {
   CLAUDE_EFFORTS,
@@ -262,7 +263,7 @@ export type WarmAntigravityFn = (
 export interface EngineCatalogDeps {
   settings: SettingsStore;
   opencodeHost?: Pick<OpencodeServerHost, 'getCatalog'>;
-  dshCatalog?: DshCatalogService;
+  dshCatalog?: Pick<DshCatalogService, 'get'>;
   warmAntigravity?: WarmAntigravityFn;
   onOcProviderNames?: (names: Record<string, string>) => void;
 }
@@ -279,18 +280,46 @@ let engineCatalogGeneration = 0;
 let coldAgyCatalogVersion = 0;
 let engineCatalogLoadingGen = -1;
 let engineCatalogLoadingHasAgy = false;
+let engineCatalogLoadingStartedColdAgyVer = 0;
 let engineCatalogLoadingAgySettledVer: number | null = null;
 let engineCatalogLoadSeq = 0;
 
-/** 作废聚合目录与引擎快照缓存并推进世代号：确保未落地的在途构建不再写回过期结果，也不再被后续请求合流复用。
- *  `coldAntigravityPopulate` 用于冷槽首次探测落地：只清既有缓存并推进冷态版本，不打断正由本次构建自身驱动的 Antigravity 探针。 */
+// 子集段缓存（BoundedLruCache 满足 perf-hygiene P7；按 segKey 独立 seq + 独立代数/冷 AGY 守卫防止并发段互踢）。
+let segmentCacheGeneration = 0;
+const segmentLoadSeqByKey = new Map<string, number>();
+const agySegmentKeys = new Set<string>();
+const engineCatalogSegmentCache = new BoundedLruCache<
+  string,
+  { at: number; data: RemoteEngineSettingsCatalog; hasAgy: boolean; coldAgyVer: number; gen: number }
+>({
+  maxEntries: 32,
+  maxBytes: 256 * 1024,
+  sizeOf: () => 4096,
+});
+const segmentLoadingMap = new Map<
+  string,
+  { promise: Promise<RemoteEngineSettingsCatalog>; gen: number; seq: number; coldAgyVer: number; hasAgy: boolean }
+>();
+
+/** 作废聚合目录、子集段缓存与引擎快照缓存并推进世代号。 */
 export function invalidateEngineSettingsCatalog(opts?: { coldAntigravityPopulate?: boolean }): void {
   engineCatalogCache = null;
   if (opts?.coldAntigravityPopulate) {
     coldAgyCatalogVersion += 1;
+    // 仅清含 AGY 的子集段，既不误杀无关段（如 ['dsh']）也不自杀在途 ['antigravity'] 自身的写缓存门禁。
+    for (const k of agySegmentKeys) engineCatalogSegmentCache.delete(k);
+    agySegmentKeys.clear();
+    for (const [k, v] of segmentLoadingMap.entries()) {
+      if (v.hasAgy) segmentLoadingMap.delete(k);
+    }
     return;
   }
+  engineCatalogSegmentCache.clear();
+  agySegmentKeys.clear();
+  segmentLoadingMap.clear();
+  segmentLoadSeqByKey.clear();
   engineCatalogGeneration += 1;
+  segmentCacheGeneration += 1;
   engineCatalogLoadingAgySettledVer = null;
   enginesSnapGen += 1;
   enginesCache = null;
@@ -302,6 +331,17 @@ export function invalidateEngineSettingsCatalog(opts?: { coldAntigravityPopulate
 export function settleSegment<T>(p: Promise<T>, budgetMs: number, label: string): Promise<T | null> {
   const settled = budgetMs > 0 ? withTimeout(p, budgetMs, `${label} 目录探测超预算`) : p;
   return settled.catch(() => null);
+}
+
+function hasUnknownProbe(snap: EngineConfigsSnapshot, engines?: readonly EngineId[]): boolean {
+  const keys = engines ?? (Object.keys(ENGINE_LABELS) as EngineId[]);
+  for (const id of keys) {
+    const entry = snap?.[id] as { probeState?: string; authProbeState?: string; catalogProbeState?: string } | undefined;
+    if (entry?.probeState === 'unknown' || entry?.authProbeState === 'unknown' || entry?.catalogProbeState === 'unknown') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function startEngineSnapLoad(settings: SettingsStore, force = false): Promise<EngineConfigsSnapshot> {
@@ -321,7 +361,8 @@ function startEngineSnapLoad(settings: SettingsStore, force = false): Promise<En
     antigravityCliPath: s.antigravityCliPath,
     ...(force ? { force: true } : {}),
   }).then((snap) => {
-    if (gen === enginesSnapGen) enginesCache = { at: Date.now(), snap };
+    // 含 unknown 探针结果的快照绝不写进 60s SWR 缓存，确保下次读取立即自愈。
+    if (gen === enginesSnapGen && !hasUnknownProbe(snap)) enginesCache = { at: Date.now(), snap };
     return snap;
   });
   const chained = p.finally(() => {
@@ -352,13 +393,13 @@ export function refreshOmpCatalog(): ReturnType<typeof fetchOmpCatalogCached> {
   return fetchOmpCatalogCached(true);
 }
 
-/** 引擎可用性列表（顺序跟随 settings.engineOrder）。 */
+/** 引擎可用性列表（顺序跟随 settings.engineOrder；对 probeState==='unknown' 保守不折成不可用）。 */
 export async function listAvailableEngines(
   force: boolean,
   settings: SettingsStore,
 ): Promise<EngineInfo[]> {
   const snap = await loadEngineConfigsSnap(force, settings);
-  const avail = engineAvailabilityFromSnapshot(snap);
+  const avail = mergeEngineAvailabilityFromSnapshot(null, snap);
   const order = settings.get().engineOrder ?? (Object.keys(ENGINE_LABELS) as EngineId[]);
   return order.map((id) => ({ id, label: ENGINE_LABELS[id], available: avail[id] }));
 }
@@ -539,31 +580,67 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
   }],
 ]);
 
+function normalizeRequestedEngines(raw?: readonly EngineId[]): { all: boolean; list: EngineId[]; key: string } {
+  if (raw === undefined) return { all: true, list: Object.keys(ENGINE_LABELS) as EngineId[], key: '*' };
+  const valid = new Set<string>(Object.keys(ENGINE_LABELS));
+  const unique = [...new Set(raw.filter((id): id is EngineId => typeof id === 'string' && valid.has(id)))].sort();
+  return { all: false, list: unique, key: unique.join('\0') };
+}
+
+function projectCatalogSubset(
+  full: RemoteEngineSettingsCatalog,
+  engines: readonly EngineId[],
+): RemoteEngineSettingsCatalog {
+  const out: RemoteEngineSettingsCatalog = {};
+  for (const id of engines) {
+    if (full[id] !== undefined) out[id] = full[id];
+  }
+  return out;
+}
+
 async function buildCatalog(
   deps: EngineCatalogDeps,
   force: boolean,
   refresh: boolean,
+  requestedEngines?: readonly EngineId[],
   onAgySettled?: (ver: number) => void,
 ): Promise<{
   data: RemoteEngineSettingsCatalog;
   pending: Promise<SegmentCatalog | null>[];
   agyColdVersionAfter: number;
+  hasUnknown: boolean;
 }> {
-  const probeForce = force || refresh;
-  const snap = await loadEngineConfigsSnap(probeForce, deps.settings);
+  const isSubset = requestedEngines !== undefined;
+  const wantedSet = isSubset ? new Set<EngineId>(requestedEngines) : undefined;
+  const wants = (id: EngineId): boolean => !wantedSet || wantedSet.has(id);
   const settings = deps.settings.get();
-  const ocRaw = deps.opencodeHost && snap.opencode?.installed !== false ? deps.opencodeHost.getCatalog(force, refresh) : null;
-  const ompRaw = snap.omp?.installed !== false ? fetchOmpCatalogCached(force) : null;
-  const dshRaw = deps.dshCatalog && snap.dsh?.installed !== false ? deps.dshCatalog.get(force) : null;
+  // 契约 173：refresh 只绕过聚合缓存，严禁把 force 升级传播给底层探针（避免误杀进程/清冷却）。
+  const snap = isSubset
+    ? await readEngineConfigs({
+        claudeCliPath: settings.claudeCliPath,
+        dshCliPath: settings.dshCliPath,
+        dshSourceDir: settings.dshSourceDir,
+        piCliPath: settings.piCliPath,
+        antigravityCliPath: settings.antigravityCliPath,
+        ...(force ? { force: true } : {}),
+        engines: requestedEngines,
+      })
+    : await loadEngineConfigsSnap(force, deps.settings);
+  const ocRaw =
+    wants('opencode') && deps.opencodeHost && snap.opencode?.installed !== false
+      ? deps.opencodeHost.getCatalog(force, refresh)
+      : null;
+  const ompRaw = wants('omp') && snap.omp?.installed !== false ? fetchOmpCatalogCached(force) : null;
+  const dshRaw =
+    wants('dsh') && deps.dshCatalog && snap.dsh?.installed !== false ? deps.dshCatalog.get(force) : null;
   const agy =
-    deps.warmAntigravity && snap.antigravity?.installed !== false
-      ? deps.warmAntigravity(settings.antigravityCliPath, probeForce, settleSegment)
+    wants('antigravity') && deps.warmAntigravity && snap.antigravity?.installed !== false
+      ? deps.warmAntigravity(settings.antigravityCliPath, force, settleSegment)
       : { raw: null, settled: Promise.resolve(null) };
-  // Pi 目录需经一次性只读 RPC 探针（warmPiCatalog）获取，已缓存时零 spawn 直返；
-  // 超预算则省略段并在后台完成可用目录后作废聚合缓存（自愈）。
-  const piRaw = snap.pi?.installed
-    ? warmPiCatalog({ explicitPath: settings.piCliPath, force: probeForce }).then(piCatalogSnapshotFromProbe)
-    : null;
+  const piRaw =
+    wants('pi') && snap.pi?.installed === true
+      ? warmPiCatalog({ explicitPath: settings.piCliPath, force }).then(piCatalogSnapshotFromProbe)
+      : null;
 
   const [ocCatalog, ompCatalog, dshCatalog, agySettledWithVersion, piCatalog] = await Promise.all([
     ocRaw ? settleSegment(ocRaw, OPENCODE_CATALOG_BUDGET_MS, 'opencode') : Promise.resolve(null),
@@ -614,7 +691,8 @@ async function buildCatalog(
   };
 
   const out: RemoteEngineSettingsCatalog = {};
-  for (const engine of Object.keys(ENGINE_LABELS) as EngineId[]) {
+  const targetEngines = requestedEngines ?? (Object.keys(ENGINE_LABELS) as EngineId[]);
+  for (const engine of targetEngines) {
     const entry = SEGMENT_BUILDERS.get(engine)?.(buildCtx);
     if (!entry) continue;
     const defaultModelId = engineModelDefault(engine, modelSource) || undefined;
@@ -632,21 +710,26 @@ async function buildCatalog(
 
   const ocProviderNames = collectProviderNames(ocCatalog?.models ?? []);
   if (Object.keys(ocProviderNames).length) deps.onOcProviderNames?.(ocProviderNames);
-  return { data: out, pending, agyColdVersionAfter };
+  return { data: out, pending, agyColdVersionAfter, hasUnknown: hasUnknownProbe(snap, requestedEngines) };
 }
 
-/** 获取跨引擎设置目录（带 60s 缓存、单飞合流、世代守卫与超时段自愈作废）。 */
+/** 获取跨引擎设置目录（带 60s 缓存、子集隔离段缓存、单飞合流、世代守卫与超时段自愈作废）。 */
 export async function getEngineSettingsCatalog(
   deps: EngineCatalogDeps,
   opts: {
     force?: boolean;
     refresh?: boolean;
+    engines?: readonly EngineId[];
     onDiag?: (diag: Record<string, unknown>) => void;
   } = {},
 ): Promise<RemoteEngineSettingsCatalog> {
   const force = opts.force === true;
   const refresh = opts.refresh === true;
-  const wantAgy = Boolean(deps.warmAntigravity);
+  const norm = normalizeRequestedEngines(opts.engines);
+  if (!norm.all && norm.list.length === 0) return {};
+  const wantAgy = Boolean(deps.warmAntigravity) && (norm.all || norm.list.includes('antigravity'));
+
+  // 1) 新鲜全量缓存直接服务全量或纯投影子集
   if (
     !force &&
     !refresh &&
@@ -655,12 +738,14 @@ export async function getEngineSettingsCatalog(
     (!wantAgy || engineCatalogCache.hasAgy)
   ) {
     opts.onDiag?.({ cache: 'hit', ageMs: Date.now() - engineCatalogCache.at });
-    return engineCatalogCache.data;
+    return norm.all ? engineCatalogCache.data : projectCatalogSubset(engineCatalogCache.data, norm.list);
   }
+
+  // 2) 全量在途可供全量或子集安全复用（补齐 coldAgyVersion 启动基线，修复 null 空洞）
   const agyInFlightStale =
     wantAgy &&
-    engineCatalogLoadingAgySettledVer !== null &&
-    engineCatalogLoadingAgySettledVer !== coldAgyCatalogVersion;
+    ((engineCatalogLoadingAgySettledVer !== null && engineCatalogLoadingAgySettledVer !== coldAgyCatalogVersion) ||
+      engineCatalogLoadingStartedColdAgyVer !== coldAgyCatalogVersion);
   if (
     !force &&
     !refresh &&
@@ -670,16 +755,91 @@ export async function getEngineSettingsCatalog(
     !agyInFlightStale
   ) {
     opts.onDiag?.({ cache: 'coalesced' });
-    return engineCatalogLoading;
+    const full = await engineCatalogLoading;
+    return norm.all ? full : projectCatalogSubset(full, norm.list);
+  }
+
+  // 3) 子集请求走独立段缓存与独立代次守卫（绝不写回全量缓存、不被全量合流）
+  if (!norm.all) {
+    const segKey = `${norm.key}\0agy:${wantAgy ? 1 : 0}`;
+    if (!force && !refresh) {
+      const segHit = engineCatalogSegmentCache.get(segKey);
+      if (
+        segHit &&
+        segHit.gen === segmentCacheGeneration &&
+        (!wantAgy || segHit.coldAgyVer === coldAgyCatalogVersion) &&
+        Date.now() - segHit.at < ENGINE_CATALOG_FRESH_MS
+      ) {
+        opts.onDiag?.({ cache: 'segment-hit', ageMs: Date.now() - segHit.at });
+        return segHit.data;
+      }
+      const segInFlight = segmentLoadingMap.get(segKey);
+      if (
+        segInFlight &&
+        segInFlight.gen === segmentCacheGeneration &&
+        (!wantAgy || segInFlight.coldAgyVer === coldAgyCatalogVersion) &&
+        (!wantAgy || segInFlight.hasAgy)
+      ) {
+        opts.onDiag?.({ cache: 'segment-coalesced' });
+        return segInFlight.promise;
+      }
+    }
+    const segGen = segmentCacheGeneration;
+    const segSeq = (segmentLoadSeqByKey.get(segKey) ?? 0) + 1;
+    segmentLoadSeqByKey.set(segKey, segSeq);
+    const segColdAgy = coldAgyCatalogVersion;
+    const loadSeg = buildCatalog(deps, force, refresh, norm.list).then(({ data, pending, agyColdVersionAfter, hasUnknown }) => {
+      if (
+        !hasUnknown &&
+        segGen === segmentCacheGeneration &&
+        segSeq === segmentLoadSeqByKey.get(segKey) &&
+        (!wantAgy || agyColdVersionAfter === coldAgyCatalogVersion)
+      ) {
+        engineCatalogSegmentCache.set(segKey, {
+          at: Date.now(),
+          data,
+          hasAgy: wantAgy,
+          coldAgyVer: agyColdVersionAfter,
+          gen: segGen,
+        });
+        if (wantAgy) agySegmentKeys.add(segKey);
+        for (const p of pending) {
+          void p.then(
+            (seg) => {
+              const usable = !!seg && !seg.error && seg.models.length > 0;
+              if (usable) {
+                if (engineCatalogSegmentCache.peek(segKey)?.data === data) engineCatalogSegmentCache.delete(segKey);
+                engineCatalogCache = null;
+              }
+            },
+            () => undefined,
+          );
+        }
+      }
+      return data;
+    });
+    const trackedSeg = loadSeg.finally(() => {
+      if (segmentLoadingMap.get(segKey)?.promise === trackedSeg) segmentLoadingMap.delete(segKey);
+    });
+    segmentLoadingMap.set(segKey, {
+      promise: trackedSeg,
+      gen: segGen,
+      seq: segSeq,
+      coldAgyVer: segColdAgy,
+      hasAgy: wantAgy,
+    });
+    return trackedSeg;
   }
 
   const t0 = Date.now();
   const gen = engineCatalogGeneration;
   const loadSeq = ++engineCatalogLoadSeq;
+  engineCatalogLoadingStartedColdAgyVer = coldAgyCatalogVersion;
   engineCatalogLoadingAgySettledVer = null;
-  const load = buildCatalog(deps, force, refresh, (ver) => {
+  const load = buildCatalog(deps, force, refresh, undefined, (ver) => {
     if (loadSeq === engineCatalogLoadSeq) engineCatalogLoadingAgySettledVer = ver;
-  }).then(({ data, pending, agyColdVersionAfter }) => {
+  }).then(({ data, pending, agyColdVersionAfter, hasUnknown }) => {
+    if (hasUnknown) return data;
     if (gen !== engineCatalogGeneration || agyColdVersionAfter !== coldAgyCatalogVersion) return data;
     if (loadSeq !== engineCatalogLoadSeq) return data;
     engineCatalogCache = { at: Date.now(), data, hasAgy: wantAgy };
@@ -701,6 +861,7 @@ export async function getEngineSettingsCatalog(
       engineCatalogLoading = null;
       engineCatalogLoadingGen = -1;
       engineCatalogLoadingHasAgy = false;
+      engineCatalogLoadingStartedColdAgyVer = 0;
       engineCatalogLoadingAgySettledVer = null;
     }
     opts.onDiag?.({ cache: 'miss', force, refresh, buildMs: Date.now() - t0 });

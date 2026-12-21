@@ -40,47 +40,51 @@ export interface EngineConfigsRefreshResult {
 
 export interface EngineConfigsRefreshDeps {
   force?: boolean;
+  /** 快照档位：`fast` 仅供启动首拉，可被后续 `full` 超越且绝不覆写已落定的 `full` 快照。 */
+  tier?: 'fast' | 'full';
   getSnap: () => Promise<EngineConfigsSnapshot>;
   /** 仅在当前代际时调用（旧响应不得覆盖新快照）；`piModelsPatch` 已按 revision 对账。 */
   apply: (snap: EngineConfigsSnapshot, piModelsPatch: { piModels?: PiConfigModelView[] }) => void;
 }
 
 let inflight: Promise<EngineConfigsRefreshResult> | null = null;
+let inflightTier: 'fast' | 'full' | null = null;
 let requestSeq = 0;
+let fullCompletedSeq = 0;
 
 export function refreshEngineConfigsTrackedAction({
   force,
+  tier = 'full',
   getSnap,
   apply,
 }: EngineConfigsRefreshDeps): Promise<EngineConfigsRefreshResult> {
-  // 非 force 的并发调用 join 当前请求；force 必须发起新请求并推进代际。
-  if (!force && inflight) return inflight;
+  // 非 force 的并发调用：同档或已有 full 在途可安全合流；full 绝不合流 fast，避免设置页卡在未知认证态。
+  if (!force && inflight && (tier === 'fast' || inflightTier === 'full')) return inflight;
   const seq = ++requestSeq;
+  const fullCompletedBeforeStart = fullCompletedSeq;
   const promise = (async (): Promise<EngineConfigsRefreshResult> => {
     const snap = await getSnap();
-    const stale = seq !== requestSeq;
+    const supersededByFull = tier === 'fast' && fullCompletedSeq > fullCompletedBeforeStart;
+    const stale = seq !== requestSeq || supersededByFull;
     // 快照缺失（IPC 异常 / 假代理返回 undefined）→ 本次刷新是 **no-op**：不调用
     // apply（生产 apply 会读满整个快照结构）、不推进 Pi 目录 revision、不写字段，
-    // 但照常 resolve（stale 语义不变：被更新请求超越时仍为 true）。getSnap 的类型
-    // 契约声明非空，这里的 undefined 是运行时兜底；消费方已核查不解引用该值
-    // （refreshEngineConfigs 的调用方均忽略返回值；useEngineCatalogs 订阅快照单槽，
-    //  不读返回值）。
+    // 但照常 resolve（stale 语义不变：被更新请求超越时仍为 true）。
     if (!stale && snap) {
-      // 先 apply（store 字段水合）成功、再发布快照单槽：apply 抛错时订阅者不应
-      // 看到一份「其余 store 字段还没跟上」的快照。
+      if (tier === 'full') fullCompletedSeq = seq;
       apply(snap, piModelsPatchFromSnapshot(snap));
-      // 胜出快照写入单槽：消费方（useEngineCatalogs）订阅它，而不是依赖「自己那次
-      // 请求恰好没被超越」—— 设置页 EnginePane 的 force 刷新会超越子组件的非 force
-      // 请求，旧实现因此永远拿不到快照（模型列表退化成静态别名）。
       setEngineConfigsSnapshot(snap);
     }
     return { snap, stale };
   })();
   inflight = promise;
+  inflightTier = tier;
   // 只有仍是当前 in-flight 时才清（旧请求的 finally 不得清掉新请求）。
   void promise
     .finally(() => {
-      if (inflight === promise) inflight = null;
+      if (inflight === promise) {
+        inflight = null;
+        inflightTier = null;
+      }
     })
     .catch(() => undefined);
   return promise;
@@ -89,6 +93,8 @@ export function refreshEngineConfigsTrackedAction({
 /** 测试用：清空代际/in-flight 与快照单槽（模块级状态不随组件卸载重置）。 */
 export function resetEngineConfigsRequestStateForTest(): void {
   inflight = null;
+  inflightTier = null;
   requestSeq = 0;
+  fullCompletedSeq = 0;
   resetEngineConfigsSnapshotForTest();
 }

@@ -119,15 +119,14 @@ describe('engineCatalogFacade', () => {
     expect(await loadEngineConfigsSnap(false, settings)).toBe(forcedSnap);
     expect(mockReadEngineConfigs).toHaveBeenCalledTimes(2);
 
-    // 3) 手机端显式 { refresh: true } 必须透传 force: true 刷新 Codex 快照
+    // 3) 契约 173：refresh=true 只绕过聚合缓存，不向底层 readEngineConfigs 传播 force: true（复用新鲜 SWR 快照）
     await getEngineSettingsCatalog({ settings }, { refresh: true });
-    expect(mockReadEngineConfigs).toHaveBeenCalledTimes(3);
-    expect(mockReadEngineConfigs).toHaveBeenLastCalledWith(expect.objectContaining({ force: true }));
+    expect(mockReadEngineConfigs).toHaveBeenCalledTimes(2);
 
     // 4) invalidateEngineSettingsCatalog 同时作废 enginesCache
     invalidateEngineSettingsCatalog();
     await loadEngineConfigsSnap(false, settings);
-    expect(mockReadEngineConfigs).toHaveBeenCalledTimes(4);
+    expect(mockReadEngineConfigs).toHaveBeenCalledTimes(3);
 
     const avail = await listAvailableEngines(false, settings);
     expect(avail.map((a) => a.id)).toEqual(settings.get().engineOrder);
@@ -293,10 +292,10 @@ describe('engineCatalogFacade', () => {
       },
     ]);
 
-    // 3) Probe failure omits Pi segment, and refresh=true forwards force=true to bypass cooldown
+    // 3) Probe failure omits Pi segment, and refresh=true does NOT upgrade force to true (Contract 173)
     mockWarmPiCatalog.mockResolvedValueOnce({ ok: false, models: 0, error: 'cooling down' });
     const failed = await getEngineSettingsCatalog({ settings }, { refresh: true });
-    expect(mockWarmPiCatalog).toHaveBeenLastCalledWith({ explicitPath: '/opt/pi/bin/pi', force: true });
+    expect(mockWarmPiCatalog).toHaveBeenLastCalledWith({ explicitPath: '/opt/pi/bin/pi', force: false });
     expect(failed.pi).toBeUndefined();
 
     // 4) Uninstalled Pi does not spawn probe
@@ -620,5 +619,53 @@ describe('engineCatalogFacade', () => {
     });
     const emptyName = await getEngineSettingsCatalog({ settings }, { force: true });
     expect(emptyName.omp?.models[0]?.label).toBe('Trae / m2');
+  });
+
+  it('isolates concurrent engine subset requests via per-key segmentLoadSeq and prunes unrequested segments', async () => {
+    const { getEngineSettingsCatalog, invalidateEngineSettingsCatalog } = await import('./engineCatalogFacade');
+    invalidateEngineSettingsCatalog();
+    mockReadEngineConfigs.mockClear();
+    mockFetchOmpCatalogCached.mockClear();
+    const settings = makeSettingsStore();
+    const warmAntigravity = vi.fn(() => {
+      const seg = Promise.resolve({ models: [{ slug: 'g', displayName: 'Gemini', efforts: ['high'] }] });
+      return { raw: seg, settled: seg };
+    });
+
+    let resolveOmp!: (v: { models: Array<{ slug: string; provider: string; modelID: string; displayName?: string }> }) => void;
+    mockFetchOmpCatalogCached.mockImplementationOnce(
+      () => new Promise((r) => {
+        resolveOmp = r;
+      }),
+    );
+    const dshCatalog = {
+      get: vi.fn(async () => ({
+        models: [{ slug: 'ds/flash', provider: 'ds', model: 'flash', displayName: 'Flash' }],
+        presets: [],
+      })),
+    };
+
+    // 并发请求两个不同子集（omp 与 dsh）：后发起的 dsh 绝不能让先发起的 omp 丢弃段缓存写入，且不触发 AGY 预热。
+    const deps = { settings, dshCatalog, warmAntigravity };
+    const ompP = getEngineSettingsCatalog(deps, { engines: ['omp'] });
+    const dshP = getEngineSettingsCatalog(deps, { engines: ['dsh'] });
+    const dshRes = await dshP;
+    expect(dshRes.dsh?.models.length).toBe(1);
+    expect(dshRes.omp).toBeUndefined();
+    expect(warmAntigravity).not.toHaveBeenCalled();
+
+    resolveOmp({ models: [{ slug: 'p/m', provider: 'p', modelID: 'm', displayName: 'M' }] });
+    const ompRes = await ompP;
+    expect(ompRes.omp?.models.length).toBe(1);
+
+    // 再次请求 omp 与 dsh 均应命中段缓存（不再重复调用底层探针）
+    const diagOmp: Array<Record<string, unknown>> = [];
+    await getEngineSettingsCatalog(deps, { engines: ['omp'], onDiag: (d) => diagOmp.push(d) });
+    expect(diagOmp[0]?.cache).toBe('segment-hit');
+
+    const diagDsh: Array<Record<string, unknown>> = [];
+    await getEngineSettingsCatalog(deps, { engines: ['dsh'], onDiag: (d) => diagDsh.push(d) });
+    expect(diagDsh[0]?.cache).toBe('segment-hit');
+    expect(dshCatalog.get).toHaveBeenCalledTimes(1);
   });
 });

@@ -6,13 +6,16 @@ import { app } from 'electron';
 import { join } from 'node:path';
 import { antigravityAccountPoolSupported, isAntigravityAccountSlot, type AntigravityAccountSlotId } from '@shared/antigravity';
 import { ENGINE_IDS } from '@shared/engines';
+import { bootstrapCliIdentityOf } from '@shared/bootstrapDisplay';
 import { IPC } from '@shared/ipc';
 import type { EngineConfigsSnapshot, EngineId, TurnUsageCostRequest, UsageStatsQuery } from '@shared/types';
 import { readEngineConfigs } from '../config/engineConfigs';
 import { discoverCodexProviderCatalog } from '../config/codexProviders';
+import { getBootstrapDisplayStore } from '../engine/bootstrapDisplayStore';
 import { invalidateFailedCliVersionProbes } from '../engine/cliVersionProbe';
+import { emitMetadataInvalidated } from '../engine/metadataInvalidation';
 import { compatAudit } from '../engine/compatAudit';
-import { invalidateAntigravityCliPresence, invalidateEngineSettingsCatalog } from '../engine/engineCatalogFacade';
+import { invalidateAntigravityCliPresence } from '../engine/engineCatalogFacade';
 import { engineCliReadingFromSnapshot, engineCliReadingsFromSnapshot } from '../engine/engineCliReadings';
 import {
   cancelEngineCliUpdate,
@@ -45,29 +48,24 @@ import { getProviderQuotas } from '../usage/providerQuota';
 import { handleIpc as handle, summarizeIpcArgs } from '../util/ipcHandle';
 import type { IpcRegisterContext } from './types';
 
-/** engineConfigsGet 的短 TTL 结果缓存 — 配置读取 + CLI 版本探测改走异步
- *  spawn（见 readEngineConfigs），主进程事件循环不再被 spawnSync 占住。 */
-let engineConfigsCache: { at: number; key: string; snap: EngineConfigsSnapshot } | null = null;
-let engineConfigsLoading: Promise<EngineConfigsSnapshot> | null = null;
-let engineConfigsLoadingKey = '';
-let engineConfigsLoadingForce = false;
+/** engineConfigsGet 的短 TTL 分槽缓存（fast/full 彻底隔离，互不污染、full 绝不合流 fast）。 */
+type EngineConfigsTier = 'fast' | 'full';
+const engineConfigsCacheByTier = new Map<EngineConfigsTier, { at: number; key: string; snap: EngineConfigsSnapshot }>();
+const engineConfigsLoadingByTier = new Map<
+  EngineConfigsTier,
+  { promise: Promise<EngineConfigsSnapshot>; key: string; force: boolean }
+>();
 /** 缓存代数：升级尝试后作废时 ++，作废前发出的读取不得再写回（哪怕它后来才落定）。 */
 let engineConfigsGen = 0;
 const ENGINE_CONFIGS_CACHE_TTL = 10_000;
 
 /**
- * 作废 engineConfigs 快照缓存 —— **连在途读取一起去重**。
- *
- * 只把 `engineConfigsCache` 置 null 不够：升级期间可能已有一个非 force 的读取挂在
- * `engineConfigsLoading` 上（替换窗口里探到「未安装」），升级收尾后的首屏会 join
- * 到它并拿到瞬态快照。故同时清在途账本并用代数拒绝迟到的写回。
+ * 作废 engineConfigs 分槽快照缓存 —— 连在途读取一起清理并用代数拒绝迟到写回。
  */
 export function invalidateEngineConfigsSnapshot(): void {
   engineConfigsGen++;
-  engineConfigsCache = null;
-  engineConfigsLoading = null;
-  engineConfigsLoadingKey = '';
-  engineConfigsLoadingForce = false;
+  engineConfigsCacheByTier.clear();
+  engineConfigsLoadingByTier.clear();
 }
 
 function engineConfigProbeOpts(s: ReturnType<IpcRegisterContext['settings']['get']>) {
@@ -80,51 +78,129 @@ function engineConfigProbeOpts(s: ReturnType<IpcRegisterContext['settings']['get
   };
 }
 
-/** 快照 → 单引擎计划读数（版本 + 安装态）的映射在
- *  `engine/engineCliReadings`（唯一映射点，含各引擎 installed 口径说明）。
- *  这里只消费：**只取 version 会丢掉「装没装」**，计划层就只能靠版本号猜。 */
+function snapHasUnknownProbe(snap: EngineConfigsSnapshot): boolean {
+  for (const entry of Object.values(snap)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as { probeState?: string; authProbeState?: string; catalogProbeState?: string };
+    if (rec.probeState === 'unknown' || rec.authProbeState === 'unknown' || rec.catalogProbeState === 'unknown') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function persistBootstrapDisplayEntry(
+  engine: EngineId,
+  opts: { claudeCliPath?: string; dshCliPath?: string; piCliPath?: string; antigravityCliPath?: string },
+  labels: Record<string, string>,
+  slot?: string,
+): void {
+  const store = getBootstrapDisplayStore();
+  if (!store || Object.keys(labels).length === 0) return;
+  const now = Date.now();
+  void store
+    .setEntry({
+      engine,
+      cliIdentity: bootstrapCliIdentityOf(engine, opts),
+      ...(slot ? { slot } : {}),
+      // 使用跨进程单调时间戳作 revision，避免重启后归零的进程内计数器永久阻塞更新。
+      revision: now,
+      updatedAt: now,
+      labels,
+    })
+    .catch(() => undefined);
+}
+
+function persistBootstrapDisplayFromSnapshot(
+  snap: EngineConfigsSnapshot,
+  opts: { claudeCliPath?: string; dshCliPath?: string; piCliPath?: string; antigravityCliPath?: string },
+): void {
+  const store = getBootstrapDisplayStore();
+  if (!store) return;
+  const isConfirmedUninstalled = (entry: { installed?: boolean; probeState?: string } | undefined): boolean =>
+    entry?.installed === false && entry.probeState !== 'unknown';
+  const clearIfConfirmedUninstalled = (engine: EngineId, entry: { installed?: boolean; probeState?: string } | undefined): void => {
+    if (isConfirmedUninstalled(entry)) {
+      void store.clearEngine(engine).catch(() => undefined);
+    }
+  };
+  clearIfConfirmedUninstalled('codex', snap.codex);
+  clearIfConfirmedUninstalled('claude', snap.claude);
+  clearIfConfirmedUninstalled('pi', snap.pi);
+  clearIfConfirmedUninstalled('opencode', snap.opencode);
+  clearIfConfirmedUninstalled('omp', snap.omp);
+  clearIfConfirmedUninstalled('dsh', snap.dsh);
+  clearIfConfirmedUninstalled('antigravity', snap.antigravity);
+
+  if (!isConfirmedUninstalled(snap.codex)) {
+    const codexLabels: Record<string, string> = {};
+    for (const m of snap.codex.catalogModels ?? []) {
+      if (m.slug && m.displayName) codexLabels[m.slug] = m.displayName;
+    }
+    persistBootstrapDisplayEntry('codex', opts, codexLabels);
+  }
+
+  if (!isConfirmedUninstalled(snap.claude) && snap.claude.modelLabels) {
+    persistBootstrapDisplayEntry('claude', opts, snap.claude.modelLabels);
+  }
+  const kimiLabels: Record<string, string> = {};
+  for (const p of snap.kimi.providers ?? []) {
+    for (const m of p.models) {
+      if (m.alias && m.model && m.alias !== m.model) kimiLabels[m.alias] = m.model;
+    }
+  }
+  persistBootstrapDisplayEntry('kimi', opts, kimiLabels);
+
+  if (!isConfirmedUninstalled(snap.pi)) {
+    const piLabels: Record<string, string> = {};
+    for (const m of snap.pi.models ?? []) {
+      if (m.slug && m.displayName) piLabels[m.slug] = m.displayName;
+    }
+    persistBootstrapDisplayEntry('pi', opts, piLabels);
+  }
+}
+
+/** 快照 → 单引擎计划读数（版本 + 安装态）的映射在 `engine/engineCliReadings`。 */
 function readEngineConfigsCached(
   force: boolean,
   opts: { claudeCliPath?: string; dshCliPath?: string; dshSourceDir?: string; piCliPath?: string; antigravityCliPath?: string },
+  tier: EngineConfigsTier = 'full',
 ): Promise<EngineConfigsSnapshot> {
-  // force 必须清失败探针并作废快照，防止命中并行 non-force 在途请求里残留的失败读数。
   if (force) {
     const clearedProbes = invalidateFailedCliVersionProbes() > 0;
-    if (clearedProbes || (engineConfigsLoading && !engineConfigsLoadingForce)) {
+    const inFlight = engineConfigsLoadingByTier.get(tier);
+    if (clearedProbes || (inFlight && !inFlight.force)) {
       invalidateEngineConfigsSnapshot();
     }
   }
-  // 缓存键覆盖所有影响探测结果的设置项，改路径后下一次读取自动失效。
-  const key = `${opts.claudeCliPath ?? ''}|${opts.dshCliPath ?? ''}|${opts.dshSourceDir ?? ''}|${opts.piCliPath ?? ''}|${opts.antigravityCliPath ?? ''}`;
+  const key = `${tier}\0${opts.claudeCliPath ?? ''}|${opts.dshCliPath ?? ''}|${opts.dshSourceDir ?? ''}|${opts.piCliPath ?? ''}|${opts.antigravityCliPath ?? ''}`;
   const now = Date.now();
-  if (
-    !force &&
-    engineConfigsCache &&
-    engineConfigsCache.key === key &&
-    now - engineConfigsCache.at < ENGINE_CONFIGS_CACHE_TTL
-  ) {
-    return Promise.resolve(engineConfigsCache.snap);
+  const cached = engineConfigsCacheByTier.get(tier);
+  if (!force && cached && cached.key === key && now - cached.at < ENGINE_CONFIGS_CACHE_TTL) {
+    return Promise.resolve(cached.snap);
   }
-  // 并发读取（含 force 与 force，或 non-force 与任意在途读取）汇合；force 不得 join earlier non-force 读取。
-  if (engineConfigsLoading && engineConfigsLoadingKey === key && (!force || engineConfigsLoadingForce)) {
-    return engineConfigsLoading;
+  const inFlight = engineConfigsLoadingByTier.get(tier);
+  if (inFlight && inFlight.key === key && (!force || inFlight.force)) {
+    return inFlight.promise;
   }
   const gen = engineConfigsGen;
-  const loaded = readEngineConfigs({ ...opts, force }).then((snap) => {
-    // 读取期间被作废（升级收尾）→ 结果只回给调用方，不得写回缓存。
-    if (gen === engineConfigsGen) engineConfigsCache = { at: Date.now(), key, snap };
+  const loaded = readEngineConfigs({ ...opts, force, tier }).then((snap) => {
+    if (gen === engineConfigsGen) {
+      // 含未确认（unknown）探针结果的 full 快照不钉入 10s 缓存，允许下次读取即时自愈。
+      if (tier === 'fast' || !snapHasUnknownProbe(snap)) {
+        engineConfigsCacheByTier.set(tier, { at: Date.now(), key, snap });
+      }
+      if (tier === 'full') persistBootstrapDisplayFromSnapshot(snap, opts);
+    }
     return snap;
   });
-  engineConfigsLoading = loaded;
-  engineConfigsLoadingKey = key;
-  engineConfigsLoadingForce = force;
-  return loaded.finally(() => {
-    if (engineConfigsLoading === loaded) {
-      engineConfigsLoading = null;
-      engineConfigsLoadingKey = '';
-      engineConfigsLoadingForce = false;
+  const tracked = loaded.finally(() => {
+    if (engineConfigsLoadingByTier.get(tier)?.promise === tracked) {
+      engineConfigsLoadingByTier.delete(tier);
     }
   });
+  engineConfigsLoadingByTier.set(tier, { promise: tracked, key, force });
+  return tracked;
 }
 
 export function registerEngineIpc({
@@ -167,10 +243,11 @@ export function registerEngineIpc({
   // CLI 配置只读快照 — key 从不跨进 renderer（只有 hasKey 标记）。
   // 短 TTL 结果缓存：选择器每次展开都会调这里；版本/auth 探测走异步 spawn，
   // 不会再因 spawnSync 卡住主进程。非显式场景复用缓存；设置页显式「刷新」传 force。
-  handle(IPC.engineConfigsGet, async (_e, force?: boolean) => {
+  handle(IPC.engineConfigsGet, async (_e, force?: boolean, opts?: { tier?: 'fast' | 'full' }) => {
     await waitForDarwinLoginShellEnv();
-    return readEngineConfigsCached(!!force, engineConfigProbeOpts(settings.get()));
+    return readEngineConfigsCached(!!force, engineConfigProbeOpts(settings.get()), opts?.tier ?? 'full');
   });
+  handle(IPC.engineBootstrapDisplayGet, () => getBootstrapDisplayStore()?.loadSettled() ?? {});
   // Claude ProposeSkills 能力探针（设置页开关用；5min 缓存，force = 重新检测）。
   handle(IPC.claudeSkillProposalsProbe, (_e, force?: boolean) =>
     probePluginSkillProposals('claude', settings.get(), !!force),
@@ -220,8 +297,7 @@ export function registerEngineIpc({
   /** 排队升级的低频兜底扫描句柄（见下方 setInterval 注释）。 */
   let cliUpdateQueueSweep: NodeJS.Timeout;
   const invalidateCliSnapshots = (): void => {
-    invalidateEngineConfigsSnapshot();
-    invalidateEngineSettingsCatalog();
+    emitMetadataInvalidated('cli-update-done');
   };
   // 引擎回到空闲 → 收口排队中的升级（与子代理账本同一批钩子：判据同为「能否停引擎进程」）。
   sessions.onEngineIdleForCliUpdate = (engine) => {
@@ -334,33 +410,69 @@ export function registerEngineIpc({
   handle(IPC.compatAuditGet, () => compatAudit.snapshot());
   // opencode 模型目录 — 主进程代理 /config/providers（renderer 不直连
   // serve 端口，server 密码不出主进程）；按需启动 server。
-  handle(IPC.opencodeCatalogGet, (_e, force?: boolean) => opencodeHost.getCatalog(force));
+  handle(IPC.opencodeCatalogGet, async (_e, force?: boolean) => {
+    const cat = await opencodeHost.getCatalog(force);
+    if (!cat.error && cat.models.length > 0) {
+      const labels: Record<string, string> = {};
+      for (const m of cat.models) {
+        if (m.slug && m.displayName) labels[m.slug] = m.displayName;
+      }
+      persistBootstrapDisplayEntry('opencode', engineConfigProbeOpts(settings.get()), labels);
+    }
+    return cat;
+  });
   handle(IPC.opencodeIntegrationsGet, (_e, refresh?: boolean) =>
     opencodeHost.getIntegrationsSnapshot?.(refresh) ?? Promise.resolve({ integrations: [] }),
   );
   // dsh 模型目录 — 主进程代理 session/modelCatalog（renderer 不直连 server 端口）；
   // 按 server 代次缓存（force = 重拉），按需启动 server。
-  handle(IPC.dshCatalogGet, (_e, force?: boolean) => dshCatalog.get(force));
+  handle(IPC.dshCatalogGet, async (_e, force?: boolean) => {
+    const cat = await dshCatalog.get(force);
+    if (!cat.error && cat.models.length > 0) {
+      const labels: Record<string, string> = {};
+      for (const m of cat.models) {
+        if (m.slug && m.displayName) labels[m.slug] = m.displayName;
+      }
+      persistBootstrapDisplayEntry('dsh', engineConfigProbeOpts(settings.get()), labels);
+    }
+    return cat;
+  });
   // omp 模型目录 — 主进程代理 `omp models --json`，进程级缓存（force = 重拉）。
   // 注意：fast 路径（--no-extensions）只含静态模型，会丢 codebuddy 等运行时扩展。
   // 如果 renderer 端发现"已知运行时 provider 缺失"，应 force=true 重拉一次 full 路径。
-  handle(IPC.ompCatalogGet, (_e, force?: boolean) =>
-    fetchPluginCatalogSnapshot('omp', {
+  handle(IPC.ompCatalogGet, async (_e, force?: boolean) => {
+    const cat = await fetchPluginCatalogSnapshot('omp', {
       settings: settings.get(),
       userDataDir: app.getPath('userData'),
       force: !!force,
-    }),
-  );
+    });
+    if (cat && !cat.error && cat.models.length > 0) {
+      const labels: Record<string, string> = {};
+      for (const m of cat.models) {
+        if (m.slug && m.displayName) labels[m.slug] = m.displayName;
+      }
+      persistBootstrapDisplayEntry('omp', engineConfigProbeOpts(settings.get()), labels);
+    }
+    return cat;
+  });
   // Pi 模型目录 — 无活会话时由主进程起一次性只读 RPC 探针（复用 PiTransport /
   // resolvePiCli / rememberPiCatalog）。renderer 只在 Pi 消费点懒调用；force =
   // 显式刷新（绕过成功缓存与失败冷却）。
-  handle(IPC.piCatalogGet, (_e, force?: boolean) =>
-    fetchPluginCatalogSnapshot('pi', {
+  handle(IPC.piCatalogGet, async (_e, force?: boolean) => {
+    const cat = await fetchPluginCatalogSnapshot('pi', {
       settings: settings.get(),
       userDataDir: app.getPath('userData'),
       force: !!force,
-    }),
-  );
+    });
+    if (cat && !cat.error && cat.models.length > 0) {
+      const labels: Record<string, string> = {};
+      for (const m of cat.models) {
+        if (m.slug && m.displayName) labels[m.slug] = m.displayName;
+      }
+      persistBootstrapDisplayEntry('pi', engineConfigProbeOpts(settings.get()), labels);
+    }
+    return cat;
+  });
   handle(IPC.codexProviderCatalog, async (_e, providerId: string, opts?: { force?: boolean }) => {
     await waitForDarwinLoginShellEnv();
     const snap = await readEngineConfigsCached(Boolean(opts?.force), engineConfigProbeOpts(settings.get()));
@@ -382,14 +494,23 @@ export function registerEngineIpc({
   // 模型目录唯一真源：
   // - slot === undefined：跨账号池级总集（活跃槽 + 其余健康槽本地缓存并集，供 XAgent / 赛马 / 自动任务 / 设置页选型）；
   // - slot === 'active' 或显式数字槽位：仅该槽单槽目录（供对话内模型选择器使用，不混入他槽）。
-  handle(IPC.antigravityCatalogGet, (_e, force?: boolean, slot?: unknown) => {
+  handle(IPC.antigravityCatalogGet, async (_e, force?: boolean, slot?: unknown) => {
     const targetSlot = slot === undefined ? undefined : slot === 'active' ? 'active' : accountSlot(slot);
-    return fetchPluginCatalogSnapshot('antigravity', {
+    const cat = await fetchPluginCatalogSnapshot('antigravity', {
       settings: settings.get(),
       userDataDir: app.getPath('userData'),
       force: !!force,
       slot: targetSlot,
     });
+    if (cat && !cat.error && cat.models.length > 0) {
+      const labels: Record<string, string> = {};
+      for (const m of cat.models) {
+        if (m.slug && m.displayName) labels[m.slug] = m.displayName;
+      }
+      const slotKey = typeof targetSlot === 'number' ? `#account-${targetSlot}` : undefined;
+      persistBootstrapDisplayEntry('antigravity', engineConfigProbeOpts(settings.get()), labels, slotKey);
+    }
+    return cat;
   });
   handle(IPC.antigravityAccountsGet, (_e, refresh?: boolean, prioritySlot?: unknown) =>
     accountPool().queryAll(

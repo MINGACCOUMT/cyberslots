@@ -14,13 +14,14 @@
  * footer 分区并入「⋯」菜单（见 Sidebar）。
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Folder } from 'lucide-react';
 
 import type { OpenTarget } from '@shared/ipc';
 import { pathBaseName } from '@shared/remote';
 import { needsDetect, OPEN_TARGETS, type OpenerIconComponent } from './openTargetIcons';
 import { useChatStore } from '../store/chatStore';
+import { ensureOpenersDetected } from '../store/chatStoreCatalogInit';
 import { useT } from '../i18n';
 import { useEscClose } from '../hooks/useEscClose';
 import { Tip } from './Tip';
@@ -34,6 +35,9 @@ import PopoverSurface from './PopoverSurface';
 export function OpenInList({ folders, onPick }: { folders: string[]; onPick?: () => void }): JSX.Element {
   const t = useT();
   const avail = useChatStore((s) => s.openerAvailability);
+  useEffect(() => {
+    if (avail === null) void ensureOpenersDetected();
+  }, [avail]);
   // 未探测（null）先全显；探测后隐藏未安装的（explorer 系统自带，永远保留）。
   const targets = OPEN_TARGETS.filter((tg) => !needsDetect(tg.id) || !avail || avail[tg.id]);
   const openAt = (target: OpenTarget, folder: string): void => {

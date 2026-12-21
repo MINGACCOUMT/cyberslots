@@ -202,4 +202,34 @@ describe('refreshEngineConfigsTracked · 快照单槽', () => {
     // 迟到的 A 不得把单槽拽回旧快照。
     expect(getEngineConfigsSnapshot()).toBe(b);
   });
+
+  it('★ fast/full 交错：full 绝不合流在途 fast，且迟到 fast 绝不覆盖已落定的 full 快照', async () => {
+    const fastDef = deferred<EngineConfigsSnapshot>();
+    const fullSnap = engineSnapshot({ installed: true, version: 'full-1.0' });
+    const applied: string[] = [];
+
+    const { refreshEngineConfigsTrackedAction } = await import('./engineConfigsRefresh');
+    const pFast = refreshEngineConfigsTrackedAction({
+      force: false,
+      tier: 'fast',
+      getSnap: () => fastDef.promise,
+      apply: (s) => applied.push(`fast:${s.pi.version}`),
+    });
+    const pFull = refreshEngineConfigsTrackedAction({
+      force: false,
+      tier: 'full',
+      getSnap: async () => fullSnap,
+      apply: (s) => applied.push(`full:${s.pi.version}`),
+    });
+
+    const fullRes = await pFull;
+    expect(fullRes.stale).toBe(false);
+    expect(getEngineConfigsSnapshot()).toBe(fullSnap);
+
+    fastDef.resolve(engineSnapshot({ installed: true, version: 'fast-stale' }));
+    const fastRes = await pFast;
+    expect(fastRes.stale).toBe(true);
+    expect(applied).toEqual(['full:full-1.0']);
+    expect(getEngineConfigsSnapshot()).toBe(fullSnap);
+  });
 });

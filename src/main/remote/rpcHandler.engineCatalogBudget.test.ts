@@ -569,8 +569,8 @@ describe('engine.settingsCatalog — pi 冷启动探针 / 预算 / 重试与自�
     const c2 = (await rpc.handle('engine.settingsCatalog', {}, ctx)) as Record<string, { models: unknown[] }>;
     expect(c2.pi?.models).toHaveLength(1);
 
-    // 3) refresh=true → 必须向 Pi 探针透传 force=true（绕过失败冷却）。
+    // 3) 契约 173：refresh=true 只绕过聚合缓存，严禁向 Pi 探针升级传播 force=true。
     await rpc.handle('engine.settingsCatalog', { refresh: true }, ctx);
-    expect(seenForce[seenForce.length - 1]).toBe(true);
+    expect(seenForce[seenForce.length - 1]).toBe(false);
   });
 });

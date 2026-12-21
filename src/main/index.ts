@@ -108,6 +108,10 @@ import { perfLoggingEnabled } from '@shared/perfBudgets';
 import { handleIpc } from './util/ipcHandle';
 import { sendToRenderer } from './util/ipcSend';
 import { invalidateEngineConfigsSnapshot, registerIpc } from './ipc';
+import { emitMetadataInvalidated, registerMetadataInvalidator } from './engine/metadataInvalidation';
+import { initBootstrapDisplayStore } from './engine/bootstrapDisplayStore';
+import { resetClaudeProbeCache } from './engine/claude/resolveClaude';
+import { createMetadataProbeScheduler } from './infra/metadataProbeScheduler';
 import { XAgentTaskStore } from './xagent/XAgentTaskStore';
 import { XAgentService } from './xagent/XAgentService';
 import { AgentsMcpProvider } from './xagent/agentsMcpProvider';
@@ -155,7 +159,7 @@ import {
 } from './windowTheme';
 import { installAppMenu, routeSelectAll } from './appMenu';
 import { clearSystemNodeCache } from './engine/systemNode';
-import { invalidateAllCliVersionProbes } from './engine/cliVersionProbe';
+import { invalidateAllCliVersionProbes, setCliVersionProbeScheduler } from './engine/cliVersionProbe';
 import { invalidateOmpCatalogFailureCache } from './engine/ompShared/resolveOmp';
 import { invalidateAntigravityCliPresence } from './engine/antigravity/resolveAntigravity';
 import { applyDarwinStaticPathFallback, hydrateDarwinLoginShellEnv, setDarwinLoginShellEnvReady } from './platform/loginShellPath';
@@ -266,6 +270,7 @@ let osSessionEnding = false;
 let quitConfirmation: QuitConfirmation | undefined;
 let quitFlow: QuitFlow | undefined;
 let mainPerfMonitor: MainPerfMonitor | undefined;
+let disposeMetadataInvalidators: Array<() => void> = [];
 let posixSignals: PosixTerminationSignalsHandle | undefined;
 let quitCopy: ReturnType<typeof buildQuitDialogCopy> | undefined;
 
@@ -982,10 +987,8 @@ function startApp(): void {
           invalidateAntigravityCliPresence();
           invalidateAntigravityCatalogProbe();
           invalidateEngineConfigVersionCache();
-          invalidateAllCliVersionProbes();
           invalidateOmpCatalogFailureCache();
-          invalidateEngineConfigsSnapshot();
-          invalidateEngineSettingsCatalog();
+          emitMetadataInvalidated('darwin-login-env');
           sessions?.clearAntigravityRuntimeModels();
           remote?.clearAntigravityCatalogCache();
           pushAgyPoolGlobalInvalidation?.();
@@ -1189,7 +1192,7 @@ function startApp(): void {
     opencodeWatcher = new OpencodeCatalogWatcher(opencodeHost, opencodeHub, {
       isEngineIdle: () => (sessions?.engineCliUpdateBlockers('opencode') ?? 0) === 0,
       onCatalogUpdated: (catalog) => {
-        invalidateEngineSettingsCatalog();
+        emitMetadataInvalidated('opencode-watcher');
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(IPC.opencodeCatalogUpdated, catalog);
         }
@@ -1321,25 +1324,25 @@ function startApp(): void {
         const remoteScopes = diffAntigravityPoolRemoteInvalidations(lastAgyPoolSnap, snapshot);
         if (remoteScopes === 'all') {
           invalidatedScopes = 'all';
-          invalidateEngineSettingsCatalog();
+          emitMetadataInvalidated('antigravity-account');
           sessions?.clearAntigravityRuntimeModels();
           remote?.clearAntigravityCatalogCache();
         } else if (remoteScopes.length > 0) {
           invalidatedScopes = forgotten.length > 0 ? [...new Set([...remoteScopes, ...forgotten])] : remoteScopes;
-          invalidateEngineSettingsCatalog();
+          emitMetadataInvalidated('antigravity-account');
           for (const scope of remoteScopes) {
             sessions?.clearAntigravityRuntimeModels(scope);
             remote?.clearAntigravityCatalogCache(scope);
           }
         } else if (forgotten.length > 0) {
           invalidatedScopes = forgotten;
-          invalidateEngineSettingsCatalog();
+          emitMetadataInvalidated('antigravity-account');
         } else {
           invalidateEngineSettingsCatalog({ coldAntigravityPopulate: true });
         }
       } else if (forgotten.length > 0) {
         invalidatedScopes = forgotten;
-        invalidateEngineSettingsCatalog();
+        emitMetadataInvalidated('antigravity-account');
       }
       pushAgyPoolSnap(snapshot, invalidatedScopes);
     });
@@ -1544,6 +1547,7 @@ function startApp(): void {
       reclaimers: [
         { name: 'webBrowser', reclaim: (level) => webBrowser?.reclaimMemory(level === 'critical') },
         { name: 'browser', reclaim: (level) => browser?.reclaimMemory(level === 'critical') },
+        { name: 'sessions', reclaim: (level) => sessions?.reclaimMemory(level) },
       ],
     });
     mainPerfMonitor = new MainPerfMonitor({
@@ -1562,6 +1566,43 @@ function startApp(): void {
     });
     mainPerfMonitor.start();
     memoryPressureRelief.startFallbackIfPerfLogOff();
+    // 组合根装配 Display-Only 引导展示存储与元数据探针限流器（健康快照回调注入，零 electron 静态依赖）。
+    const bootstrapDisplayStore = initBootstrapDisplayStore(app.getPath('userData'));
+    void bootstrapDisplayStore.load().catch(() => undefined);
+    setCliVersionProbeScheduler(
+      createMetadataProbeScheduler({
+        getHealthSnapshot: () => mainPerfMonitor?.getHealthSnapshot(),
+      }),
+    );
+    // 组合根集中注册元数据缓存失效器（metadataInvalidation 保持零业务静态依赖，防 D3/D7；按原因精确作用域）。
+    for (const dispose of disposeMetadataInvalidators) dispose();
+    disposeMetadataInvalidators = [
+      registerMetadataInvalidator('engine-configs-snapshot', (reason) => {
+        if (reason !== 'opencode-watcher' && reason !== 'antigravity-account') {
+          invalidateEngineConfigsSnapshot();
+        }
+      }),
+      registerMetadataInvalidator('engine-settings-catalog', () => invalidateEngineSettingsCatalog()),
+      registerMetadataInvalidator('claude-probe-cache', (reason) => {
+        if (reason !== 'opencode-watcher' && reason !== 'antigravity-account') {
+          resetClaudeProbeCache();
+        }
+      }),
+      registerMetadataInvalidator('cli-version-probes', (reason) => {
+        if (reason !== 'opencode-watcher' && reason !== 'antigravity-account') {
+          invalidateAllCliVersionProbes();
+        }
+      }),
+      registerMetadataInvalidator('bootstrap-display', (reason) => {
+        if (reason === 'opencode-watcher') {
+          void bootstrapDisplayStore.clearEngine('opencode').catch(() => undefined);
+        } else if (reason === 'antigravity-account') {
+          void bootstrapDisplayStore.clearEngine('antigravity').catch(() => undefined);
+        } else {
+          void bootstrapDisplayStore.clearAll().catch(() => undefined);
+        }
+      }),
+    ];
     const applyDeviceThresholds = (s: AppSettings): void => {
       deviceMonitor.setConfig(
         deviceMonitorConfigFromUser(s.deviceMonitor.thresholdPercent, s.deviceMonitor.minDurationSec),
@@ -1723,11 +1764,18 @@ function startApp(): void {
       ) {
         browser?.clearMissingExecutable();
       }
+      if (
+        next.claudeCliPath !== before.claudeCliPath ||
+        next.dshCliPath !== before.dshCliPath ||
+        next.dshSourceDir !== before.dshSourceDir ||
+        next.piCliPath !== before.piCliPath
+      ) {
+        emitMetadataInvalidated('settings-changed');
+      }
       if (next.antigravityCliPath !== before.antigravityCliPath) {
         invalidateAntigravityCliPresence();
         invalidateAntigravityCatalogProbe();
-        invalidateEngineConfigsSnapshot();
-        invalidateEngineSettingsCatalog();
+        emitMetadataInvalidated('settings-changed');
         agyPool.configure({ rootDir: agyRoot, cliPath: next.antigravityCliPath });
         sessions?.clearAntigravityRuntimeModels();
         remote?.clearAntigravityCatalogCache();
@@ -2008,6 +2056,9 @@ function startApp(): void {
       webBrowser?.dispose();
       mainPerfMonitor?.stop();
       mainPerfMonitor = undefined;
+      for (const dispose of disposeMetadataInvalidators) dispose();
+      disposeMetadataInvalidators = [];
+      setCliVersionProbeScheduler(null);
       getDeviceMonitor().dispose();
       disposeManagedRuntime();
       return {

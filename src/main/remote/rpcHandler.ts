@@ -7,7 +7,7 @@
 import { join } from 'node:path';
 import { app } from 'electron';
 import { type AppSettings, type SessionMeta, type SubagentApplyStatus } from '@shared/types';
-import { hiddenModelsChanged, isRemoteEventVisible, type EngineInfo, type PublicSettings, type RemoteCronTask, type SessionDigest, type RemoteEngineSettingsCatalog } from '@shared/remote';
+import { hiddenModelsChanged, isRemoteEventVisible, type EngineInfo, type PublicSettings, type RemoteCronTask, type RemoteEngineSettingsCatalog } from '@shared/remote';
 import { DSH_CATALOG_BUDGET_MS, OPENCODE_CATALOG_BUDGET_MS, PI_CATALOG_BUDGET_MS, getEngineSettingsCatalog, invalidateEngineSettingsCatalog, listAvailableEngines } from '../engine/engineCatalogFacade';
 import { isSessionArchiveBlocked, indexRacesByHost, summarizeHostRaces } from '@shared/sessionActivity';
 import { log } from '../log/logger';
@@ -72,7 +72,7 @@ export class RpcHandler {
         deps: this.deps,
         deviceHost: () => this.deviceHost(),
         engineList: (f) => this.engineList(f),
-        engineSettingsCatalog: (f, c, r) => this.engineSettingsCatalog(f, c, r),
+        engineSettingsCatalog: (f, c, r, engines) => this.engineSettingsCatalog(f, c, r, engines),
       }),
       ...createCronSkillRoutes(() => this.cronSkillHost()),
       ...createSystemRoutes({
@@ -143,7 +143,12 @@ export class RpcHandler {
   }
 
   /** engine.settingsCatalog — 手机端引擎设置页的模型/思考深度目录（委托 engineCatalogFacade）。 */
-  async engineSettingsCatalog(force: boolean, ctx?: RpcCtx, refresh = false): Promise<RemoteEngineSettingsCatalog> {
+  async engineSettingsCatalog(
+    force: boolean,
+    ctx?: RpcCtx,
+    refresh = false,
+    engines?: import('@shared/types').EngineId[],
+  ): Promise<RemoteEngineSettingsCatalog> {
     return getEngineSettingsCatalog(
       {
         settings: this.deps.settings,
@@ -155,6 +160,7 @@ export class RpcHandler {
       {
         force,
         refresh,
+        ...(engines !== undefined ? { engines } : {}),
         onDiag: ctx ? (diag) => { ctx.diag = diag; } : undefined,
       },
     );
@@ -166,8 +172,8 @@ export class RpcHandler {
     return route(params, ctx);
   }
 
-  /** 摘要缓存：key = `${sessionId}`，值带消息文件签名（mtimeMs:size）。 */
-  private digestCache = new Map<string, { stamp: string; digest: SessionDigest }>();
+  /** 摘要缓存：key = `${sessionId}`，值带消息签名 + status/interrupted + 预读 usedTokens（防二次命中重开同步 getMessages）。 */
+  private digestCache = new Map<string, sessionReadHandlers.SessionDigestCacheEntry>();
 
   /** 远端发起中的压缩会话：防重入。 */
   private readonly compactingSessions = new Set<string>();

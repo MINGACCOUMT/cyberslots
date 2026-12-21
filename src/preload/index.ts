@@ -301,7 +301,11 @@ const api: CyberSlotsApi = {
   pricingRefresh: () => ipcRenderer.invoke(IPC.pricingRefresh),
   holidayCalendarStatus: () => ipcRenderer.invoke(IPC.holidayCalendarStatus),
   holidayCalendarRefresh: () => ipcRenderer.invoke(IPC.holidayCalendarRefresh),
-  engineConfigsGet: (force) => ipcRenderer.invoke(IPC.engineConfigsGet, force),
+  engineConfigsGet: (force, opts) =>
+    opts?.tier === 'fast'
+      ? ipcRenderer.invoke(IPC.engineConfigsGet, force, { tier: 'fast' })
+      : ipcRenderer.invoke(IPC.engineConfigsGet, force),
+  engineBootstrapDisplayGet: () => ipcRenderer.invoke(IPC.engineBootstrapDisplayGet),
   claudeSkillProposalsProbe: (force) => ipcRenderer.invoke(IPC.claudeSkillProposalsProbe, force),
   engineCliVersionsGet: (force) => ipcRenderer.invoke(IPC.engineCliVersionsGet, force),
   engineCliUpdate: (engine, options) =>

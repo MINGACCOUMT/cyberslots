@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CodexProviderCatalog, SessionRuntimeView } from '../rpc/protocol';
 import { useRemoteStore } from '../store/remoteStore';
@@ -6,6 +6,10 @@ import { useEnterLeave } from '../hooks/useEnterLeave';
 import { useBackIntercept } from '../hooks/useBackIntercept';
 import { translate, useT, useI18nStore } from '../i18n';
 import { haptics } from '../services/haptics';
+import {
+  readMobileBootstrapDisplayLabels,
+  recordMobileBootstrapDisplayLabels,
+} from '../services/bootstrapDisplayCache';
 import {
   fetchMobileProviderCatalog,
   switchMobileSessionProvider,
@@ -76,13 +80,17 @@ export function resolveMobileSessionModelPresentation(input: {
   locale: 'zh' | 'en';
   langAutoLabel: string;
   showModelProvider: boolean;
+  fallbackLabels?: Record<string, string>;
 }): MobileSessionModelPresentation {
-  const { runtime, engine, locale, langAutoLabel, showModelProvider } = input;
+  const { runtime, engine, locale, langAutoLabel, showModelProvider, fallbackLabels } = input;
   const currentModel = runtime?.models?.current ?? '';
   const cleanModels = runtime?.models?.available?.filter(Boolean) ?? [];
+  const runtimeLabels = runtime?.models?.labels;
+  const effectiveLabels =
+    runtimeLabels && Object.keys(runtimeLabels).length > 0 ? runtimeLabels : fallbackLabels;
   const labelSources = {
-    labels: runtime?.models?.labels,
-    claudeAliases: usesClaudeModelLabels(engine) ? (runtime?.models?.labels ?? {}) : undefined,
+    labels: effectiveLabels,
+    claudeAliases: usesClaudeModelLabels(engine) ? (effectiveLabels ?? {}) : undefined,
     stripPrefix: engineStripsModelPrefix(engine),
     lang: locale,
   };
@@ -284,6 +292,9 @@ export function ModelEffortPicker({
   const t = useT();
   const locale = useI18nStore((s) => s.locale);
   const sessionStatus = useRemoteStore((s) => s.sessions.find((m) => m.id === sessionId)?.status);
+  const hostId = useRemoteStore((s) => s.hostId);
+  const agySlot = useRemoteStore((s) => s.sessions.find((m) => m.id === sessionId)?.antigravityAccountSlot);
+  const slotKey = agySlot !== undefined ? `#account-${agySlot}` : undefined;
   const showModelProvider = useRemoteStore((s) =>
     resolveComposerShowModelProvider(s.settings?.composerLayout, 'mobile'),
   );
@@ -352,6 +363,18 @@ export function ModelEffortPicker({
     };
   }, [sheetOpen, view, providerScope?.effectiveMultiProvider, providerScope?.current, browsingProviderId, sessionId]);
 
+  const runtimeLabels = runtime?.models?.labels;
+  const hasRuntimeLabels = Boolean(runtimeLabels && Object.keys(runtimeLabels).length > 0);
+  const fallbackDisplayLabels = useMemo(
+    () => (hasRuntimeLabels ? undefined : readMobileBootstrapDisplayLabels(hostId, engine, slotKey)),
+    [hasRuntimeLabels, hostId, engine, slotKey],
+  );
+  useEffect(() => {
+    if (hasRuntimeLabels && runtimeLabels) {
+      recordMobileBootstrapDisplayLabels(hostId, engine, slotKey, runtimeLabels);
+    }
+  }, [hasRuntimeLabels, hostId, engine, slotKey, runtimeLabels]);
+
   useBackIntercept(
     sheetOpen,
     () => {
@@ -366,14 +389,15 @@ export function ModelEffortPicker({
   const currentModel = runtime.models?.current ?? '';
   const cleanModels = runtime.models?.available?.filter(Boolean) ?? [];
   const availableModels = cleanModels.includes(currentModel) || !currentModel ? cleanModels : [currentModel, ...cleanModels];
+  const effectiveLabels = hasRuntimeLabels ? runtimeLabels : fallbackDisplayLabels;
   /** 展示名解析的注入式数据源（`@shared/modelCatalog` 引擎无关，枚举留在端内）：
-   *  - `labels` = 服务端 `runtime.models.labels`（目录 displayName / claude 别名映射）；
+   *  - `labels` = 服务端 `runtime.models.labels`（目录 displayName / claude 别名映射，未就绪时仅用 Display-Only 兜底）；
    *  - claude 的展示名**唯一来源**是这份投影（契约 260/171），故同时作为
    *    `claudeAliases` 传入 —— 缺投影时传空表，保证回落内置友好别名（`Claude Sonnet`）
    *    而不是裸别名；kimi / codex 的 id 本身是真实模型键，不去 `provider/` 前缀。 */
   const labelSources = {
-    labels: runtime.models?.labels,
-    claudeAliases: usesClaudeModelLabels(engine) ? (runtime.models?.labels ?? {}) : undefined,
+    labels: effectiveLabels,
+    claudeAliases: usesClaudeModelLabels(engine) ? (effectiveLabels ?? {}) : undefined,
     stripPrefix: engineStripsModelPrefix(engine),
     lang: locale,
   };
@@ -384,6 +408,7 @@ export function ModelEffortPicker({
     locale,
     langAutoLabel: t('langAuto'),
     showModelProvider,
+    fallbackLabels: fallbackDisplayLabels,
   });
   const activeParts = presentation.activeParts;
   const activeShortParts = presentation.activeShortParts;

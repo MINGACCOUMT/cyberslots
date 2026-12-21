@@ -1,6 +1,6 @@
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
 import { antigravityPoolCatalogSignature } from '@shared/antigravityPoolCache';
-import { engineAvailabilityFromSnapshot } from '@shared/engineAvailability';
+import { mergeEngineAvailabilityFromSnapshot } from '@shared/engineAvailability';
 import { engineSharesOmpRuntimeCatalog } from '@shared/engineModelCatalog';
 import { mergeSessionListTitles } from '@shared/remote';
 import { normalizeSubagentApplyStatus } from '@shared/subagentApply';
@@ -33,6 +33,7 @@ import {
 import type { ChatGetFn, ChatSetFn, ChatState, ChatSubscribeFn } from './chatStoreTypes';
 import { notifyNewCompatAudit, seedCompatAuditBaseline } from './compatAlertBridge';
 import { refreshEngineConfigsTrackedAction } from './engineConfigsRefresh';
+import { hydrateBootstrapDisplayCache, refreshBootstrapDisplayCache } from './bootstrapDisplayClient';
 import { loadPiCatalogAction } from './piCatalogLoader';
 import { bindOutboxSnapshotListener } from './outboxBridge';
 import { useWebNotifyStore } from './webNotifyStore';
@@ -181,11 +182,70 @@ export type ChatCatalogInitActions = Pick<
   | 'init'
 >;
 
+let openersDetectSetter: ((avail: NonNullable<ChatState['openerAvailability']>) => void) | null = null;
+let openersDetectInFlight: Promise<void> | null = null;
+let openersDetectGen = 0;
+
+/** 按需单飞探测「外部打开」程序可用性（菜单首次打开触发；失败不缓存假结论）。 */
+export function ensureOpenersDetected(): Promise<void> {
+  if (!openersDetectSetter) return Promise.resolve();
+  if (openersDetectInFlight) return openersDetectInFlight;
+  if (typeof window.cyberslots?.openersDetect !== 'function') return Promise.resolve();
+  const gen = ++openersDetectGen;
+  const setter = openersDetectSetter;
+  const p = window.cyberslots
+    .openersDetect()
+    .then((a) => {
+      if (gen === openersDetectGen && a) setter(a);
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      if (openersDetectInFlight === p) openersDetectInFlight = null;
+    });
+  openersDetectInFlight = p;
+  return p;
+}
+
 export function createChatCatalogInitActions(
   set: ChatSetFn,
   get: ChatGetFn,
   subscribe: ChatSubscribeFn,
 ): ChatCatalogInitActions {
+  openersDetectSetter = (avail) => set({ openerAvailability: avail });
+  let bootWorktreeTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastBootWorktreeAt = 0;
+  const applyEngineConfigsSnap = (
+    snap: Parameters<Parameters<typeof refreshEngineConfigsTrackedAction>[0]['apply']>[0],
+    piModelsPatch: Parameters<Parameters<typeof refreshEngineConfigsTrackedAction>[0]['apply']>[1],
+  ): void => {
+    set((prev) => {
+      const codexUnknown = snap.codex.probeState === 'unknown';
+      const codexCatalogUnknown = codexUnknown || snap.codex.catalogProbeState === 'unknown';
+      const kimiUnknown = snap.kimi.probeState === 'unknown';
+      const claudeLabelsUnknown =
+        snap.claude.probeState === 'unknown' || (snap.claude.authProbeState === 'unknown' && !snap.claude.modelLabels);
+      return {
+        codexCatalog:
+          codexCatalogUnknown && !snap.codex.catalogModels?.length
+            ? prev.codexCatalog
+            : (snap.codex.catalogModels ?? []),
+        codexDefaultEffort: codexUnknown ? prev.codexDefaultEffort : snap.codex.reasoningEffort,
+        codexDefaultModel: codexUnknown
+          ? prev.codexDefaultModel
+          : (snap.codex.model ||
+              snap.codex.catalogModels?.find((m) => m.isDefault)?.slug ||
+              (codexCatalogUnknown ? prev.codexDefaultModel : undefined)),
+        codexMultiAgentV2: codexUnknown ? prev.codexMultiAgentV2 : snap.codex.multiAgentV2,
+        codexMultiAgentCollab: codexUnknown ? prev.codexMultiAgentCollab : snap.codex.multiAgent,
+        codexAgentsEnabled: codexUnknown ? prev.codexAgentsEnabled : snap.codex.agentsEnabled,
+        kimiModels: kimiUnknown ? prev.kimiModels : (snap.kimi.providers ?? []).flatMap((p) => p.models),
+        claudeModelLabels: claudeLabelsUnknown ? prev.claudeModelLabels : (snap.claude.modelLabels ?? null),
+        // Pi 目录由活会话/懒探针写入；空 Pi 段不得清空已成功目录。
+        ...piModelsPatch,
+        engineAvailability: mergeEngineAvailabilityFromSnapshot(prev.engineAvailability, snap),
+      };
+    });
+  };
   return {
     /** 懒加载 opencode 模型目录（in-flight 去重；失败结果也缓存，避免风暴重试）。
      *
@@ -320,28 +380,17 @@ export function createChatCatalogInitActions(
     },
 
 
-    /** 配置文件是磁盘上的活物（主进程带短 TTL 缓存现读）— 这里是渲染层唯一的重读入口。 */
+    /** 配置文件是磁盘上的活物（主进程带短 TTL 分槽缓存现读）— 渲染层唯一受代次守卫与快照单槽保护的重读入口。 */
     async refreshEngineConfigsTracked(force) {
-      return refreshEngineConfigsTrackedAction({
+      const res = await refreshEngineConfigsTrackedAction({
         force,
+        tier: 'full',
+        // 默认 full 不传第 2 参，严守 SettingsPi.test.tsx:304 单参断言。
         getSnap: () => window.cyberslots.engineConfigsGet(!!force),
-        apply: (snap, piModelsPatch) => {
-          set({
-            codexCatalog: snap.codex.catalogModels ?? [],
-            codexDefaultEffort: snap.codex.reasoningEffort,
-            codexDefaultModel:
-              snap.codex.model || snap.codex.catalogModels?.find((m) => m.isDefault)?.slug,
-            codexMultiAgentV2: snap.codex.multiAgentV2,
-            codexMultiAgentCollab: snap.codex.multiAgent,
-            codexAgentsEnabled: snap.codex.agentsEnabled,
-            kimiModels: (snap.kimi.providers ?? []).flatMap((p) => p.models),
-            claudeModelLabels: snap.claude.modelLabels ?? null,
-            // Pi 目录由活会话/懒探针写入；空 Pi 段不得清空已成功目录。
-            ...piModelsPatch,
-            engineAvailability: engineAvailabilityFromSnapshot(snap),
-          });
-        },
+        apply: applyEngineConfigsSnap,
       });
+      if (!res.stale && res.snap) void refreshBootstrapDisplayCache();
+      return res;
     },
 
     async refreshEngineConfigs(force) {
@@ -400,26 +449,25 @@ export function createChatCatalogInitActions(
         );
         if (matched) get().requestSidebarReveal(matched.id);
       }
-      // 启动首拉待合流汇总表：侧栏分支图标默认高亮的数据源（后续靠回合收尾/
-      // 合流面板动作/筛选开关事件驱动增量刷新，无轮询）。
-      void get().refreshWorktreePending();
+      // 启动延迟首拉待合流汇总表（+800ms + 15s 短 TTL），避免争抢首屏冷启动 I/O（事件驱动刷新不受影响）。
+      if (bootWorktreeTimer) clearTimeout(bootWorktreeTimer);
+      if (Date.now() - lastBootWorktreeAt >= 15_000) {
+        bootWorktreeTimer = setTimeout(() => {
+          bootWorktreeTimer = undefined;
+          lastBootWorktreeAt = Date.now();
+          void get().refreshWorktreePending();
+        }, 800);
+      }
       rlog.info('app', 'store initialized', { sessions: sessions.length, language: settings.language });
-      // 模型目录预加载 — codex/kimi 随 refreshEngineConfigs 读取；omp / opencode /
-      // dsh 仅在检测到已安装时预加载，避免为从不使用或未安装的引擎白起进程/重复探测。
-      // claude 是静态模型列表，无需目录。预加载后进入任何已装引擎的对话，
-      // 模型选择器都无需再等首拉。
-      void get()
-        .refreshEngineConfigs()
-        .then(() => {
-          if (get().engineAvailability?.omp) void get().loadOmpCatalog();
-          if (get().engineAvailability?.opencode) void get().loadOpencodeCatalog();
-          // dsh 目录走主进程 server 代理（懒启动；预热后设置页/选择器免等首拉），
-          // 装好才预热，避免为未安装引擎白起 server。
-          if (get().engineAvailability?.dsh) void get().loadDshCatalog();
-        })
-        .catch(() => undefined);
-      // 「外部打开」程序可用性 — 启动后探测一次，菜单据此隐藏未安装项。
-      void window.cyberslots.openersDetect().then((a) => set({ openerAvailability: a })).catch(() => undefined);
+      // 同步水合 Display-Only 展示兜底表（隔离 store，零污染权威模型列表）。
+      void hydrateBootstrapDisplayCache();
+      // 启动轻量配置首拉统一经 refreshEngineConfigsTrackedAction（带代次守卫 + Pi 补丁 + 快照单槽，绝不覆盖先落定的 full）。
+      void refreshEngineConfigsTrackedAction({
+        force: false,
+        tier: 'fast',
+        getSnap: () => window.cyberslots.engineConfigsGet(false, { tier: 'fast' }),
+        apply: applyEngineConfigsSnap,
+      }).catch(() => undefined);
       unsubscribe?.();
       unsubscribe = window.cyberslots.onEngineEvent((payload) => {
         // 主进程 16ms 合批后一次可能送来多个 envelope（兼容旧单条路径）。
@@ -605,17 +653,18 @@ export function createChatCatalogInitActions(
           translate('engineCompatAlertToast', { engine, detail }),
         );
       });
+      // 启动期移除 eager refreshVersions(false)，但提升 refreshVersions 并完整保留两个订阅与 cliVersionsGen 守卫（契约 336）。
+      let cliVersionsGen = 0;
+      const refreshVersions = (force = false): void => {
+        if (typeof window.cyberslots.engineCliVersionsGet !== 'function') return;
+        const gen = ++cliVersionsGen;
+        void window.cyberslots.engineCliVersionsGet(force)
+          .then((snap) => {
+            if (gen === cliVersionsGen) set({ cliVersions: snap });
+          })
+          .catch(() => undefined);
+      };
       if (typeof window.cyberslots.engineCliVersionsGet === 'function') {
-        let cliVersionsGen = 0;
-        const refreshVersions = (force = false): void => {
-          const gen = ++cliVersionsGen;
-          void window.cyberslots.engineCliVersionsGet(force)
-            .then((snap) => {
-              if (gen === cliVersionsGen) set({ cliVersions: snap });
-            })
-            .catch(() => undefined);
-        };
-        refreshVersions(false);
         loginEnvUnsubscribe?.();
         loginEnvUnsubscribe = window.cyberslots.onDarwinLoginEnvReady((result) => {
           if (!result.applied) return;

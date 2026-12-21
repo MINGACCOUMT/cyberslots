@@ -591,7 +591,7 @@ export default function HomePage(): JSX.Element {
     }
     if (dshPresets.length > 0) return;
     void client
-      .call<RemoteEngineSettingsCatalog>('engine.settingsCatalog', { force: false })
+      .call<RemoteEngineSettingsCatalog>('engine.settingsCatalog', { force: false, engines: ['dsh'] })
       .then((cat) => {
         const list = cat?.dsh?.presets ?? [];
         if (Array.isArray(list)) setDshPresets(list);

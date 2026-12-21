@@ -10,6 +10,7 @@ import { isRecord } from './jsonNarrow';
 
 export const RAIL_OPEN_STORAGE_KEY = 'cs.ui.railOpen.v1';
 export const RIGHT_PANEL_WIDTHS_KEY = 'cs.rightPanelWidths.v1';
+export const MOBILE_BOOTSTRAP_DISPLAY_KEY = 'cs.mobile.bootstrapDisplay.v1';
 export const RAIL_OPEN_SCHEMA_VERSION = 1 as const;
 export const DESKTOP_INTERACTION_HOST = 'desktop';
 export const MOBILE_RAIL_SESSION_LIMIT = 300;

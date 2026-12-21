@@ -290,6 +290,7 @@ export const IPC = {
   holidayCalendarStatus: 'pricing:holiday-status',
   holidayCalendarRefresh: 'pricing:holiday-refresh',
   engineConfigsGet: 'engine-configs:get',
+  engineBootstrapDisplayGet: 'engine-configs:bootstrap-display-get',
   /** Claude ProposeSkills 能力探针（设置页开关用；只读、带缓存）。 */
   claudeSkillProposalsProbe: 'engine-configs:claude-skill-proposals-probe',
   /** 引擎 CLI 版本检测（current + registry latest + 锚定路径 + 可升级判定）。 */
@@ -2288,7 +2289,9 @@ export interface CyberSlotsApi {
   holidayCalendarRefresh(): Promise<HolidayCalendarStatus>;
   /** CLI 配置只读快照（~/.kimi-code、~/.codex 及各引擎 CLI 探测）。
    *  force = 跳过主进程短 TTL 缓存；选择器展开等非显式场景不传。 */
-  engineConfigsGet(force?: boolean): Promise<EngineConfigsSnapshot>;
+  engineConfigsGet(force?: boolean, opts?: { tier?: 'fast' | 'full' }): Promise<EngineConfigsSnapshot>;
+  /** Display-Only 模型名展示兜底快照（绝不进入模型选项枚举或可用性判定）。 */
+  engineBootstrapDisplayGet(): Promise<Readonly<Record<string, import('./bootstrapDisplay').BootstrapDisplayEntry>>>;
   /** Claude ProposeSkills 能力探针（force = 跳过缓存重新检测；设置页开关用）。 */
   claudeSkillProposalsProbe(force?: boolean): Promise<ClaudeSkillProposalsProbeResult>;
   /** 引擎 CLI 版本检测：逐引擎 current/latest/状态/锚定路径/可升级判定。

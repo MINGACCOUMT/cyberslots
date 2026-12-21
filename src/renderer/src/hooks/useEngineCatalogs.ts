@@ -60,8 +60,8 @@ export interface EngineCatalogs {
   modelKnown(engine: EngineId, modelId: string): boolean;
 }
 
-/** 引擎目录数据源 hook。`active` = 是否触发一次懒刷新与目录拉取（面板打开时传 true）。 */
-export function useEngineCatalogs(active: boolean): EngineCatalogs {
+/** 引擎目录数据源 hook。`active` = 是否触发一次懒刷新与目录拉取；可选 `engines` 收窄本次拉取范围。 */
+export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]): EngineCatalogs {
   const snap = useEngineConfigsSnapshot();
   const ocCatalog = useChatStore((s) => s.opencodeCatalog);
   const ompCatalog = useChatStore((s) => s.ompCatalog);
@@ -138,6 +138,7 @@ export function useEngineCatalogs(active: boolean): EngineCatalogs {
     [source],
   );
 
+  const enginesKey = engines ? [...new Set(engines)].sort().join('\0') : '*';
   useEffect(() => {
     if (!active) return;
     // 胜出结果由 engineConfigsRefresh 写入快照单槽（本 hook 订阅），这里只负责发起。
@@ -146,11 +147,13 @@ export function useEngineCatalogs(active: boolean): EngineCatalogs {
         message: err instanceof Error ? err.message : String(err),
       });
     });
-    void loadOpencodeCatalog();
-    void loadOmpCatalog();
-    void loadDshCatalog();
-    void loadAntigravityCatalog();
-  }, [active, loadOpencodeCatalog, loadOmpCatalog, loadDshCatalog, loadAntigravityCatalog, refreshEngineConfigsTracked]);
+    const wanted = enginesKey === '*' ? undefined : new Set(enginesKey.split('\0'));
+    const wants = (id: EngineId): boolean => !wanted || wanted.has(id);
+    if (wants('opencode')) void loadOpencodeCatalog();
+    if (wants('omp')) void loadOmpCatalog();
+    if (wants('dsh')) void loadDshCatalog();
+    if (wants('antigravity')) void loadAntigravityCatalog();
+  }, [active, enginesKey, loadOpencodeCatalog, loadOmpCatalog, loadDshCatalog, loadAntigravityCatalog, refreshEngineConfigsTracked]);
 
   return useMemo(
     () => ({ snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown }),
