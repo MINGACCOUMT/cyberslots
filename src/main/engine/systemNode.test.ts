@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { clearSystemNodeCache, findSystemNode, resolveSystemNode } from './systemNode';
+import { clearSystemNodeCache, findSystemNode, resolveSystemNode, resolveSystemNodeAsync } from './systemNode';
 
 function writeFakeNodeBinary(filePath: string, exitCode = 0, stdout = '22.14.0'): void {
   if (process.platform === 'win32') {
@@ -331,6 +331,29 @@ describe('findSystemNode 平台候选（可注入，不改 process.platform）',
       })).toBe(linked);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('resolveSystemNodeAsync 带 probeTimeoutMs 穷尽无结果后写入负缓存，后续同步 resolveSystemNode 直接命中缓存', async () => {
+    const prevPath = process.env.PATH;
+    const prevCustom = process.env.TEST_EMPTY_NODE_VAR;
+    const emptyDir = mkdtempSync(join(tmpdir(), 'cs-node-empty-'));
+    try {
+      clearSystemNodeCache();
+      process.env.PATH = emptyDir;
+      process.env.TEST_EMPTY_NODE_VAR = join(emptyDir, 'missing-node');
+      const asyncRes = await resolveSystemNodeAsync('TEST_EMPTY_NODE_VAR', 500);
+      const t0 = Date.now();
+      const syncRes = resolveSystemNode('TEST_EMPTY_NODE_VAR');
+      expect(syncRes).toBe(asyncRes);
+      expect(Date.now() - t0).toBeLessThan(1_000);
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevCustom === undefined) delete process.env.TEST_EMPTY_NODE_VAR;
+      else process.env.TEST_EMPTY_NODE_VAR = prevCustom;
+      clearSystemNodeCache();
+      rmSync(emptyDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

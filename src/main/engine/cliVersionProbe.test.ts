@@ -17,8 +17,10 @@ import {
   CLI_VERSION_FAIL_TTL_MS,
   createCliVersionProbe,
   invalidateFailedCliVersionProbes,
+  setCliVersionProbeScheduler,
   type CliVersionSpawnSpec,
 } from './cliVersionProbe';
+import { createMetadataProbeScheduler } from '../infra/metadataProbeScheduler';
 
 /** 造一个「打印固定 stdout 的 CLI」：真 spawn node，零外部依赖。 */
 function fakeCli(stdout: string, opts?: { fail?: boolean }) {
@@ -337,5 +339,120 @@ describe('cliVersionProbe 状态机', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
+  });
+
+  it('★ 共享 in-flight 探测：abortable waiter 取消不得误杀非 abortable waiter，且 sole abort 不写 300s 失败缓存', async () => {
+    const slowProbe = createCliVersionProbe<void>({
+      resolve: () => ({
+        command: process.execPath,
+        args: ['-e', "setTimeout(() => process.stdout.write('9.9.9\\n'), 180);"],
+      }),
+      timeoutMs: 10_000,
+      parse: (out) => out.trim() || undefined,
+    });
+
+    // 1) sole abortable waiter 取消：返回 undefined 且不写入 300s 失败缓存
+    const cSolo = new AbortController();
+    const soloP = slowProbe.versionAsync(undefined, { signal: cSolo.signal, abortable: true });
+    setTimeout(() => cSolo.abort(), 30);
+    await expect(soloP).resolves.toBeUndefined();
+    expect(slowProbe.hasFailure()).toBe(false);
+
+    // 2) 共享 in-flight：先来 abortable waiter，再来不可取消 waiter（升级校验），前者取消不得杀掉后者
+    const cMixed = new AbortController();
+    const wAbortable = slowProbe.versionAsync(undefined, { signal: cMixed.signal, abortable: true });
+    const wNonAbortable = slowProbe.versionAsync(undefined, { abortable: false });
+    setTimeout(() => cMixed.abort(), 30);
+    await expect(wAbortable).resolves.toBeUndefined();
+    await expect(wNonAbortable).resolves.toBe('9.9.9');
+    expect(slowProbe.peek()).toBe('9.9.9');
+  });
+
+  it('★ 接入 MetadataProbeScheduler 时 reset() 推进代际，升级后新探测绝不合流到升级前在途任务', async () => {
+    const scheduler = createMetadataProbeScheduler();
+    setCliVersionProbeScheduler(scheduler);
+    let call = 0;
+    try {
+      const probe = createCliVersionProbe<void>({
+        resolve: () => {
+          call += 1;
+          return call === 1
+            ? { command: process.execPath, args: ['-e', "setTimeout(() => process.stdout.write('1.0.0\\n'), 200);"] }
+            : { command: process.execPath, args: ['-e', "process.stdout.write('2.0.0\\n');"] };
+        },
+        timeoutMs: 10_000,
+        parse: (out) => out.trim() || undefined,
+      });
+      const oldP = probe.versionAsync(undefined);
+      probe.reset();
+      const newP = probe.versionAsync(undefined);
+      expect(await newP).toBe('2.0.0');
+      expect(await oldP).toBe('1.0.0');
+      expect(call).toBe(2);
+      expect(probe.peek()).toBe('2.0.0');
+    } finally {
+      setCliVersionProbeScheduler(null);
+    }
+  });
+
+  it('★ 异步超时标 wasInconclusive() 且不写 300s 失败缓存', async () => {
+    const timeoutProbe = createCliVersionProbe<void>({
+      resolve: () => ({
+        command: process.execPath,
+        args: ['-e', 'setTimeout(() => {}, 2000)'],
+      }),
+      timeoutMs: 60,
+      parse: (out) => out.trim() || undefined,
+    });
+    await expect(timeoutProbe.versionAsync(undefined)).resolves.toBeUndefined();
+    expect(timeoutProbe.wasInconclusive()).toBe(true);
+    expect(timeoutProbe.hasFailure()).toBe(false);
+  });
+
+  it('★ wasInconclusive 按 cacheKey 隔离且预取消 signal 同步记为 inconclusive', async () => {
+    const probe = createCliVersionProbe<string>({
+      cacheKey: (k) => k,
+      resolve: (k) => ({
+        command: process.execPath,
+        args: ['-e', k === 'ok' ? 'console.log("1.2.3")' : 'setTimeout(() => {}, 2000)'],
+      }),
+      timeoutMs: 60,
+      parse: (out) => out.trim() || undefined,
+    });
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(probe.versionAsync('pre-aborted', { signal: preAborted.signal })).resolves.toBeUndefined();
+    expect(probe.wasInconclusive('pre-aborted')).toBe(true);
+
+    await expect(probe.versionAsync('slow')).resolves.toBeUndefined();
+    expect(probe.wasInconclusive('slow')).toBe(true);
+
+    // 另一 key 成功不得清除 slow 的 inconclusive 标记
+    await expect(probe.versionAsync('ok')).resolves.toBe('1.2.3');
+    expect(probe.wasInconclusive('ok')).toBe(false);
+    // 切换 cacheKey 后旧 probedKey ('slow') 标记随切 key 清理，未决集合仅保留显式未切换项
+    expect(probe.wasInconclusive('slow')).toBe(false);
+  });
+
+  it('★ Arg = string | undefined 显式传 undefined 时按空键精确判定，不误命中旧自定义路径的 inconclusive', async () => {
+    const probe = createCliVersionProbe<string | undefined>({
+      cacheKey: (p) => p?.trim() ?? '',
+      resolve: (p) => ({
+        command: process.execPath,
+        args: ['-e', p ? 'setTimeout(() => {}, 2000)' : 'console.log("")'],
+      }),
+      timeoutMs: 60,
+      parse: (out) => out.trim() || undefined,
+    });
+    // 1. 自定义路径探测超时 → 仅 '/custom/cli' 记为 inconclusive，显式传 undefined 仍为 false
+    await expect(probe.versionAsync('/custom/cli')).resolves.toBeUndefined();
+    expect(probe.wasInconclusive('/custom/cli')).toBe(true);
+    expect(probe.wasInconclusive(undefined)).toBe(false);
+
+    // 2. 切回自动探测（undefined）：清理旧 probedKey 并得出确定性未安装结论，不再残留 unknown
+    await expect(probe.versionAsync(undefined)).resolves.toBeUndefined();
+    expect(probe.wasInconclusive(undefined)).toBe(false);
+    expect(probe.wasInconclusive('/custom/cli')).toBe(false);
+    expect(probe.wasInconclusive()).toBe(false);
   });
 });

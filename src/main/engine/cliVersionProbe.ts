@@ -28,8 +28,17 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
+import type { MetadataProbeScheduler } from '../infra/metadataProbeScheduler';
 import type { SpawnSpec } from './cliSpawnSpec';
 import { spawnProbe } from './spawnProbe';
+
+let probeScheduler: MetadataProbeScheduler | null = null;
+let probeInstanceCounter = 0;
+
+/** 注入元数据探针调度器（由组合根 `src/main/index.ts` 绑定，保持本模块零 electron 依赖）。 */
+export function setCliVersionProbeScheduler(scheduler: MetadataProbeScheduler | null): void {
+  probeScheduler = scheduler;
+}
 
 export function statFileIdentity(filePath: string): string | undefined {
   try {
@@ -181,8 +190,11 @@ export interface CliVersionProbeSpec<Arg> {
 export interface CliVersionProbe<Arg> {
   /** 同步探测（启动 / 会话路径；会阻塞事件循环 —— UI 侧请用 `versionAsync`）。 */
   version: (arg: Arg) => string | undefined;
-  /** 异步探测（UI 快照路径）：不阻塞主进程，同键 in-flight 去重。 */
-  versionAsync: (arg: Arg) => Promise<string | undefined>;
+  /** 异步探测（UI 快照路径）：不阻塞主进程，同键 in-flight 去重 + 多 waiter 引用计数取消。 */
+  versionAsync: (
+    arg: Arg,
+    opts?: { signal?: AbortSignal; abortable?: boolean; priority?: 'interactive' | 'background' },
+  ) => Promise<string | undefined>;
   /** **只读已有结论、绝不 spawn**（「已探测到过版本吗」这类静态判定用 —— dsh 的
    *  `dshInstalledStatic` 就在这条语义上）。未探测 / 探测失败 → `undefined`。
    *  刻意**不看入参**：调用方要的是「这台机器上到底探到过版本没有」，
@@ -193,6 +205,8 @@ export interface CliVersionProbe<Arg> {
   lastError: () => string | undefined;
   /** 当前是否处于失败态（`invalidateFailedCliVersionProbes` 用）。 */
   hasFailure: () => boolean;
+  /** 最近一次探测是否因超时 / 取消 / 调度器退避未得出结论（按 key 隔离；支持 `Arg` 本身为 `undefined` 的显式传参，不传参时检查实例是否存在未决探测）。 */
+  wasInconclusive: (...args: [] | [Arg]) => boolean;
   /** 清缓存（测试 / 诊断用）。 */
   reset: () => void;
 }
@@ -207,16 +221,22 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
   let cached: string | null | undefined;
   /** 与 `cached === null` 同拍的原因（成功 / 作废即清空）。 */
   let cachedError: string | undefined;
+  const inconclusiveKeys = new Set<string>();
   let failedAt = 0;
   let probedKey: string | undefined;
   let lastResolvedSpec: CliVersionSpawnSpec | undefined;
   let probedFingerprint: string | undefined;
   /** 作废代数：reset() 之后，作废前发出的在途探测不得再写回缓存。 */
   let generation = 0;
-  /** 在途探测：**按 key** 存（单槽位实现下「A 在途 + B 到达」会把槽位顶掉，
-   *  此后 A 的重复调用会再 spawn 一次 —— Opus 复核指出；结果正确性不受影响，
-   *  属去重失效的性能问题）。 */
-  const inFlight = new Map<string, Promise<string | undefined>>();
+  interface InFlightEntry {
+    promise: Promise<string | undefined>;
+    controller: AbortController;
+    abortableWaiters: number;
+    nonAbortableWaiters: number;
+    settled: boolean;
+  }
+  const instanceId = ++probeInstanceCounter;
+  const inFlight = new Map<string, InFlightEntry>();
 
   const keyOf = (arg: Arg): string => spec.cacheKey?.(arg) ?? '';
   const fingerprintOf = (arg: Arg, resolved?: CliVersionSpawnSpec): string | undefined => {
@@ -229,6 +249,8 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     if (spec.cacheKey && key !== probedKey) {
       cached = undefined;
       cachedError = undefined;
+      if (probedKey !== undefined) inconclusiveKeys.delete(probedKey);
+      inconclusiveKeys.delete(key);
       failedAt = 0;
       probedKey = key;
       lastResolvedSpec = undefined;
@@ -241,6 +263,7 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     if (currentFp !== undefined && currentFp !== probedFingerprint) {
       cached = undefined;
       cachedError = undefined;
+      inconclusiveKeys.delete(key);
       failedAt = 0;
       lastResolvedSpec = undefined;
       probedFingerprint = undefined;
@@ -248,9 +271,10 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     }
   };
   /** 结果落缓存：`undefined` → 记失败时刻（TTL 起点）与原因。 */
-  const settle = (value: string | undefined, error?: string, fp?: string): string | undefined => {
+  const settle = (key: string, value: string | undefined, error?: string, fp?: string): string | undefined => {
     cached = value ?? null;
     cachedError = value === undefined ? error : undefined;
+    inconclusiveKeys.delete(key);
     if (cached === null) failedAt = Date.now();
     probedFingerprint = fp;
     return cached ?? undefined;
@@ -268,8 +292,9 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     // 已作废（引擎 CLI 升级替换包文件）：迟到结果只回调用方，不写缓存 ——
     // 否则「未安装」会被失败 TTL 记住 5 分钟，升级结束后仍显示未安装。
     if (gen !== generation) return value;
+    inconclusiveKeys.delete(key);
     if (spec.cacheKey && key !== probedKey) return value;
-    return settle(value, error, fp);
+    return settle(key, value, error, fp);
   };
   const usable = (): string | undefined | 'miss' => {
     if (typeof cached === 'string') return cached;
@@ -277,7 +302,7 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     return 'miss';
   };
 
-  const spawnSyncOnce = (arg: Arg): { value?: string; error?: string; fp?: string } => {
+  const spawnSyncOnce = (arg: Arg): { value?: string; error?: string; fp?: string; inconclusive?: boolean } => {
     const direct = spec.readDirect?.(arg);
     if (direct) return { value: direct, fp: fingerprintOf(arg) };
     const s = spec.resolve(arg);
@@ -291,6 +316,10 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
       // 有 env 才建键：其余引擎继承进程 env（与迁移前逐字一致）。
       ...(s.env ? { env: s.env } : {}),
     });
+    const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+    if (errCode === 'ETIMEDOUT' || res.signal === 'SIGTERM' || res.signal === 'SIGKILL') {
+      return { inconclusive: true, fp };
+    }
     const stdout = res.stdout ?? '';
     const stderr = res.stderr ?? '';
     const value = spec.parse(stdout);
@@ -313,48 +342,136 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
       const gen = generation;
       try {
         const result = spawnSyncOnce(arg);
+        if (result.inconclusive) {
+          if (gen === generation) inconclusiveKeys.add(key);
+          return undefined;
+        }
         return settleByKey(key, result.value, gen, result.error, result.fp);
       } catch {
         return settleByKey(key, undefined, gen, undefined, fingerprintOf(arg, lastResolvedSpec));
       }
     },
 
-    versionAsync(arg: Arg): Promise<string | undefined> {
+    versionAsync(
+      arg: Arg,
+      opts?: { signal?: AbortSignal; abortable?: boolean; priority?: 'interactive' | 'background' },
+    ): Promise<string | undefined> {
       const key = keyOf(arg);
       invalidateIfStale(arg, key);
       const hit = usable();
       if (hit !== 'miss') return Promise.resolve(hit);
-      // 同键共享在途探测；不同键各自独立（迁移前共享同一 Promise 会把 A 的版本
-      // 回给并发问 B 的调用方 —— 两个会话配了不同 CLI 路径时就会发生）。
-      const running = inFlight.get(key);
-      if (running) return running;
-      const gen = generation;
-      const promise = (async (): Promise<string | undefined> => {
-        try {
-          const direct = spec.readDirect?.(arg);
-          if (direct) return settleByKey(key, direct, gen, undefined, fingerprintOf(arg));
-          const s = spec.resolve(arg);
-          lastResolvedSpec = s;
-          const fp = fingerprintOf(arg, s);
-          const res = await spawnProbe({ command: s.command, args: s.args, shell: s.shell ?? false, env: s.env }, spec.timeoutMs);
-          const value = spec.parse(res.stdout);
-          return settleByKey(
-            key,
-            value,
-            gen,
-            value === undefined
-              ? spec.errorOf?.({ stdout: res.stdout, stderr: res.stderr, status: res.status })
-              : undefined,
-            fp,
-          );
-        } catch {
-          return settleByKey(key, undefined, gen, undefined, fingerprintOf(arg, lastResolvedSpec));
+      const abortable = opts?.abortable !== false;
+      const extSignal = opts?.signal;
+      if (abortable && extSignal?.aborted) {
+        inconclusiveKeys.add(key);
+        return Promise.resolve(undefined);
+      }
+
+      // 同键共享在途探测，按 waiter 引用计数隔离可取消与不可取消调用方（升级校验绝不被误杀）。
+      let entry = inFlight.get(key);
+      if (entry && (entry.settled || entry.controller.signal.aborted)) {
+        inFlight.delete(key);
+        entry = undefined;
+      }
+      if (!entry) {
+        const gen = generation;
+        const controller = new AbortController();
+        const runProbe = async (signal: AbortSignal): Promise<string | undefined> => {
+          try {
+            const direct = spec.readDirect?.(arg);
+            if (direct) return settleByKey(key, direct, gen, undefined, fingerprintOf(arg));
+            const s = spec.resolve(arg);
+            lastResolvedSpec = s;
+            const fp = fingerprintOf(arg, s);
+            const res = await spawnProbe(
+              { command: s.command, args: s.args, shell: s.shell ?? false, env: s.env },
+              spec.timeoutMs,
+              { signal },
+            );
+            // abort / 超时哨兵：严禁写入 300s 失败缓存，标 inconclusiveKeys 供上游转 probeState:'unknown'。
+            if (res.aborted || res.timedOut) {
+              if (gen === generation) inconclusiveKeys.add(key);
+              return undefined;
+            }
+            const value = spec.parse(res.stdout);
+            return settleByKey(
+              key,
+              value,
+              gen,
+              value === undefined
+                ? spec.errorOf?.({ stdout: res.stdout, stderr: res.stderr, status: res.status })
+                : undefined,
+              fp,
+            );
+          } catch {
+            if (signal.aborted) {
+              if (gen === generation) inconclusiveKeys.add(key);
+              return undefined;
+            }
+            return settleByKey(key, undefined, gen, undefined, fingerprintOf(arg, lastResolvedSpec));
+          }
+        };
+        const created: InFlightEntry = {
+          controller,
+          abortableWaiters: 0,
+          nonAbortableWaiters: 0,
+          settled: false,
+          promise: (probeScheduler
+            ? probeScheduler
+                .run('cliProbe', `cli-ver:${instanceId}:${gen}:${key}`, (sig) => runProbe(sig), {
+                  priority: opts?.priority ?? 'background',
+                  signal: controller.signal,
+                  abortable: true,
+                })
+                .catch(() => {
+                  if (gen === generation) inconclusiveKeys.add(key);
+                  return undefined;
+                })
+            : runProbe(controller.signal)
+          ).finally(() => {
+            created.settled = true;
+            if (inFlight.get(key) === created) inFlight.delete(key);
+          }),
+        };
+        inFlight.set(key, created);
+        entry = created;
+      }
+
+      if (abortable && extSignal) entry.abortableWaiters += 1;
+      else entry.nonAbortableWaiters += 1;
+
+      if (!abortable || !extSignal) {
+        return entry.promise.finally(() => {
+          entry!.nonAbortableWaiters = Math.max(0, entry!.nonAbortableWaiters - 1);
+        });
+      }
+
+      return new Promise<string | undefined>((resolve) => {
+        let detached = false;
+        const detach = (): void => {
+          if (detached) return;
+          detached = true;
+          extSignal.removeEventListener('abort', onAbort);
+          entry!.abortableWaiters = Math.max(0, entry!.abortableWaiters - 1);
+        };
+        const onAbort = (): void => {
+          detach();
+          if (!entry!.settled && entry!.nonAbortableWaiters === 0 && entry!.abortableWaiters === 0) {
+            if (inFlight.get(key) === entry) inFlight.delete(key);
+            entry!.controller.abort();
+          }
+          resolve(undefined);
+        };
+        if (extSignal.aborted) {
+          onAbort();
+          return;
         }
-      })().finally(() => {
-        if (inFlight.get(key) === promise) inFlight.delete(key);
+        extSignal.addEventListener('abort', onAbort, { once: true });
+        void entry!.promise.then((val) => {
+          detach();
+          resolve(val);
+        });
       });
-      inFlight.set(key, promise);
-      return promise;
     },
 
     peek(): string | undefined {
@@ -369,6 +486,11 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
       return cached === null;
     },
 
+    wasInconclusive(...args: [] | [Arg]): boolean {
+      if (args.length > 0) return inconclusiveKeys.has(keyOf(args[0] as Arg));
+      return inconclusiveKeys.size > 0;
+    },
+
     /** 清缓存。**不撤在途探测**，但 `generation++` 后迟到的结果只回调用方、
      *  不再写回缓存（声明 `cacheKey` 的引擎还有 probedKey 双保险；未声明 cacheKey
      *  的 opencode 也不会把替换窗口的失败读数写回）。
@@ -379,6 +501,7 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
       generation++;
       cached = undefined;
       cachedError = undefined;
+      inconclusiveKeys.clear();
       failedAt = 0;
       probedKey = undefined;
       lastResolvedSpec = undefined;

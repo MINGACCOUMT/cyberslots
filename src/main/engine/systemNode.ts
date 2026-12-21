@@ -1,6 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, readdirSync, realpathSync, statSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
+
+import { spawnProbe } from './spawnProbe';
 
 import { darwinManagedNodeBinDirs, resolveNpmConfigPrefix } from '../platform/loginShellPath';
 import { pathEntriesFor } from '../platform/processEnv';
@@ -11,7 +15,23 @@ const NODE_PROBE_TIMEOUT_MS = 800;
 const MAX_PROBE_COUNT = 4;
 const MAX_PROBE_BUDGET_MS = 2_500;
 const NODE_VERSION_RE = /^v?\d+\.\d+\.\d+(?:[-+.\w]*)?$/m;
-let cachedNode: { value: string | null; at: number; key: string } | undefined;
+// 按 cacheKey 隔离的多槽 TTL 表（envVar 未设时共享默认 '' 槽，自定义 envVar 互不驱逐）。
+const nodeEntries = new Map<string, { value: string | null; at: number }>();
+const nodeInFlight = new Map<string, Promise<string | undefined>>();
+const MAX_NODE_ENTRIES = 16;
+
+function nodeCacheKey(customEnvVar?: string): { envVal: string; key: string } {
+  const envVal = customEnvVar ? (process.env[customEnvVar]?.trim() ?? '') : '';
+  return { envVal, key: envVal ? `${customEnvVar}=${envVal}` : '' };
+}
+
+function writeNodeEntry(key: string, value: string | null, at: number): void {
+  if (nodeEntries.size >= MAX_NODE_ENTRIES && !nodeEntries.has(key)) {
+    const oldest = nodeEntries.keys().next().value;
+    if (oldest !== undefined) nodeEntries.delete(oldest);
+  }
+  nodeEntries.set(key, { value, at });
+}
 
 /** 候选探测的可注入面：平台 / 环境 / 自身可执行文件 / 文件存在性 / 版本探针。
  *  公开入口 `resolveSystemNode` 用宿主默认值；测试据此覆盖 Windows/POSIX 分支
@@ -84,11 +104,11 @@ function sameExecutable(a: string, b: string, platform: NodeJS.Platform): boolea
 
 export function resolveSystemNode(customEnvVar?: string, probeTimeoutMs?: number): string | undefined {
   const now = Date.now();
-  const envVal = customEnvVar ? (process.env[customEnvVar]?.trim() ?? '') : '';
-  const cacheKey = customEnvVar ? `${customEnvVar}=${envVal}` : '';
-  if (cachedNode?.key === cacheKey && now - cachedNode.at < SYSTEM_NODE_CACHE_TTL_MS) {
-    if (cachedNode.value === null || defaultIsExecutableFile(cachedNode.value, process.platform)) {
-      return cachedNode.value ?? undefined;
+  const { key: cacheKey } = nodeCacheKey(customEnvVar);
+  const hit = nodeEntries.get(cacheKey);
+  if (hit && now - hit.at < SYSTEM_NODE_CACHE_TTL_MS) {
+    if (hit.value === null || defaultIsExecutableFile(hit.value, process.platform)) {
+      return hit.value ?? undefined;
     }
   }
   const found = findSystemNode({
@@ -96,14 +116,124 @@ export function resolveSystemNode(customEnvVar?: string, probeTimeoutMs?: number
     ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
   });
   if (found !== null || probeTimeoutMs === undefined) {
-    cachedNode = { value: found, at: now, key: cacheKey };
+    writeNodeEntry(cacheKey, found, now);
   }
   return found ?? undefined;
 }
 
-/** 仅供单元测试重置缓存。 */
+/** 仅供单元测试与登录壳环境刷新重置缓存。 */
 export function clearSystemNodeCache(): void {
-  cachedNode = undefined;
+  nodeEntries.clear();
+  nodeInFlight.clear();
+}
+
+async function isExecutableFileAsync(candidate: string, platform: NodeJS.Platform): Promise<boolean> {
+  try {
+    if (!(await stat(candidate)).isFile()) return false;
+    if (platform !== 'win32') await access(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 异步双轨解析系统 Node（与 resolveSystemNode 共享按 key 隔离的多槽 TTL 表 + 单飞，零 spawnSync 阻塞）。 */
+export async function resolveSystemNodeAsync(customEnvVar?: string, probeTimeoutMs?: number): Promise<string | undefined> {
+  const now = Date.now();
+  const { envVal, key: cacheKey } = nodeCacheKey(customEnvVar);
+  const hit = nodeEntries.get(cacheKey);
+  if (hit && now - hit.at < SYSTEM_NODE_CACHE_TTL_MS) {
+    if (hit.value === null || (await isExecutableFileAsync(hit.value, process.platform))) {
+      return hit.value ?? undefined;
+    }
+  }
+  const existing = nodeInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const startedAt = Date.now();
+  const budgetMs =
+    probeTimeoutMs !== undefined
+      ? Math.max(1, Math.min(MAX_PROBE_BUDGET_MS, probeTimeoutMs))
+      : MAX_PROBE_BUDGET_MS;
+
+  const run = (async (): Promise<string | undefined> => {
+    const candidates: string[] = [];
+    if (envVal) candidates.push(envVal);
+    const ops = process.platform === 'win32' ? win32 : posix;
+    const exe = process.platform === 'win32' ? 'node.exe' : 'node';
+    for (const dir of pathEntriesFor(process.env, process.platform)) {
+      candidates.push(ops.join(dir, exe));
+    }
+    if (process.platform === 'darwin') {
+      const home = process.env.HOME?.trim() || homedir();
+      const npmPrefix = resolveNpmConfigPrefix(home, process.env);
+      candidates.push(
+        '/opt/homebrew/bin/node',
+        '/opt/homebrew/opt/node@22/bin/node',
+        '/opt/homebrew/opt/node@20/bin/node',
+        '/usr/local/bin/node',
+        '/opt/local/bin/node',
+        ...(npmPrefix ? [ops.join(npmPrefix, 'bin', 'node')] : []),
+        ops.join(home, '.local', 'node', 'bin', 'node'),
+        ops.join(home, '.volta', 'bin', 'node'),
+        ops.join(home, '.local', 'share', 'mise', 'shims', 'node'),
+        ops.join(home, '.asdf', 'shims', 'node'),
+        ...darwinManagedNodeBinDirs(home, process.env).map((dir) => ops.join(dir, exe)),
+      );
+    }
+    if (process.platform === 'win32') {
+      candidates.push(
+        ops.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', 'node.exe'),
+        ops.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+      );
+    }
+
+    const seen = new Set<string>();
+    let found: string | null = null;
+    let probesUsed = 0;
+    let budgetExhausted = false;
+    for (const candidate of candidates) {
+      if (!candidate || seen.has(candidate)) continue;
+      seen.add(candidate);
+      const isExplicit = Boolean(envVal && candidate === envVal);
+      if (!isExplicit && sameExecutable(candidate, process.execPath, process.platform)) continue;
+      if (!(await isExecutableFileAsync(candidate, process.platform))) continue;
+      const remaining = budgetMs - (Date.now() - startedAt);
+      if (probesUsed >= MAX_PROBE_COUNT || remaining <= 0) {
+        budgetExhausted = true;
+        break;
+      }
+      probesUsed += 1;
+      const perProbeMs = Math.max(1, Math.min(NODE_PROBE_TIMEOUT_MS, remaining));
+      const res = await spawnProbe(
+        {
+          command: candidate,
+          args: ['-p', 'process.versions.node'],
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        },
+        perProbeMs,
+      );
+      if (res.timedOut || res.aborted) {
+        budgetExhausted = true;
+      }
+      if (res.status === 0 && NODE_VERSION_RE.test(res.stdout.trim())) {
+        found = candidate;
+        break;
+      }
+    }
+    // 命中或已穷尽全部候选时写入完整负缓存，防止无 Node 机器上后续同步调用再次触发 2.5s spawnSync；
+    // 仅在探针预算耗尽未扫完候选时写入 3s 短负缓存，既护住同一 fast 拍不回退 spawnSync 又允许很快重探。
+    if (found !== null || !budgetExhausted || probeTimeoutMs === undefined) {
+      writeNodeEntry(cacheKey, found, Date.now());
+    } else {
+      writeNodeEntry(cacheKey, null, Date.now() - Math.max(0, SYSTEM_NODE_CACHE_TTL_MS - 3_000));
+    }
+    return found ?? undefined;
+  })().finally(() => {
+    if (nodeInFlight.get(cacheKey) === run) nodeInFlight.delete(cacheKey);
+  });
+  nodeInFlight.set(cacheKey, run);
+  return run;
 }
 
 /**

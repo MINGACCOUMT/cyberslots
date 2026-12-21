@@ -25,6 +25,7 @@ import { L } from '../i18n';
 import { log } from '../log/logger';
 import { blockersOf, planBlockedRecheck } from './cliUpdateBusyGate';
 import { invalidateAllCliVersionProbes } from './cliVersionProbe';
+import { emitMetadataInvalidated } from './metadataInvalidation';
 import { invalidateEngineConfigVersionCache } from '../config/engineConfigs';
 import { clearPiCatalog } from './pi/piCatalog';
 import { compareVersions } from './npmGlobal';
@@ -196,6 +197,7 @@ async function settleRollbackOutcome(
     invalidateEngineConfigVersionCache();
     clearPiCatalog();
     invalidateSelfCheckCache();
+    emitMetadataInvalidated('cli-update-done');
     // Restored binaries (e.g. Gatekeeper cold-start on macOS) can fail the first probe; warm with a retry
     // and clear any transient failure cache so post-rollback reload never sticks on unknown version.
     let restored = await probeCurrentSafe(deps, engine);
@@ -738,6 +740,7 @@ async function runEngineCliUpdateCore(
       invalidateEngineConfigVersionCache();
       clearPiCatalog();
       invalidateSelfCheckCache();
+      emitMetadataInvalidated('cli-update-done');
       const after = await deps.readCurrent(engine);
       if (plan!.from && !after) {
         const detail = enginePlugin(engine)?.cliSpec?.versionError?.();
@@ -983,6 +986,7 @@ async function runEngineCliUpdateCore(
       invalidateAllCliVersionProbes();
       invalidateEngineConfigVersionCache();
       invalidateSelfCheckCache();
+      emitMetadataInvalidated('cli-update-done');
     }
   }
 }

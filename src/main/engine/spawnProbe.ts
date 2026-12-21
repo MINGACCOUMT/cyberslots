@@ -20,6 +20,8 @@ export interface SpawnProbeResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** 可丢弃元数据探针被 signal 取消时置 true（调用方立即释槽，绝不写失败缓存）。 */
+  aborted?: boolean;
   error?: string;
 }
 
@@ -43,8 +45,14 @@ export interface SpawnProbeProgressResult extends SpawnProbeResult {
   stalled: boolean;
 }
 
-export function spawnProbe(spec: SpawnProbeSpec, timeoutMs: number): Promise<SpawnProbeResult> {
-  return runProbe(spec, { timeoutMs }).then(({ stalled: _stalled, ...rest }) => rest);
+export function spawnProbe(
+  spec: SpawnProbeSpec,
+  timeoutMs: number,
+  opts?: { signal?: AbortSignal },
+): Promise<SpawnProbeResult> {
+  return runProbe(spec, { timeoutMs, ...(opts?.signal ? { signal: opts.signal } : {}) }).then(
+    ({ stalled: _stalled, ...rest }) => rest,
+  );
 }
 
 /**
@@ -61,7 +69,13 @@ export function spawnProbeWithProgress(
   return runProbe(spec, opts);
 }
 
-function runProbe(spec: SpawnProbeSpec, opts: SpawnProbeProgressOptions): Promise<SpawnProbeProgressResult> {
+function runProbe(
+  spec: SpawnProbeSpec,
+  opts: SpawnProbeProgressOptions & { signal?: AbortSignal },
+): Promise<SpawnProbeProgressResult> {
+  if (opts.signal?.aborted) {
+    return Promise.resolve({ status: null, stdout: '', stderr: '', timedOut: false, aborted: true, stalled: false });
+  }
   return new Promise((resolve) => {
     const child = spawn(spec.command, spec.args, {
       shell: spec.shell ?? false,
@@ -75,15 +89,26 @@ function runProbe(spec: SpawnProbeSpec, opts: SpawnProbeProgressOptions): Promis
     let stderr = '';
     let settled = false;
     let timedOut = false;
+    let aborted = false;
     let stalled = false;
     let killing = false;
+
+    const onSignalAbort = (): void => {
+      if (aborted) return;
+      aborted = true;
+      // 可丢弃探针立即返回 abort 哨兵释放调度槽位，后台继续杀进程树清理。
+      finish({ status: null, stdout: '', stderr: '', timedOut: false, aborted: true });
+      kill();
+    };
+    opts.signal?.addEventListener('abort', onSignalAbort, { once: true });
 
     const finish = (patch: Partial<SpawnProbeProgressResult>): void => {
       if (settled) return;
       settled = true;
+      opts.signal?.removeEventListener('abort', onSignalAbort);
       clearTimeout(hardTimer);
       clearInterval(tickTimer);
-      resolve({ status: null, stdout, stderr, timedOut, stalled, ...patch });
+      resolve({ status: null, stdout, stderr, timedOut, ...(aborted ? { aborted: true } : {}), stalled, ...patch });
     };
 
     const kill = (): void => {

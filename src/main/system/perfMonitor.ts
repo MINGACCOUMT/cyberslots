@@ -213,6 +213,28 @@ export class MainPerfMonitor {
   latest(): { sample?: MainPerfSample; eventLoop?: EventLoopReading; managed: ReturnType<typeof managedRuntimeStats> } {
     return { sample: this.latestSample, eventLoop: this.latestEventLoop, managed: managedRuntimeStats() };
   }
+
+  /**
+   * 最小健康采样（独立于 perfLoggingEnabled，不开第二套定时器，无日志/onPressure 副作用）：
+   * 供外部限流器/诊断读取当前堆与事件循环指标。
+   */
+  getHealthSnapshot(): { heapUsedMb: number; largeObjectMb: number; eventLoopP95Ms: number; eventLoopElu: number } {
+    if (this.histogram && !this.timer) {
+      try {
+        this.histogram.enable();
+      } catch {
+        /* 已启用忽略 */
+      }
+    }
+    const sample = this.latestSample ?? this.sample();
+    const el = this.latestEventLoop ?? this.readEventLoop();
+    return {
+      heapUsedMb: sample.heapUsedMb,
+      largeObjectMb: sample.largeObjectMb,
+      eventLoopP95Ms: round(el.p95Ms),
+      eventLoopElu: round(el.elu),
+    };
+  }
 }
 
 function round(value: number): number {
