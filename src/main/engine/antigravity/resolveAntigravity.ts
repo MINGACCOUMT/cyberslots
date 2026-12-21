@@ -62,7 +62,17 @@ function homeCandidates(opts: CliResolveOptions): string[] {
     );
   }
   if (platform === 'win32') {
-    out.push(ops.join(pickEnv(env, 'APPDATA') ?? ops.join(home, 'AppData', 'Roaming'), 'npm', 'agy.cmd'));
+    // 官方 install.ps1 落 `%LOCALAPPDATA%\agy\bin\agy.exe`；Antigravity 桌面版自带的
+    // agy 落 `%USERPROFILE%\.gemini\bin\agy.exe`（安装器不把它加进 PATH）。两处都不在
+    // `.local\bin` / `%APPDATA%\npm` 里 —— 只靠 PATH 兜底时，安装器写进用户 PATH 的
+    // 未展开 `%LOCALAPPDATA%\agy\bin`（REG_SZ 字面量）会被 `resolveCommandOnPath`
+    // 原样拼成不存在的路径，已安装的 agy 就被误报成「未安装」。
+    const localAppData = pickEnv(env, 'LOCALAPPDATA') || ops.join(home, 'AppData', 'Local');
+    out.push(
+      ...binaryNames(platform).map((name) => ops.join(localAppData, 'agy', 'bin', name)),
+      ...binaryNames(platform).map((name) => ops.join(home, '.gemini', 'bin', name)),
+      ops.join(pickEnv(env, 'APPDATA') ?? ops.join(home, 'AppData', 'Roaming'), 'npm', 'agy.cmd'),
+    );
   }
   return out;
 }
