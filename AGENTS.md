@@ -26,8 +26,10 @@ CyberSlots（赛博老虎机）— Electron 多引擎 AI 赛马桌面客户端�
 ## 常用命令
 
 - 开发：`npm run dev`（HMR）/ `npm run dev:frozen`（关 HMR）
-- 类型检查（改完代码必跑）：`npm run typecheck`（= node + web 双配置）
+- 类型检查（编辑中可用 `npm run typecheck:quick` 仅跑 4 套增量 tsc；收尾必跑完整 `npm run typecheck`）
+- 接缝包回归（开发收尾、进入提交前必按本会话改动文件运行）：`node scripts/run-seam-tests.mjs --files <a,b>`（只按本会话文件选择接缝包，命中测试仍在当前整合工作树执行；本会话回归退回开发修复，勿带病进入 `/commit`）
 - 单测（agent 默认只跑定向）：`npx vitest run <file...>` / `--changed` / `--dir <dir>` / `-t <pattern>`；全量只在 CI/发布或用户明确要求时跑：`npm run test:full`（受控入口：`npm run check:ci:behavior` / `check:ci:coverage` / `npm run dist`）。只跑定向时报告必须注明「未跑全量」（契约 417）。
+- 批次云端预检（跨模块/发版前，零本机全量压力）：`git push origin HEAD:ci/<ts>` 自动触发完整 `ci.yml`（Windows `ci-static --no-fail-fast` + 4 分片 + 三 OS `platform`）；全绿后先记录 `<green-sha>` 并核验 `git merge-base --is-ancestor origin/main <green-sha>`，再精确快进 `git push origin <green-sha>:main`（禁 force push、禁裸推 `main` 防夹带新提交）。
 - 改动面检查（收尾必跑）：`npm run scope:check`（越界改动必须回退或经确认扩展，见「改动边界（强制）」）
 - 构建 / 打包：`npm run build`（先跑 typecheck）/ `npm run dist`（先跑 typecheck + test，覆盖全部 dist:* 入口；紧急跳过 `node scripts/dist.mjs --skip-checks`）
 - 打包闸口两档（`scripts/dist.mjs`）：**通用档**（typecheck + `test/packGate.smoke.test.ts` 测试基建自检，秒级）每个 dist 入口都跑，但严重度分级：发布态入口整条 `npm run typecheck` 阻断；`pack:dir` 只让产物正确性项阻断（`typecheck:node` / `typecheck:mobile` / web 的 tsc 本体 / `hooks-guard` / 基建自检），`typecheck:web` 链上其余治理与棘轮守卫（`contract-verify` / `arch-budget` / `check-reuse` / `ui-guard` 等）及 `typecheck:tests` 失败只告警、照常出包（收尾醒目列出；守卫清单从 `package.json` 逐段派生，新增守卫默认落告警档）。理由：并行会话与文档会话各自收尾后，治理门禁常在整合态变红，与产物能否运行无关，却让 `pack:dir` 几乎每次被挡。**全量档**（`npm test`；人工入口 `npm run test:full`）只在发布态入口（`dist` / `dist:win` / `dist:installer` / `dist:portable`）默认跑。`pack:dir` 是开发自测产物，默认免全量（要跑加 `--full-test`）。理由：全量里有一批负载敏感用例（真 git 子进程 / 墙钟性能断言）在 8 核满载下会假红，会把「打包失败」与「代码有问题」搅成同一信号。**单测超时口径**：全局 `testTimeout` 为 60s（`vitest.config.ts`），显式超时一律 ≥60s —— 真 git/文件系统子进程在满载下会被 I/O 争用顶到 20s 以上，健康用例会精确卡在超时线上假红；超时不削弱断言强度，退化实现照样会红。墙钟性能断言取宽阈值并注明实测依据（隔离值 + 满载值 + 退化基线）。**测试基建自检不可省**：`createRoot` 挂载后清空 `document.body` 却不 `unmount()` 会让 vitest 记 unhandled error —— 用例全绿也把退出码打成 1（2026-09-29 `Composer.goalRounds` 事故，pack:dir 每次必挂）。

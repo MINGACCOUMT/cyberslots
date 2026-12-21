@@ -1,10 +1,18 @@
 #!/usr/bin/env node
 /** 基线/白名单注册、结构与防膨胀判据自检（真实回归拦截由 commit-msg / land 执行）。 */
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditBaselineRegistry, detectBaselineRegression, REGISTERED_BASELINE_SCHEMAS, validateBaselineDocument } from './lib/baselineDiff.mjs';
+import {
+  auditBaselineRegistry,
+  checkFixtureBaseAncestry,
+  collectStagedBaselineRegressions,
+  detectBaselineRegression,
+  REGISTERED_BASELINE_SCHEMAS,
+  validateBaselineDocument,
+} from './lib/baselineDiff.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 function parseArgs(argv) {
@@ -135,6 +143,85 @@ function selftest() {
         failures.push(`畸形/非空 contradictions 未被 validateBaselineDocument 拦截：${JSON.stringify(badDoc)}`);
       }
     }
+    // fixture-base 祖先方向校验（隔离宿主 git 配置；覆盖前移、倒退、分叉、缺失对象、非法 SHA、首建与 staged 端到端）
+    const gitTmp = mkdtempSync(join(tmpdir(), 'cs-fixture-base-ancestry-'));
+    const emptyCfg = join(gitTmp, 'empty.gitconfig');
+    const emptyHooks = join(gitTmp, 'empty-hooks');
+    mkdirSync(emptyHooks, { recursive: true });
+    writeFileSync(emptyCfg, '');
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: emptyCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Selftest',
+      GIT_AUTHOR_EMAIL: 'selftest@cyberslots.local',
+      GIT_COMMITTER_NAME: 'Selftest',
+      GIT_COMMITTER_EMAIL: 'selftest@cyberslots.local',
+    };
+    const gitRun = (args) =>
+      execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${emptyHooks}`, ...args], {
+        cwd: gitTmp,
+        env: gitEnv,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    try {
+      gitRun(['init', '-b', 'main']);
+      mkdirSync(join(gitTmp, 'scripts'), { recursive: true });
+      writeFileSync(join(gitTmp, 'a.txt'), 'a\n');
+      gitRun(['add', '.']);
+      gitRun(['commit', '-m', 'A']);
+      const shaA = gitRun(['rev-parse', 'HEAD']);
+      writeFileSync(join(gitTmp, 'scripts/engine-fixture-baseline.json'), JSON.stringify({ base: shaA, reason: 'init' }, null, 2));
+      gitRun(['add', '.']);
+      gitRun(['commit', '-m', 'B']);
+      const shaB = gitRun(['rev-parse', 'HEAD']);
+      gitRun(['checkout', '-b', 'side', shaA]);
+      writeFileSync(join(gitTmp, 'c.txt'), 'c\n');
+      gitRun(['add', '.']);
+      gitRun(['commit', '-m', 'C']);
+      const shaC = gitRun(['rev-parse', 'HEAD']);
+      gitRun(['checkout', 'main']);
+
+      if (checkFixtureBaseAncestry(gitTmp, { base: shaA }, { base: shaB }).length) {
+        failures.push('fixture base 合法前移（A → B）被误报');
+      }
+      if (checkFixtureBaseAncestry(gitTmp, null, { base: shaA }).length) {
+        failures.push('fixture base 首次建立合法 SHA 被误报');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, null, { base: 'not-a-sha' }).length) {
+        failures.push('fixture base 首次建立非法 SHA 未被阻断');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: shaA }, { base: 'not-a-sha' }).length) {
+        failures.push('fixture base 改写为非法 SHA 未被阻断');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: 'not-a-sha' }, { base: shaA }).length) {
+        failures.push('旧 fixture base 非法时未 fail-closed');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: shaA }, { base: 'D'.repeat(40) }).length) {
+        failures.push('fixture base 改写为大写十六进制 SHA 未被阻断');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: shaB }, { base: shaA }).some((p) => p.includes('祖先'))) {
+        failures.push('fixture base 倒退（B → A）未被阻断');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: shaB }, { base: shaC }).some((p) => p.includes('祖先'))) {
+        failures.push('fixture base 分叉（B → C）未被阻断');
+      }
+      if (!checkFixtureBaseAncestry(gitTmp, { base: shaB }, { base: 'd'.repeat(40) }).length) {
+        failures.push('fixture base 指向不存在提交时未 fail-closed');
+      }
+      // 端到端 staged 检查：先把 HEAD 的 base 前移到 shaB，再手改暂存倒退回 shaA（即使附非空 reason）仍须被拦截
+      writeFileSync(join(gitTmp, 'scripts/engine-fixture-baseline.json'), JSON.stringify({ base: shaB, reason: 'advance to B' }, null, 2));
+      gitRun(['add', 'scripts/engine-fixture-baseline.json']);
+      gitRun(['commit', '-m', 'advance baseline to B']);
+      writeFileSync(join(gitTmp, 'scripts/engine-fixture-baseline.json'), JSON.stringify({ base: shaA, reason: 'manual rollback' }, null, 2));
+      gitRun(['add', 'scripts/engine-fixture-baseline.json']);
+      if (!collectStagedBaselineRegressions(gitTmp, ['scripts/engine-fixture-baseline.json']).some((p) => p.includes('祖先'))) {
+        failures.push('collectStagedBaselineRegressions 未拦截带 reason 的手改倒退 fixture base');
+      }
+    } finally {
+      rmSync(gitTmp, { recursive: true, force: true });
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -142,7 +229,7 @@ function selftest() {
     for (const f of failures) console.error(`[baseline-ratchet selftest] FAIL: ${f}`);
     return 1;
   }
-  console.log(`[baseline-ratchet] selftest OK（真仓 ${real.scannedCount} 个文件 + 未登记/失效注册 + 8 族收紧放行/膨胀阻断 + 删除拦截）`);
+  console.log(`[baseline-ratchet] selftest OK（真仓 ${real.scannedCount} 个文件 + 未登记/失效注册 + 8 族收紧放行/膨胀阻断 + 删除拦截 + fixture-base 祖先方向校验）`);
   return 0;
 }
 

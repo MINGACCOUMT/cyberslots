@@ -56,6 +56,16 @@ vi.mock('../../platform/parentWatchdog', async (importOriginal) => {
 vi.mock('../../platform/linuxChildIsolation', () => ({
   isolateLinuxChildProcess: dshSpawnMocks.isolate,
 }));
+// Windows 下 killEngineTree 走 spawn('taskkill', ...)，不 mock 会被上面的 spawnOverride 吞掉：
+// 既虚增 spawnCount，又让 fake child 永远收不到 kill()/exit 触发 10s awaitRetirement 超时。
+vi.mock('../killTree', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../killTree')>();
+  const { mockKillEngineTree } = await import('../../../../test/helpers/killTreeMock');
+  return {
+    ...actual,
+    killEngineTree: mockKillEngineTree,
+  };
+});
 
 import { MemoryChildProcess } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
 import { EngineStartError, attributeStartupError } from '../engineError';

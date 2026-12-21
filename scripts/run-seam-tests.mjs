@@ -168,6 +168,73 @@ function runSelftest() {
   if (planSeamExecution(['src/main/usage/pricing.ts'], config).matched.some((p) => p.id === 'session-tree-geometry')) {
     throw new Error('[check:seam --selftest] 无关文件 src/main/usage/pricing.ts 不应误命中 session-tree-geometry');
   }
+  for (const trigger of [
+    'mobile/src/components/ConfirmDialog.tsx',
+    'src/renderer/src/components/OverlaySurface.tsx',
+    'src/renderer/src/components/ColumnOverlay.tsx',
+    'src/renderer/src/components/PopoverSurface.tsx',
+    'src/renderer/src/hooks/useEscClose.ts',
+    'src/renderer/src/shortcuts.ts',
+    'src/renderer/src/components/ArchivedView.tsx',
+    'src/renderer/src/components/ScheduledView.tsx',
+  ]) {
+    const overlayPlan = planSeamExecution([trigger], config);
+    if (!overlayPlan.matched.some((p) => p.id === 'overlay-z-layer')) {
+      throw new Error(`[check:seam --selftest] 修改 ${trigger} 未命中 overlay-z-layer`);
+    }
+    for (const reqTest of [
+      'src/renderer/src/layers/layerContract.test.ts',
+      'src/renderer/src/layers/useEscClose.test.tsx',
+      'mobile/src/layers/overlayStack.test.tsx',
+    ]) {
+      if (!overlayPlan.vitestTargets.includes(reqTest)) {
+        throw new Error(`[check:seam --selftest] overlay-z-layer 缺少行为回归：${reqTest}`);
+      }
+    }
+    if (!overlayPlan.scriptTargets.includes('scripts/z-layer-guard.mjs')) {
+      throw new Error('[check:seam --selftest] overlay-z-layer 缺少 z-layer-guard.mjs');
+    }
+  }
+  if (planSeamExecution(['src/main/usage/pricing.ts'], config).matched.some((p) => p.id === 'overlay-z-layer')) {
+    throw new Error('[check:seam --selftest] 无关文件 src/main/usage/pricing.ts 不应误命中 overlay-z-layer');
+  }
+  for (const trigger of [
+    'src/shared/composerLayout.ts',
+    'src/renderer/src/components/SettingsComposer.tsx',
+    'mobile/src/pages/SettingsPage.tsx',
+    'mobile/src/components/settings/ComposerLayoutSettings.tsx',
+    'mobile/src/pages/session/SessionComposerFooter.tsx',
+  ]) {
+    const composerPlan = planSeamExecution([trigger], config);
+    if (
+      !composerPlan.matched.some((p) => p.id === 'top-rails-composer') ||
+      !composerPlan.vitestTargets.includes('src/shared/composerLayout.test.ts') ||
+      !composerPlan.vitestTargets.includes('mobile/src/pages/session/useSessionComposerLayout.test.ts')
+    ) {
+      throw new Error(`[check:seam --selftest] 修改 ${trigger} 未命中 top-rails-composer 及其双端布局回归`);
+    }
+  }
+  const certPlan = planSeamExecution(['src/shared/engineCertification.ts'], config);
+  if (
+    !certPlan.matched.some((p) => p.id === 'engine-pipeline-conformance') ||
+    !certPlan.scriptTargets.includes('scripts/engine-onboard-inventory.mjs') ||
+    !certPlan.scriptTargets.includes('scripts/engine-compatibility-guard.mjs')
+  ) {
+    throw new Error('[check:seam --selftest] 修改 engineCertification.ts 未命中引擎注册/兼容性守卫');
+  }
+  // M5 防双倍爆炸：dshCodec.ts 只命中 engine-pipeline-conformance，不重复拖进 usage-pricing-rollup 24 个算价单测
+  const codecPlan = planSeamExecution(['src/main/engine/codec/dshCodec.ts'], config);
+  if (
+    !codecPlan.matched.some((p) => p.id === 'engine-pipeline-conformance') ||
+    !codecPlan.vitestTargets.includes('src/main/engine/compactionHistory.test.ts') ||
+    !codecPlan.vitestTargets.includes('src/main/engine/codec/dshCodec.test.ts') ||
+    !codecPlan.vitestTargets.includes('src/main/engine/codec/opencodeCodec.test.ts')
+  ) {
+    throw new Error('[check:seam --selftest] 修改 dshCodec.ts 未命中 engine-pipeline-conformance 记账回归');
+  }
+  if (codecPlan.matched.some((p) => p.id === 'usage-pricing-rollup')) {
+    throw new Error('[check:seam --selftest] 修改 dshCodec.ts 不应双倍命中 usage-pricing-rollup');
+  }
 
   // 2) 反例（BP-PROC-005）：指向不存在的测试文件必须 fail-closed 报错
   let missingThrew = false;

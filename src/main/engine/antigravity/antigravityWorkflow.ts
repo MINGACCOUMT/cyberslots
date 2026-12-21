@@ -269,7 +269,12 @@ export class AntigravityWorkflowCoordinator {
    */
   handleToolUpdate(input: AntigravityWorkflowToolUpdate): boolean {
     if (this.disposed) return false;
-    if (this.retiredAliases.has(input.id)) return true;
+    if (this.retiredAliases.has(input.id)) {
+      const text = acpToolOutputText(input.update);
+      const taskId = text ? antigravityBackgroundTaskId(text) : undefined;
+      if (taskId) rememberBounded(this.retiredTasks, taskId, RETIRED_RUN_LIMIT);
+      return true;
+    }
     const known = this.byAlias.get(input.id);
     if (known) {
       this.applyUpdate(known, input, false);

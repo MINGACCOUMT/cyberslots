@@ -1681,7 +1681,7 @@ async function cmdSelftest() {
       '      - name: Static gates (ci-static)',
       '        run: |',
       '          $log = Join-Path $env:RUNNER_TEMP "ci-static.log"',
-      '          npm run check:ci:static 2>&1 | Tee-Object -FilePath $log',
+      '          npm run check:ci:static -- --no-fail-fast 2>&1 | Tee-Object -FilePath $log',
     ].join('\n');
     const blockCalls = laneCallsOf(blockCall);
     if (blockCalls.join() !== 'ci-static') {
@@ -1707,6 +1707,101 @@ async function cmdSelftest() {
       }
       return lines.slice(start, end).join('\n');
     };
+    // static job 必须携带 --no-fail-fast（一次 CI 暴露全部独立静态问题，避免一红遮百丑）。
+    const STATIC_NO_FAIL_FAST_RE =
+      /(?:^|[;&|(]\s*|\$\(\s*)(?:npm run check:ci:static\s+--\s+(?:[^|;&\n]*\s)?--no-fail-fast|node scripts\/run-gates\.mjs\s+(?:[^|;&\n]*\s)?ci-static\s+(?:[^|;&\n]*\s)?--no-fail-fast|node scripts\/run-gates\.mjs\s+--no-fail-fast\s+(?:[^|;&\n]*\s)?ci-static)(?=\s|$|[;&|<>])/mu;
+    const validateStaticNoFailFast = (yml) => {
+      const staticBlock = jobBlockOf(yml, 'static');
+      if (!staticBlock) return 'CI 缺少 static job 块';
+      const body = extractRunBodies(staticBlock);
+      if (!STATIC_NO_FAIL_FAST_RE.test(body)) {
+        return 'CI static job 调用 ci-static 时未携带 --no-fail-fast';
+      }
+      return '';
+    };
+    const staticNoFailFastErr = validateStaticNoFailFast(ciYml);
+    if (staticNoFailFastErr) problems.push(`[selftest] ${staticNoFailFastErr}`);
+    for (const [label, sample] of [
+      [
+        'static 漏传 --no-fail-fast',
+        'jobs:\n  static:\n    steps:\n      - name: Run\n        run: npm run check:ci:static\n',
+      ],
+      [
+        'static 步骤名冒充 --no-fail-fast',
+        'jobs:\n  static:\n    steps:\n      - name: Static --no-fail-fast\n        run: npm run check:ci:static\n',
+      ],
+      [
+        'static 行尾注释冒充 --no-fail-fast',
+        'jobs:\n  static:\n    steps:\n      - name: Run\n        run: npm run check:ci:static # --no-fail-fast\n',
+      ],
+      [
+        'static 后续命令携带 --no-fail-fast',
+        'jobs:\n  static:\n    steps:\n      - name: Run\n        run: npm run check:ci:static && echo --no-fail-fast\n',
+      ],
+    ]) {
+      if (!validateStaticNoFailFast(sample)) {
+        problems.push(`[selftest] 反例未被检出：${label} 时仍放行`);
+      }
+    }
+    // ci.yml on.push.branches 必须监听 ci/**（支持免 PR 的批次验证推送 git push origin HEAD:ci/<ts>）。
+    // 严格先定位顶层 on: 块，再在其内定位 push: 块，防止 jobs.push 等异位键冒充通过。
+    const hasCiBranchTrigger = (yml) => {
+      const allLines = yml.split('\n');
+      const onStart = allLines.findIndex((l) => /^on:\s*$/u.test(l));
+      if (onStart < 0) return false;
+      let onEnd = allLines.length;
+      for (let i = onStart + 1; i < allLines.length; i += 1) {
+        if (/^\S/u.test(allLines[i])) {
+          onEnd = i;
+          break;
+        }
+      }
+      const onLines = allLines.slice(onStart + 1, onEnd);
+      const pushRelIdx = onLines.findIndex((l) => /^  push:\s*$/u.test(l));
+      if (pushRelIdx < 0) return false;
+      let pushEnd = onLines.length;
+      for (let i = pushRelIdx + 1; i < onLines.length; i += 1) {
+        if (/^  [A-Za-z0-9_-]+:\s*/u.test(onLines[i])) {
+          pushEnd = i;
+          break;
+        }
+      }
+      const pushBlock = onLines.slice(pushRelIdx + 1, pushEnd).join('\n');
+      const flowBranches = /^\s+branches:\s*\[([^\]]*)\]/mu.exec(pushBlock)?.[1] ?? '';
+      const items = flowBranches
+        .split(',')
+        .map((s) => s.trim().replace(/^['"]|['"]$/gu, ''))
+        .filter(Boolean);
+      if (items.includes('ci/**')) return true;
+      const lines = pushBlock.split('\n');
+      const idx = lines.findIndex((l) => /^\s+branches:\s*$/u.test(l));
+      if (idx < 0) return false;
+      const baseIndent = lines[idx].length - lines[idx].trimStart().length;
+      for (let i = idx + 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (!line.trim()) continue;
+        if (line.length - line.trimStart().length <= baseIndent) break;
+        const val = /^\s+-\s+(.*)$/u.exec(line)?.[1]?.trim().replace(/^['"]|['"]$/gu, '');
+        if (val === 'ci/**') return true;
+      }
+      return false;
+    };
+    if (!hasCiBranchTrigger(ciYml)) {
+      problems.push('[selftest] CI on.push.branches 未包含 ci/**（批次验证分支无法自动触发 CI）');
+    }
+    if (!hasCiBranchTrigger("on:\n  push:\n    branches:\n      - main\n      - 'ci/**'\n")) {
+      problems.push('[selftest] 正例未被检出：on.push.branches 使用 YAML block list 时应识别 ci/**');
+    }
+    for (const [label, sample] of [
+      ['仅含 main', 'on:\n  push:\n    branches: [main]\n  pull_request:\n'],
+      ['仅有 workflow_dispatch', 'on:\n  workflow_dispatch:\n'],
+      ['jobs.push 冒充 on.push', 'on:\n  workflow_dispatch:\njobs:\n  push:\n    branches: [ci/**]\n'],
+      ['异位顶层块冒充 on.push', 'meta:\n  push:\n    branches: [ci/**]\non:\n  pull_request:\n'],
+    ]) {
+      if (hasCiBranchTrigger(sample)) {
+        problems.push(`[selftest] 反例未被检出：${label} 时误判已监听 ci/**`);
+      }
+    }
     const matrixRunnersOf = (block) =>
       (/matrix:\s*[\s\S]*?os:\s*\[([^\]]*)\]/u.exec(block)?.[1] ?? '')
         .split(',')

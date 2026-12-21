@@ -1197,4 +1197,56 @@ describe('antigravityWorkflow 协调器', () => {
       'failed',
     ]);
   });
+
+  it('已退役的 workflow 迟到转录回放带 backgroundTaskId 时须记入 retiredTasks，防止 completion 泄漏抢占 shell unlinked 槽位', () => {
+    const h = createHarness();
+    // ACP 首帧未起跑即遇回合结束 → settlePendingOnTurnEnd() 退役 run（此时尚无 taskId）
+    h.openAcp('in_progress');
+    h.coordinator.settlePendingOnTurnEnd();
+
+    // 迟到转录：先来 planner call（加入 retiredAliases），再来携带 backgroundTaskId 的 generic RUNNING 帧
+    expect(
+      h.coordinator.handleToolUpdate({
+        id: TX_ID,
+        update: { toolCallId: TX_ID, kind: 'other', title: 'Run run_workflow', status: 'in_progress' },
+        rawInput: TRANSCRIPT_INPUT,
+        isUpdate: false,
+        status: 'in_progress',
+        turnId: 1,
+      }),
+    ).toBe(true);
+    expect(
+      h.coordinator.handleToolUpdate({
+        id: TX_ID,
+        update: {
+          toolCallId: TX_ID,
+          status: 'in_progress',
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: `Tool is running as a background task with task id: ${TASK_ID}\nTask Description: ${DESC}`,
+              },
+            },
+          ],
+        },
+        isUpdate: true,
+        status: 'in_progress',
+        turnId: 1,
+      }),
+    ).toBe(true);
+
+    // 随后的 completion 必须被 workflow 吞掉（返回 true），绝不能漏到 bgCommands 抢占未链接 shell 命令
+    expect(
+      h.coordinator.onTaskCompletion(
+        {
+          taskId: TASK_ID,
+          text: `Task id "${TASK_ID}" finished with result:\nWF_OK`,
+          output: 'WF_OK',
+        },
+        false,
+      ),
+    ).toBe(true);
+  });
 });

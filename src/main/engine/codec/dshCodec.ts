@@ -1414,6 +1414,10 @@ function dshSessionFormatNote(version: string | undefined): string {
  */
 export const dshNativeCodec: NativeCodec = {
   engine: 'dsh',
+  tokenAccounting: {
+    duplicateSubagentGoal: true,
+    duplicateEditBody: true,
+  },
   capability: {
     images: true,
     toolTurns: true,

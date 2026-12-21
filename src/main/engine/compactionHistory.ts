@@ -683,26 +683,6 @@ export function fitHandoverHistoryForWindow(
 }
 
 /**
- * 尚未在自身 codec 文件声明 `tokenAccounting` 的引擎事实兜底表（`dshCodec.ts` / `opencodeCodec.ts`
- * 在本会话允许改动面之外；若 codec 自身显式声明 `tokenAccounting`，以下合并以 codec 声明为准）。
- */
-const FALLBACK_TOKEN_ACCOUNTING: Partial<
-  Record<
-    EngineId,
-    {
-      duplicateSubagentGoal?: boolean;
-      includeEditDiffArgs?: boolean;
-      duplicateEditBody?: boolean;
-      includeThinking?: boolean;
-      includeDualTextAndPatch?: boolean;
-    }
-  >
-> = {
-  dsh: { duplicateSubagentGoal: true, duplicateEditBody: true },
-  opencode: { includeThinking: true },
-};
-
-/**
  * 估算 `NativeCodec` 写入目标引擎后实际进入模型上下文的 token 数：
  *  - 只统计六个 `NativeCodec` 真正编码进模型上下文的字段（排除 `turn_end` / `system` / `compact` 卡，以及不写推理链引擎的 `thinking`）；
  *  - 计入 `userMessageTextWithSelections` 选区信封、`nativeShared.toolResultBody` 的 text+patch 双留量及各 codec 的额外重复字段；
@@ -714,10 +694,7 @@ export function estimateNativeTranscriptTokens(
 ): number {
   if (messages.length === 0) return 0;
   const maxImages = engineManifest(engine)?.fiveImageLimit ? 5 : DEFAULT_MAX_IMAGES;
-  const accounting = {
-    ...(engine ? FALLBACK_TOKEN_ACCOUNTING[engine] : undefined),
-    ...(engine ? codecFor(engine)?.tokenAccounting : undefined),
-  };
+  const accounting = (engine ? codecFor(engine)?.tokenAccounting : undefined) ?? {};
   let lastPlanId: string | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]!.kind === 'plan') {

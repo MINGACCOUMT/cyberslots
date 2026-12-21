@@ -67,7 +67,9 @@ node scripts/release-notes.mjs --repo seeyaSisyphus/cyberslots --tag <tag> --pre
 ### Step 3：版本号、提交与流水线触发
 
 - **并发工作树红线**：提交前核对 `git status` 与 `npm run scope:check`，只精确 `git add` 本次发版文件（如 `package.json`、`package-lock.json`、`.github/release-notes/<tag>.md`），严禁 `git add .` 或混入他人未提交改动；推送前确认 `git log origin/main..HEAD` 无非预期待推提交。
-- **单测入口约定**（契约 417）：改了脚本或应用代码时，平时只跑定向单测（如 `npx vitest run src/shared/appUpdate.test.ts`）；只有发版前确实需要跑全量时才显式走 `npm run test:full`（CI `.github/workflows/release.yml` 的 `verify` job 也会执行 `npm run typecheck` + 全量校验）。
+- **CI 绿灯硬前置（`release.yml` 服务端强制）**：打 tag 或手动触发 `publish=true` 前，目标提交 SHA 必须已有成功的 `ci.yml`（仅认 `push` / `workflow_dispatch`，不认 `pull_request` 合并树）运行记录；`release.yml` 的 `verify` 会在 `publish=true` 时核验该 SHA 的 `ci.yml` 绿灯状态（`skip_checks=true` 仅跳过重复的 Ubuntu 检查，不可绕过此硬闸）。若目标提交命中 `ci.yml` 的 `paths-ignore`（纯 `README*` / `assets/**` / `docs/images/**`），请对该提交所在 ref 手动触发一次 `ci.yml` `workflow_dispatch` 跑绿后再发版（推送 `ci/**` 同样会被 `paths-ignore` 过滤）。
+- **唯一 `targetSha` 绑定**：手动 `workflow_dispatch` 指定已存在的 tag 时，`release.yml` 的 `meta` 会解析该 tag 的提交 SHA 作为 `targetSha`，所有校验、构建与发布说明统一消费该 SHA，不会混传当前分支的新代码产物。
+- **单测入口约定**（契约 417）：改了脚本或应用代码时，平时只跑定向单测（如 `npx vitest run src/shared/appUpdate.test.ts`）；只有发版前确实需要跑全量时才显式走 `npm run test:full`（CI `.github/workflows/release.yml` 的 `verify` job 也会在 `ubuntu-latest` 执行第二 OS 全量校验）。
 - **推荐草稿先审后转正**：
   - 通过 GitHub Actions `workflow_dispatch`（`.github/workflows/release.yml`）传 `publish=true, draft=true` 先产出草稿 Release 与三平台安装包；
   - 检查草稿页与正文渲染无误后，再在 GitHub 页面或 `gh release edit <tag> --draft=false` 转正；或直接在目标提交打 `vX.Y.Z` tag 推送触发正式发布。

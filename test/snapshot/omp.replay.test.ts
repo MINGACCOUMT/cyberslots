@@ -38,6 +38,7 @@ import {
   type OmpReplayPlan,
   type OmpTestHarness,
 } from '../helpers/engineCompatibility/ompDriver';
+import { normalizeReplayPath } from './replayPath';
 import {
   assertRecordAllowed,
   assertBuildStreamProjection,
@@ -157,15 +158,7 @@ function summarizeRemote(messages: readonly RemoteMessage[]) {
     }));
 }
 
-/** 把临时 cwd/sessionDir 路径收回占位，并统一分隔符为正斜杠，expected 不落随机临时目录。 */
-function normalizePath(value: string, env: ReplayEnv): string {
-  const toPosix = (p: string) => p.split('\\').join('/');
-  return toPosix(value)
-    .split(toPosix(env.cwd))
-    .join('<cwd>')
-    .split(toPosix(env.sessionDir))
-    .join('<sessionDir>');
-}
+const normalizePath = normalizeReplayPath;
 
 function digestOptionalText(value: string | undefined): TextDigest | null {
   return typeof value === 'string' ? digestText(value) : null;
@@ -230,7 +223,7 @@ function summarizeRichMessages(messages: readonly UnifiedMessage[], env: ReplayE
         toolName: message.toolName ?? null,
         status: message.status,
         locations: (message.locations ?? []).map((path) => normalizePath(path, env)),
-        title: digestText(message.title),
+        title: digestText(normalizePath(message.title, env)),
         text: digestOptionalText(message.content?.text),
         diff: message.content?.diff
           ? {
@@ -294,7 +287,7 @@ function summarizeRichRemote(messages: readonly RemoteMessage[], env: ReplayEnv)
         toolName: message.toolName ?? null,
         status: message.status,
         locations: (message.locations ?? []).map((path) => normalizePath(path, env)),
-        title: digestText(message.title),
+        title: digestText(normalizePath(message.title, env)),
         detail: digestOptionalText(message.detail),
       };
     }

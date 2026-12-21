@@ -1,13 +1,13 @@
 # CyberSlots PR 门禁 —— 把「本地自觉」变成「远端强制」。
 #
-# 触发：pull_request（主路径）+ push main + 每周定时 / 手动触发（含 coverage）。
+# 触发：pull_request（主路径）+ push main / ci/** + 每周定时 / 手动触发（含 coverage）。
 # 发布走单独的 release.yml（打 tag 出制品），本工作流只回答一个问题：**这个改动能不能合**。
 #
-# 为什么全量 lane（static / test / coverage）仍必须 windows-latest：
+# 为什么全量 lane（static / test / coverage）跑在 windows-latest：
 #   · 依赖树里 @lydell/node-pty-win32-x64 / @nut-tree-fork/libnut-win32 是 Windows 专用
 #     预编译包，别的平台装不到、装出来也是错的平台二进制；
-#   · 单测里有一批真 git / 真文件系统子进程用例，本仓开发与发布口径都在 Windows。
-#   与 release.yml 同 runner，避免「CI 绿、发版红」两套口径。
+#   · 作为 Windows 权威全量门禁，与 release.yml 的 ubuntu-latest 第二 OS 全量验证互补；
+#     release.yml 在 publish=true 时会按 targetSha 强制核验本工作流已成功。
 #
 # 跨平台定向 lane（platform）在 windows-latest / ubuntu-latest / macos-latest 上跑**同一份**
 # scripts/test-platform.mjs 清单、同一个 commit SHA：它证明平台叶子与消费者回归在
@@ -30,7 +30,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
     paths-ignore:
       - 'README*'
       - 'assets/**'
@@ -113,12 +113,13 @@ jobs:
         run: node -e "require('electron')" || node node_modules/electron/install.js
 
       # 聚合 ci-static：typecheck(3) + lint + 各门禁自检 + 仓库卫生 + 决策记录。
-      # 调度器按 DAG 分层并发，并在门禁失败时跳过其下游（不再跑无意义的检查）。
+      # CI 显式传 --no-fail-fast：单条无依赖门禁失败时仍跑完其余独立门禁，一次暴露全部静态债；
+      # 硬依赖（needs）失败时仍跳过其下游（如 typecheck 失败时跳过 typecheck:web）。
       - name: Static gates (ci-static)
         shell: pwsh
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'ci-static.log'
-          npm run check:ci:static 2>&1 | Tee-Object -FilePath $log
+          npm run check:ci:static -- --no-fail-fast 2>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             # job 原始日志需登录才能读（Actions logs API 对匿名请求返回 403），

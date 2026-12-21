@@ -218,7 +218,7 @@
       "title": {
         "lengths": [],
         "placeholders": 0,
-        "residualChars": 46
+        "residualChars": 19
       },
       "toolKind": "read",
       "toolName": "read",
@@ -442,7 +442,7 @@
       "title": {
         "lengths": [],
         "placeholders": 0,
-        "residualChars": 46
+        "residualChars": 19
       },
       "toolKind": "read",
       "toolName": "read",

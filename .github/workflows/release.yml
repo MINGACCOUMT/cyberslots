@@ -31,17 +31,15 @@
 #   · 三份 electron-builder 配置的目标、afterPack 钩子、appOutDir（win-unpacked /
 #     linux-unpacked / mac-arm64|mac）都不同，平台事实单一真源在 scripts/pack-target.mjs。
 #
-# 为什么测试闸口跑在 ubuntu 而不是 windows（2026-10-29 实证）：
-#   本仓开发机就是 Linux，相当一批用例按 Linux 语义写（contextMenu 后端的
-#   XFCE/KDE/Nemo 映射断言、XDG Autostart、真 git 子进程的 LF 断言…）。在
-#   windows-latest 上跑全量会稳定挂掉约 20 个文件（`expected 'win32-registry' to be
-#   'linux-thunar'`、`expected 'v1\r\n' to be 'v1\n'` 之类），与「这个 commit 能不能发」
-#   无关，却一直把 Release 挡在门外。所以闸口单独抽成 verify job 跑在 ubuntu-latest
-#   （与开发机同平台），各平台 build job 各自负责对应平台打包。
+# 为什么测试闸口留在 ubuntu-latest（与 ci.yml 的 windows-latest 互补）：
+#   · ci.yml 已在 windows-latest 上跑齐全量静态门禁（ci-static 92 条）+ 4 分片全量单测；
+#   · publish=true 时，verify 首步会按唯一 targetSha 强制校验 ci.yml 已成功（即使 skip_checks=true），
+#     避免「Release 绿但 CI 红」或旧 tag 错传新代码产物；
+#   · 本工作流的 verify 保留在 ubuntu-latest，负责**第二 OS 全量验证**与 Linux 发布环境一致性。
 #
 # 闸口（不为了让流水线变绿而削弱）：
-#   · verify（ubuntu-latest）：`npm run typecheck` + `npm test`（全量单测，与
-#     dist.mjs 内部同一个入口/同一个 SHA）。失败则各 build job 直接跳过。
+#   · verify（ubuntu-latest）：publish=true 时先核验 targetSha 的 ci.yml 成功记录，再跑
+#     `npm run typecheck` + `npm test`（全量单测，同一 SHA）。失败则各 build job 直接跳过。
 #   · build-win / build-linux / build-mac 用 DIST_SKIP_CHECKS=1：类型与测试已由 verify
 #     在同一 commit 上跑过，不重复跑第二遍；打包只做各自平台的 electron-vite 构建 +
 #     占用探测 + 移动端新鲜度（含 mobile 的 tsc --noEmit）+ 中继依赖 + Electron
@@ -132,8 +130,10 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       pkgVersion: ${{ steps.meta.outputs.pkgVersion }}
+      targetSha: ${{ steps.meta.outputs.targetSha }}
       publish: ${{ steps.ensure.outputs.publish || steps.meta.outputs.publish }}
       skip_checks: ${{ steps.meta.outputs.skip_checks }}
+      skip_build: ${{ steps.ensure.outputs.skip_build || '0' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -187,14 +187,40 @@ jobs:
             skip_checks=0
           fi
 
+          # 解析唯一 targetSha：已有远端 tag 时一律绑定 tag 剥离后的提交 SHA（防止手动
+          # workflow_dispatch 指向旧 tag 却把当前分支新代码产物传到旧 tag）。
+          # ls-remote 失败必须 fail-closed 中止，严禁把网络/认证错误吞成「tag 不存在」。
+          target_sha="$GITHUB_SHA"
+          if [ "$REF_TYPE" != "tag" ]; then
+            if ! tag_refs="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")"; then
+              echo "::error::查询远端 tag refs/tags/${tag} 失败（fail-closed）"
+              exit 1
+            fi
+            if [ -n "$tag_refs" ]; then
+              peeled="$(printf '%s\n' "$tag_refs" | awk '$2 ~ /\^\{\}$/ { print $1; exit }')"
+              direct="$(printf '%s\n' "$tag_refs" | awk '$2 !~ /\^\{\}$/ { print $1; exit }')"
+              target_sha="${peeled:-$direct}"
+              if ! [[ "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::无法解析已有 tag $tag 的合法提交 SHA：$target_sha"
+                exit 1
+              fi
+              if [ "$target_sha" != "$GITHUB_SHA" ]; then
+                echo "::notice::tag $tag 已指向 $target_sha（不同于触发 SHA $GITHUB_SHA）→ 后续校验/CI 核验/构建统一消费 $target_sha"
+                git fetch --no-tags --depth=1 origin "refs/tags/${tag}"
+                pkg=$(git show "${target_sha}:package.json" | node -e "const fs = require('fs'); console.log(JSON.parse(fs.readFileSync(0,'utf8')).version);")
+              fi
+            fi
+          fi
+
           {
             echo "tag=$tag"
             echo "version=${tag#v}"
             echo "pkgVersion=$pkg"
+            echo "targetSha=$target_sha"
             echo "publish=$publish"
             echo "skip_checks=$skip_checks"
           } >> "$GITHUB_OUTPUT"
-          echo "tag=$tag  package.json=$pkg  publish=$publish  skip_checks=$skip_checks"
+          echo "tag=$tag  package.json=$pkg  targetSha=$target_sha  publish=$publish  skip_checks=$skip_checks"
 
       # 草稿 Release 是本次运行的「交接区」：build job 往里传制品、finalize job 负责转正。
       # 提前建好可以让两个 build job 只做 upload（不抢 create），也保证失败时对外不可见。
@@ -205,6 +231,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_SHA: ${{ steps.meta.outputs.targetSha }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
@@ -214,39 +241,87 @@ jobs:
               # 发布草稿时 GitHub 会创建 tag 并触发 tag push 的同一工作流；此时 Release
               # 已公开，属于「发布副作用」而非重跑覆盖。输出 warning 并跳过构建/发布，
               # 避免每次转正都留一条红色 run；同时绝不覆盖公开资产。
-              echo "::warning::Release $TAG 已公开（isDraft=$is_draft），本次 tag push 跳过重建/覆盖。"
+              echo "::warning::Release $TAG 已公开（isDraft=$is_draft），本次 tag push 跳过校验/构建/发布。"
               echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "skip_build=1" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "草稿 Release $TAG 已存在 → 沿用草稿区，制品用 --clobber 更新"
             echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "skip_build=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # tag 推送时 tag 一定在远端 → --verify-tag；手动运行时再探一次（远端有就
-          # 校验已有 tag，没有就在当前 SHA 上建 tag）。ls-remote 走 checkout 持久化的凭据。
+          # tag 推送时 tag 一定在远端 → --verify-tag；手动运行时再探一次（网络失败 fail-closed；
+          # 若期间远端已出现该 tag，强校验其提交 SHA 等于 TARGET_SHA 防 TOCTOU 错绑）。
           if [ "$REF_TYPE" = "tag" ]; then
             tag_args=(--verify-tag)
-          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            tag_args=(--verify-tag)
           else
-            tag_args=(--target "$GITHUB_SHA")
+            if ! latest_tag_refs="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"; then
+              echo "::error::创建草稿前复查远端 tag refs/tags/${TAG} 失败（fail-closed）"
+              exit 1
+            fi
+            if [ -n "$latest_tag_refs" ]; then
+              latest_peeled="$(printf '%s\n' "$latest_tag_refs" | awk '$2 ~ /\^\{\}$/ { print $1; exit }')"
+              latest_direct="$(printf '%s\n' "$latest_tag_refs" | awk '$2 !~ /\^\{\}$/ { print $1; exit }')"
+              latest_sha="${latest_peeled:-$latest_direct}"
+              if [ "$latest_sha" != "$TARGET_SHA" ]; then
+                echo "::error::远端 tag $TAG 当前指向 $latest_sha，与已解析 targetSha $TARGET_SHA 不一致（拒绝错绑）"
+                exit 1
+              fi
+              tag_args=(--verify-tag)
+            else
+              tag_args=(--target "$TARGET_SHA")
+            fi
           fi
           gh release create "$TAG" --draft --title "CyberSlots $TAG" --generate-notes "${tag_args[@]}"
           echo "publish=true" >> "$GITHUB_OUTPUT"
-          echo "已创建草稿 Release $TAG（两个平台都成功后由 finalize job 转正）"
+          echo "skip_build=0" >> "$GITHUB_OUTPUT"
+          echo "已创建草稿 Release $TAG（各平台构建成功后由 finalize job 转正）"
 
   # ---------------------------------------------------------------- 闸口
-  # 全量类型检查 + 单测跑在 ubuntu-latest（与开发机同平台，理由见文件头「为什么测试
-  # 闸口跑在 ubuntu」）。失败 → 两个 build job 被 needs 跳过 → 草稿不会转正。
-  # 与 dist.mjs 内部同一入口：`npm run typecheck` + `npm test`。
+  # 第二 OS 全量类型检查 + 单测跑在 ubuntu-latest（与 ci.yml 的 windows-latest 互补）。
+  # 失败 → 各 build job 被 needs 跳过 → 草稿不会转正。已公开 Release 重复触发时经 skip_build=1 跳过。
   verify:
     name: verify (typecheck + tests)
     needs: meta
+    if: ${{ needs.meta.outputs.skip_build != '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.targetSha }}
+
+      # 发布硬门禁：要求目标 SHA 已有**非 pull_request**（push 或 workflow_dispatch，
+      # checkout 的是目标提交本身而非 PR 合并树）的成功 ci.yml 运行记录。
+      # skip_checks 仅跳过下方重复的 Ubuntu 检查，不可绕过 CI 绿灯证明。
+      - name: Require green CI (ci.yml) for target SHA
+        if: needs.meta.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ needs.meta.outputs.targetSha }}
+        run: |
+          set -euo pipefail
+          push_count=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&event=push&status=success&per_page=20" \
+            --jq --arg sha "$TARGET_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .status == "completed" and .conclusion == "success")] | length')
+          dispatch_count=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&event=workflow_dispatch&status=success&per_page=20" \
+            --jq --arg sha "$TARGET_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success")] | length')
+          count=$((push_count + dispatch_count))
+          if [ "${count:-0}" -lt 1 ]; then
+            echo "::error::发布阻断：目标 SHA ${TARGET_SHA} 没有有效的 ci.yml（仅认 push / workflow_dispatch，不认 pull_request 合并树）成功运行记录。"
+            echo "::error::skip_checks 仅跳过重复的 Ubuntu 检查，不可绕过目标 SHA 的 CI 绿灯证明。"
+            echo "::error::若该提交命中 ci.yml 的 paths-ignore（纯 README/assets/docs/images），请先对该提交所在的 ref 手动触发 ci.yml（workflow_dispatch）跑绿后再发版（推送 ci/** 同样会被 paths-ignore 过滤）。"
+            gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&per_page=10" \
+              --jq '.workflow_runs[] | "  - run #\(.run_number) [\(.event)] status=\(.status) conclusion=\(.conclusion) \(.html_url)"' || true
+            exit 1
+          fi
+          echo "✓ 目标 SHA ${TARGET_SHA} 已有 ${count} 条有效的 ci.yml 成功运行记录（push=${push_count}, workflow_dispatch=${dispatch_count}）。"
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -290,12 +365,13 @@ jobs:
       - name: Gate skipped by input
         if: needs.meta.outputs.skip_checks == '1'
         shell: bash
-        run: echo "::warning::skip_checks=true → 已跳过类型检查与全量单测；本次产物视为未经测试验证"
+        run: echo "::warning::skip_checks=true → 已跳过重复的 Ubuntu 类型检查与全量单测（publish=true 时目标 SHA 的 ci.yml 绿灯证明已在首步单独核验）"
 
   # ---------------------------------------------------------------- Windows
   build-win:
     name: build windows (installer + portable)
     needs: [meta, verify]
+    if: ${{ needs.meta.outputs.skip_build != '1' }}
     runs-on: windows-latest
     # 只打包（类型/测试已在 verify 跑过），NSIS 打包 ~160MB 安装包留足余量。
     timeout-minutes: 90
@@ -304,6 +380,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.targetSha }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -411,6 +489,7 @@ jobs:
   build-linux:
     name: build linux (deb + AppImage + tarball)
     needs: [meta, verify]
+    if: ${{ needs.meta.outputs.skip_build != '1' }}
     runs-on: ubuntu-latest
     # 只打包（类型/测试已在 verify 跑过）：依赖安装 + electron-vite 构建 + 三个 target。
     timeout-minutes: 90
@@ -419,6 +498,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.targetSha }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -541,6 +622,7 @@ jobs:
   build-mac:
     name: build macOS (${{ matrix.arch }}, dmg + zip)
     needs: [meta, verify]
+    if: ${{ needs.meta.outputs.skip_build != '1' }}
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -552,6 +634,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.targetSha }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -812,6 +896,7 @@ jobs:
       - name: Checkout (for changelog history)
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.meta.outputs.targetSha }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -826,6 +911,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
+          TARGET_SHA: ${{ needs.meta.outputs.targetSha }}
           # tag 推送时 inputs.draft 为空 → 按「正式发布」处理（草稿只用于手动试跑）。
           DRAFT: ${{ inputs.draft || 'false' }}
         run: |
@@ -843,7 +929,7 @@ jobs:
           # 使用 untagged 占位）；release-notes 需要 git ref，这里就地建本地 tag。
           # 只建本地 ref，不 push，避免触发 tag push 的正式发布流水线。
           if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git tag "$TAG" "$GITHUB_SHA"
+            git tag "$TAG" "$TARGET_SHA"
           fi
           node scripts/release-notes.mjs --repo "$GH_REPO" --tag "$TAG" --assets "$assets_csv" --out "$notes_file"
           if [ "$DRAFT" = "true" ]; then

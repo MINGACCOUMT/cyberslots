@@ -641,6 +641,9 @@ export async function injectOpencodeV2History(
  */
 export const opencodeNativeCodec: NativeCodec = {
   engine: 'opencode',
+  tokenAccounting: {
+    includeThinking: true,
+  },
   capability: {
     images: true,
     toolTurns: true,

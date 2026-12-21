@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -370,12 +370,53 @@ function gitShow(cwd, spec) {
   }
 }
 
+const SHA40_RE = /^[0-9a-f]{40}$/u;
+
+/**
+ * 校验 engine-fixture-baseline.json 的 base 变更只许前移（oldBase 必须是 newBase 的祖先）。
+ * 手改 JSON + 附理由 trailer 不经过 engine-fixture-guard.mjs 的 writeBaseline()，必须在此拦截。
+ */
+export function checkFixtureBaseAncestry(cwd, beforeObj, afterObj) {
+  const rel = 'scripts/engine-fixture-baseline.json';
+  // 删除文件由 detectBaselineRegression 拦截
+  if (afterObj === null) return [];
+  const afterBase = afterObj?.base;
+  if (typeof afterBase !== 'string' || !SHA40_RE.test(afterBase)) {
+    return [`${rel}: fixture base 非法（必须是 40 位小写十六进制 SHA，fail-closed）`];
+  }
+  // 首次建立基线无前代可比
+  if (beforeObj === null) return [];
+  const beforeBase = beforeObj?.base;
+  if (typeof beforeBase !== 'string' || !SHA40_RE.test(beforeBase)) {
+    return [`${rel}: 旧 fixture base 非法，无法校验祖先方向（fail-closed）`];
+  }
+  if (beforeBase === afterBase) return [];
+  const res = spawnSync('git', ['merge-base', '--is-ancestor', beforeBase, afterBase], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (res.error) {
+    return [`${rel}: fixture base 祖先校验无法执行（fail-closed）：${res.error.message}`];
+  }
+  if (res.status === 0) return [];
+  if (res.status === 1) {
+    return [`${rel}: fixture base 禁止倒退或分叉（旧基线 ${beforeBase.slice(0, 8)} 不是新基线 ${afterBase.slice(0, 8)} 的祖先）`];
+  }
+  const detail = String(res.stderr ?? '').trim() || `exit ${res.status}`;
+  return [`${rel}: fixture base 祖先校验失败（历史缺失或非法对象，fail-closed）：${detail}`];
+}
+
 function collect(cwd, changedFiles, beforePrefix, afterPrefix) {
   const problems = [];
   for (const rel of [...new Set(changedFiles.map((f) => String(f).replace(/\\/gu, '/').replace(/^\.\//u, '')))].filter(isBaselineOrAllowlistPath)) {
     const beforeObj = gitShow(cwd, `${beforePrefix}:${rel}`);
     const afterObj = gitShow(cwd, `${afterPrefix}:${rel}`);
     problems.push(...detectBaselineRegression(rel, beforeObj, afterObj));
+    if (rel === 'scripts/engine-fixture-baseline.json') {
+      problems.push(...checkFixtureBaseAncestry(cwd, beforeObj, afterObj));
+    }
   }
   return problems;
 }

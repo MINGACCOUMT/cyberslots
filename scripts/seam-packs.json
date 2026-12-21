@@ -16,7 +16,9 @@
         "src/main/engine/*/dialect.ts",
         "src/main/engine/*/dialectInbound.ts",
         "src/main/app/sessionPort.ts",
-        "src/shared/engines/**"
+        "src/shared/engines/**",
+        "src/shared/engineCertification.ts",
+        "src/main/engine/compactionHistory.ts"
       ],
       "vitest": [
         "test/conformance/p3.slotIsolation.conformance.test.ts",
@@ -31,13 +33,20 @@
         "src/main/engine/ir/steerKernel.test.ts",
         "src/main/engine/turnInvariantLedger.test.ts",
         "test/conformance/invariantMonitor.test.ts",
-        "test/snapshot/projectionParity.test.ts"
+        "test/snapshot/projectionParity.test.ts",
+        "src/shared/engineCertification.test.ts",
+        "test/engineCertificationCoverage.test.ts",
+        "src/main/engine/compactionHistory.test.ts",
+        "src/main/engine/codec/dshCodec.test.ts",
+        "src/main/engine/codec/opencodeCodec.test.ts"
       ],
       "scripts": [
         "scripts/engine-lifecycle-bypass-guard.mjs",
         "scripts/arch-hub-guard.mjs",
         "scripts/check-deps.mjs",
-        "scripts/usage-timing-guard.mjs"
+        "scripts/usage-timing-guard.mjs",
+        "scripts/engine-onboard-inventory.mjs",
+        "scripts/engine-compatibility-guard.mjs"
       ]
     },
     {
@@ -275,6 +284,13 @@
         "mobile/src/pages/SessionPage.tsx",
         "src/shared/topRails*",
         "src/shared/dismissedRails*",
+        "src/shared/composerLayout.ts",
+        "src/renderer/src/components/composerBarLayout.ts",
+        "src/renderer/src/components/SettingsComposer.tsx",
+        "mobile/src/pages/SettingsPage.tsx",
+        "mobile/src/components/settings/ComposerLayoutSettings.tsx",
+        "mobile/src/pages/session/SessionComposerFooter.tsx",
+        "mobile/src/pages/session/useSessionComposerLayout.ts",
         "src/shared-ui/components/Rail*",
         "src/renderer/src/components/*Rail*",
         "src/renderer/src/components/*Pill*",
@@ -287,12 +303,16 @@
         "src/shared-ui/components/RailStack.test.tsx",
         "src/shared-ui/components/RailDismissButton.test.tsx",
         "src/shared/dismissedRails.test.ts",
+        "src/shared/composerLayout.test.ts",
+        "src/renderer/src/components/composerBarLayout.test.ts",
         "src/renderer/src/components/RailAlignment.test.tsx",
         "src/renderer/src/components/Composer.topRailsOrder.test.tsx",
         "src/renderer/src/components/Composer.queueAlign.test.tsx",
         "src/renderer/src/components/ChatColumnAlign.test.tsx",
         "mobile/src/components/RailRow.test.tsx",
-        "mobile/src/pages/SessionPage.queueAlign.test.tsx"
+        "mobile/src/pages/SessionPage.queueAlign.test.tsx",
+        "mobile/src/pages/session/useSessionComposerLayout.test.ts",
+        "mobile/src/pages/SettingsPage.composerLayout.test.tsx"
       ],
       "scripts": [
         "scripts/ui-guard.mjs",
@@ -500,6 +520,45 @@
         "mobile/src/components/CronSheet.boundTree.test.tsx"
       ],
       "scripts": []
+    },
+    {
+      "id": "overlay-z-layer",
+      "description": "双端浮层层级、Portal 挂载、Esc 栈与弹窗壳改动触发 z-layer 契约与行为回归",
+      "patterns": [
+        "src/renderer/src/layers/**",
+        "mobile/src/layers/**",
+        "src/renderer/src/components/OverlaySurface.tsx",
+        "src/renderer/src/components/ColumnOverlay.tsx",
+        "src/renderer/src/components/PopoverSurface.tsx",
+        "src/renderer/src/hooks/useEscClose.ts",
+        "src/renderer/src/shortcuts.ts",
+        "src/renderer/src/components/ArchivedView.tsx",
+        "src/renderer/src/components/ScheduledView.tsx",
+        "src/renderer/src/components/DialogFrame.tsx",
+        "src/renderer/src/components/UndoConfirmDialog.tsx",
+        "src/renderer/src/components/WebSendConfirmDialog.tsx",
+        "mobile/src/components/ConfirmDialog.tsx",
+        "mobile/src/components/Sheet.tsx"
+      ],
+      "vitest": [
+        "src/renderer/src/layers/layerContract.test.ts",
+        "src/renderer/src/layers/layerStore.test.ts",
+        "src/renderer/src/layers/LayerSurface.test.tsx",
+        "src/renderer/src/layers/useEscClose.test.tsx",
+        "src/renderer/src/layers/useLayerEscape.test.tsx",
+        "src/renderer/src/layers/zIndex.test.tsx",
+        "src/renderer/src/shortcuts.layerOverlay.test.tsx",
+        "src/renderer/src/components/DialogFrame.test.tsx",
+        "src/renderer/src/components/UndoConfirmDialog.test.tsx",
+        "src/renderer/src/components/ArchivedView.layer.test.tsx",
+        "src/renderer/src/components/ScheduledView.layer.test.tsx",
+        "mobile/src/layers/overlayStack.test.tsx",
+        "mobile/src/layers/zIndex.test.ts",
+        "mobile/src/components/Sheet.layer.test.tsx"
+      ],
+      "scripts": [
+        "scripts/z-layer-guard.mjs"
+      ]
     }
   ]
 }
