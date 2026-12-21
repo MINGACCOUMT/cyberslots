@@ -4,6 +4,7 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cs-switch-timeout' } })
 
 import type { SessionMeta } from '@shared/types';
 import { createTestLiveSession, makeTestAppSettings } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { MessageStore } from '../messageStore';
 import {
   PLAN_SWITCH_WINDOW_TIMEOUT_MS,
   SessionSwitchCoordinator,
@@ -36,20 +37,44 @@ describe('SessionSwitchCoordinator.planEngineSwitch timeout', () => {
     const meta = makeMeta();
     const live = createTestLiveSession(meta);
     const sessions = new Map([[meta.id, live]]);
-    const host = {
+    const host: SwitchHost = {
       sessions,
       settings: { get: () => makeTestAppSettings() },
+      messageStore: new MessageStore(() => '/tmp/cs-switch-timeout'),
+      resolveModelContextWindow: () => new Promise<number>(() => undefined),
+      handoverReceipts: new Map(),
+      forkEngineInflight: new Map(),
+      compactingSessions: new Set(),
+      runtimeSnaps: new Map(),
+      lastUsageSnapshot: new Map(),
+      usageSeedCache: new Map(),
+      seedInflight: new Map(),
+      worktree: {
+        forkFrom: async () => ({ worktree: { mode: 'new', branch: 'b', entries: [] }, warnings: [], pathMap: [] }),
+        markOwnership: async () => undefined,
+        cleanup: async () => undefined,
+      },
+      supportsAgentPreset: () => true,
+      checkTargetModelIssue: () => new Promise<undefined>(() => undefined),
       require: (id: string) => {
         const s = sessions.get(id);
         if (!s) throw new Error(`missing ${id}`);
         return s;
       },
+      hasPendingWork: () => false,
+      ensureRuntime: async () => undefined,
+      usageSnapshotFor: () => undefined,
+      persistMetas: () => undefined,
       getMessages: () => [],
-      supportsAgentPreset: () => true,
-      resolveModelContextWindow: () => new Promise<number>(() => undefined),
-      resolveMaxEngineContextWindow: () => new Promise<number>(() => undefined),
-      checkTargetModelIssue: () => new Promise<undefined>(() => undefined),
-    } as unknown as SwitchHost;
+      saveMessages: async () => undefined,
+      deliverSessionSystemNote: () => undefined,
+      appendSystemNote: async () => undefined,
+      applySidechatDefaults: async (m) => m,
+      close: async () => undefined,
+      forward: () => undefined,
+      forwardPatchedMessage: () => undefined,
+      documentPlan: () => ({ nativeExtensions: new Set(), forcedExtractExtensions: new Set() }),
+    };
 
     const coord = new SessionSwitchCoordinator(host);
     const promise = coord.planEngineSwitch('s1', 'claude', { modelId: 'claude-sonnet-4' });

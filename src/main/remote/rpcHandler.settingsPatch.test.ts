@@ -174,6 +174,7 @@ describe('sanitizeRemotePublicPatch — Composer 布局增量写', () => {
           'files',
           'expand',
           'permission',
+          'prompts',
           'swarm',
           'tower',
           'race',
@@ -367,7 +368,7 @@ describe('settings.update — Composer 布局真实 handler 接缝', () => {
       desktop: { placements: { race: 'menu' } },
       mobile: {
         placements: { expand: 'menu' },
-        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
       },
       mobileActiveShortcuts: false,
     });
