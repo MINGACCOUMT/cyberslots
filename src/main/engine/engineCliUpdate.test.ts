@@ -125,8 +125,27 @@ vi.mock('./dsh/resolveDsh', () => ({ resolveDshCliForUpdate: () => resolveStub.d
 const spawnProbeStub = vi.hoisted(() => ({ fn: vi.fn() }));
 const latestProbeStub = vi.hoisted(() => ({ fn: vi.fn() }));
 vi.mock('./spawnProbe', () => ({
-  spawnProbe: (spec: { args: string[] }, ...args: unknown[]) =>
-    spec.args.includes('view') ? latestProbeStub.fn(spec, ...args) : spawnProbeStub.fn(spec, ...args),
+  spawnProbe: (spec: { command: string; args: string[]; shell?: boolean; env?: NodeJS.ProcessEnv }, ...args: unknown[]) => {
+    if (spec.args.includes('view')) return latestProbeStub.fn(spec, ...args);
+    // v1.3.1 起 npm prefix / config get registry|cache 改走异步 spawnProbe：仍复用
+    // spawnSyncStub 的受控应答（与同步 npmCacheDir 同一套 primeNpm 夹具），
+    // 避免把一致性查询混进 spawnProbeStub（安装/更新器）的调用计数。
+    if (spec.args.includes('prefix') || (spec.args.includes('config') && spec.args.includes('get'))) {
+      return Promise.resolve().then(() => {
+        const res = spawnSyncStub.fn(spec.command, spec.args, { shell: spec.shell, env: spec.env }) as
+          | { stdout?: string; stderr?: string; status?: number | null; error?: unknown }
+          | undefined;
+        return {
+          status: res?.status ?? null,
+          stdout: res?.stdout ?? '',
+          stderr: res?.stderr ?? '',
+          timedOut: false,
+          ...(res?.error ? { error: String(res.error) } : {}),
+        };
+      });
+    }
+    return spawnProbeStub.fn(spec, ...args);
+  },
   spawnProbeWithProgress: (...args: unknown[]) => spawnProbeStub.fn(...args),
 }));
 

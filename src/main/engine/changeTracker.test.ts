@@ -2149,7 +2149,10 @@ describe('ChangeTracker 终态收口（P4：失败与不可知不留下/销毁�
     expect(history).not.toHaveBeenCalled();
 
     live.meta.status = 'idle';
-    expect((await sm.changesList(sid)).map((e) => e.path)).toEqual([good]);
+    await sm.changesList(sid);
+    await vi.waitFor(async () => {
+      expect((await sm.changesList(sid)).map((e) => e.path)).toEqual([good]);
+    }, { timeout: 10_000 });
     expect((await sm.changesList(sid)).map((e) => e.path)).toEqual([good]);
     expect(history).toHaveBeenCalledTimes(1);
   }, 60000);
@@ -2227,10 +2230,13 @@ describe('ChangeTracker 终态收口（P4：失败与不可知不留下/销毁�
       kind: 'tool_call', id: 'tc-h3', turnId: 1, toolCallId: 'history-shell', toolKind: 'execute', title: 'shell', status: 'completed', createdAt: 1,
       content: { command: JSON.stringify({ command }) },
     }]);
-    const entries = await sm.changesList(sid);
-    expect(new Set(entries.map((e) => e.path))).toEqual(new Set([deleted, modified]));
-    expect(entries.find((e) => e.path === deleted)?.status).toBe('deleted');
-    expect(entries.find((e) => e.path === modified)?.status).toBe('modified');
+    await sm.changesList(sid);
+    await vi.waitFor(async () => {
+      const entries = await sm.changesList(sid);
+      expect(new Set(entries.map((e) => e.path))).toEqual(new Set([deleted, modified]));
+      expect(entries.find((e) => e.path === deleted)?.status).toBe('deleted');
+      expect(entries.find((e) => e.path === modified)?.status).toBe('modified');
+    }, { timeout: 10_000 });
   }, 60000);
 
   it('匿名工具事件用稳定键：终态能关闭 in_progress 留下的开放 intent', async () => {
