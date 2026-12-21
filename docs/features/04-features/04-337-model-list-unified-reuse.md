@@ -174,3 +174,23 @@ src/main/remote (rpcHandler / remoteService) ───────────�
 **验证**：新增/更新定向回归 `codexProvider.test.ts`、`codexProviders.test.ts`、`sessionProviderSwitch.test.ts`、`contextSeedStore.test.ts`、`modelCatalog.test.ts`、`rpcHandler.codexProvider.test.ts`、`Composer.modelPicker.test.tsx`。终态 `oxlint` 0/0、`hooks-guard`（1683 文件）/ `check-reuse`（4002 文件 / 0 已知债）/ `ui-guard`（U1–U13'）全绿，四份 `tsc`（`node` / `web` / `mobile` / `tests`）均 exit 0；定向 Vitest（`Composer.modelPicker` 17/17、`SessionToolbar.labels` 9/9 等）全绿；按契约 417 **未跑全量**。
 
 **待用户实测**：多 Provider 会话免确认直切并确认出现 toast 与 `⇄` 系统提示；桌面与手机端仪表盘标题在长 Provider（如 `deepseek-official/DeepSeek-V4.1-Flash`）下优先保模型名且桌面悬停弹出完整组合；未登录默认 `openai` + 单自定义保持单端；赛马角色继承宿主 `codexProviderId`；手机端通用设置里含 `/` 的 Codex 模型不被拆分。
+
+## 14. 2026-12-21 追加：输入框 Provider 名三态下拉与自定义站点 Host 渐进披露（代码提交 `569c7d9a`）
+
+**背景与判据**：用户反馈「设置里勾了『输入框显示 Provider 名』，但用 CCS 切公益站时输入框仍看不出当前连哪家，模型列表里同名模型也分不清站点」。判据为**功能设计遗漏补齐 + 隐私分级披露设计**：原开关只有布尔「仅多 Provider 时显示」，既覆盖不了单 Provider / CCS 覆写单站场景，也没有把自定义端点 Host 做成可控常驻面。用户拍板方案 Y + 1B：三态下拉 + 正交默认关闭的 Host 副开关，单 Provider 一律显示原样 Provider 名，公开端点仅保留 `origin`，且不改造「设置 → 引擎」既有配置诊断卡。
+
+**关键改动**
+
+| 层面 | 文件 | 要点 |
+|---|---|---|
+| 配置与三态解析 | `src/shared/composerLayout.ts` | 新增 `ComposerModelProviderMode`（`multi` / `always` / `never`）与正交 `showProviderHost`；`showSingleProvider` / `showProviderHost` 稀疏落盘；`resolveComposerModelProviderMode` / `buildComposerModelProviderModePatch` / `resolveComposerShowProviderHost`；旧端仅发 `showModelProvider` 布尔补丁时同步清 `showSingleProvider` 回落 `multi` |
+| 脱敏真源与官方域 | `src/shared/modelCatalog.ts`、`src/shared/codexProvider.ts` | `sanitizePublicEndpointUrl` 仅保留 `http(s)://host[:port]`（剥 userinfo / path / query / fragment，小写、剥尾点、归一默认端口、保留 IPv6）；`CLAUDE_OFFICIAL_HOSTS` / `CODEX_OFFICIAL_HOSTS` 单源；`extractEndpointHost` 与 `filterModelOptions` 支持 `groupHost` / `groupBaseUrl` 隐式搜索；Codex `SessionProviderChoice.baseUrl` / `currentBaseUrl` 仅 origin |
+| 引擎端点数据链 | `src/main/config/engineConfigs.ts`、`src/main/engine/claude/resolveClaude.ts`、`piCatalog.ts`、`resolvePi.ts`、`src/main/usage/engineConfigCredentials.ts`、`resolveOmp.ts`、`OpencodeServerHost.ts` | Claude 非官方 `ANTHROPIC_BASE_URL`、Kimi 模型级 `base_url`（按 `modelProviderId` 归属）、Pi 模型级 `baseUrl`、OMP（`ompSessionStorage().agentDir` 下 `models.yml` + 目录项）、OpenCode（白名单 `settings.baseURL` + `opencode.json(c)` 合并）全部源头脱敏为 origin；「设置 → 引擎」Codex / Kimi 诊断卡保留既有带路径展示（仅剥 userinfo/query/fragment） |
+| 远端投影 | `src/main/remote/remoteService.ts`、`rpcSessionRoutes.ts`、`rpcSessionReadHandlers.ts`、`src/shared/remote.ts`、`mobile/src/rpc/protocol.ts`、`src/shared/sessionRuntimeSelect.ts` | 新增 `providerBaseUrls` / `modelBaseUrls` / `endpointBaseUrl`（按可见 provider / 模型过滤稀疏下发）；目录水合 `(service, engine, scope)` 单调代次 + `engineConfigsGeneration` 守卫；`engineConfigsRevision` 驱动 provider 引擎与 Codex 配置作废后按 60s 退避重刷；Kimi 写入移至守卫之后；探测失败清空端点桶 |
+| 双端 UI 渐进披露 | `src/shared-ui/components/ModelList.tsx`、`modelPickerHelpers.ts`、`useModelPicker.ts`、`ModelPickerViews.tsx`、`CodexProviderSwitcher.tsx`、`Composer.tsx`、`composerBarLayout.ts`、`SideChatPanel.tsx`、`mobile/src/components/SessionToolbar.tsx`、`useSessionComposerLayout.ts`、`useMobileSideChatBarLayout.ts`、`SettingsComposer.tsx`、`SettingsView.tsx`、`ComposerLayoutSettings.tsx` | `showProviderHost=false` 时零常驻域名，仅桌面悬停 Tip 与搜索隐式命中；开启后仪表盘副行、统一分组头、混排模型行尾与 Codex 切换条极淡展示 host；同 Provider 混合模型级端点时组头不取首个模型 Host、降级为行尾逐项；`never` 胶囊 Tip 不拼 Provider 前缀；`always` 仪表盘标题与胶囊同口径 |
+
+**行为**：默认 `multi` + Host 关时与改前体验一致（无前缀、无域名）；选「一律显示」后单 Provider（单自定义 Codex / Claude 非官方中转 / omp 等）也显示原样 Provider 名（`custom` 不改成域名）；开启 Host 后才会在模型选择面看到脱敏 `host`；无论开关如何，桌面悬停 Tip 与远端 wire 的端点一律为 `origin` 且官方域自动排除。
+
+**验证**：经 Kimi / DSH / Codex 三路只读 XAgent 审核并逐条源码核实修复；定向 Vitest 25 文件 **321/321** 通过（`composerLayout` / `modelCatalog` / `codexProvider` / `ModelList` / `codexProviders` / `engineConfigs.kimiAuth` / `resolveOmp` / `OpencodeServerHost` / `resolveClaude` / `engineCatalogFacade` / `engineConfigCredentials` / `remoteService.*` / `rpcHandler.*` / `modelPickerHelpers` / `Composer.modelPicker` / `SessionToolbar.labels` / `SettingsPage.composerLayout`）加 `SettingsComposer.test.tsx` 三态用例 1/1；四套 `tsc`（`node` / `web` / `mobile` / `tests`）0 错误；`check-deps` / `hooks-guard` / `check-reuse` / `check-engine-literals` / `ui-guard` / `git diff --check` 全绿；按契约 417 **未跑全量**。
+
+**待用户实测**：桌面与手机「设置 → 输入框功能区」切三态下拉与 Host 开关，确认预览区实时切换 `Trae/Sonnet` / `Anthropic/Sonnet` / `Sonnet` 与 `relay.example.com` 样例行；Host 关闭时 Claude（配非官方 `ANTHROPIC_BASE_URL`）/ 单自定义 Codex / Kimi / Pi / OMP / OpenCode 会话界面无域名，桌面悬停胶囊或仪表盘标题见 `https://host[:port]`，搜索框敲域名可筛中模型；开启 Host 后仪表盘副行、统一分组头、混排模型行尾与 Codex 切换条显示脱敏 host，同 Provider 混合模型级端点时组头不误标并逐行显示；「设置 → 引擎」的 Codex / Kimi 卡片保持原样。

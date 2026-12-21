@@ -96,3 +96,32 @@ export function SidebarLeadSlot({
   - `PlanetOrbit` 手工散落调用彻底清零，统一收纳于 `SidebarLeadSlot` 单一真源内；
   - SessionRow 内部局部影子常量彻底清除。
 - **全量类型检查**：`npm run typecheck`（Node + Web 双配置）零错误。
+
+---
+
+## 6. 2026-12-21 补收口：底栏左下角三行入口接入 SidebarLeadSlot
+
+### 6.1 背景与判据
+
+用户截图反馈「左下角 CyberSlots 和上面 Archived 左侧没对齐」。像素实测（相对 `<aside>` 左缘，外层 `px-2` = 8px）：
+
+| 行 | 原图标写法与盒范围 | 图标墨迹左缘 | 间距 | 文字首字左缘 |
+|---|---|---|---|---|
+| Automations | `<CalendarClock size={15} />`（16→31） | 17.25px | `gap-2.5`（10px） | 41px |
+| Archived | `<Archive size={15} />`（16→31） | 16.63px | `gap-2.5`（10px） | 41px |
+| CyberSlots | `<BrandMark size={24} className="-ml-1" />`（12→36） | 16.77px | `gap-2`（8px） | 44px |
+
+`BrandMark` 的 `viewBox="0 0 24 24"` 在 24px 下右侧拉杆球只到 20.0px（留 4px 空白），叠 `gap-2` 把文字推到 44px；上两行用 `gap-2.5` 落在 41px，均偏离上方会话树契约 291 的 39px 文字纵轴。判据为**多入口设计不一致收口（功能设计遗漏补齐）**：契约 291 首列插槽体系落地时只覆盖工作区 / 项目组头与会话行，漏了底栏三行。
+
+### 6.2 改动落地（`src/renderer/src/components/Sidebar.tsx`）
+
+- **三行统一接入 `SidebarLeadSlot`**：Automations / Archived 的裸 lucide 图标与 CyberSlots 的 `BrandMark` 全部改由 `<SidebarLeadSlot>`（`w-[15px] h-[18px]`，中心 23.5px）承载，行间距由 `gap-2.5` 收敛为 `gap-2`，三行文字首字统一落 39px 纵轴。
+- **`BrandMark` 去负 margin 改插槽居中**：保留 `size={24}` 完整形态并加 `shrink-0`，移除 `-ml-1`；24px SVG 居中落入 15px 插槽（留白越界不占流宽）。实测左侧墨迹 16.27px（与 Archive / Folder / Layers 16.63px 差 -0.36px）、水平中心 23.89px、垂直中心 9.02px。
+- **契约同步**：`docs/agents/ui.md` 契约 291 补充底栏三行与 `BrandMark` 入槽口径。
+
+### 6.3 回归与验证
+
+- `src/renderer/src/components/Sidebar.archived.test.tsx` 新增回归用例：锁定三行 `gap-2`（无 `gap-2.5`）、首子元素为 `w-[15px] h-[18px]` 插槽、插槽内 SVG `shrink-0`、`BrandMark width=24` 且无 `-ml-1`。
+- 定向 Vitest（按契约 417 **未跑全量**）`Sidebar.archived` / `Sidebar.arrange` / `Sidebar.narrow` 3 文件 34/34 通过；接缝包 `session-tree-geometry` 12 文件 141/141 通过。
+- `typecheck:node` / `typecheck:web` 的 tsc 与 `hooks-guard` / `ui-guard`（U1–U13'）/ `check-reuse` / `arch-budget-guard` / `contract-verify` 等通过（`ipc-surface-parity-guard` 因并发会话未跟踪的 `src/main/ipc/prompts.ipc.ts` 13 项 `IPC.prompts*` 未配对阻断，非本次改动）；`typecheck:tests` 通过。
+- **待用户实测**：桌面端目测左下角三行文字左缘与上方会话树文字同垂线、三个图标居中齐平、金色老虎机图标 24px 完整未被压扁。

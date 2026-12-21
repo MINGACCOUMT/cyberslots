@@ -307,3 +307,9 @@ Windows 10 用户交回 1.0.3 现场诊断（只读日志 + 进程采样 + 消�
 - **渲染层有界估算（`chatStoreRuntime.ts`）** —— `UNIFIED_MESSAGE_KNOWN_FIELDS` 定义已知顶层字段；`estimateMessagesBytes()` 保留已知字段 O(1) 快路径，对未知对象/数组字段用 `samplePayloadBytes` 做深度 ≤4、单消息节点 ≤128 的有界采样（零 `JSON.stringify`），仅在防抖淘汰期运行，未来新增大字段会被计入 24 MiB 预算。
 
 **验证**：`npx vitest run test/perf/perfArchitectureInvariants.test.ts test/perf/perfBudget.test.ts src/main/engine/messageStore.coldLoad.test.ts` 全绿（I3 覆盖 1–4 层 2 MiB 未知字段计入淘汰、深度 >10 畸形对象采样节点恒 ≤128、落盘巡检命中 `unoffloaded large field`）。按契约 417 **未跑全量**。
+
+## 追加：Phase 1 性能工程对消息库的演进（2026-12-21，契约 862 · 避坑模式 BP-SESSION-002 · 详见 §4.400）
+
+- **写盘失败不再清内存** —— 本文旧述「淘汰前触发全量原子快照」未覆盖写失败分支：现 `evict` 仅在快照 + journal 收尾全部成功后清空 `messages`/`pendingLines`，失败保留内存并归还 `states`（不滞留 `pendingEvict`）；`flushAll()` 按捕获时刻 `st.rev` 排空所有写链换代（含 `finally` 新排链）后才抛首错；快照写入改 `writeJsonArrayStringsAtomic` 逐条 UTF-8 Buffer 分块流式写，字节口径统一 `Buffer.byteLength`，冷载 `lastSnapshotAt` 取真实 mtime（`legacy-offload`/`reconciled` 一次性绕过冷却）。
+- **冷读不再依赖同步全量加载** —— 新增共享恢复核 `messageStoreRecovery` 与四态非驻留冷读（`readMessagesColdAsync`/`readMessagesStampAsync`/`scanColdDigestTailAsync`，绝不写 `MessageStore.states`）；`session.getMessagesTail`/`session.getMessages`/`session.digests`/`session.getTurnOutline` 均改异步冷读并复核戳/降级（详见 §4.400 ②）。
+- **用量缓存新鲜度口径** —— 冷态缓存必须同时校验当前进程 `gen` 与快照+journal 完整磁盘戳（`diskFullStamp`），`usageStats` 时间短路改用 `diskLatestMtimeMs`；保留无 journal 冷态内容未变时跨重启直命语义。

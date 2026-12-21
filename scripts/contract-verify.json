@@ -5985,6 +5985,117 @@
         "src/renderer/src/components/composer/useComposerMediaAndDrafts.ts",
         "src/renderer/src/components/mission/MissionControl.tsx"
       ]
+    },
+    "857": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/shadowGit.test.ts",
+        "src/main/engine/session/shadowGitGuard.test.ts",
+        "src/main/engine/changeTracker.test.ts",
+        "src/renderer/src/components/SettingsStorageCards.test.tsx"
+      ],
+      "owner": [
+        "src/main/engine/shadowGit.ts",
+        "src/main/engine/shadowGitStaging.ts",
+        "src/main/engine/shadowGitGc.ts",
+        "src/main/engine/session/shadowGitGuard.ts",
+        "src/main/engine/changeTracker.ts",
+        "src/main/engine/changeTrackerHistorical.ts",
+        "src/main/engine/changeTrackerUndo.ts",
+        "src/main/engine/session/sessionCoordinatorAssembly.ts",
+        "src/renderer/src/components/SettingsStorageCards.tsx"
+      ]
+    },
+    "859": {
+      "kind": "invariant",
+      "verify": [
+        "src/shared/prompts.test.ts",
+        "src/main/prompts/promptStore.test.ts",
+        "src/renderer/src/components/composer/PromptPickerPopover.test.tsx",
+        "mobile/src/components/PromptPickerSheet.test.tsx"
+      ],
+      "owner": [
+        "src/shared/prompts.ts",
+        "src/main/prompts/promptStore.ts",
+        "src/main/app/promptApp.ts",
+        "src/main/ipc/prompts.ipc.ts",
+        "src/main/remote/rpcPromptRoutes.ts",
+        "src/renderer/src/store/promptsStore.ts",
+        "mobile/src/store/promptsStore.ts"
+      ]
+    },
+    "860": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/ompShared/resolveOmp.env.test.ts",
+        "src/main/engine/cliUpdateDiscovery.test.ts",
+        "src/main/engine/attachments.test.ts",
+        "src/main/fs/fsService.git.test.ts",
+        "src/renderer/src/components/workspace/useChangedFiles.test.ts",
+        "src/main/engine/session/sessionLifecycleOpsCoordinator.changes.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/ompShared/resolveOmp.ts",
+        "src/main/engine/cliUpdateDiscovery.ts",
+        "src/main/engine/attachments.ts",
+        "src/main/fs/fsService.ts",
+        "src/renderer/src/components/workspace/useChangedFiles.ts",
+        "src/main/engine/session/sessionLifecycleOpsCoordinator.ts",
+        "src/main/engine/opencode/OpencodeEventHub.ts",
+        "src/main/engine/omp/hostToolsBridge.ts"
+      ]
+    },
+    "861": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/ipc/session.ipc.test.ts",
+        "src/renderer/src/store/desktopEventProjector.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/session/sessionTypes.ts",
+        "src/main/ipc/session.ipc.ts",
+        "src/main/ipc/engine.ipc.ts",
+        "src/main/ipc/worktree.ipc.ts",
+        "src/renderer/src/store/chatStore.ts",
+        "src/renderer/src/store/promptDelivery.ts"
+      ]
+    },
+    "862": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/engine/messageStore.test.ts",
+        "src/main/engine/messageTailReader.test.ts",
+        "src/main/engine/SessionManager.usageRowCache.test.ts",
+        "src/main/util/atomicFile.test.ts",
+        "src/shared/messageOps.test.ts"
+      ],
+      "owner": [
+        "src/main/engine/messageStore.ts",
+        "src/main/engine/messageStoreRecovery.ts",
+        "src/main/engine/messageTailReader.ts",
+        "src/main/util/atomicFile.ts",
+        "src/main/engine/session/sessionUsageLedgerCoordinator.ts",
+        "src/shared/messageOps.ts"
+      ]
+    },
+    "863": {
+      "kind": "invariant",
+      "verify": [
+        "src/main/remote/rpcHandler.turnOutline.test.ts",
+        "src/main/remote/rpcHandler.engineCatalogBudget.test.ts",
+        "src/main/engine/engineCatalogFacade.test.ts",
+        "src/renderer/src/store/engineConfigsRefresh.test.ts",
+        "src/main/engine/cliVersionProbe.test.ts",
+        "src/main/engine/bootstrapDisplayStore.test.ts"
+      ],
+      "owner": [
+        "src/main/remote/rpcSessionReadHandlers.ts",
+        "src/main/remote/sessionMessageReads.ts",
+        "src/main/engine/engineCatalogFacade.ts",
+        "src/main/config/engineConfigs.ts",
+        "src/main/engine/bootstrapDisplayStore.ts",
+        "src/shared/engineAuth.ts"
+      ]
     }
   }
 }

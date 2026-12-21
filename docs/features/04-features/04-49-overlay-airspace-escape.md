@@ -316,4 +316,21 @@ return (
   - `SelectionViewerModal`、`SessionWorkspaceDialog`、`GoalDeleteDialog`（`ComposerBars`）、`RaceSetup`（含 `seedEditorKey` 重置局部状态）全部迁至 `useLayerTransition`。
 - **静态守卫与契约测试**：新增 `scripts/z-layer-guard.mjs`（含 53 组正反例 `--selftest`，挂入 `typecheck:web` 与 `run-gates`）；`src/renderer/src/layers/layerContract.test.ts` 扩展 AST L1–L6（含全仓宿主禁直接调用 `useOverlayTransition`）；补充 `zIndex.test.tsx`、`useEscClose.test.tsx`、`DialogFrame.test.tsx`、`RoleTuneDialog.test.tsx`、`UndoConfirmDialog.test.tsx`、`UsageQuota.antigravity.test.tsx`、`ArchivedView.layer.test.tsx` 与 `mobile/src/layers/overlayStack.test.tsx`。
 
+## 后续补充：跨树全局确认层级档位（LayerTier）、Esc 归属仲裁与 Z5 零基线门禁（2026-12-22）
+
+**背景与根因**：用户实测提示词「取消」确认窗仍被编辑弹窗压住（该场景先由 `5c0d749a` 临时将 `PromptEditorDialog` 降回 `z-40`、`ConfirmActionDialog` 提到 `z-[60]`），并追问「机制为何没防住」。复查确认这不是单点数字问题，而是层叠体系的制度缺口：App 根部的跨树单例（`confirmStore`→`ConfirmActionDialog`、信任/网页权限/外发闸门/工作树删除）不继承调用方业务弹窗的父优先级，只能靠各自 `z` 值碰运气；`zPriorityOf` 对非法令牌静默回落 40；`confirmStore` 单槽替换时 `open` 恒为 true，不会刷新 `seq` 或重排焦点；picker/legacy 监听还可抢走 `critical` 的 Esc。
+
+**判据**：属**功能设计遗漏补齐 + 机制收口**（跨树全局打断层缺语义档位与封闭白名单），不按纯代码 bug 处理。
+
+**落地实现（代码提交 `a3edc438`）**：
+
+- **静态语义档位（`src/renderer/src/layers/zIndex.ts` 等）**：新增 `LayerTier = 'dialog' | 'confirm' | 'critical'`、`LAYER_PRIORITY_CLASS` 与 `resolveLayerTierZ`（`tier` 与 `z` 互斥，双传抛错），`LayerSurface`/`DialogFrame`/`OverlaySurface`/`ColumnOverlay` 透传 `tier`/`seqKey`/`focusKey`；`zPriorityOf`/`resolveZPriority` 改为规范十进制安全整数 + 非法非空令牌 fail-loud（生产经注入 `rlog.error` 回落 40）。
+- **跨树全局打断宿主收口**：`ConfirmActionDialog`（`source="confirm.action"`）、`TrustDialog`（`trust.confirm`）、`WebPermissionDialog`（`web.permission`）、`WebSendConfirmDialog`（`web.sendGate`）、`WorktreeDeleteDialog`（`worktree.delete`）统一 `tier="critical"`；`PromptEditorDialog` 归 `tier="dialog"`。历史合法二级/锚定 `z-50` 不批量降级。
+- **单槽原地替换**：`confirmStore`/`trustStore`/`webSendGateStore`/`worktreeDeleteConfirm` 补单调 `requestId`，宿主经 `seqKey` 刷新 `seq`、经 `focusKey` 重新聚焦安全默认项；`DialogFrame` 焦点归还锚点与 `focusKey` 重聚焦拆成两个 effect，优先查找 `[data-autofocus]`/`[autofocus]`；`WorktreeDeleteDialog` 的 `busy` 按请求对象派生。
+- **Esc 归属与父子代次**：`escapeOrder` 增加归属身份（`LayerSeqContext`）与 `compareLayerRank`；`useEscClose`/`useLayerEscape` 按视觉栈顶仲裁（`critical` 内子 legacy 仅在真正更高时让位、无 `onEscape` 的 `critical` 吞掉 Esc）；`LayerSurface`/picker/Popover 在 `parentSeq` 变化时联动重分配，`seq` 分配移至 `useLayoutEffect` 提交期，首开以 `parentSeq === 0` 为屏障。
+- **Z5 零基线门禁（`scripts/z-layer-guard.mjs`）**：在 Z1–Z4 上新增 `Z5-layer-tier-contract`，守卫 `critical` 只授予 5 个白名单宿主且必须带唯一 `source`、`tier`/`z` 互斥、`z`/`backdropZ` 解析值不得 `>= 60`、跨文件 import/re-export/别名/HOC/lazy/spread/动态值与 owner 默认值，以及 `useWindowPortalLayer` 调用点；自检扩至 **85 组**（其中 Z5 30 组）。`scripts/seam-packs.json` 的 `overlay-z-layer` 纳入新宿主、`z-layer-guard.mjs` 与 `crossTreeConfirm.test.tsx`。
+- **回归测试**：新增 `src/renderer/src/layers/crossTreeConfirm.test.tsx`（15 例：跨树视觉与 Esc 顺序、单槽替换 seq/焦点、`hasCommits=true` 默认焦点、critical 内 Select/picker/legacy、父 `seq` 升级、无 `onEscape` critical 等）；同步扩充 `layerStore.test.ts`、`useEscClose.test.tsx`、`useLayerEscape.test.tsx`、`zIndex.test.tsx`、`layerContract.test.ts`。
+
+**验证**：`z-layer-guard`（桌面 494 / shared-ui 43 / 移动 333，0 违规）与 `--selftest` 85 组、`run-gates --selftest`、`run-seam-tests --selftest`、`airspace-guard`、`hooks-guard`、`ui-guard`、`tsc --noEmit`（web / tests）全绿；定向 Vitest 15 文件全过（`crossTreeConfirm` 15/15）；`oxlint` 0 告警；按契约 417 **未跑全量**。经 Kimi（4 轮）与 DSH（5 轮）双引擎只读审核闭环，终态均为 `APPROVED`（0 P0/P1/P2）。**待用户实测**：提示词取消确认框置顶且 Esc 逐层退出；`hasCommits=true` 删除工作树默认焦点落「取消」；任一 `z-50` 业务弹窗内触发信任/网页权限/外发/删工作树确认始终置顶；critical 内 Select/picker/legacy 子层按 Esc 只关自身。
+
 > [← 返回总览](../index.md)

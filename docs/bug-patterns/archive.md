@@ -1,6 +1,6 @@
 # Bug Pattern Registry（历史归档）
 
-> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 107 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
+> 本文件存放已由门禁/单测稳定覆盖或 90 天未复发的历史避坑模式（共 111 条）；默认不加载，需要历史追溯时按关键词 grep 检索。
 > 活跃模式见 [index.md](index.md)；维护规则见 [README.md](README.md)。
 > 单文件预算 ≤ 256 KB（超限后按年切分 `archive-YYYY.md`）。
 
@@ -8,6 +8,9 @@
 
 | ID | 症状 | 次数 | 域 | 修复模式 | 归档日期 | 备注 |
 |---|---|---:|---|---|---|---|
+| BP-BROWSER-010 | Playwright evaluate 收到字符串函数只求值不调用，脚本静默不执行 | 16 | browser | 统一 `invokePageFn` 编译自调用 IIFE + AST 静态守卫钉住字符串函数直传 | 2026-12-21 | 原状态：✅ 单测锚点（pageEval + AST）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
+| BP-UI-023 | 手写 CSS 后置高特异性覆盖 Tailwind 工具类，可点性光标态反了 | 2 | ui | 工具类后显式补 pointer / default / not-allowed 反向规则 + CSS 文本正则断言 | 2026-12-21 | 原状态：✅ 单测锚点（`sessionLinkUi.test.tsx` 正则）；最后出现 2026-12-09；为守活跃表 ≤30 迁入归档 |
+| BP-COMPUTER-004 | Win32 后台投递按前台语义移植：漏调用、坐标系错、双击多发、修饰键提前抬起 | 4 | computer | 后台动作抽共用语义级真源并逐项对齐 Win32 契约（父客户区坐标 / 消息序列 / 修饰键 down-up 配对） | 2026-12-21 | 原状态：✅ 单测锚点（`DesktopSidecar.test.ts` / `ComputerService.test.ts`）；最后出现 2026-12-08；为守活跃表 ≤30 迁入归档 |
 | BP-BROWSER-013 | 探测/验证返回空或异常时按成功放行，点击与填值报成功但未生效或落到别的节点 | 3 | browser | 只有哨兵 `kind` + `applied===true` 才算成功；探测/验证异常与 owner 认不出一律 fail-closed 回「结果未知」 | 2026-12-19 | 原状态：✅ 单测锚点（`bvtRound3Regressions` / `hitTestProbe` / `fillTrusted`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-008 | 异步回包只在成功路径校验代次，过期错误与无 turnId 事件仍改写进行态 | 3 | remote | 请求序号 + 回合代次在成功/失败两径同守卫；无 turnId 的边沿只许 starting 推进 | 2026-12-17 | 原状态：✅ 单测锚点（`SideChatOverlay.turnActive` / `remoteStore.subagentApply`）；最后出现 2026-12-05；为守活跃表 ≤30 迁入归档 |
 | BP-REMOTE-007 | 多域刷新共用一个拉取代次，并发刷新抢先即整轮丢弃其余域快照 | 1 | remote | 代次按域拆（`refreshAll` / `sessionList` / `archived`），只让位被抢先的那一域，其余按各自同步车道落地；单路失败不连坐、被取代轮次不刷新鲜度 | 2026-12-15 | 原状态：✅ 单测锚点（`remoteStore.approvalsReconcile` / `archiveEcho` / `navigateRefresh`）；最后出现 2026-12-03；为守活跃表 ≤30 迁入归档 |
