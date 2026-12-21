@@ -943,6 +943,9 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
       sel?.addRange(range);
       // 走契约 275 保真通道（多行文本避免 execCommand('insertText') 将行首空格转 NBSP / 多插换行）。
       insertPlainText(s);
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        lastRange.current = sel.getRangeAt(0).cloneRange();
+      }
       emit();
       return true;
     },

@@ -186,4 +186,69 @@ describe('PromptPickerPopover', () => {
     expect(onCreateNew).toHaveBeenCalledTimes(1);
     btn.remove();
   });
+
+  it('keeps focus on chat input across close leaving animation after inserting a prompt', async () => {
+    vi.useFakeTimers();
+    try {
+      const items = [makeItem({ id: 'p1', title: 'Explain', content: 'Explain this code' })];
+      usePromptsStore.setState({ items, loaded: true, recordUse: vi.fn().mockResolvedValue(undefined) });
+
+      const editor = document.createElement('textarea');
+      document.body.appendChild(editor);
+
+      const btn = document.createElement('button');
+      document.body.appendChild(btn);
+      const anchorRef = createRef<HTMLButtonElement>();
+      (anchorRef as { current: HTMLButtonElement | null }).current = btn;
+
+      const renderPopover = (open: boolean): void => {
+        root.render(
+          <PromptPickerPopover
+            open={open}
+            onOpenChange={(next) => {
+              renderPopover(next);
+            }}
+            anchorRef={anchorRef}
+            onInsert={() => {
+              editor.focus();
+              return true;
+            }}
+            onCreateNew={vi.fn()}
+            onEdit={vi.fn()}
+            onManage={vi.fn()}
+          />,
+        );
+      };
+
+      act(() => {
+        renderPopover(true);
+      });
+      await flush();
+
+      const search = document.body.querySelector<HTMLInputElement>('input[type="text"]')!;
+      expect(document.activeElement).toBe(search);
+
+      const row = document.body.querySelector<HTMLButtonElement>('[data-testid="prompt-picker-row"]')!;
+      await act(async () => {
+        row.click();
+      });
+      await flush();
+
+      // Leaving window: popover is still mounted for exit animation, must not steal focus back to search input.
+      expect(document.body.querySelector('[data-testid="prompt-picker-popover"]')).not.toBeNull();
+      expect(document.activeElement).toBe(editor);
+
+      // After leaving animation finishes and unmounts, focus must remain on editor (not document.body).
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(document.body.querySelector('[data-testid="prompt-picker-popover"]')).toBeNull();
+      expect(document.activeElement).toBe(editor);
+
+      editor.remove();
+      btn.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

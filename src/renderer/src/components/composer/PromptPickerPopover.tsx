@@ -111,6 +111,7 @@ export function PromptPickerPopover({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importingStarters, setImportingStarters] = useState(false);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dismiss = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -262,6 +263,14 @@ export function PromptPickerPopover({
   const hasPrompts = items.length > 0;
   const showFilterBar = hasPrompts && (hasPinned || allTags.length > 0);
 
+  // 仅在真正打开态聚焦搜索框，避免使用 autoFocus —— useMenuAnimation 关闭时先卸后挂，
+  // 原生 autoFocus 会在离场重挂帧把刚还给输入框的焦点抢走，离场结束掉到 document.body。
+  useEffect(() => {
+    if (open && hasPrompts) {
+      searchInputRef.current?.focus();
+    }
+  }, [open, hasPrompts]);
+
   return (
     <PopoverSurface
       open={menuOpen}
@@ -286,8 +295,8 @@ export function PromptPickerPopover({
               <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-xl bg-bg-hover/65 px-3 transition focus-within:bg-bg-hover">
                 <Search size={13} className="shrink-0 text-ink-faint" />
                 <input
+                  ref={searchInputRef}
                   type="text"
-                  autoFocus
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
