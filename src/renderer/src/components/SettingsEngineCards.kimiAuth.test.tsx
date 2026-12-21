@@ -98,8 +98,11 @@ describe('KimiConfigCard — 认证徽章与首启引导同一谓词', () => {
     expect(conflict).not.toContain('已配密钥');
   });
 
-  it('模型级凭据给出快照级说明；无 config.toml 时如实显示「未找到配置文件」', async () => {
+  it('模型级凭据给出快照级说明；无 config.toml 时如实显示「未找到配置文件」，probeState=unknown 时显示中性检测中态', async () => {
     expect(await renderKimiCard(snap({ hasModelAuth: true }))).toContain('模型自带凭据');
     expect(await renderKimiCard(snap({ exists: false }))).toContain('未找到配置文件');
+    const checking = await renderKimiCard(snap({ exists: false, probeState: 'unknown' }));
+    expect(checking).toContain('探测中');
+    expect(checking).not.toContain('未找到配置文件');
   });
 });

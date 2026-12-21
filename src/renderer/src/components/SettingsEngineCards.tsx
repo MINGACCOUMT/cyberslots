@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Eye, EyeOff, RotateCcw, Search } from 'lucide-react';
 import type { ClaudeConfigSnapshot, CodexConfigSnapshot, CompatAuditKind, CompatAuditSnapshot, DshConfigSnapshot, EngineCliUpdateResult, EngineCliVersionInfo, EngineId, KimiConfigProvider, KimiConfigSnapshot, OmpCatalog, OmpConfigSnapshot, OpencodeCatalog, OpencodeConfigSnapshot, OpencodeIntegrationEntry, PartialEngineMap } from '@shared/types';
+import { isClaudeAuthed } from '@shared/engineAuth';
 import { engineUsesOpencodeCatalog, kimiProviderAuthKind } from '@shared/engines';
 import { codexActiveCustomProvider, codexSnapshotAuthed } from '@shared/engines/codex.manifest';
 import { isVersionAboveTestedBaseline, latestTestedVersion } from '@shared/engineCertification';
@@ -51,18 +52,21 @@ export function CodexConfigCard({ snap }: { snap: CodexConfigSnapshot }): JSX.El
       ? t('cfgAuthChatGPT')
       : snap.authMode === 'apikey'
         ? t('cfgAuthApiKey')
-        : snap.requiresOpenaiAuth === false || activeCustomHasKey
-          ? undefined
-          : t('cfgAuthNone');
+        : snap.authMode === 'unknown' || snap.authProbeState === 'unknown'
+          ? '—'
+          : snap.requiresOpenaiAuth === false || activeCustomHasKey
+            ? undefined
+            : t('cfgAuthNone');
   const hasCliOrAuth = snap.exists || snap.version !== undefined || codexSnapshotAuthed(snap);
   const activeModel =
     snap.model ??
     snap.catalogModels?.find((m) => m.isDefault)?.slug ??
     snap.catalogModels?.[0]?.slug;
+  const probeUnknown = snap.probeState === 'unknown';
   return (
     <CardShell title="Codex" configPath={snap.configPath}>
       {!hasCliOrAuth ? (
-        <div className="text-ui text-ink-faint">{t('cfgNotFound')}</div>
+        <div className="text-ui text-ink-faint">{probeUnknown ? t('onboardingEngineChecking') : t('cfgNotFound')}</div>
       ) : snap.error ? (
         <div className="text-ui text-err">{snap.error}</div>
       ) : (
@@ -98,7 +102,9 @@ export function KimiConfigCard({ snap }: { snap: KimiConfigSnapshot }): JSX.Elem
   return (
     <CardShell title="Kimi Code" configPath={snap.configPath}>
       {!snap.exists ? (
-        <div className="text-ui text-ink-faint">{t('cfgNotFound')}</div>
+        <div className="text-ui text-ink-faint">
+          {snap.probeState === 'unknown' ? t('onboardingEngineChecking') : t('cfgNotFound')}
+        </div>
       ) : snap.error ? (
         <div className="text-ui text-err">{snap.error}</div>
       ) : (
@@ -267,15 +273,15 @@ export function OpencodeConfigCard({ snap }: { snap: OpencodeConfigSnapshot }): 
         <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-faint" title={snap.configPath}>
           {snap.configPath ?? ''}
         </span>
-        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : t('engineNotInstalled')}
+        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : snap.probeState === 'unknown' ? 'bg-bg-active text-ink-faint' : 'bg-warn/10 text-warn'}`}>
+          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : snap.probeState === 'unknown' ? t('onboardingEngineChecking') : t('engineNotInstalled')}
         </span>
       </div>
       <div className="mb-3 text-[11px] leading-5 text-ink-faint">
         {t('ocHint1')}<span className="font-mono">opencode auth login</span>{t('ocHint2')}
       </div>
       {!snap.installed ? (
-        <div className="text-ui text-ink-faint">{t('ocNotFound')}</div>
+        <div className="text-ui text-ink-faint">{snap.probeState === 'unknown' ? t('onboardingEngineChecking') : t('ocNotFound')}</div>
       ) : (
         <div className="space-y-1.5 text-[12px]">
           {snap.cliPath && <ReadonlyRow label="CLI" value={snap.cliPath} />}
@@ -376,8 +382,8 @@ export function OmpConfigCard({ snap }: { snap: OmpConfigSnapshot }): JSX.Elemen
         <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-faint" title={snap.configPath}>
           {snap.configPath ?? ''}
         </span>
-        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : t('engineNotInstalled')}
+        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : snap.probeState === 'unknown' ? 'bg-bg-active text-ink-faint' : 'bg-warn/10 text-warn'}`}>
+          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : snap.probeState === 'unknown' ? t('onboardingEngineChecking') : t('engineNotInstalled')}
         </span>
       </div>
       <div className="mb-3 text-[11px] leading-5 text-ink-faint">
@@ -391,7 +397,13 @@ export function OmpConfigCard({ snap }: { snap: OmpConfigSnapshot }): JSX.Elemen
       )}
       {!snap.installed ? (
         <div className="text-ui text-ink-faint">
-          {t('ompNotFound1')}<span className="font-mono">irm https://omp.sh/install.ps1 | iex</span>{t('ompNotFound2')}
+          {snap.probeState === 'unknown' ? (
+            t('onboardingEngineChecking')
+          ) : (
+            <>
+              {t('ompNotFound1')}<span className="font-mono">irm https://omp.sh/install.ps1 | iex</span>{t('ompNotFound2')}
+            </>
+          )}
         </div>
       ) : (
         <div className="space-y-1.5 text-[12px]">
@@ -472,7 +484,13 @@ export function ConfigInputRow({
 export function ClaudeConfigCard({ snap }: { snap: ClaudeConfigSnapshot }): JSX.Element {
   const t = useT();
   const authLabel =
-    snap.authMethod === 'oauth' ? t('clAuthOauth') : snap.authMethod === 'apikey' ? t('clAuthApiKey') : t('cfgAuthNone');
+    snap.authMethod === 'oauth'
+      ? t('clAuthOauth')
+      : snap.authMethod === 'apikey'
+        ? t('clAuthApiKey')
+        : snap.authMethod === 'unknown' || snap.authProbeState === 'unknown'
+          ? '—'
+          : t('cfgAuthNone');
   const mcpConfig = useChatStore((s) => s.settings?.claudeMcpConfig ?? '');
   const cliPath = useChatStore((s) => s.settings?.claudeCliPath ?? '');
   const saveSettings = useChatStore((s) => s.saveSettings);
@@ -552,8 +570,8 @@ export function ClaudeConfigCard({ snap }: { snap: ClaudeConfigSnapshot }): JSX.
         <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-faint" title={snap.cliPath}>
           {snap.cliPath ?? ''}
         </span>
-        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : t('engineNotInstalled')}
+        <span className={`rounded-md px-1.5 text-[10px] ${snap.installed ? 'bg-ok/10 text-ok' : snap.probeState === 'unknown' ? 'bg-bg-active text-ink-faint' : 'bg-warn/10 text-warn'}`}>
+          {snap.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : snap.probeState === 'unknown' ? t('onboardingEngineChecking') : t('engineNotInstalled')}
         </span>
       </div>
       <div className="mb-3 text-[11px] leading-5 text-ink-faint">
@@ -572,7 +590,13 @@ export function ClaudeConfigCard({ snap }: { snap: ClaudeConfigSnapshot }): JSX.
       />
       {!snap.installed ? (
         <div className="text-ui text-ink-faint">
-          {t('clNotFound1')}<span className="font-mono">npm i -g @anthropic-ai/claude-code</span>{t('clNotFound2')}
+          {snap.probeState === 'unknown' ? (
+            t('onboardingEngineChecking')
+          ) : (
+            <>
+              {t('clNotFound1')}<span className="font-mono">npm i -g @anthropic-ai/claude-code</span>{t('clNotFound2')}
+            </>
+          )}
         </div>
       ) : snap.error ? (
         <div className="text-ui text-err">{snap.error}</div>
@@ -582,9 +606,13 @@ export function ClaudeConfigCard({ snap }: { snap: ClaudeConfigSnapshot }): JSX.
           <ReadonlyRow label={t('cfgAuth')} value={authLabel} />
           <div className="flex items-center gap-2">
             <span className="w-20 shrink-0 text-[11px] text-ink-faint">{t('clLoginState')}</span>
-            <span className={`rounded-md px-1.5 text-[10px] ${snap.loggedIn ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-              {snap.loggedIn ? t('clLoggedIn') : t('clNotLoggedIn')}
-            </span>
+            {snap.authProbeState === 'unknown' || snap.authMethod === 'unknown' ? (
+              <span className="rounded-md bg-bg-active px-1.5 text-[10px] text-ink-faint">—</span>
+            ) : (
+              <span className={`rounded-md px-1.5 text-[10px] ${isClaudeAuthed(snap.loggedIn) ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
+                {isClaudeAuthed(snap.loggedIn) ? t('clLoggedIn') : t('clNotLoggedIn')}
+              </span>
+            )}
           </div>
           {/* MCP：claude 自身 ~/.claude 的 MCP 服务器无需配置自动加载；此处只为叠加
               额外服务器（指向一个 MCP JSON 文件，→ --mcp-config），仅对新开会话生效。 */}
@@ -662,8 +690,8 @@ export function DshConfigCard({ snap }: { snap: DshConfigSnapshot | undefined })
     <div className="rounded-xl border border-line bg-bg-panel px-4 py-3.5">
       <div className="mb-1 flex items-center gap-3">
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">DeepSeek Harness</span>
-        <span className={`rounded-md px-1.5 text-[10px] ${snap?.installed ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-          {snap?.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : t('engineNotInstalled')}
+        <span className={`rounded-md px-1.5 text-[10px] ${snap?.installed ? 'bg-ok/10 text-ok' : snap?.probeState === 'unknown' ? 'bg-bg-active text-ink-faint' : 'bg-warn/10 text-warn'}`}>
+          {snap?.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : snap?.probeState === 'unknown' ? t('onboardingEngineChecking') : t('engineNotInstalled')}
         </span>
       </div>
       <div className="mb-3 text-[11px] leading-5 text-ink-faint">{t('dshHint')}</div>
@@ -684,7 +712,7 @@ export function DshConfigCard({ snap }: { snap: DshConfigSnapshot | undefined })
         onBlur={saveSourceDir}
       />
       {!snap?.installed ? (
-        <div className="text-ui text-ink-faint">{t('dshNotFound')}</div>
+        <div className="text-ui text-ink-faint">{snap?.probeState === 'unknown' ? t('onboardingEngineChecking') : t('dshNotFound')}</div>
       ) : (
         <div className="space-y-1.5 text-[12px]">
           {snap.cliPath && <ReadonlyRow label="CLI" value={snap.cliPath} />}

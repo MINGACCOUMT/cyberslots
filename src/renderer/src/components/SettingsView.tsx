@@ -6,7 +6,7 @@
  * 不提供任何配置文件修改功能。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Bell, Bot, Box, ChevronRight, CircleAlert, Coins, Database, FileLock2, FileText, GitBranch, Globe, Info, Keyboard, Monitor, Plug, RefreshCw, Search, Settings2, ShieldCheck, Smartphone, Sparkles, Wand2, X } from 'lucide-react';
 import { Mic } from 'lucide-react';
 import { Tip } from './Tip';
@@ -1707,7 +1707,8 @@ function EngineDefaultsCard({ engine }: { engine: EngineId }): JSX.Element | nul
   const lang = useLang();
   const settings = useChatStore((s) => s.settings);
   const saveSettings = useChatStore((s) => s.saveSettings);
-  const { effectiveModelOptions, effortOptions, dshCatalog } = useEngineCatalogs(true);
+  const singleEngineScope = useMemo(() => [engine] as const, [engine]);
+  const { effectiveModelOptions, effortOptions, dshCatalog } = useEngineCatalogs(true, singleEngineScope);
   const dshCatalogLoading = useChatStore((s) => s.dshCatalogLoading);
   const def = settings?.engineDefaults?.[engine] ?? {};
   const efforts = effortOptions(engine, def.modelId ?? '');

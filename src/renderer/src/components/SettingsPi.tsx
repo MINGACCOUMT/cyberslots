@@ -90,8 +90,8 @@ export function PiConfigCard({
     <div className="rounded-xl border border-line bg-bg-panel px-4 py-3.5">
       <div className="mb-1 flex items-center gap-3">
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">Pi</span>
-        <span className={`rounded-md px-1.5 text-[10px] ${snap?.installed ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-          {snap?.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : t('engineNotInstalled')}
+        <span className={`rounded-md px-1.5 text-[10px] ${snap?.installed ? 'bg-ok/10 text-ok' : snap?.probeState === 'unknown' ? 'bg-bg-active text-ink-faint' : 'bg-warn/10 text-warn'}`}>
+          {snap?.installed ? `${t('setInstalled')} ${snap.version ?? ''}` : snap?.probeState === 'unknown' ? t('onboardingEngineChecking') : t('engineNotInstalled')}
         </span>
       </div>
       <div className="mb-3 flex items-start gap-1.5 text-[11px] leading-5 text-ink-faint">
@@ -111,7 +111,7 @@ export function PiConfigCard({
         />
       </div>
       {!snap?.installed ? (
-        <div className="text-ui text-ink-faint">{t('piNotFound')}</div>
+        <div className="text-ui text-ink-faint">{snap?.probeState === 'unknown' ? t('onboardingEngineChecking') : t('piNotFound')}</div>
       ) : (
         <div className="space-y-1.5 text-[12px]">
           {snap.cliPath && <ReadonlyRow label="CLI" value={snap.cliPath} />}

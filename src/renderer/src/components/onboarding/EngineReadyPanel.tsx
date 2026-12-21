@@ -8,7 +8,7 @@
  *    本地配置路径提示，以及直达「设置 → 对应引擎页」的深链按钮
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Copy, RotateCcw, Settings2, Terminal, TriangleAlert, X } from 'lucide-react';
 
 import {
@@ -55,9 +55,17 @@ export default function EngineReadyPanel({
   const [probing, setProbing] = useState(false);
   const [expandedId, setExpandedId] = useState<EngineId | null>(null);
   const [showMissing, setShowMissing] = useState(false);
+  const autoFullRequestedRef = useRef(false);
   const { isCopied, copy } = useCopyFeedback();
 
   const summary = summarizeOnboardingEngines(engineOrder, availability, snap);
+  const hasCheckingEntries = summary.entries.some((e) => e.status === 'checking');
+  useEffect(() => {
+    // 启动首拉采用 fast 档跳过重型认证探针，欢迎页挂载后若存在 checking 引擎，自动补拉一次 full 快照，避免永久旋转。
+    if (!snap || !hasCheckingEntries || autoFullRequestedRef.current) return;
+    autoFullRequestedRef.current = true;
+    void refreshEngineConfigs(false).catch(() => undefined);
+  }, [snap, hasCheckingEntries, refreshEngineConfigs]);
   const platform = detectPlatform();
   const isFastPath = mode === 'adaptive' && !summary.checking && summary.ready.length > 0;
 

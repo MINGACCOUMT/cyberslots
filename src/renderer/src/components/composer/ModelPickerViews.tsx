@@ -224,7 +224,12 @@ export function ModelCatalogView({
   const shown = filterModelOptions(choices, modelQuery);
   const trimmedQuery = modelQuery.trim();
   const browsingChoice = codexProvider?.scope.providers.find((p) => p.id === codexProvider.browsingProviderId);
-  const browsingBlocked = Boolean(codexProvider && (!browsingChoice?.ready || browsingChoice?.invalidReason || codexProvider.switching));
+  const browsingBlocked = Boolean(
+    codexProvider &&
+      ((!browsingChoice?.ready && !browsingChoice?.authUnknown) ||
+        browsingChoice?.invalidReason ||
+        codexProvider.switching),
+  );
   const showSearch = Boolean(codexProvider) || shouldShowModelSearch(choices.length);
   const canUseCustomModel =
     Boolean(codexProvider && trimmedQuery && !browsingBlocked) &&

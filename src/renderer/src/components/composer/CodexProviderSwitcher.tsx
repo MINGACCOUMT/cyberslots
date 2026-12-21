@@ -6,6 +6,7 @@ import { Tip } from '../Tip';
 
 function choiceStatusClass(choice: SessionProviderChoice): string {
   if (choice.invalidReason) return 'bg-err';
+  if (choice.authUnknown) return 'bg-ink-faint/50';
   if (!choice.ready) return 'bg-warn';
   return 'bg-ok';
 }
@@ -34,11 +35,13 @@ export function CodexProviderSwitcher({
           const isCurrent = p.id === scope.current;
           const tip = p.invalidReason
             ? p.invalidReason
-            : p.unavailableReason === 'provider-not-found'
-              ? t('codexProviderUnavailableMissing')
-              : !p.ready
-                ? t('codexProviderUnavailableAuth')
-                : undefined;
+            : p.authUnknown
+              ? t('onboardingEngineChecking')
+              : p.unavailableReason === 'provider-not-found'
+                ? t('codexProviderUnavailableMissing')
+                : !p.ready
+                  ? t('codexProviderUnavailableAuth')
+                  : undefined;
           const pill = (
             <button
               key={p.id}
@@ -82,7 +85,7 @@ export function CodexProviderSwitcher({
         </div>
       )}
 
-      {browsingChoice && (!browsingChoice.ready || browsingChoice.invalidReason) && (
+      {browsingChoice && ((!browsingChoice.ready && !browsingChoice.authUnknown) || browsingChoice.invalidReason) && (
         <div className="rounded-lg bg-err/10 px-2 py-1 text-[10.5px] leading-4 text-err">
           {browsingChoice.invalidReason
             ? browsingChoice.invalidReason
