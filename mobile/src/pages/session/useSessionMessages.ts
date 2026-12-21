@@ -697,6 +697,16 @@ export function useSessionMessages({
     // F5 直达详情页：列表是空的，先全量刷新（连接建立后 session.list 才有数据）。
     // 走新鲜度判据：正常从首页点进来时列表刚拉过，不必再全量打 7 个请求。
     refreshAllOnNavigate('session-mount');
+    return () => {
+      // 卸载/切会话：作废在途翻页代次并清掉后台暖加载/单次重试定时器；否则回调在组件
+      // 卸载后才触发 setLoadingOlder（环境 teardown 后访问 window 会抛 ReferenceError）。
+      sessionGenRef.current += 1;
+      if (autoLoadTimerRef.current) {
+        clearTimeout(autoLoadTimerRef.current);
+        autoLoadTimerRef.current = null;
+      }
+      clearOlderAutoRetry();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, effectiveArchivedView]);
 
