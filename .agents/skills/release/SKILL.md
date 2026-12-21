@@ -32,9 +32,14 @@ description: CyberSlots GitHub Release 发布与双语更新说明标准流程�
      </details>
      ```
    - 中文块同样**严禁出现 `契约 N`** 或内部研发术语。
-4. **禁止手写自动生成区**：
+4. **外部 PR 贡献者致谢（有外部贡献时必填）**：
+   - 在英文主屏加 `## 🙌 Contributors`（并在中文折叠块对应补 `### 🙌 鸣谢贡献者`），或直接在对应条目末尾标注 `thanks to @username (#PR)`；
+   - `CHANGELOG.md` 同步在对应条目注明 `by [@username](https://github.com/username) in [#PR](...)`（或版本末尾补 `### Contributors`）；
+   - 若精选摘要未手写 `Contributors` 标题，`scripts/release-notes.mjs` 会自动从非维护者提交与 `Co-authored-by` 尾注汇总 `## 🙌 Contributors`（排除仓库 owner 与 bot，仅从 `users.noreply.github.com` 提取 GitHub 登录名，绝不回显邮箱）；
+   - 一律只写 GitHub `@username` 与 `#PR` / 短 SHA，严禁泄露邮箱。
+5. **禁止手写自动生成区**：
    - 禁止在 `.github/release-notes/<tag>.md` 中手写 `## 📋 What's Changed`、`📋 Commit Log`、`### Download based on your OS:`、下载徽章或 ChangeLog 链接——这些全部由 [`scripts/release-notes.mjs`](../../../scripts/release-notes.mjs) 自动拼装并折叠。
-5. **跨端解析锚点不可单边改名**（契约 841）：
+6. **跨端解析锚点不可单边改名**（契约 841）：
    - `🇨🇳 中文更新说明`（或 `<!-- release-notes:zh -->`）、`Commit Log`、`Maintenance` 与 `### Download based on your OS:` 是桌面端 [`cleanReleaseNotes`](../../../src/shared/appUpdate.ts) 的识别锚点，改名须同步修改客户端代码与单测。
 
 ## 2. 标准发版流程
@@ -59,10 +64,11 @@ node scripts/release-notes.mjs --repo seeyaSisyphus/cyberslots --tag <tag> --pre
 ```
 
 确认预览输出结构顺序为：
-1. `## ✨ New in this release` / `## 🐛 Bug fixes`（纯英文）
+1. `## ✨ New in this release` / `## 🐛 Bug fixes`（纯英文；有外部 PR 时可附 `## 🙌 Contributors`）
 2. `<details><summary>🇨🇳 中文更新说明</summary>...</details>`
 3. `<details><summary>📋 Commit Log (N commits)</summary>...</details>`
-4. 下载总数徽章 → `### Download based on your OS:` 表格 → `ChangeLog` 对比链接
+4. 若精选摘要未手写 `Contributors` 且存在外部提交，脚本自动补 `## 🙌 Contributors`
+5. 下载总数徽章 → `### Download based on your OS:` 表格 → `ChangeLog` 对比链接
 
 ### Step 3：版本号、提交与流水线触发
 

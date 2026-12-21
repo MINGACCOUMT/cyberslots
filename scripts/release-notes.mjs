@@ -27,6 +27,11 @@ const CONV_RE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
 const SHIPPING_KINDS = new Set(['feat', 'fix', 'perf']);
 const KIND_ICON = { fix: '🐛 ', perf: '⚡ ' };
 const BREAKING_ICON = '⚠️ ';
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const NOREPLY_EMAIL_RE = /^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$/i;
+const CO_AUTHOR_RE = /^co-authored-by:\s*(.+?)(?:\s*<([^>]*)>)?\s*$/gim;
+const KNOWN_BOT_NAMES = new Set(['dependabot', 'renovate', 'github-actions']);
+const CONTRIBUTORS_HEADING_RE = /^#{1,6}\s*(?:🙌\s*|❤️\s*)?(?:New\s+)?Contributors\b/im;
 
 /** Functional modules, in display order. Last entry is the catch-all. */
 const MODULES = [
@@ -204,9 +209,109 @@ export function buildOsDownloadRows(repo, tag, assetNames) {
   return rows;
 }
 
+function isBotAuthor(name, login) {
+  const candidates = [name, login].filter(Boolean).map((s) => s.trim().toLowerCase());
+  return candidates.some((s) => s.endsWith('[bot]') || KNOWN_BOT_NAMES.has(s));
+}
+
+function sanitizeDisplayName(raw) {
+  const cleaned = String(raw ?? '').replace(/<[^>]*>/g, '').trim();
+  if (!cleaned || cleaned.includes('@')) return '';
+  return cleaned;
+}
+
+function extractGitHubLogin(email, explicitLogin = '') {
+  const explicit = String(explicitLogin ?? '').trim().replace(/^@/, '');
+  if (explicit && GITHUB_LOGIN_RE.test(explicit)) return explicit;
+  const mailMatch = NOREPLY_EMAIL_RE.exec(String(email ?? '').trim());
+  if (mailMatch && GITHUB_LOGIN_RE.test(mailMatch[1])) return mailMatch[1];
+  return '';
+}
+
+/** Parse Co-authored-by trailers from a commit body without retaining raw emails in output. */
+export function parseCoAuthors(body) {
+  const out = [];
+  if (!body) return out;
+  CO_AUTHOR_RE.lastIndex = 0;
+  let m;
+  while ((m = CO_AUTHOR_RE.exec(String(body))) !== null) {
+    out.push({ author: (m[1] ?? '').trim(), authorEmail: (m[2] ?? '').trim() });
+  }
+  return out;
+}
+
+/** Collect deduplicated external human contributors from commit objects (no emails emitted). */
+export function collectExternalContributors(commits, { repo = '', excludeAuthors = [] } = {}) {
+  const repoOwner = String(repo).split('/')[0]?.trim().toLowerCase() ?? '';
+  const excluded = new Set(
+    [repoOwner, ...excludeAuthors.map((s) => String(s).trim().toLowerCase())].filter(Boolean),
+  );
+  const byKey = new Map();
+
+  const record = (person, shortSha) => {
+    const rawName = String(person?.author ?? '').trim();
+    const rawEmail = String(person?.authorEmail ?? '').trim();
+    const login = extractGitHubLogin(rawEmail, person?.login);
+    const displayName = sanitizeDisplayName(rawName);
+    if (isBotAuthor(rawName, login)) return;
+    if (login && excluded.has(login.toLowerCase())) return;
+    if (displayName && excluded.has(displayName.toLowerCase())) return;
+    if (!login && !displayName) return;
+
+    const key = login ? `gh:${login.toLowerCase()}` : `name:${displayName.toLowerCase()}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { login, name: login || displayName, commits: [] });
+    }
+    const entry = byKey.get(key);
+    if (!entry.login && login) {
+      entry.login = login;
+      entry.name = login;
+    }
+    if (shortSha && !entry.commits.includes(shortSha)) {
+      entry.commits.push(shortSha);
+    }
+  };
+
+  for (const raw of commits ?? []) {
+    if (!raw || typeof raw === 'string') continue;
+    const shortSha = String(raw.shortSha ?? '').trim();
+    if (raw.author || raw.authorEmail || raw.login) {
+      record(raw, shortSha);
+    }
+    const coAuthors = Array.isArray(raw.coAuthors) ? raw.coAuthors : parseCoAuthors(raw.body);
+    for (const co of coAuthors) {
+      record(co, shortSha);
+    }
+  }
+
+  return [...byKey.values()];
+}
+
+function formatContributorsSection(contributors, repo) {
+  const lines = contributors.map((c) => {
+    const who = c.login ? `[@${c.login}](https://github.com/${c.login})` : c.name;
+    const refs =
+      repo && c.commits.length > 0
+        ? ` (${c.commits.map((sha) => `[${sha}](https://github.com/${repo}/commit/${sha})`).join(', ')})`
+        : '';
+    return `- ${who}${refs}`;
+  });
+  return `## 🙌 Contributors\n\nThanks to the community contributors in this release:\n\n${lines.join('\n')}`;
+}
+
 /** Format full GitHub Release Markdown body. */
-export function formatReleaseNotes({ repo, tag, prevTag, commits, subjects, assetNames, highlights = '' }) {
-  const entries = parseConventionalCommits(commits ?? subjects ?? []);
+export function formatReleaseNotes({
+  repo,
+  tag,
+  prevTag,
+  commits,
+  subjects,
+  assetNames,
+  highlights = '',
+  excludeAuthors = [],
+}) {
+  const rawCommits = commits ?? subjects ?? [];
+  const entries = parseConventionalCommits(rawCommits);
   const { sections, maintenance } = groupChanges(entries, repo);
   const parts = [];
 
@@ -237,6 +342,11 @@ export function formatReleaseNotes({ repo, tag, prevTag, commits, subjects, asse
     }
   }
 
+  const externalContributors = collectExternalContributors(rawCommits, { repo, excludeAuthors });
+  if (externalContributors.length > 0 && !CONTRIBUTORS_HEADING_RE.test(intro)) {
+    parts.push(formatContributorsSection(externalContributors, repo));
+  }
+
   const dlBadge = `[![downloads@${tag}](https://img.shields.io/github/downloads/${repo}/${tag}/total?style=flat-square&logo=github)](https://github.com/${repo}/releases/tag/${tag})`;
   parts.push(`<div align="center">\n\n${dlBadge}\n\n</div>`);
 
@@ -263,17 +373,35 @@ export function resolveHighlights({ tag, highlightsPath, repoRoot = process.cwd(
   return readFileSync(file, 'utf8').trim();
 }
 
+/** Parse `git log --format=%h%x1f%an%x1f%ae%x1f%s%x1f%b%x1e` output into structured commit records. */
+export function parseGitLogOutput(raw) {
+  return String(raw ?? '')
+    .split('\x1e')
+    .map((rec) => rec.replace(/^\r?\n+/, ''))
+    .filter(Boolean)
+    .map((rec) => {
+      const fields = rec.split('\x1f');
+      if (fields.length < 4) return { shortSha: '', subject: rec.trim() };
+      const [shortSha, author, authorEmail, subject, ...rest] = fields;
+      const body = rest.join('\x1f');
+      return {
+        shortSha: shortSha.trim(),
+        author: author.trim(),
+        authorEmail: authorEmail.trim(),
+        subject: subject.trim(),
+        coAuthors: parseCoAuthors(body),
+      };
+    });
+}
+
 function readGitCommits(prevTag, tag) {
   const range = prevTag ? `${prevTag}..${tag}` : tag;
-  const out = execFileSync('git', ['log', '--no-merges', '--format=%h%x09%s', range], { encoding: 'utf8' });
-  return out
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
-      const tab = line.indexOf('\t');
-      if (tab < 0) return { shortSha: '', subject: line };
-      return { shortSha: line.slice(0, tab), subject: line.slice(tab + 1) };
-    });
+  const out = execFileSync(
+    'git',
+    ['log', '--no-merges', '--format=%h%x1f%an%x1f%ae%x1f%s%x1f%b%x1e', range],
+    { encoding: 'utf8' },
+  );
+  return parseGitLogOutput(out);
 }
 
 function detectPrevTag(tag) {
@@ -664,6 +792,55 @@ function runSelftest() {
   });
   assert.match(fallback, /## What's Changed\n\nRelease v1\.0\.2\./);
 
+  // --- 外部贡献者汇总与脱敏正反例 ---
+  const parsedLog = parseGitLogOutput(
+    [
+      '111aaaa\x1fseeyaSisyphus\x1f123+seeyaSisyphus@users.noreply.github.com\x1ffix(ui): maintainer\x1f\n\x1e',
+      '222bbbb\x1fAlice\x1f456+alice-dev@users.noreply.github.com\x1ffix(win): detect path\x1fCloses #37\nCo-authored-by: Bob Helper <bob@users.noreply.github.com>\nCo-authored-by: Carol Name <carol@example.org>\n\x1e',
+      '333cccc\x1fAlice\x1f456+alice-dev@users.noreply.github.com\x1ffeat(win): second commit\x1f\n\x1e',
+      '444dddd\x1fdependabot[bot]\x1f49699333+dependabot[bot]@users.noreply.github.com\x1fchore(deps): bump\x1f\n\x1e',
+      '555eeee\x1fDave Helper\x1fdave@example.org\x1ffix(cli): plain name\x1f\n\x1e',
+      '666ffff\x1fexcluded-user\x1fexcluded-user@users.noreply.github.com\x1ffix(cli): skip me\x1f\n\x1e',
+    ].join(''),
+  );
+  assert.equal(parsedLog.length, 6);
+  const withContribs = formatReleaseNotes({
+    repo: 'seeyaSisyphus/cyberslots',
+    tag: 'v1.0.3',
+    prevTag: 'v1.0.2',
+    commits: parsedLog,
+    assetNames: [],
+    excludeAuthors: ['excluded-user'],
+    highlights: '## ✨ New in this release\n\n- A',
+  });
+  assert.match(withContribs, /## 🙌 Contributors/);
+  assert.match(withContribs, /- \[@alice-dev\]\(https:\/\/github\.com\/alice-dev\) \(\[222bbbb\]\(https:\/\/github\.com\/seeyaSisyphus\/cyberslots\/commit\/222bbbb\), \[333cccc\]\(https:\/\/github\.com\/seeyaSisyphus\/cyberslots\/commit\/333cccc\)\)/);
+  assert.match(withContribs, /- \[@bob\]\(https:\/\/github\.com\/bob\) \(\[222bbbb\]/);
+  assert.match(withContribs, /- Carol Name \(\[222bbbb\]/);
+  assert.match(withContribs, /- Dave Helper \(\[555eeee\]/);
+  assert.doesNotMatch(withContribs, /seeyaSisyphus\]\(https:\/\/github\.com\/seeyaSisyphus/);
+  assert.doesNotMatch(withContribs, /dependabot/i);
+  assert.doesNotMatch(withContribs, /excluded-user/i);
+  assert.doesNotMatch(withContribs, /@example\.org|@users\.noreply\.github\.com/i);
+  assert.doesNotMatch(withContribs, /github\.com\/Carol Name|github\.com\/Dave Helper/);
+
+  const withManualContribs = formatReleaseNotes({
+    repo: 'seeyaSisyphus/cyberslots',
+    tag: 'v1.0.3',
+    commits: parsedLog,
+    assetNames: [],
+    highlights: '## ✨ New in this release\n\n- A\n\n## 🙌 Contributors\n\n- [@alice-dev](https://github.com/alice-dev) (#38)',
+  });
+  assert.equal((withManualContribs.match(/## 🙌 Contributors/g) ?? []).length, 1);
+
+  const withoutExternal = formatReleaseNotes({
+    repo: 'seeyaSisyphus/cyberslots',
+    tag: 'v1.0.3',
+    commits: [parsedLog[0], parsedLog[3]],
+    assetNames: [],
+  });
+  assert.doesNotMatch(withoutExternal, /## 🙌 Contributors/);
+
   // --- 双语校验正反例 ---
   const validBilingual = [
     '## ✨ New in this release',
@@ -785,6 +962,8 @@ function runSelftest() {
     rmSync(join(notesDir, '1.1.4.md'));
     writeFileSync(join(notesDir, 'v1.1.4.md'), validBilingual, 'utf8');
     writeFileSync(join(notesDir, 'README.md'), '# Release notes\n', 'utf8');
+    assert.equal(resolveHighlights({ tag: 'v1.1.4', repoRoot: tmpRoot }), validBilingual.trim());
+    assert.equal(resolveHighlights({ tag: 'v9.9.9', repoRoot: tmpRoot }), '');
     const goodDirRes = checkReleaseNotesDir(tmpRoot);
     assert.deepEqual(goodDirRes.problems, []);
     assert.equal(goodDirRes.checkedCount, 1);
@@ -862,16 +1041,18 @@ function main() {
   const tag = get('--tag');
   if (!repo || !tag) {
     console.error(
-      'Usage: release-notes.mjs --repo owner/name --tag vX.Y.Z [--assets a,b] [--prev vX.Y.W] [--highlights file] [--out file] | --check | --selftest',
+      'Usage: release-notes.mjs --repo owner/name --tag vX.Y.Z [--assets a,b] [--prev vX.Y.W] [--highlights file] [--exclude-authors a,b] [--out file] | --check | --selftest',
     );
     process.exit(2);
   }
   const prevTag = get('--prev') || detectPrevTag(tag);
   const assetsArg = get('--assets');
   const assetNames = assetsArg ? assetsArg.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const excludeArg = get('--exclude-authors');
+  const excludeAuthors = excludeArg ? excludeArg.split(',').map((s) => s.trim()).filter(Boolean) : [];
   const commits = readGitCommits(prevTag, tag);
   const highlights = resolveHighlights({ tag, highlightsPath: get('--highlights') });
-  const md = formatReleaseNotes({ repo, tag, prevTag, commits, assetNames, highlights });
+  const md = formatReleaseNotes({ repo, tag, prevTag, commits, assetNames, highlights, excludeAuthors });
   const out = get('--out');
   if (out) writeFileSync(out, md, 'utf8');
   else process.stdout.write(md);

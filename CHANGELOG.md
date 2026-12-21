@@ -3,6 +3,31 @@
 All notable changes to CyberSlots are documented in this file.
 Full commit logs and downloadable installers are published on [GitHub Releases](https://github.com/seeyaSisyphus/cyberslots/releases).
 
+## [1.3.1] - 2026-12-22
+
+### New in this release
+
+- **Custom prompt library on desktop & mobile** — store reusable prompts locally (`userData/prompts.json`) with safe import validation and `.bak` backups before overwrites; manage them under **Settings → Tools → Prompts** (desktop) or the `+` menu drawer (mobile), defaulting to the desktop `+` menu so the composer bar stays clean.
+- **Tri-state provider labels & opt-in endpoint hosts** — upgrade the provider prefix option to a three-state dropdown (multiple providers only, always, or never) and add a default-off **Show custom endpoint host** toggle using origin-only sanitization that excludes official domains.
+- **Inline session deletion** — add **Delete chat** below **Archive chat** in desktop sidebar context menus and session header `⋯` menus with red two-step confirmation, worktree safety guards, and clear disabled reasons.
+- **Faster startup & "Checking…" engine states** — move engine discovery to async fast/full snapshot tiers with display-name caching and per-engine catalog loading, showing neutral **Checking…** states instead of premature warnings while probes run.
+- **Lower memory usage & smoother streaming** — adopt streaming atomic message-store writes, async non-resident cold reads, async remote/attachment loading, cached git status with background diff-history backfill, zero-copy SSE/MCP framing, broader memory-pressure cleanup, and incremental message-list rendering.
+- **Shadow git storage cleanup controls** — add per-repo usage breakdown and archived snapshot cleanup in Settings → Storage alongside a tighter 1 GiB default cap and tiered archive retention.
+
+### Bug fixes
+
+- **Windows Antigravity (`agy`) detection & `%VAR%` path expansion** — detect official installs under `%LOCALAPPDATA%\agy\bin` and `%USERPROFILE%\.gemini\bin`, expand literal `%VAR%` entries in `PATH` and explicit CLI paths on Windows (skipping empty or undefined duplicate keys and stripping outer quotes), and update path placeholder hints by [@final00000000](https://github.com/final00000000) in [#38](https://github.com/seeyaSisyphus/cyberslots/pull/38) (closes #37).
+- **Shadow git bloat & stalled GC** — fix stalled 7-day GC throttling with free-space prechecks, instant `tmp_pack` cleanup, 24-hour backoff, dead-worktree cleanup, and a 10 MiB snapshot cap that avoids fake deletions on oversized tracked files.
+- **Global confirmation layering & `Esc` routing** — unify blocking confirmation dialogs on a top tier above open dialogs, fix `Esc` closing order for nested overlays, and keep safe focus across replacements.
+- **Prompt popover focus & form polish** — stop the prompt picker from stealing composer focus on close, simplify the editor form and empty state, and fix discard-confirmation stacking.
+- **Mission Control & unread flicker** — align zoomed radii and inline card top rails with chat cards, prevent top-bar counts jumping ahead before cards settle, stop manual stops from triggering unread dots, and remove first-frame arrival flicker.
+- **Codex switching & fallback notices** — silence routine fallback metadata notices for third-party provider models (debug logs only) and allow warmed-up empty sessions to switch Codex providers without rebuild prompts.
+- **Session prompt acks & sidebar alignment** — fix `session:prompt` dispatch ack edge cases, strip handover seeds from IPC session broadcasts, and align sidebar footer entries with the conversation tree text axis.
+
+### Contributors
+
+- [@final00000000](https://github.com/final00000000) — Windows Antigravity (`agy`) installation detection and `PATH` `%VAR%` expansion ([#38](https://github.com/seeyaSisyphus/cyberslots/pull/38)).
+
 ## [1.3.0] - 2026-12-21
 
 ### New in this release
@@ -82,6 +107,7 @@ Full commit logs and downloadable installers are published on [GitHub Releases](
 - **Stale context after compaction** — context usage from before a compaction is now cleared on both desktop and mobile.
 - **Oh My Pi progress frames** — oversized tool-progress frames no longer stall the stream; envelope diagnostics and wire capture are bounded.
 
+[1.3.1]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/seeyaSisyphus/cyberslots/compare/v1.1.3...v1.2.0
