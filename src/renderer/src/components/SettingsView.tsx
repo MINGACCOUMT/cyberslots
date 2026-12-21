@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Bell, Bot, Box, ChevronRight, CircleAlert, Coins, Database, FileLock2, FileText, GitBranch, Globe, Info, Keyboard, Monitor, Plug, RefreshCw, Search, Settings2, ShieldCheck, Smartphone, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, Bell, Bookmark, Bot, Box, ChevronRight, CircleAlert, Coins, Database, FileLock2, FileText, GitBranch, Globe, Info, Keyboard, Monitor, Plug, RefreshCw, Search, Settings2, ShieldCheck, Smartphone, Sparkles, Wand2, X } from 'lucide-react';
 import { Mic } from 'lucide-react';
 import { Tip } from './Tip';
 import type { AppSettings, ContextMenuStatus, EngineConfigsSnapshot, EngineId, NotificationSettings, TitleGenSettings } from '@shared/types';
@@ -35,6 +35,7 @@ import { useScrollPositionRestore } from '../hooks/useScrollPositionRestore';
 import { McpServersSection, SkillsSection } from './SettingsExtensions';
 import { XAgentSection } from './SettingsXAgent';
 import { SessionLinkSection } from './SettingsSessionLink';
+import { SettingsPromptsSection } from './SettingsPrompts';
 import { SettingsComposer } from './SettingsComposer';
 import { VerboseTranscriptCard } from './SettingsVerboseTranscript';
 import { WorktreeManager } from './WorktreeManager';
@@ -62,7 +63,7 @@ import { CodexConfigCard, KimiConfigCard, OpencodeConfigCard, OmpConfigCard, Cla
 type MainCategory = 'general' | 'permissions' | 'race' | 'notifications' | 'shortcuts' | 'storage' | 'pricing' | 'about';
 
 /** 工具分组下挂的子设置页 id（同引擎分组结构，「工具」组标题可点 = 总览页）。 */
-type ToolId = 'tool-browser' | 'tool-webbrowser' | 'tool-voice' | 'tool-documents' | 'tool-mcp' | 'tool-skills' | 'tool-xagent' | 'tool-worktree' | 'tool-title' | 'tool-remote';
+type ToolId = 'tool-browser' | 'tool-webbrowser' | 'tool-voice' | 'tool-documents' | 'tool-prompts' | 'tool-mcp' | 'tool-skills' | 'tool-xagent' | 'tool-worktree' | 'tool-title' | 'tool-remote';
 
 /** 导航分类：固定页 + 引擎分组（总览页 'engines' + 主进程每引擎一个子页，按 engineOrder 列出）
  *  + 工具分组（总览页 'tools' + 每工具一个子页）。 */
@@ -88,6 +89,7 @@ const TOOL_CATEGORIES: Array<{ id: ToolId; key: MsgKey; icon: React.ReactNode; h
   { id: 'tool-webbrowser', key: 'settingsToolWebBrowser', icon: <Globe size={15} />, hintKey: 'settingsToolWebBrowserHint' },
   { id: 'tool-voice', key: 'settingsToolVoice', icon: <Mic size={15} />, hintKey: 'settingsToolVoiceHint' },
   { id: 'tool-documents', key: 'settingsToolDocuments', icon: <FileText size={15} />, hintKey: 'settingsToolDocumentsHint' },
+  { id: 'tool-prompts', key: 'settingsToolPrompts', icon: <Bookmark size={15} />, hintKey: 'settingsToolPromptsHint' },
   { id: 'tool-mcp', key: 'settingsToolMcp', icon: <Plug size={15} />, hintKey: 'settingsToolMcpHint' },
   { id: 'tool-skills', key: 'settingsToolSkills', icon: <Wand2 size={15} />, hintKey: 'settingsToolSkillsHint' },
   { id: 'tool-xagent', key: 'settingsToolXAgent', icon: <Bot size={15} />, hintKey: 'settingsToolXAgentHint' },
@@ -217,6 +219,10 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
     'sessionLinkSettingMaxDepth', 'sessionLinkSettingMaxFanout',
   ],
   'tool-title': ['titleGen', 'titleGenProgram', 'titleGenAi', 'titleGenBaseUrl', 'titleGenApiKey', 'titleGenModel'],
+  'tool-prompts': [
+    'promptsTitle', 'promptsNew', 'promptsImport', 'promptsExport',
+    'promptsFileLocation', 'settingsToolPromptsHint',
+  ],
   'tool-worktree': ['worktreePromptCommitLabel', 'worktreePromptConflictLabel', 'worktreePromptReset', 'wtManageSection', 'wtManageBranchesSection'],
   'tool-remote': [
     'remoteEnableLabel', 'remoteWizardTitle', 'remoteWizardOpen', 'remoteVpsPromptBtn', 'remoteTailscalePromptBtn',
@@ -1209,6 +1215,8 @@ function ToolPane({ tool, settings, commit, searchQuery }: { tool: ToolId; searc
       return <WebBrowserSection settings={settings} commit={commit} />;
     case 'tool-documents':
       return <DocumentsSection settings={settings} commit={commit} />;
+    case 'tool-prompts':
+      return <SettingsPromptsSection />;
     case 'tool-mcp':
       return <McpServersSection settings={settings} commit={commit} />;
     case 'tool-skills':

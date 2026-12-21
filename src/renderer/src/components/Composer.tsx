@@ -22,6 +22,10 @@ import {
 } from 'lucide-react';
 
 import {
+  formatPromptInsertion,
+  type PromptItem,
+} from '@shared/prompts';
+import {
   MAX_SESSION_LINK_READ_TARGETS,
   deriveSessionLinkExecutionPlan,
   type SessionLinkDraftItem,
@@ -77,6 +81,8 @@ import { ComposerDropZones, resolveComposerDropZone, type ComposerSessionDropZon
 import { SessionLinkPopover } from './sessionLink/SessionLinkPopover';
 import { openLinkedSessionTarget } from './sessionLink/sessionLinkJump';
 import { SessionLinkPickerPopover, SessionLinkTriggerButton } from './sessionLink/SessionLinkPickerPopover';
+import { PromptPickerPopover, PromptTriggerButton } from './composer/PromptPickerPopover';
+import { PromptEditorDialog } from './composer/PromptEditorDialog';
 import { SessionLinkLoopRail, useSessionLinkLoopRailVisible } from './sessionLink/SessionLinkLoopRail';
 import {
   clearActiveSessionDrag,
@@ -325,6 +331,13 @@ function Composer({
   const [activeLinkId, setActiveLinkId] = useState<string | null>(null);
   const [sessionLinkPickerOpen, setSessionLinkPickerOpen] = useState(false);
   const sessionLinkTriggerRef = useRef<HTMLButtonElement>(null);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
+  const promptTriggerRef = useRef<HTMLButtonElement>(null);
+  const [promptEditorState, setPromptEditorState] = useState<{
+    open: boolean;
+    editing: PromptItem | null;
+    initialTitle?: string;
+  }>({ open: false, editing: null });
   const activeSessionLink = activeLinkId ? draftSessionLinks.find((l) => l.id === activeLinkId) ?? null : null;
   const [dragZone, setDragZone] = useState<ComposerSessionDropZone | null>(null);
   const [dragArchivedSource, setDragArchivedSource] = useState(false);
@@ -332,6 +345,7 @@ function Composer({
   useEffect(() => {
     setActiveLinkId(null);
     setSessionLinkPickerOpen(false);
+    setPromptPickerOpen(false);
     dragDepthRef.current = 0;
     setDragZone(null);
   }, [sessionId]);
@@ -600,6 +614,28 @@ function Composer({
   }, []);
   const xagentAnchorRef = barLayout.hideXAgent ? xagentPlusRef : xagentTriggerRef;
   const sessionLinkAnchorRef = barLayout.hideSessionLink ? xagentPlusRef : sessionLinkTriggerRef;
+  useEffect(() => {
+    if (hostRaceLocked) setPromptPickerOpen(false);
+  }, [hostRaceLocked]);
+  const promptAnchorRef = barLayout.hidePrompts ? xagentPlusRef : promptTriggerRef;
+  const insertPromptAtCaret = useCallback(
+    (item: PromptItem): boolean => {
+      if (archived || hostRaceLocked) return false;
+      const chip = chipRef.current;
+      if (!chip) return false;
+      const range = chip.selectionTextRange();
+      const start = range ? range.start : (chip.caretTextOffset() ?? text.length);
+      const end = range ? range.end : start;
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const inserted = formatPromptInsertion(before, after, item.content);
+      const ok = chip.insertTextAtCaret(inserted);
+      if (!ok) return false;
+      showToast({ message: t('promptsInserted'), kind: 'success', duration: 1200 });
+      return true;
+    },
+    [archived, hostRaceLocked, text, t],
+  );
   const toggleGoalMode = (): void => {
     if (archived) return;
     if (!goalCapable) return; // 兜底：控件本不渲染，仅防能力快照竞态
@@ -996,6 +1032,7 @@ function Composer({
               sessionLinkActive={draftSessionLinks.length > 0}
               sessionLinkCount={draftSessionLinks.length}
               onOpenSessionLink={() => setSessionLinkPickerOpen(true)}
+              onOpenPrompts={() => setPromptPickerOpen(true)}
               isPlan={isPlan}
               onTogglePlan={cycleMode}
               planSupported={planSupported}
@@ -1055,6 +1092,16 @@ function Composer({
                       isPlan={isPlan}
                       onToggle={cycleMode}
                       planSupported={planSupported}
+                    />
+                  </AnimatedBarItem>
+                ),
+                prompts: (
+                  <AnimatedBarItem key="prompts" visible={barLayout.barPrompts}>
+                    <PromptTriggerButton
+                      buttonRef={promptTriggerRef}
+                      open={promptPickerOpen}
+                      disabled={archived || hostRaceLocked}
+                      onClick={() => setPromptPickerOpen((v) => !v)}
                     />
                   </AnimatedBarItem>
                 ),
@@ -1257,6 +1304,27 @@ function Composer({
           for (const link of draftSessionLinks) chipRef.current?.removeSessionLinkChip(link.id);
           useSessionLinkStore.getState().clearDraftLinks(sessionId);
         }}
+      />
+      <PromptPickerPopover
+        open={promptPickerOpen && !archived && !hostRaceLocked}
+        onOpenChange={setPromptPickerOpen}
+        anchorRef={promptAnchorRef}
+        onInsert={insertPromptAtCaret}
+        onCreateNew={(initialTitle) => {
+          setPromptEditorState({ open: true, editing: null, initialTitle });
+        }}
+        onEdit={(item) => {
+          setPromptEditorState({ open: true, editing: item });
+        }}
+        onManage={() => {
+          useChatStore.getState().openSettings({ category: 'tool-prompts' });
+        }}
+      />
+      <PromptEditorDialog
+        open={promptEditorState.open}
+        editing={promptEditorState.editing}
+        initialTitle={promptEditorState.initialTitle}
+        onClose={() => setPromptEditorState({ open: false, editing: null })}
       />
 
       {ctxFullOpen && (
@@ -2365,6 +2433,7 @@ export function AddMenu({
   sessionLinkActive = false,
   sessionLinkCount = 0,
   onOpenSessionLink,
+  onOpenPrompts,
   onOpenXAgent,
   xagentAnchorRef,
   isPlan = false,
@@ -2396,6 +2465,7 @@ export function AddMenu({
   sessionLinkActive?: boolean;
   sessionLinkCount?: number;
   onOpenSessionLink?: () => void;
+  onOpenPrompts?: () => void;
   onOpenXAgent?: () => void;
   xagentAnchorRef?: React.RefObject<HTMLButtonElement>;
   isPlan?: boolean;
@@ -2577,6 +2647,7 @@ export function AddMenu({
               sessionLinkOn={sessionLinkActive}
               sessionLinkCount={sessionLinkCount}
               onOpenSessionLink={onOpenSessionLink}
+              onOpenPrompts={onOpenPrompts}
               onOpenXAgent={onOpenXAgent}
               towerItem={
                 <TowerToggle

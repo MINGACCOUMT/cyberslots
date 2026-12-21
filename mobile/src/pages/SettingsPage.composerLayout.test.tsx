@@ -81,7 +81,7 @@ describe('applyPublicSettingsPatch · composerLayout Option B 增量合并', () 
   it('null 清除指定动作或整端覆盖，不影响 mobileActiveShortcuts 与桌面端', () => {
     const layout: ComposerLayout = {
       desktop: { placements: { goal: 'menu' } },
-      mobile: { placements: { expand: 'menu' }, order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'] },
+      mobile: { placements: { expand: 'menu' }, order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'] },
       mobileActiveShortcuts: false,
     };
     const clearedAction = applyPublicSettingsPatch(baseSettings(layout), {
@@ -89,7 +89,7 @@ describe('applyPublicSettingsPatch · composerLayout Option B 增量合并', () 
     });
     expect(readMobileComposerLayout(clearedAction)).toEqual({
       desktop: { placements: { goal: 'menu' } },
-      mobile: { order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'] },
+      mobile: { order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'] },
       mobileActiveShortcuts: false,
     });
 
@@ -206,6 +206,7 @@ describe('SettingsPage · 通用内联 Option B WYSIWYG 功能区设置', () => 
             'expand',
             'permission',
             'plan',
+            'prompts',
             'swarm',
             'goal',
             'tower',

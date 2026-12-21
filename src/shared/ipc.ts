@@ -9,6 +9,13 @@ import type { ChangeGitState } from './changesVisibility';
 import type { AppUpdateState } from './appUpdate';
 import type { XAgentDispatchSpec } from './xagentDispatch';
 import type {
+  PromptChangedNotice,
+  PromptImportMode,
+  PromptImportResult,
+  PromptItem,
+  PromptSaveInput,
+} from './prompts';
+import type {
   SessionLinkCandidate,
   SessionLinkDispatchAck,
   SessionLinkDraftItem,
@@ -680,6 +687,21 @@ export const IPC = {
   sessionLinkCancel: 'session-link:cancel',
   sessionLinkDismissAlerts: 'session-link:dismiss-alerts',
   sessionLinkChanged: 'session-link:changed',
+  // --- 自定义提示词（全局快捷插入） ---
+  promptsList: 'prompts:list',
+  promptsSave: 'prompts:save',
+  promptsDelete: 'prompts:delete',
+  promptsTogglePin: 'prompts:toggle-pin',
+  promptsReorderPinned: 'prompts:reorder-pinned',
+  promptsDuplicate: 'prompts:duplicate',
+  promptsRecordUse: 'prompts:record-use',
+  promptsImport: 'prompts:import',
+  promptsImportStarters: 'prompts:import-starters',
+  promptsImportFile: 'prompts:import-file',
+  promptsExportFile: 'prompts:export-file',
+  promptsInfo: 'prompts:info',
+  promptsRevealFile: 'prompts:reveal-file',
+  promptsChanged: 'prompts:changed',
   // --- 语音输入（STT）桌面凭据签发 ---
   sttGetTencentSignedUrl: 'stt:get-tencent-signed-url',
   sttGetVertexToken: 'stt:get-vertex-token',
@@ -2903,6 +2925,21 @@ export interface CyberSlotsApi {
   sessionLinkCancel(linkId: string): Promise<boolean>;
   sessionLinkDismissAlerts(sessionId?: string): Promise<void>;
   onSessionLinkChanged(listener: (snapshot: SessionLinkUiStateSnapshot) => void): () => void;
+  // --- 自定义提示词（全局快捷插入） ---
+  promptsList(): Promise<PromptItem[]>;
+  promptsSave(input: PromptSaveInput): Promise<PromptItem>;
+  promptsDelete(id: string): Promise<boolean>;
+  promptsTogglePin(id: string): Promise<PromptItem | null>;
+  promptsReorderPinned(ids: string[]): Promise<PromptItem[]>;
+  promptsDuplicate(id: string): Promise<PromptItem | null>;
+  promptsRecordUse(id: string): Promise<void>;
+  promptsImport(raw: unknown, mode: PromptImportMode): Promise<PromptImportResult>;
+  promptsImportStarters(locale: 'zh' | 'en'): Promise<PromptImportResult>;
+  promptsImportFile(mode: PromptImportMode): Promise<{ canceled: boolean; result?: PromptImportResult; error?: string }>;
+  promptsExportFile(): Promise<{ canceled: boolean; count?: number; path?: string; error?: string }>;
+  promptsInfo(): Promise<{ filePath: string }>;
+  promptsRevealFile(): Promise<boolean>;
+  onPromptsChanged(listener: (notice: PromptChangedNotice) => void): () => void;
   // --- 语音输入（STT）桌面凭据签发（私钥/密钥永不出主进程） ---
   sttGetTencentSignedUrl(): Promise<{ wsUrl: string; voiceId: string }>;
   sttGetVertexToken(): Promise<{ accessToken: string; expiresInSec: number; projectId: string; location: string; model: string }>;

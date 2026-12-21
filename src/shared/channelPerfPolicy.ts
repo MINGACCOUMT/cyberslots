@@ -46,6 +46,16 @@ export const CHANNEL_PERF_OVERRIDES: readonly ChannelPerfOverride[] = Object.fre
   { channel: 'race.messageBody', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote race message bodies are bulk transfers' },
   { channel: 'session.exportData', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote exports are bulk transfers' },
   { channel: 'fs.read', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote file reads are bulk transfers' },
+  { channel: 'prompts:list', transport: 'ipc', profile: 'bulk-transfer', reason: 'full saved prompts library may exceed 512KB' },
+  { channel: 'prompts:import', transport: 'ipc', profile: 'bulk-transfer', reason: 'prompt import returns the full merged library' },
+  { channel: 'prompts:import-file', transport: 'ipc', profile: 'bulk-transfer', reason: 'prompt file import returns the full merged library' },
+  { channel: 'prompts:import-starters', transport: 'ipc', profile: 'bulk-transfer', reason: 'starter import returns the full merged library' },
+  { channel: 'prompts:reorder-pinned', transport: 'ipc', profile: 'bulk-transfer', reason: 'reorder returns the full library snapshot' },
+  { channel: 'prompts.list', transport: 'rpc', profile: 'bulk-transfer', reason: 'full saved prompts library may exceed 512KB' },
+  { channel: 'prompts.save', transport: 'rpc', profile: 'bulk-transfer', reason: 'prompt save returns the updated library snapshot' },
+  { channel: 'prompts.delete', transport: 'rpc', profile: 'bulk-transfer', reason: 'prompt delete returns the updated library snapshot' },
+  { channel: 'prompts.togglePin', transport: 'rpc', profile: 'bulk-transfer', reason: 'pin toggle returns the updated library snapshot' },
+  { channel: 'prompts.importStarters', transport: 'rpc', profile: 'bulk-transfer', reason: 'starter import returns the updated library snapshot' },
 ]);
 
 export interface IpcBudget {

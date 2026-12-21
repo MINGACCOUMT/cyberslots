@@ -249,10 +249,11 @@ const RPC_HANDLER_DOMAIN_DIRS = [
   'src/main/extension',
   'src/main/notify',
   'src/main/sessionLink',
+  'src/main/prompts',
 ];
 /** D12：IPC 域注册模块禁止运行时直连已由 ApplicationServices 封装的领域目录（type 放行）。 */
 const IPC_DOMAIN_MOD_RE = /^src\/main\/ipc\/[^/]+\.ipc\.ts$/;
-const IPC_CONVERGED_DOMAIN_DIRS = ['src/main/cron', 'src/main/race', 'src/main/worktree', 'src/main/sessionLink'];
+const IPC_CONVERGED_DOMAIN_DIRS = ['src/main/cron', 'src/main/race', 'src/main/worktree', 'src/main/sessionLink', 'src/main/prompts'];
 const D15_FROM_RE = /^src\/renderer\/src\/components\/|^mobile\/src\/(?:components|pages)\//u;
 const D15_CONVERSATION_RE = /(?:^|\/)(?:ChatView|MessageList|MessageItem|MessageBubble|Race[^/]*|SideChat[^/]*|StreamPane|SessionPage|TurnParts|TurnRail|PermissionSheet|QuestionPin|PlanDocPanel|PlanWidget|BackgroundRail|WorkflowRail|SessionUsageChip|Composer)\.tsx$|\/(?:race|stream)\/|^mobile\/src\/pages\/session\//u;
 const D15_TARGET_RE = /(?:chatStoreRuntime|messageStore|messageFold|messageFoldHelpers|messageOps|messageWindow)\.ts$/u;

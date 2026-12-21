@@ -114,6 +114,7 @@ import { AgentsMcpProvider } from './xagent/agentsMcpProvider';
 import { createXAgentCatalogPort, createXAgentSessionPort, createXAgentSettingsPort } from './xagent/sessionPortImpl';
 import { SessionLinkStore } from './sessionLink/SessionLinkStore';
 import { SessionLinkService } from './sessionLink/SessionLinkService';
+import { PromptStore } from './prompts/promptStore';
 import { SessionsMcpProvider } from './sessionLink/sessionsMcpProvider';
 import { BuiltinMcpHttpGateway } from './infra/builtinMcpHttpGateway';
 import { SessionMcpRouter, type SharedMcpEngineId } from './engine/mcp/SessionMcpRouter';
@@ -1231,6 +1232,11 @@ function startApp(): void {
     sessions.setRaceActiveResolver((sessionId) =>
       raceForUsage.list().some((g) => g.parentSessionId === sessionId && isRaceActive(g)),
     );
+    const promptStore = new PromptStore(() => join(app.getPath('userData'), 'prompts.json'), {
+      onChanged: (items) => {
+        domainBus.emit({ type: 'prompts.changed', items });
+      },
+    });
     const sessionLinkStore = new SessionLinkStore(() => join(app.getPath('userData'), 'session-links.json'));
     const sessionLinkSettings = createSessionLinkSettingsPort(settings);
     let applicationRef: ReturnType<typeof createApplicationServices> | undefined;
@@ -1280,6 +1286,7 @@ function startApp(): void {
       directUsage,
       xagent: { onParentUserTurn: (sid) => xagent?.onParentUserTurn(sid) },
       sessionLink,
+      prompts: promptStore,
       cronAttachRail: (meta, parentId) => attachCronRail(sessions!, cron!, meta, parentId),
       cronHelpers: {
         actRail: actCronRail,

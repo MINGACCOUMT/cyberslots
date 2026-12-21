@@ -44,7 +44,7 @@ import {
   type ComposerLayout,
 } from './composerLayout';
 
-const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'];
+const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'];
 
 function solveDesktop(
   cardWidth: number,
@@ -82,6 +82,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -94,6 +95,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -107,6 +109,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -123,7 +126,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
     expect(getComposerDefaultPlacement('desktop', 'expand')).toBe('auto');
     expect(getComposerDefaultPlacement('desktop', 'photos')).toBeNull();
 
-    for (const action of ['photos', 'files', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
+    for (const action of ['photos', 'files', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
       expect(getComposerDefaultPlacement('mobile', action)).toBe('menu');
     }
     expect(getComposerDefaultPlacement('mobile', 'expand')).toBe('auto');
@@ -229,11 +232,11 @@ describe('sanitize 与 merge：按设备 placements + order + v1→v2 迁移 + O
     expect(cleaned).toEqual({
       desktop: {
         placements: { plan: 'menu', swarm: 'inline' },
-        order: ['goal', 'race', 'files', 'expand', 'permission', 'plan', 'swarm', 'tower', 'xagent', 'sessionLink'],
+        order: ['goal', 'race', 'files', 'expand', 'permission', 'plan', 'prompts', 'swarm', 'tower', 'xagent', 'sessionLink'],
       },
       mobile: {
         placements: { expand: 'menu' },
-        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
   });
@@ -341,7 +344,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     const defaultZones = resolveComposerWysiwygZones(undefined, 'desktop');
     expect(defaultZones).toEqual({
       menu: ['files', 'expand', 'sessionLink'],
-      inline: ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'],
+      inline: ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'],
     });
 
     // 把 files 从 menu 拖入 inline 的 permission 之前
@@ -355,7 +358,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     expect(pinFiles).toEqual({
       desktop: {
         placements: { files: 'inline' },
-        order: ['expand', 'files', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['expand', 'files', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
 
@@ -390,7 +393,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
 
   it('mobile Option B 只在 + 菜单内重排，禁止落入 inline 区', () => {
     expect(resolveComposerWysiwygZones(undefined, 'mobile')).toEqual({
-      menu: ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+      menu: ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
       inline: [],
     });
     expect(
@@ -411,7 +414,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     });
     expect(moved).toEqual({
       mobile: {
-        order: ['photos', 'swarm', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['photos', 'swarm', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
   });
@@ -419,7 +422,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
 
 describe('顺序驱动宽度退避、菜单排序与迟滞', () => {
   it('按用户 order 从后往前退避；排在前面的项在窄屏最后收起', () => {
-    const customOrder: ComposerActionId[] = ['tower', 'swarm', 'race', 'xagent', 'sessionLink', 'files', 'expand', 'permission', 'plan', 'goal'];
+    const customOrder: ComposerActionId[] = ['tower', 'swarm', 'race', 'xagent', 'sessionLink', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal'];
     const layout: ComposerLayout = { desktop: { order: customOrder } };
     const narrow = solveDesktop(465, { layout });
 
@@ -492,7 +495,7 @@ describe('placement menu / inline / expand / mobileActiveShortcuts', () => {
       mobileActiveShortcuts: false,
       active: { plan: true, goal: true, swarm: true, tower: true, race: true, xagent: true, sessionLink: true, permission: true },
     });
-    for (const id of ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
+    for (const id of ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
       expect(res.hide[id]).toBe(true);
     }
     const menu = resolveComposerMenuActions({ platform: 'mobile', hide: res.hide });
@@ -502,6 +505,7 @@ describe('placement menu / inline / expand / mobileActiveShortcuts', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',

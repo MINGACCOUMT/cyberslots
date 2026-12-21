@@ -11,6 +11,7 @@
 import { useState, type DragEvent, type JSX } from 'react';
 import {
   ArrowUp,
+  Bookmark,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -65,6 +66,7 @@ import TowerGlyph from './TowerGlyph';
 
 const ACTION_LABEL_KEYS: Record<ComposerActionId, MsgKey> = {
   plan: 'modePlan',
+  prompts: 'composerSettingsActionPrompts',
   permission: 'permission',
   swarm: 'composerSettingsActionSwarm',
   tower: 'composerSettingsActionTower',
@@ -89,6 +91,8 @@ function ActionGlyph({
   switch (action) {
     case 'plan':
       return <ClipboardList size={size} className={className} />;
+    case 'prompts':
+      return <Bookmark size={size} className={className} />;
     case 'permission':
       return <Hand size={size} className={className} />;
     case 'swarm':

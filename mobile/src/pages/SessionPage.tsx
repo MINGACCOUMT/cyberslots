@@ -66,7 +66,10 @@ import {
   type SessionLinkCandidate,
   type SessionLinkMode,
 } from '@shared/sessionLink';
+import { insertPromptText, type PromptItem } from '@shared/prompts';
 import { SessionLinkPickerSheet } from '../components/AtSessionSheet';
+import { PromptPickerSheet } from '../components/PromptPickerSheet';
+import { useMobilePromptsStore } from '../store/promptsStore';
 import { SessionLinkEditSheet } from '../components/SessionLinkEditSheet';
 import { openMobileLinkedSession } from '../components/sessionLink/mobileSessionLinkJump';
 import { SessionLinkLoopPill, useMobileSessionLinkLoopVisible } from '../components/SessionLinkLoopPill';
@@ -234,10 +237,13 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   const sessionLinkHostSupported = useMobileSessionLinkStore((s) => s.hostSupported);
   const [atSessionDismissedStart, setAtSessionDismissedStart] = useState<number | null>(null);
   const [sessionLinkPickerOpen, setSessionLinkPickerOpen] = useState(false);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
+  const promptsHostSupported = useMobilePromptsStore((s) => s.hostSupported);
   const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
   useEffect(() => {
     setAtSessionDismissedStart(null);
     setSessionLinkPickerOpen(false);
+    setPromptPickerOpen(false);
     setEditingLinkId(null);
   }, [sessionId]);
   const [goalMode, setGoalMode] = useState(false);
@@ -854,6 +860,30 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
 
   const acceptAtSession = (candidate: SessionLinkCandidate, mode: SessionLinkMode = 'read'): void => {
     commitSessionLinkPick(candidate, mode, true);
+  };
+
+  const insertPromptIntoInput = (item: PromptItem): boolean => {
+    if (effectiveArchivedView || hostRaceLocked) return false;
+    const el = inputRef.current;
+    const curText = useRemoteStore.getState().drafts[sessionId] ?? input;
+    const start = el?.selectionStart ?? caretPos ?? curText.length;
+    const end = el?.selectionEnd ?? start;
+    const { text: nextText, caretOffset } = insertPromptText(curText, start, end, item.content);
+    setInput(nextText);
+    showToast(t('promptsInserted'));
+    requestAnimationFrame(() => {
+      const target = inputRef.current;
+      if (!target || target.disabled) return;
+      target.focus();
+      try {
+        const clamped = Math.min(caretOffset, target.value.length);
+        target.setSelectionRange(clamped, clamped);
+        rememberInputCaret(target);
+      } catch {
+        /* 浏览器不支持选区时忽略 */
+      }
+    });
+    return true;
   };
 
   const {
@@ -2087,6 +2117,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
           sessionLinks={sessionLinks}
           sessionLinkCapable={!effectiveArchivedView && !hostRaceLocked && sessionLinkHostSupported && sessionLinkSettings.enabled}
           onOpenSessionLink={() => setSessionLinkPickerOpen(true)}
+          onOpenPrompts={!effectiveArchivedView && !hostRaceLocked && promptsHostSupported ? () => setPromptPickerOpen(true) : undefined}
           onEditSessionLink={(item) => setEditingLinkId(item.id)}
           onRemoveSessionLink={(linkId) => useMobileSessionLinkStore.getState().removeDraftLink(sessionId, linkId)}
           sttEnabled={!!settings?.stt?.enabled}
@@ -2204,6 +2235,13 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
         onPick={(candidate, mode) => commitSessionLinkPick(candidate, mode, false)}
         onRemoveLink={(linkId) => useMobileSessionLinkStore.getState().removeDraftLink(sessionId, linkId)}
         onClearLinks={() => useMobileSessionLinkStore.getState().clearDraftLinks(sessionId)}
+      />
+
+      <PromptPickerSheet
+        open={promptPickerOpen && !effectiveArchivedView && !hostRaceLocked}
+        onClose={() => setPromptPickerOpen(false)}
+        onInsert={insertPromptIntoInput}
+        onToast={showToast}
       />
 
       <Lightbox {...lightboxProps} />

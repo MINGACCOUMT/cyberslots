@@ -19,6 +19,7 @@ import type {
   SubagentApplyStatus,
 } from '@shared/types';
 import type { XAgentTaskPublicView } from '@shared/xagent';
+import type { PromptItem } from '@shared/prompts';
 import type { SessionLinkUiStateSnapshot } from '@shared/sessionLink';
 import type { SessionDomainEventPort } from '../engine/session/domainEventPort';
 import { log } from '../log/logger';
@@ -42,6 +43,7 @@ export type MainDomainEvent =
   | { type: 'xagent.changed'; parentSessionId: string; tasks: XAgentTaskPublicView[] }
   | { type: 'xagent.askReady'; parentSessionId: string; tasks: XAgentTaskPublicView[] }
   | { type: 'sessionLink.changed'; snapshot: SessionLinkUiStateSnapshot }
+  | { type: 'prompts.changed'; items: PromptItem[] }
   | { type: 'notification.updated'; items: NotificationCenterItem[] }
   | { type: 'antigravity.warmupUpdated'; status: AntigravityWarmupStatus };
 

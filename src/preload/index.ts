@@ -15,6 +15,7 @@ import type { AppUpdateState } from '@shared/appUpdate';
 import type { AntigravityWarmupStatus } from '@shared/antigravityWarmup';
 import type { DevicePerformanceMetrics } from '@shared/deviceMetrics';
 import type { XAgentTaskPublicView } from '@shared/xagent';
+import type { PromptChangedNotice, PromptImportMode, PromptSaveInput } from '@shared/prompts';
 import type { SessionLinkUiStateSnapshot } from '@shared/sessionLink';
 
 // 首帧主题、缩放与平台标识注入：必须在页面脚本执行前同步设置 <html data-mode> /
@@ -862,6 +863,24 @@ const api: CyberSlotsApi = {
     const wrapped = (_e: Electron.IpcRendererEvent, snapshot: SessionLinkUiStateSnapshot): void => listener(snapshot);
     ipcRenderer.on(IPC.sessionLinkChanged, wrapped);
     return () => ipcRenderer.removeListener(IPC.sessionLinkChanged, wrapped);
+  },
+  promptsList: () => ipcRenderer.invoke(IPC.promptsList),
+  promptsSave: (input: PromptSaveInput) => ipcRenderer.invoke(IPC.promptsSave, input),
+  promptsDelete: (id) => ipcRenderer.invoke(IPC.promptsDelete, id),
+  promptsTogglePin: (id) => ipcRenderer.invoke(IPC.promptsTogglePin, id),
+  promptsReorderPinned: (ids) => ipcRenderer.invoke(IPC.promptsReorderPinned, ids),
+  promptsDuplicate: (id) => ipcRenderer.invoke(IPC.promptsDuplicate, id),
+  promptsRecordUse: (id) => ipcRenderer.invoke(IPC.promptsRecordUse, id),
+  promptsImport: (raw, mode: PromptImportMode) => ipcRenderer.invoke(IPC.promptsImport, raw, mode),
+  promptsImportStarters: (locale) => ipcRenderer.invoke(IPC.promptsImportStarters, locale),
+  promptsImportFile: (mode: PromptImportMode) => ipcRenderer.invoke(IPC.promptsImportFile, mode),
+  promptsExportFile: () => ipcRenderer.invoke(IPC.promptsExportFile),
+  promptsInfo: () => ipcRenderer.invoke(IPC.promptsInfo),
+  promptsRevealFile: () => ipcRenderer.invoke(IPC.promptsRevealFile),
+  onPromptsChanged: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, notice: PromptChangedNotice): void => listener(notice);
+    ipcRenderer.on(IPC.promptsChanged, wrapped);
+    return () => ipcRenderer.removeListener(IPC.promptsChanged, wrapped);
   },
   sttGetTencentSignedUrl: () => ipcRenderer.invoke(IPC.sttGetTencentSignedUrl),
   sttGetVertexToken: () => ipcRenderer.invoke(IPC.sttGetVertexToken),

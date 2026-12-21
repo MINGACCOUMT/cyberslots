@@ -99,6 +99,7 @@ export interface RemoteEventMap {
   'xagent.askReturnReady': { parentSessionId: string; tasks: XAgentTaskPublicView[] };
   'xagent.tasksChanged': { parentSessionId: string; tasks: XAgentTaskPublicView[] };
   'sessionLink.changed': { records: SessionLinkRecordView[]; alerts: SessionLinkLoopAlert[] };
+  'prompts.changed': { count: number; updatedAt: number };
 }
 
 export type RemoteEventMethod = keyof RemoteEventMap;
@@ -491,6 +492,15 @@ export const REMOTE_EVENT_CONTRACTS: { readonly [M in RemoteEventMethod]: Remote
     maxPayloadTier: 'standard',
     replay: { kind: 'global-idempotent' },
     sync: { lane: 'sessionLinks', keyFields: [], authoritative: true },
+  },
+  'prompts.changed': {
+    method: 'prompts.changed',
+    delivery: 'broadcast',
+    payloadKind: 'invalidation',
+    consumer: 'store',
+    backpressure: 'reliable-ordered',
+    maxPayloadTier: 'tiny',
+    replay: { kind: 'global-idempotent' },
   },
 };
 

@@ -22,6 +22,7 @@ export type ComposerPlatform = 'desktop' | 'mobile';
 /** 可自定义位置与顺序的动作。浏览器控制、电脑控制、账号切换固定在加号菜单内，不在本模型内。 */
 export type ComposerActionId =
   | 'plan'
+  | 'prompts'
   | 'permission'
   | 'swarm'
   | 'tower'
@@ -46,6 +47,7 @@ export const COMPOSER_ACTION_IDS: readonly ComposerActionId[] = [
   'expand',
   'permission',
   'plan',
+  'prompts',
   'goal',
   'swarm',
   'tower',
@@ -56,8 +58,8 @@ export const COMPOSER_ACTION_IDS: readonly ComposerActionId[] = [
 
 /** 单设备可用的动作集合兼出厂默认顺序：photos 仅移动；其余双端共享。 */
 export const COMPOSER_PLATFORM_ACTIONS: Readonly<Record<ComposerPlatform, readonly ComposerActionId[]>> = {
-  desktop: ['files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
-  mobile: ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+  desktop: ['files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+  mobile: ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
 };
 
 /** 默认退避优先级（越靠前越晚收起；用户重排 `order` 时按用户顺序覆写）。 */
@@ -83,6 +85,7 @@ export const COMPOSER_DEFAULT_PLACEMENTS: Readonly<
     expand: 'auto',
     permission: 'inline',
     plan: 'inline',
+    prompts: 'inline',
     goal: 'inline',
     swarm: 'inline',
     tower: 'inline',
@@ -96,6 +99,7 @@ export const COMPOSER_DEFAULT_PLACEMENTS: Readonly<
     expand: 'auto',
     permission: 'menu',
     plan: 'menu',
+    prompts: 'menu',
     goal: 'menu',
     swarm: 'menu',
     tower: 'menu',
@@ -343,6 +347,7 @@ const SWARM_SLASH_PREFIX_RE = /^\/swarm(?=\s|$)/i;
 function actionMap<T>(value: T): Record<ComposerActionId, T> {
   return {
     plan: value,
+    prompts: value,
     permission: value,
     swarm: value,
     tower: value,

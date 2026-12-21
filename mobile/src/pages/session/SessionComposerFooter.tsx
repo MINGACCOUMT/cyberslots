@@ -2,6 +2,7 @@ import type { MutableRefObject, ReactNode, RefObject } from 'react';
 import { Fragment, useEffect, useRef } from 'react';
 import {
   ArchiveRestore,
+  Bookmark,
   ClipboardList,
   Flame,
   Hand,
@@ -141,6 +142,7 @@ export interface SessionComposerFooterProps {
   sessionLinks?: readonly SessionLinkDraftItem[];
   sessionLinkCapable?: boolean;
   onOpenSessionLink?: () => void;
+  onOpenPrompts?: () => void;
   onEditSessionLink?: (item: SessionLinkDraftItem) => void;
   onRemoveSessionLink?: (linkId: string) => void;
   sttEnabled: boolean;
@@ -451,6 +453,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
     sessionLinks = [],
     sessionLinkCapable = true,
     onOpenSessionLink,
+    onOpenPrompts,
     onEditSessionLink,
     onRemoveSessionLink,
     sttEnabled,
@@ -528,6 +531,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
     xagentActive,
     sessionLinkCapable,
     sessionLinkActive: sessionLinks.length > 0,
+    promptsSupported: Boolean(onOpenPrompts),
     sttEnabled,
     sttActive,
     isOverThreeLines,
@@ -955,6 +959,24 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                                 }}
                               />
                             ),
+                            prompts: onOpenPrompts ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  haptics.impact('light');
+                                  setShowMore(false);
+                                  onOpenPrompts();
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition active:bg-bg-hover active:scale-[0.98]"
+                              >
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                                  <Bookmark size={14} className="text-ink-soft" />
+                                </span>
+                                <span className="min-w-0 flex-1 truncate whitespace-nowrap text-ink">
+                                  {t('composerSettingsActionPrompts')}
+                                </span>
+                              </button>
+                            ) : null,
                             sessionLink: onOpenSessionLink ? (
                               <button
                                 type="button"

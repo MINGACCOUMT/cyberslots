@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   ArrowUp,
+  Bookmark,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -60,6 +61,7 @@ import { TowerGlyph } from '../TowerPill';
 
 const ACTION_LABEL_KEYS: Partial<Record<ComposerActionId, MobileMsgKey>> = {
   plan: 'planMode',
+  prompts: 'composerSettingsActionPrompts',
   permission: 'permission',
   swarm: 'composerSettingsActionSwarm',
   tower: 'towerRailTitle',
@@ -96,6 +98,8 @@ function ActionGlyph({
   switch (action) {
     case 'plan':
       return <ClipboardList size={size} className={className} />;
+    case 'prompts':
+      return <Bookmark size={size} className={className} />;
     case 'permission':
       return <Hand size={size} className={className} />;
     case 'swarm':
