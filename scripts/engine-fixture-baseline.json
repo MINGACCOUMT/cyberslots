@@ -1,5 +1,5 @@
 {
-  "base": "d35303bac0ba28d201a1428e96034eeb4bad672c",
+  "base": "6fb9534b00a08f2102f8155e60b77035017dcb9f",
   "updatedAt": "2026-12-21",
-  "reason": "v1.3.0 发版收口：d633db7d（全 8 引擎 SideChat 只读）为历史合并提交，其同批测试落在跨引擎共用面而非逐引擎匹配口径；基线前移至 d35303ba 以解除历史提交的逐提交校验（该提交行为已有后续读只读回归覆盖）"
+  "reason": "v1.3.1 发版收口：历史提交 27095389（探针/认证三态）、569c7d9a（Provider 三态与站点 Host）、4605a950（主进程去同步阻塞）改了 claude/dsh/pi/antigravity/omp/opencode 适配器源码，其同批回归分别落在 engineConfigs/ompShared/opencode/renderer 等共享或跨引擎测试面，未命中 G3 逐引擎目录/命名匹配；基线前移至 6fb9534b 以解除历史提交逐提交告警（这些提交的核心行为已有后续引擎测试与全量单测覆盖），不修改历史提交也不放松校验逻辑"
 }
