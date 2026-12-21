@@ -529,4 +529,75 @@ describe('★ 数组文件：代次记在 sidecar，不再每次启动被重写'
     const afterSecond = JSON.parse(readFileSync(join(dir, 'races.json'), 'utf8')) as typeof migrated;
     expect(afterSecond.races[0]?.repairHistory?.[0]?.triggerReconciledPending).toBe(true);
   });
+
+  it('★ v4 → v5：收紧 settings.json 影子 git 旧默认 4GiB/2GiB 至 1GiB，保留用户自定义值并备份 .v4.bak', () => {
+    const LEGACY_MAX_BYTES = 4 * 1024 ** 3;
+    const LEGACY_MAX_REPO = 2 * 1024 ** 3;
+    const ONE_GIB = 1 * 1024 ** 3;
+
+    // 1. 双旧默认均迁为 1GiB
+    const v4Raw = JSON.stringify(
+      {
+        schemaVersion: 4,
+        shadowGit: {
+          maxFiles: 200_000,
+          maxBytes: LEGACY_MAX_BYTES,
+          minFreeBytes: 1.5 * 1024 ** 3,
+          maxRepoBytes: LEGACY_MAX_REPO,
+          allowDriveRoot: false,
+        },
+      },
+      null,
+      2,
+    );
+    writeFileSync(join(dir, 'settings.json'), v4Raw, 'utf8');
+    const r = migrateDataDirSchemas(dir, dirIo());
+    expect(r.failed).toEqual([]);
+    expect(r.migrated.map((m) => m.file)).toEqual(['settings.json']);
+    expect(readFileSync(join(dir, 'settings.json.v4.bak'), 'utf8')).toBe(v4Raw);
+    const after = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as {
+      schemaVersion: number;
+      shadowGit: { maxBytes: number; maxRepoBytes: number; maxFiles: number };
+    };
+    expect(after.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(after.shadowGit.maxBytes).toBe(ONE_GIB);
+    expect(after.shadowGit.maxRepoBytes).toBe(ONE_GIB);
+    expect(after.shadowGit.maxFiles).toBe(200_000);
+
+    // 2. 用户自定义值（非旧默认）原样保留
+    const custom = runMigrations({
+      schemaVersion: 4,
+      shadowGit: {
+        maxFiles: 50_000,
+        maxBytes: 8 * 1024 ** 3,
+        minFreeBytes: 1024 ** 3,
+        maxRepoBytes: 512 * 1024 ** 2,
+        allowDriveRoot: true,
+      },
+    });
+    const customSg = (custom.data as { shadowGit: Record<string, unknown> }).shadowGit;
+    expect(customSg.maxBytes).toBe(8 * 1024 ** 3);
+    expect(customSg.maxRepoBytes).toBe(512 * 1024 ** 2);
+    expect(customSg.allowDriveRoot).toBe(true);
+
+    // 3. 幂等：二次运行不重复迁移，不覆写备份
+    const r2 = migrateDataDirSchemas(dir, dirIo());
+    expect(r2.migrated).toEqual([]);
+    expect(r2.failed).toEqual([]);
+
+    // 4. 部分命中：仅 maxBytes 命中旧默认时保留自定义 maxRepoBytes；反之亦然
+    const onlyBytes = runMigrations({
+      schemaVersion: 4,
+      shadowGit: { maxBytes: LEGACY_MAX_BYTES, maxRepoBytes: 3 * 1024 ** 3 },
+    }).data as { shadowGit: { maxBytes: number; maxRepoBytes: number } };
+    expect(onlyBytes.shadowGit.maxBytes).toBe(ONE_GIB);
+    expect(onlyBytes.shadowGit.maxRepoBytes).toBe(3 * 1024 ** 3);
+
+    const onlyRepo = runMigrations({
+      schemaVersion: 4,
+      shadowGit: { maxBytes: 512 * 1024 ** 2, maxRepoBytes: LEGACY_MAX_REPO },
+    }).data as { shadowGit: { maxBytes: number; maxRepoBytes: number } };
+    expect(onlyRepo.shadowGit.maxBytes).toBe(512 * 1024 ** 2);
+    expect(onlyRepo.shadowGit.maxRepoBytes).toBe(ONE_GIB);
+  });
 });

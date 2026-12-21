@@ -299,12 +299,13 @@ export function sanitizeShadowGitSettings(raw: unknown, defaults: ShadowGitSetti
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaults;
   const r = raw as Record<string, unknown>;
   const num = (v: unknown, fallback: number): number =>
-    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : fallback;
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? Math.round(v) : fallback;
   return {
     maxFiles: num(r.maxFiles, defaults.maxFiles),
     maxBytes: num(r.maxBytes, defaults.maxBytes),
     minFreeBytes: num(r.minFreeBytes, defaults.minFreeBytes),
     maxRepoBytes: num(r.maxRepoBytes, defaults.maxRepoBytes),
+    maxFileBytes: num(r.maxFileBytes, defaults.maxFileBytes ?? 10 * 1024 * 1024),
     allowDriveRoot: typeof r.allowDriveRoot === 'boolean' ? r.allowDriveRoot : defaults.allowDriveRoot,
   };
 }

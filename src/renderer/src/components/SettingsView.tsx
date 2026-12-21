@@ -157,7 +157,7 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
   storage: [
     'dataDir', 'dataDirCurrent', 'dataDirHint', 'dataDirPick', 'dataDirReset',
     'storageUsage', 'storageUsageTotal', 'storageUsageHint',
-    'storageRescan', 'storageShadowClean', 'storageShadowGc',
+    'storageRescan', 'storageShadowClean', 'storageShadowGc', 'storageShadowPruneArchived', 'storageShadowManage',
     'storageCatShadow', 'storageCatMessages', 'storageCatChanges', 'storageCatPasted',
     'storageCatBrowser', 'storageCatLogs', 'storageCatSkills',
     'storageCatScratch', 'storageCatChromium', 'storageCatOther',

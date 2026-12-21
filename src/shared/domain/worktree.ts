@@ -71,12 +71,14 @@ export interface ShadowRefusal {
 export interface ShadowGitSettings {
   /** 单 root 工作树文件数上限，超出拒用影子 git（默认 200_000）。 */
   maxFiles: number;
-  /** 单 root 工作树字节上限，超出拒用影子 git（默认 4GB）。 */
+  /** 单 root 工作树字节上限，超出拒用影子 git（默认 1GB）。 */
   maxBytes: number;
   /** userData 所在盘最小空闲字节，低于则跳过快照（默认 1.5GB）。 */
   minFreeBytes: number;
-  /** 单影子仓库体积上限，超出转拒绝态（默认 2GB）。 */
+  /** 单影子仓库体积上限，超出转拒绝态（默认 1GB）。 */
   maxRepoBytes: number;
+  /** 单文件体积上限，超出跳过影子快照并原地冻结已跟踪项（默认 10MB，0 = 关闭）。 */
+  maxFileBytes?: number;
   /** 允许盘根 cwd（E:\ 等）启用影子 git（默认 false = 盘根直接拒用）。 */
   allowDriveRoot: boolean;
 }

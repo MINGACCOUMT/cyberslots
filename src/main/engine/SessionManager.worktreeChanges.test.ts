@@ -236,4 +236,164 @@ describe('SessionManager worktree / 工作区切根 ShadowGit 同步', () => {
     await sm.worktreeManageRemoveCheckout({ path: heldWt });
     expect(existsSync(join(shadowRepoDir(heldWt), 'HEAD'))).toBe(true);
   });
+
+  it('6. 仅剩已终态赛马角色会话（meta.worktree 缺失、familyLinked）时，删除检出不阻断影子库销毁', async () => {
+    const { sm, seam } = setupSM();
+    const rootBase = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-race-leak-')));
+    dirs.push(rootBase);
+    const wtPath = makeWorkDir(rootBase, 'wt-race-dead');
+
+    await seam.changes.onTurnStart('race-role-1', wtPath);
+    expect(existsSync(join(shadowRepoDir(wtPath), 'HEAD'))).toBe(true);
+    injectWorkSession(seam, 'race-role-1', { cwd: wtPath, raceId: 'race-1' });
+
+    vi.spyOn(worktreeService, 'manageRemoveCheckout').mockResolvedValue({ branch: 'cs/race', branchKept: false });
+    await sm.worktreeManageRemoveCheckout({ path: wtPath });
+    expect(existsSync(shadowRepoDir(wtPath))).toBe(false);
+  });
+
+  it('7. SessionManager.delete 删除含 entry.relCwd 子目录 worktree 宿主后销毁已终态派生子目录影子库，但在跑派生会话仍受保护；归档宿主向派生子会话继承归档态', async () => {
+    const { sm, seam } = setupSM();
+    const rootBase = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-relcwd-del-')));
+    dirs.push(rootBase);
+    const sourceRepo = makeWorkDir(rootBase, 'mono');
+    const wtRoot = makeWorkDir(rootBase, 'wt-mono');
+    const wtSub = makeWorkDir(wtRoot, 'packages/web');
+
+    // 7a. 宿主归档后，隐藏派生子会话在 listShadowRepos 中必须继承归档态（归类为 archived 而非 active）
+    await seam.changes.onTurnStart('race-archived', wtSub);
+    injectWorkSession(seam, 'host-arch', { cwd: wtSub, archived: true });
+    injectWorkSession(seam, 'race-archived', { cwd: wtSub, raceId: 'r-arch', parentId: 'host-arch' });
+    const repos = await sm.listShadowRepos();
+    const subRepo = repos.find((r) => r.root === wtSub);
+    expect(subRepo?.status).toBe('archived');
+    expect(subRepo?.activeSessions).toBe(0);
+
+    // 7b. 删除宿主会话并物理清理 worktree 后，若派生角色在跑（status=running）则保护影子库；若已终态（idle）则销毁
+    const wtRoot2 = makeWorkDir(rootBase, 'wt-mono-2');
+    const wtSub2 = makeWorkDir(wtRoot2, 'packages/app');
+    await seam.changes.onTurnStart('race-busy', wtSub2);
+    expect(existsSync(join(shadowRepoDir(wtSub2), 'HEAD'))).toBe(true);
+    injectWorkSession(seam, 'host-del-1', {
+      cwd: wtSub2,
+      worktree: {
+        branch: 'cs/sub1',
+        entries: [
+          {
+            sourceRepo,
+            repoRoot: sourceRepo,
+            branch: 'cs/sub1',
+            path: wtRoot2,
+            relCwd: 'packages/app',
+            managed: true,
+            baseCommit: 'abc',
+          },
+        ],
+      },
+    });
+    injectWorkSession(seam, 'race-busy', { cwd: wtSub2, raceId: 'r-busy', parentId: 'host-del-1', status: 'running' });
+
+    const cleanupSpy = vi.spyOn(worktreeService, 'cleanup').mockImplementation(async (wt) => {
+      for (const e of wt.entries) rmSync(e.path, { recursive: true, force: true });
+    });
+    cleanups.push(() => cleanupSpy.mockRestore());
+
+    await sm.delete('host-del-1');
+    // 派生子会话仍在 running → 保护影子库不误删（delete() 已 await 清理完成，无需 setTimeout）
+    expect(existsSync(join(shadowRepoDir(wtSub2), 'HEAD'))).toBe(true);
+
+    // 派生角色已终态（idle）→ 删除新宿主后物理清理成功即确定性销毁子目录影子库
+    const wtRoot3 = makeWorkDir(rootBase, 'wt-mono-3');
+    const wtSub3 = makeWorkDir(wtRoot3, 'packages/api');
+    await seam.changes.onTurnStart('race-idle', wtSub3);
+    expect(existsSync(join(shadowRepoDir(wtSub3), 'HEAD'))).toBe(true);
+    injectWorkSession(seam, 'host-del-2', {
+      cwd: wtSub3,
+      worktree: {
+        branch: 'cs/sub2',
+        entries: [
+          {
+            sourceRepo,
+            repoRoot: sourceRepo,
+            branch: 'cs/sub2',
+            path: wtRoot3,
+            relCwd: 'packages/api',
+            managed: true,
+            baseCommit: 'abc',
+          },
+        ],
+      },
+    });
+    injectWorkSession(seam, 'race-idle', { cwd: wtSub3, raceId: 'r-idle', parentId: 'host-del-2', status: 'idle' });
+    await sm.delete('host-del-2');
+    expect(existsSync(shadowRepoDir(wtSub3))).toBe(false);
+  });
+
+  it('8. 无 parentId 或自指成环的非活跃派生会话自动归档分类；多会话共享 worktree 时任一在跑均阻断删除检出', async () => {
+    const { sm, seam } = setupSM();
+    const rootBase = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-orphan-derived-')));
+    dirs.push(rootBase);
+    const dirNoParent = makeWorkDir(rootBase, 'no-parent');
+    const dirCycle = makeWorkDir(rootBase, 'cycle-parent');
+
+    await seam.changes.onTurnStart('race-noparent', dirNoParent);
+    await seam.changes.onTurnStart('race-cycle-a', dirCycle);
+    injectWorkSession(seam, 'race-noparent', { cwd: dirNoParent, raceId: 'r-orphan' });
+    injectWorkSession(seam, 'race-cycle-a', { cwd: dirCycle, raceId: 'r-cyc', parentId: 'race-cycle-b' });
+    injectWorkSession(seam, 'race-cycle-b', { cwd: dirCycle, raceId: 'r-cyc', parentId: 'race-cycle-a' });
+
+    const repos = await sm.listShadowRepos();
+    expect(repos.find((r) => r.root === dirNoParent)?.status).toBe('archived');
+    expect(repos.find((r) => r.root === dirCycle)?.status).toBe('archived');
+
+    // 多会话共享第二仓 worktree：第一个 holder 空闲、第二个共享会话正在执行（cwd 在第一仓，worktree.entries 含第二仓）→ 必须阻断删检出
+    const repoA = makeWorkDir(rootBase, 'repo-a');
+    const repoB = makeWorkDir(rootBase, 'repo-b');
+    const wtA = makeWorkDir(rootBase, 'wt-a');
+    const wtB = makeWorkDir(rootBase, 'wt-b');
+    const sharedWt = {
+      branch: 'cs/shared',
+      entries: [
+        { sourceRepo: repoA, repoRoot: repoA, branch: 'cs/shared', path: wtA, managed: true, baseCommit: 'a1' },
+        { sourceRepo: repoB, repoRoot: repoB, branch: 'cs/shared', path: wtB, managed: true, baseCommit: 'b1' },
+      ],
+    };
+    injectWorkSession(seam, 'holder-idle', { cwd: wtA, worktree: sharedWt, status: 'idle' });
+    injectWorkSession(seam, 'holder-busy', { cwd: wtA, worktree: sharedWt, status: 'running' });
+
+    await expect(sm.worktreeManageRemoveCheckout({ path: wtB })).rejects.toThrow(/执行中|running/);
+  });
+
+  it('9. fork/切引擎活跃宿主 S1(parentId: S0) 的派生子会话在 S0 归档或删除后仍保持 active 并被 gcLiveSessionIdsForRoot 保活', async () => {
+    const { sm, seam } = setupSM();
+    const rootBase = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-fork-host-')));
+    dirs.push(rootBase);
+    const dirArchivedAncestor = makeWorkDir(rootBase, 'fork-from-archived');
+    const dirDeletedAncestor = makeWorkDir(rootBase, 'fork-from-deleted');
+
+    // 场景 A：S0 已归档 ← 活跃 fork 宿主 S1(parentId: S0, 非派生) ← 派生角色 R1(parentId: S1)
+    await seam.changes.onTurnStart('r1-derived', dirArchivedAncestor);
+    injectWorkSession(seam, 's0-archived', { cwd: dirArchivedAncestor, archived: true });
+    injectWorkSession(seam, 's1-fork-active', { cwd: dirArchivedAncestor, parentId: 's0-archived', archived: false });
+    injectWorkSession(seam, 'r1-derived', { cwd: dirArchivedAncestor, raceId: 'race-fork', parentId: 's1-fork-active' });
+
+    // 场景 B：S0 已删除 ← 活跃切引擎宿主 S2(parentId: 's0-gone') ← 派生角色 R2(parentId: S2)
+    await seam.changes.onTurnStart('r2-derived', dirDeletedAncestor);
+    injectWorkSession(seam, 's2-switch-active', { cwd: dirDeletedAncestor, parentId: 's0-gone', archived: false });
+    injectWorkSession(seam, 'r2-derived', { cwd: dirDeletedAncestor, raceId: 'race-switch', parentId: 's2-switch-active' });
+
+    const repos = await sm.listShadowRepos();
+    const repoA = repos.find((r) => r.root === dirArchivedAncestor);
+    const repoB = repos.find((r) => r.root === dirDeletedAncestor);
+    expect(repoA?.status).toBe('active');
+    expect(repoA?.activeSessions).toBe(2); // s1-fork-active + r1-derived
+    expect(repoB?.status).toBe('active');
+    expect(repoB?.activeSessions).toBe(2); // s2-switch-active + r2-derived
+
+    // gcLiveSessionIdsForRoot 必须同样包含 R1 与 R2，绝不被 prune-archived / gc 误裁
+    const liveA = [...(seam.changes.gcLiveSessionIdsForRoot?.(dirArchivedAncestor) ?? [])];
+    const liveB = [...(seam.changes.gcLiveSessionIdsForRoot?.(dirDeletedAncestor) ?? [])];
+    expect(liveA).toContain('r1-derived');
+    expect(liveB).toContain('r2-derived');
+  });
 });

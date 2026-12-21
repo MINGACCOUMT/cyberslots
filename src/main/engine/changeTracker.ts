@@ -74,6 +74,7 @@ import type { SessionChangeDiff, SessionChangeEntry, SessionRevertResult, UndoPr
 import type { RaceBuilderChangeSummary, RaceBuilderRevertResult } from '@shared/race';
 import type { ShadowGitSettings, ShadowRefusal, ToolCallStatus } from '@shared/types';
 import * as fallback from './changeTrackerFallback';
+import { L } from '../i18n';
 import { log } from '../log/logger';
 import { pathKeyOf, pathOpsForPaths } from '../util/pathFlavor';
 import { readBaselineGitHead } from '../worktree/sessionGitState';
@@ -88,8 +89,11 @@ import {
   pruneForeignHistoricalE3Entries,
   relKeyOf,
   type HistoricalRecoveryStats,
+  type KeepHashMode,
 } from './changeTrackerHistorical';
 import { isDriveRoot, ShadowGit, type ShadowOpContext } from './shadowGit';
+import { sweepShadowRepos } from './shadowGitGc';
+import { collectGcKeepHashesInLock, EphemeralHashPinStore } from './shadowGitStaging';
 import { generateTraceId, shadowEventBus } from './shadowGitObserver';
 import { absorbInTracker, linkInTracker } from './changeTrackerAbsorb';
 import { collectLinkedDescendants } from './changeTrackerClaimArbiter';
@@ -190,6 +194,8 @@ export class ChangeTracker {
   /** 在途 rebindRoot（换根快照是异步的）：onTurnStart/scanTurnEnd/list 必须先等它，
    *  否则「清账 → 快照」窗口内的回合扫描会读到空 pending，整回合归属丢失。 */
   private readonly rebinds = new Map<string, Promise<void>>();
+  /** sessionId → 在途/排队中 rebindRoot 的全部目标 root 集合（供并发 GC / 手动清仓判忙）。 */
+  private readonly rebindTargets = new Map<string, Set<string>>();
   /** 已删除会话墓碑：rebind 快照期间会话被删除时，不再重建孤儿台账。 */
   private readonly deleted = new Set<string>();
   /** 会话 × toolCallId → 本回合可写文件工具的起止窗口（回合结束消费后清理）。 */
@@ -238,12 +244,50 @@ export class ChangeTracker {
   sessionWorkspaceRootsFor?: (sessionId: string) => readonly string[] | undefined;
   /** 会话归档状态回调（SessionManager 注入）：归档会话不参与活跃跨会话冲突仲裁与计数，但仍保留自身历史查看。 */
   isSessionArchived?: (sessionId: string) => boolean;
+  /** 锁内 GC 活跃会话快照回调（SessionManager 注入，含派生会话有效归档继承）：消除异步等待与锁排队期间新会话/取消归档会话被误裁。 */
+  gcLiveSessionIdsForRoot?: (root: string) => Iterable<string>;
   /** 变更家族根解析回调（SessionChangeRollupCoordinator 注入）：宿主 ↔ Builder ↔ XAgent 同家族免互斥。 */
   changeFamilyRootFor?: (sessionId: string) => string | undefined;
   /** 台账产生可见变化回调（注入协调器做家族上卷 + 250ms 节流失效推送）。 */
   onChangesVisible?: (sessionId: string) => void;
   /** 受控后台原生子代理归因段：复用 onTurnStart/PendingTurn 串行链，独立于主回合开关。 */
   private readonly backgroundAttributions = new Map<string, string>();
+  /** 刚拍完但尚在 await 途中未落账的快照 hash 临时固定表（契约 615）。 */
+  private readonly ephemeralPins = new EphemeralHashPinStore();
+
+  /** 临时固定一个刚拍好的快照 tree hash；返回的释放函数幂等，必须在 finally 中调用。 */
+  pinEphemeralHash(root: string, hash: string | null | undefined): () => void {
+    return this.ephemeralPins.pin(root, hash);
+  }
+
+  /** 判断某 root 当前是否存在在途回合/换根/扫描/临时固定 hash —— 存在时禁止 GC 清空 index（契约 615）。 */
+  private hasActiveTurnWorkForRoot(root: string): boolean {
+    return this.ephemeralPins.hasActiveTurnWorkForRoot(root, {
+      inFlightTurnStarts: this.inFlightTurnStarts,
+      closedInFlightStarts: this.closedInFlightStarts,
+      pendingTurns: this.pendingTurns,
+      closedPendings: this.closedPendings,
+      scanningPendings: this.scanningPendings,
+      rebinds: this.rebinds,
+      rebindTargets: this.rebindTargets,
+      sessionRoots: this.sessionRoots,
+      sessionCwdFor: this.sessionCwdFor,
+    });
+  }
+
+  private hasActiveTurnWorkForRepo(name: string): boolean {
+    return this.ephemeralPins.hasActiveTurnWorkForRepoName(name, {
+      inFlightTurnStarts: this.inFlightTurnStarts,
+      closedInFlightStarts: this.closedInFlightStarts,
+      pendingTurns: this.pendingTurns,
+      closedPendings: this.closedPendings,
+      scanningPendings: this.scanningPendings,
+      rebinds: this.rebinds,
+      rebindTargets: this.rebindTargets,
+      sessionRoots: this.sessionRoots,
+      sessionCwdFor: this.sessionCwdFor,
+    });
+  }
 
   constructor() {
     this.shadow.onRefused = (root, refusal) => this.onShadowRefused?.(root, refusal);
@@ -324,6 +368,8 @@ export class ChangeTracker {
         const gen = this.pendingTurnGen.get(sessionId) ?? 0;
         const baselineHeadPromise = !s.baselineHash ? readBaselineGitHead(root).catch(() => undefined) : undefined;
         const hash = await this.shadow.snapshot(root, { sessionId, caller: 'onTurnStart' });
+        const releaseHashPin = this.pinEphemeralHash(root, hash);
+        try {
         const isStale = (): boolean =>
           this.sessions.get(sessionId) !== s ||
           this.sessionRoots.get(sessionId) !== root ||
@@ -433,6 +479,9 @@ export class ChangeTracker {
           }
         }
         if (dirty) this.persist(sessionId);
+        } finally {
+          releaseHashPin();
+        }
       } finally {
         if (this.inFlightTurnStarts.get(sessionId)?.id === inFlight.id) {
           this.inFlightTurnStarts.delete(sessionId);
@@ -931,6 +980,10 @@ export class ChangeTracker {
     messageId: string,
     opts?: { signal?: AbortSignal; isMessageAlive?: () => boolean; shareRunningTurn?: boolean },
   ): Promise<void> {
+    // 同步入口即持活跃操作租约，覆盖 awaitRebind 交接窗与 snapshot 微任务跳，彻底阻断并发 destroyShadowRepo 穿透。
+    const releaseActiveOp = this.ephemeralPins.beginActiveOp(root);
+    let releaseMarkPin: (() => void) | undefined;
+    try {
     await this.awaitRebind(sessionId);
     this.ensureLoaded(sessionId);
     this.ensureCanonicalPaths(sessionId, root);
@@ -951,6 +1004,7 @@ export class ChangeTracker {
       pending.closed !== true &&
       pending.seq !== undefined;
     const hash = await this.shadow.snapshot(root, { sessionId, caller: 'markPrompt' });
+    releaseMarkPin = this.pinEphemeralHash(root, hash);
     if (!hash) return;
     if (opts?.signal?.aborted) return;
     if (opts?.isMessageAlive && !opts.isMessageAlive()) return;
@@ -981,6 +1035,10 @@ export class ChangeTracker {
     });
     if (s.marks.length > MAX_MARKS) s.marks.splice(0, s.marks.length - MAX_MARKS);
     this.persist(sessionId);
+    } finally {
+      releaseMarkPin?.();
+      releaseActiveOp();
+    }
   }
 
   /** 丢弃某个提问的快照标记（steer 注入失败时清理孤儿标记，避免台账堆积）。 */
@@ -1214,9 +1272,14 @@ export class ChangeTracker {
       rebindInFlight: InFlightTurnStart | undefined,
       startDiscardGen: number,
     ): Promise<void> => {
+      let releaseRebindPin: (() => void) | undefined;
       try {
         const [hash, gitHead] = await Promise.all([
-          this.shadow.snapshot(root, { sessionId, caller: 'rebindRoot' }),
+          this.shadow.snapshot(root, { sessionId, caller: 'rebindRoot' }).then((h) => {
+            // 快照返回瞬间立即 pin，严禁等到 readBaselineGitHead 完成后再固定（防并发 GC 误清松散 tree，契约 615）。
+            releaseRebindPin = this.pinEphemeralHash(root, h);
+            return h;
+          }),
           readBaselineGitHead(root).catch(() => undefined),
         ]);
         if (!hash || this.deleted.has(sessionId)) {
@@ -1263,6 +1326,7 @@ export class ChangeTracker {
         }
         this.persist(sessionId);
       } finally {
+        releaseRebindPin?.();
         if (rebindInFlight) {
           if (this.inFlightTurnStarts.get(sessionId)?.id === rebindInFlight.id) {
             this.inFlightTurnStarts.delete(sessionId);
@@ -1291,11 +1355,17 @@ export class ChangeTracker {
           await finishSnapshot(prep.rebindInFlight, prep.startDiscardGen);
         });
     }
+    const targetBag = this.rebindTargets.get(sessionId) ?? new Set<string>();
+    targetBag.add(root);
+    this.rebindTargets.set(sessionId, targetBag);
     this.rebinds.set(sessionId, next);
     void next
       .catch(() => undefined)
       .finally(() => {
-        if (this.rebinds.get(sessionId) === next) this.rebinds.delete(sessionId);
+        if (this.rebinds.get(sessionId) === next) {
+          this.rebinds.delete(sessionId);
+          this.rebindTargets.delete(sessionId);
+        }
       });
     return next;
   }
@@ -1309,7 +1379,7 @@ export class ChangeTracker {
   // ---------------------------------------------------- shadow repo 维护
 
   /** 该会话台账（含进行中回合、未扫回合与同根挂接子会话）引用的全部快照 tree hash —— 安全 gc 的保活集。 */
-  keepHashes(sessionId: string, opts?: { root?: string; visited?: Set<string> }): string[] {
+  keepHashes(sessionId: string, opts?: { root?: string; visited?: Set<string>; mode?: KeepHashMode }): string[] {
     return collectSessionKeepHashes(sessionId, opts, {
       ensureLoaded: (id) => this.ensureLoaded(id),
       sessions: this.sessions,
@@ -1325,52 +1395,99 @@ export class ChangeTracker {
   /** 最后一个同 root 会话删除后整仓销毁（引用计数判定在调用方）。 */
   async destroyRoot(root: string): Promise<void> {
     await this.shadow.destroy(root);
+    this.clearDiffCaches();
     log.info('changes', 'shadow repo destroyed (last session of root deleted)', { root });
   }
 
-  /** 只有显式清理模式才允许删除无活引用的整个影子仓库。 */
+  /** 磁盘上现存的影子仓库目录名清单（供存储页巡检）。 */
+  listShadowRepos(): Promise<string[]> {
+    return this.shadow.listRepos();
+  }
+
+  /** 按目录名整仓删除指定影子仓库（锁内复核在途回合/回退/换根消 TOCTOU，同步清 diff 缓存并返回真实释放字节数）。 */
+  async destroyShadowRepo(name: string): Promise<number> {
+    const freed = await this.shadow.destroyRepo(name, {
+      beforeRemove: () => {
+        if (this.hasActiveTurnWorkForRepo(name)) {
+          throw new Error(
+            L(
+              '该工作区有回合正在执行，请等待结束后再清除快照库',
+              'This workspace has an active turn — finish it before clearing snapshots',
+            ),
+          );
+        }
+      },
+    });
+    this.clearDiffCaches();
+    return freed;
+  }
+
+  /** 只有显式清理模式才允许删除无活引用的整个影子仓库（单仓容错不中止全轮清扫）。 */
   async sweepShadow(
     liveRoots: ReadonlySet<string>,
     opts: { removeOrphans: boolean },
   ): Promise<{ removedRepos: number; removedTmpPacks: number; freedBytes: number; removedRepoNames: string[] }> {
-    const liveNames = new Set<string>();
-    for (const root of liveRoots) if (root) liveNames.add(ShadowGit.repoNameFor(root));
-    let removedTmpPacks = 0, freedBytes = 0;
-    const removedRepoNames: string[] = [];
-    for (const name of await this.shadow.listRepos()) {
-      if (opts.removeOrphans && !liveNames.has(name)) {
-        freedBytes += await this.shadow.destroyRepo(name);
-        removedRepoNames.push(name);
-      } else {
-        const t = await this.shadow.cleanStaleTmpPacks(name);
-        removedTmpPacks += t.removed;
-        freedBytes += t.freedBytes;
-      }
-    }
-    return { removedRepos: removedRepoNames.length, removedTmpPacks, freedBytes, removedRepoNames };
+    const res = await sweepShadowRepos({
+      liveRoots,
+      removeOrphans: opts.removeOrphans,
+      listRepos: () => this.shadow.listRepos(),
+      hasActiveWorkForRepo: (name) => this.hasActiveTurnWorkForRepo(name),
+      destroyRepo: (name) => this.destroyShadowRepo(name),
+      cleanStaleTmpPacks: (name) => this.shadow.cleanStaleTmpPacks(name),
+    });
+    if (res.removedRepos > 0) this.clearDiffCaches();
+    return res;
   }
 
   /** 安全 gc（refs 投影 + gc --prune=now；详见 ShadowGit.gc）。
    *
-   *  **sessionId 去重**：同一工作区下多会话共享影子仓库，需合并各会话的
-   *  keepHashes 并去重（hash 集合可能重复，如基线相同/回合重叠）。
-   *  **日志完备**：传入的 sessionId 列表与最终保活的 hash 数量必须可追溯，
-   *  方便排查「某个 hash 是否被漏保导致悬空」的问题（2026-09-30 事故根因）。
+   *  **锁内动态采集**：把 `keepHashes` 采集做成回调传入 `shadow.gc()`，在 `shadow.lock(root)` 内
+   *  连同 `gcLiveSessionIdsForRoot`、`ephemeralPinnedHashes` 与全部在途回合会话现算保活集（契约 615）。
    */
-  async gcShadow(root: string, keepSessionIds: string[]): Promise<{ beforeBytes: number; afterBytes: number } | null> {
-    const hashSet = new Set<string>();
-    for (const id of keepSessionIds) {
-      const hashes = this.keepHashes(id, { root });
-      for (const h of hashes) hashSet.add(h);
-    }
-    const hashes = [...hashSet];
-    const result = await this.shadow.gc(root, hashes, { caller: 'gcShadow' });
+  async gcShadow(
+    root: string,
+    keepSessionIds: string[],
+    opts?: {
+      modes?: ReadonlyMap<string, KeepHashMode>;
+      dropSessionIds?: ReadonlySet<string>;
+      skipIfUnchanged?: boolean;
+      caller?: string;
+    },
+  ): Promise<{ beforeBytes: number; afterBytes: number; skippedLowDisk?: boolean; skippedUnchanged?: boolean } | null> {
+    let lastHashCount = 0;
+    let lastSessionCount = keepSessionIds.length;
+    const collect = (): string[] => {
+      const { hashes, sessionCount } = collectGcKeepHashesInLock({
+        root,
+        keepSessionIds,
+        modes: opts?.modes,
+        dropSessionIds: opts?.dropSessionIds,
+        liveSessionIdsForRoot: this.gcLiveSessionIdsForRoot,
+        keepHashes: (sid, mode) => this.keepHashes(sid, { root, mode }),
+        ephemeralPins: this.ephemeralPins,
+        pendingTurns: this.pendingTurns,
+        closedPendings: this.closedPendings,
+        scanningPendings: this.scanningPendings,
+        sessionRoots: this.sessionRoots,
+        sessionCwdFor: this.sessionCwdFor,
+      });
+      lastHashCount = hashes.length;
+      lastSessionCount = sessionCount;
+      return hashes;
+    };
+    const result = await this.shadow.gc(root, collect, {
+      caller: opts?.caller ?? 'gcShadow',
+      canClearEmptyIndex: () => !this.hasActiveTurnWorkForRoot(root),
+      skipIfUnchanged: opts?.skipIfUnchanged,
+    });
     log.info('changes', 'shadow git gc done', {
       root,
-      sessionIds: keepSessionIds.length,
-      keptHashes: hashes.length,
+      sessionIds: lastSessionCount,
+      keptHashes: lastHashCount,
       beforeBytes: result?.beforeBytes ?? 0,
       afterBytes: result?.afterBytes ?? 0,
+      ...(result?.skippedLowDisk ? { skippedLowDisk: true } : {}),
+      ...(result?.skippedUnchanged ? { skippedUnchanged: true } : {}),
     });
     return result;
   }
@@ -1873,6 +1990,7 @@ export class ChangeTracker {
       relOf: (root, abs) => this.relOf(root, abs),
       turnsFor: (root, rel) => this.turnsFor(root, rel),
       isGitInvisible: (root, abs) => this.isGitInvisible(root, abs),
+      pinSnapshotHash: (root, hash) => this.pinEphemeralHash(root, hash),
     };
   }
 
@@ -1903,6 +2021,8 @@ export class ChangeTracker {
       bumpLifecycleGen: (sessionId) => this.bumpLifecycleGen(sessionId),
       isSessionArchived: this.isSessionArchived,
       changeFamilyRootFor: (id) => this.changeFamilyRootFor?.(id),
+      pinSnapshotHash: (root, hash) => this.pinEphemeralHash(root, hash),
+      beginActiveOp: (root) => this.ephemeralPins.beginActiveOp(root),
     };
   }
 

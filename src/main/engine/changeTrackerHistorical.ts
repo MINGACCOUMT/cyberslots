@@ -5,6 +5,7 @@
  * 保持纯逻辑零 Electron 依赖、无环依赖，并使核心归因模块维持在架构体量预算内。
  */
 
+import { lstat } from 'node:fs/promises';
 import { win32 } from 'node:path';
 
 import type { SessionChangeEntry } from '@shared/ipc';
@@ -20,7 +21,8 @@ import {
   shellPathMatches,
   successfulSubagentEdits,
 } from './fileMutationRisk';
-import { isOutsideRootRel, normRel } from './changeTrackerSemantic';
+import { isOutsideRootRel, matchesFileBlobHash, normRel } from './changeTrackerSemantic';
+import { DEFAULT_MAX_FILE_BYTES } from './shadowGitStaging';
 import {
   countActiveFamilyMembers,
   isOtherChangeSession,
@@ -348,10 +350,13 @@ function buildLegacyTurnMatcher(
   };
 }
 
+/** 快照保活档位：full=全量（基线+marks+turns+safety）；baseline-only=仅基线与在途回合（7–30天已归档）；none=不保活（>30天已归档或已删死 worktree）。 */
+export type KeepHashMode = 'full' | 'baseline-only' | 'none';
+
 /** 按 root 与会话维度提取快照保活集（供 ChangeTracker.keepHashes 委托，确保多根与 legacy 回合不丢保活）。 */
 export function collectSessionKeepHashes(
   sessionId: string,
-  opts: { root?: string; visited?: Set<string> } | undefined,
+  opts: { root?: string; visited?: Set<string>; mode?: KeepHashMode } | undefined,
   deps: {
     ensureLoaded: (id: string) => void;
     sessions: ReadonlyMap<string, SessionState>;
@@ -363,6 +368,8 @@ export function collectSessionKeepHashes(
     relOf: (r: string, abs: string) => string;
   },
 ): string[] {
+  const mode: KeepHashMode = opts?.mode ?? 'full';
+  if (mode === 'none') return [];
   const visited = opts?.visited ?? new Set<string>();
   if (visited.has(sessionId)) return [];
   visited.add(sessionId);
@@ -376,35 +383,39 @@ export function collectSessionKeepHashes(
   if (s) {
     if (sameRoot) {
       if (s.baselineHash) out.add(s.baselineHash);
-      for (const m of s.marks) out.add(m.hash);
-      if (s.lastUndoSafety) out.add(s.lastUndoSafety.hash);
-    }
-    let legacyMatcher: ReturnType<typeof buildLegacyTurnMatcher> | undefined;
-    for (const t of s.turns) {
-      if (!targetRootKey) {
-        out.add(t.before);
-        out.add(t.after);
-        continue;
+      if (mode === 'full') {
+        for (const m of s.marks) out.add(m.hash);
+        if (s.lastUndoSafety) out.add(s.lastUndoSafety.hash);
       }
-      if (t.root !== undefined) {
-        if (pathKeyOf(t.root) === targetRootKey) {
+    }
+    if (mode === 'full') {
+      let legacyMatcher: ReturnType<typeof buildLegacyTurnMatcher> | undefined;
+      for (const t of s.turns) {
+        if (!targetRootKey) {
+          out.add(t.before);
+          out.add(t.after);
+          continue;
+        }
+        if (t.root !== undefined) {
+          if (pathKeyOf(t.root) === targetRootKey) {
+            out.add(t.before);
+            out.add(t.after);
+          }
+          continue;
+        }
+        legacyMatcher ??= buildLegacyTurnMatcher(
+          s,
+          targetRoot!,
+          deps.relOf,
+          knownRoot,
+          deps.sessionWorkspaceRootsFor?.(sessionId),
+        );
+        const cls = legacyMatcher.classify(t);
+        const matched = cls.inRootOnly > 0 || (sameRoot && cls.otherOnly === 0);
+        if (matched) {
           out.add(t.before);
           out.add(t.after);
         }
-        continue;
-      }
-      legacyMatcher ??= buildLegacyTurnMatcher(
-        s,
-        targetRoot!,
-        deps.relOf,
-        knownRoot,
-        deps.sessionWorkspaceRootsFor?.(sessionId),
-      );
-      const cls = legacyMatcher.classify(t);
-      const matched = cls.inRootOnly > 0 || (sameRoot && cls.otherOnly === 0);
-      if (matched) {
-        out.add(t.before);
-        out.add(t.after);
       }
     }
   }
@@ -422,7 +433,7 @@ export function collectSessionKeepHashes(
   if (s) {
     for (const [sourceId, sourceRoot] of s.linked) {
       if (targetRootKey && (!sourceRoot || pathKeyOf(sourceRoot) !== targetRootKey)) continue;
-      for (const h of collectSessionKeepHashes(sourceId, { root: opts?.root ?? sourceRoot, visited }, deps)) {
+      for (const h of collectSessionKeepHashes(sourceId, { root: opts?.root ?? sourceRoot, visited, mode }, deps)) {
         out.add(h);
       }
     }
@@ -878,4 +889,60 @@ export async function recoverHistoricalChangeEvidence(
     }
   }
   return { candidates: candidates.length, ...stats };
+}
+
+/** 查询当前磁盘上正被大文件/媒体过滤冻结的相对路径集合（兼容未实现该方法的单测替身）。 */
+export async function findCurrentlyShadowSkipped(
+  shadow: { checkCurrentlyShadowSkipped?: (root: string, rels: readonly string[]) => Promise<Set<string>> },
+  root: string,
+  rels: readonly string[],
+): Promise<Set<string>> {
+  if (rels.length === 0 || typeof shadow.checkCurrentlyShadowSkipped !== 'function') return new Set();
+  return shadow.checkCurrentlyShadowSkipped(root, rels);
+}
+
+/**
+ * 判定因大文件/媒体过滤而被影子索引原地冻结的路径，其真实磁盘内容是否已偏离 `expectedHash`。
+ * 超出 `maxFileBytes` 直接 fail-closed 判偏离（零大文件读盘开销）；未超限（如历史已跟媒体文件）走真实 blob hash 核验。
+ */
+export async function isFrozenShadowBlobMismatch(
+  shadow: { limits?: { maxFileBytes?: number } },
+  abs: string,
+  expectedHash: string | null | undefined,
+): Promise<boolean> {
+  if (!expectedHash) return true;
+  const maxFile = shadow.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+  try {
+    const st = await lstat(abs);
+    if (!st.isFile()) return true;
+    if (maxFile > 0 && st.size > maxFile) return true;
+    return !matchesFileBlobHash(abs, expectedHash);
+  } catch {
+    return true;
+  }
+}
+
+/** 构造安全的 `lastUndoSafety`：剔除拍 safety 时正被大文件/媒体过滤冻结的路径（safety 树不含其真实字节）。 */
+export function buildFilteredUndoSafety(params: {
+  hash: string;
+  ts: number;
+  root: string;
+  revertedAbs: readonly string[];
+  confirmedCreated: readonly string[];
+  deletedFiles: readonly string[];
+  currentlySkipped: ReadonlySet<string>;
+  relOf: (root: string, abs: string) => string;
+}): SessionState['lastUndoSafety'] {
+  const safeFiles = params.revertedAbs.filter((abs) => !hasByRelKey(params.currentlySkipped, params.root, params.relOf(params.root, abs)));
+  if (safeFiles.length === 0) return undefined;
+  const safeSet = new Set(safeFiles);
+  const safeConfirmed = params.confirmedCreated.filter((abs) => safeSet.has(abs));
+  const safeDeleted = params.deletedFiles.filter((abs) => safeSet.has(abs));
+  return {
+    hash: params.hash,
+    ts: params.ts,
+    files: safeFiles,
+    ...(safeConfirmed.length > 0 ? { confirmedCreated: safeConfirmed } : {}),
+    ...(safeDeleted.length > 0 ? { deletedFiles: safeDeleted } : {}),
+  };
 }

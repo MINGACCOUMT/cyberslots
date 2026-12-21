@@ -33,6 +33,7 @@ import { normalizePermissionMode } from '@shared/permissionModes';
 import { isSessionArchiveBlocked } from '@shared/sessionActivity';
 import type { RaceBuilderChangeSummary, RaceBuilderRevertResult } from '@shared/race';
 import type { RaceContextSnapshot } from '@shared/raceContext';
+import { destroyCleanedWorktreeShadowRoots } from '../shadowGitGc';
 import type { XAgentDispatchSpec } from '@shared/xagentDispatch';
 import type { SessionLinkDraftItem } from '@shared/sessionLink';
 import type { SessionPolicy } from '@shared/sessionPolicy';
@@ -1510,14 +1511,29 @@ export class SessionLifecycleOpsCoordinator {
     }
     await this.host.messageStore.delete(sessionId);
     if (wt && wtLastRef) {
-      await this.host.worktree.cleanup(wt).catch((err) => {
-        log.warn(
-          'worktree',
-          'worktree cleanup failed',
-          { sessionId, branch: wt.branch },
-          err instanceof Error ? err : undefined,
-        );
-      });
+      await this.host.worktree
+        .cleanup(wt)
+        .then(() =>
+          destroyCleanedWorktreeShadowRoots({
+            wt,
+            remainingSessions: this.host.sessions.values(),
+            remainingRootKeys,
+            allRootsOf,
+            policyOf: (meta) => this.host.policyOf(meta),
+            isDispatching: (id) => this.host.isDispatching(id),
+            undoingSessions: this.host.undoingSessions,
+            compactingSessions: this.host.compactingSessions,
+            destroyRoot: (root) => this.host.changes.destroyRoot(root),
+          }).catch(() => undefined),
+        )
+        .catch((err) => {
+          log.warn(
+            'worktree',
+            'worktree cleanup failed',
+            { sessionId, branch: wt.branch },
+            err instanceof Error ? err : undefined,
+          );
+        });
     }
     log.info('session', 'session deleted', { sessionId, engine });
   }

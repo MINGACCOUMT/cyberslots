@@ -34,9 +34,14 @@ import { WEB_TAB_LIMIT_DEFAULT } from '@shared/webBrowser';
 
 /** 旧版内置浏览器默认页签上限（v2 → v3 仅将仍停留在旧默认 8 的配置升级为 20）。 */
 const LEGACY_WEB_TAB_LIMIT = 8;
+/** 旧版影子 git 默认容量上限（v4 → v5 仅将仍停留在旧默认 4GiB / 2GiB 的配置收紧至 1GiB，保留用户自定义值）。 */
+const LEGACY_SHADOW_MAX_BYTES = 4 * 1024 ** 3;
+const LEGACY_SHADOW_MAX_REPO_BYTES = 2 * 1024 ** 3;
+const NEXT_SHADOW_MAX_BYTES = 1 * 1024 ** 3;
+const NEXT_SHADOW_MAX_REPO_BYTES = 1 * 1024 ** 3;
 
 /** 当前持久化代次。**改这个数字必须同时新增一个迁移函数**（见 MIGRATIONS）。 */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** 未标版本的旧数据 = v0（历史数据全部由此起步）。 */
 export const LEGACY_VERSION = 0;
@@ -101,6 +106,30 @@ export const MIGRATIONS: readonly Migration[] = [
     from: 3,
     description: '纠偏赛马历史审计结论中被旧解析器拆行截断的问题清单',
     migrate: (data) => migrateRacesAuditIssues(data),
+  },
+  // v4 → v5：收紧 settings.json 影子 git 旧默认容量上限（maxBytes 4GiB→1GiB、maxRepoBytes 2GiB→1GiB），
+  // 仅当原值严格等于旧默认值时迁移，完整保留用户自定义配置。
+  {
+    from: 4,
+    description: '收紧影子 git 旧默认容量上限（4GiB/2GiB → 1GiB），保留用户自定义值',
+    migrate: (data) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+      const obj = data as Record<string, unknown>;
+      const sg = obj.shadowGit;
+      if (!sg || typeof sg !== 'object' || Array.isArray(sg)) return data;
+      const s = sg as Record<string, unknown>;
+      const migrateMaxBytes = s.maxBytes === LEGACY_SHADOW_MAX_BYTES;
+      const migrateMaxRepo = s.maxRepoBytes === LEGACY_SHADOW_MAX_REPO_BYTES;
+      if (!migrateMaxBytes && !migrateMaxRepo) return data;
+      return {
+        ...obj,
+        shadowGit: {
+          ...s,
+          ...(migrateMaxBytes ? { maxBytes: NEXT_SHADOW_MAX_BYTES } : {}),
+          ...(migrateMaxRepo ? { maxRepoBytes: NEXT_SHADOW_MAX_REPO_BYTES } : {}),
+        },
+      };
+    },
   },
 ];
 

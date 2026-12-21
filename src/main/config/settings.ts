@@ -154,9 +154,10 @@ const DEFAULTS: AppSettings = {
   fsGuard: [],
   shadowGit: {
     maxFiles: 200_000,
-    maxBytes: 4 * 1024 ** 3,
+    maxBytes: 1 * 1024 ** 3,
     minFreeBytes: 1.5 * 1024 ** 3,
-    maxRepoBytes: 2 * 1024 ** 3,
+    maxRepoBytes: 1 * 1024 ** 3,
+    maxFileBytes: 10 * 1024 * 1024,
     allowDriveRoot: false,
   },
   deviceMonitor: {

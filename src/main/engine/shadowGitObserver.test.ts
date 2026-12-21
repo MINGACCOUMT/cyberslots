@@ -304,4 +304,44 @@ describe('emitShadowMetricsReport & withTracing', () => {
     // 紧接着无新事件再消费应返回 null（metrics 事件自身未触发新计数）
     expect(emitShadowMetricsReport(1_700_000_040_000)).toBeNull();
   });
+
+  it('⑦ 新增 GC/维护白名单字段（failedRepos/skippedLowDiskRepos/deadWorktreeRoots/freeBytes/requiredBytes/indexCleared/skippedUnchanged）完整落盘不摊平', () => {
+    const gcLine = lineOf({
+      ...base,
+      scope: 'gc',
+      phase: 'prune',
+      status: 'warn',
+      reason: 'low-disk-for-gc',
+      freeBytes: 100,
+      requiredBytes: 500,
+      indexCleared: true,
+      skippedUnchanged: false,
+    });
+    expect(gcLine).toMatchObject({
+      reason: 'low-disk-for-gc',
+      freeBytes: 100,
+      requiredBytes: 500,
+      indexCleared: true,
+      skippedUnchanged: false,
+    });
+    const maintLine = lineOf({
+      ...base,
+      scope: 'maintain',
+      phase: 'startup',
+      status: 'warn',
+      failedRepos: 2,
+      skippedLowDiskRepos: 1,
+      deadWorktreeRoots: 3,
+      reason: 'partial-gc-failed',
+    });
+    expect(maintLine).toMatchObject({
+      failedRepos: 2,
+      skippedLowDiskRepos: 1,
+      deadWorktreeRoots: 3,
+      reason: 'partial-gc-failed',
+    });
+    for (const key of [...Object.keys(gcLine), ...Object.keys(maintLine)]) {
+      expect(/^\d+$/.test(key)).toBe(false);
+    }
+  });
 });

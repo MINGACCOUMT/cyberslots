@@ -276,6 +276,9 @@ export const IPC = {
   storageUsageGet: 'storage:usage-get',
   storageShadowClean: 'storage:shadow-clean',
   storageShadowGc: 'storage:shadow-gc',
+  storageShadowPruneArchived: 'storage:shadow-prune-archived',
+  storageShadowRepos: 'storage:shadow-repos',
+  storageShadowDestroyRepo: 'storage:shadow-destroy-repo',
   titleGenerate: 'title:generate',
   scriptExplain: 'script:explain',
   usageStats: 'usage:stats',
@@ -1263,6 +1266,26 @@ export interface ShadowGcResult {
   repos: number;
   beforeBytes: number;
   afterBytes: number;
+  /** 本轮失败跳过的仓库数（仅 > 0 时附加）。 */
+  failedRepos?: number;
+  /** 因剩余磁盘空间不足而跳过的仓库数（仅 > 0 时附加）。 */
+  skippedLowDiskRepos?: number;
+}
+
+/** 单个影子仓库占用明细（供设置页「存储占用」按仓查看与手动清理）。 */
+export interface ShadowRepoInfo {
+  /** 仓库目录名（sha1(root)）。 */
+  name: string;
+  /** 对应工作区路径（孤儿仓库为 null）。 */
+  root: string | null;
+  /** 当前磁盘占用（字节）。 */
+  bytes: number;
+  /** 关联的未归档活跃会话数。 */
+  activeSessions: number;
+  /** 关联的已归档会话数。 */
+  archivedSessions: number;
+  /** 归属分类：活跃 / 仅归档 / 目录已删的死托管 worktree / 孤儿。 */
+  status: 'active' | 'archived' | 'dead-worktree' | 'orphan';
 }
 
 /** shadow-git 维护汇总（SessionManager.shadowMaintenance 返回）。 */
@@ -2256,6 +2279,12 @@ export interface CyberSlotsApi {
   storageShadowClean(): Promise<ShadowCleanResult>;
   /** 压缩影子快照库（安全 gc：台账 hash 落成 refs 后 gc --prune=now）。 */
   storageShadowGc(): Promise<ShadowGcResult | null>;
+  /** 立即清理全部已归档会话的影子快照（不删会话与消息，释放归档历史回退基线）。 */
+  storageShadowPruneArchived(): Promise<ShadowGcResult | null>;
+  /** 列出各影子仓库体积与归属明细（按体积降序）。 */
+  storageShadowRepos(): Promise<ShadowRepoInfo[]>;
+  /** 按目录名手动删除指定影子仓库（释放该工作区全部历史快照，不影响真实工作区文件）。 */
+  storageShadowDestroyRepo(name: string): Promise<{ freedBytes: number }>;
   /** AI 生成会话标题（主进程调用设置里的 OpenAI 兼容接口）；
    *  未配置/失败返回 null，渲染层回退截取式标题。 */
   titleGenerate(text: string): Promise<string | null>;

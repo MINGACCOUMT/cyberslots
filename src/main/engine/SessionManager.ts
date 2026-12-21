@@ -2794,8 +2794,16 @@ export class SessionManager implements SessionPort {
     return this.shadowGuard.refusalForCwd(cwd);
   }
 
-  shadowMaintenance(mode: 'startup' | 'clean' | 'gc'): Promise<ShadowMaintResult> {
+  shadowMaintenance(mode: 'startup' | 'clean' | 'gc' | 'prune-archived'): Promise<ShadowMaintResult> {
     return this.shadowGuard.maintenance(mode);
+  }
+
+  listShadowRepos(): Promise<import('@shared/ipc').ShadowRepoInfo[]> {
+    return this.shadowGuard.inspectRepos();
+  }
+
+  destroyShadowRepo(name: string): Promise<{ freedBytes: number }> {
+    return this.shadowGuard.destroyRepo(name);
   }
 
   // -------------------------------------------------- message persistence

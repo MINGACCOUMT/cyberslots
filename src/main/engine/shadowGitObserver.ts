@@ -78,6 +78,11 @@ interface GcEvent extends ShadowGitEvent {
   skippedHashes?: string[];
   /** 未保活总数（`skippedHashes` 只带前 N 条样本）。 */
   skippedCount?: number;
+  reason?: string;
+  freeBytes?: number;
+  requiredBytes?: number;
+  indexCleared?: boolean;
+  skippedUnchanged?: boolean;
   error?: string;
   durationMs?: number;
 }
@@ -104,16 +109,19 @@ interface HealEvent extends ShadowGitEvent {
 /** Maintain 事件（周期性维护）。 */
 interface MaintainEvent extends ShadowGitEvent {
   scope: 'maintain';
-  phase: 'startup' | 'clean' | 'gc';
+  phase: 'startup' | 'clean' | 'gc' | 'prune-archived' | 'destroy-repo';
   sessionIdsCount?: number;
   sessionCatalogReady?: boolean;
   orphanRemovalEnabled?: boolean;
   reposProcessed?: number;
+  failedRepos?: number;
+  skippedLowDiskRepos?: number;
+  deadWorktreeRoots?: number;
   removedRepos?: number;
   removedTmpPacks?: number;
   removedRepoNames?: string[];
   freedBytes?: number;
-  reason?: 'session-catalog-not-ready';
+  reason?: 'session-catalog-not-ready' | 'all-repos-failed' | 'partial-gc-failed';
   error?: string;
   durationMs?: number;
 }
@@ -360,6 +368,10 @@ const LOG_DETAIL_FIELDS = [
   'afterBytes',
   'skippedHashes',
   'skippedCount',
+  'freeBytes',
+  'requiredBytes',
+  'indexCleared',
+  'skippedUnchanged',
   'reason',
   'destroyed',
   'staleBaseline',
@@ -368,6 +380,9 @@ const LOG_DETAIL_FIELDS = [
   'sessionCatalogReady',
   'orphanRemovalEnabled',
   'reposProcessed',
+  'failedRepos',
+  'skippedLowDiskRepos',
+  'deadWorktreeRoots',
   'removedRepos',
   'removedTmpPacks',
   'removedRepoNames',

@@ -3584,4 +3584,295 @@ describe('ShadowGit + ChangeTracker 安全性与精度闭环加固 (Items 1-7)',
     expect(captured.some((e) => e.scope === 'snapshot' && e.caller === 'onTurnStart')).toBe(true);
     expect(captured.some((e) => e.scope === 'snapshot' && e.caller === 'scanTurnEnd')).toBe(true);
   }, 60000);
+
+  it('★ 契约 738 & 737：预存超大文件基线被跳过后，即使缩小进 after 也不得在 revert/force 下误删；E2 编辑超大文件降级 tracked:false 且不伪造 gitState:ignored', async () => {
+    const r = join(secRoot, 'oversized-shrink-protect');
+    mkdirSync(r, { recursive: true });
+    const big = join(r, 'existing.log');
+    const keepBig = join(r, 'still-big.bin');
+    writeFileSync(big, 'A'.repeat(8192));
+    writeFileSync(keepBig, 'B'.repeat(8192));
+
+    const tracker = new ChangeTracker();
+    tracker.setLimits({
+      maxFiles: 1000,
+      maxBytes: 1024 ** 3,
+      minFreeBytes: 0,
+      maxRepoBytes: 0,
+      maxFileBytes: 4096,
+      allowDriveRoot: true,
+    });
+    const sid = 'oversized-protect-s1';
+
+    await tracker.onTurnStart(sid, r);
+    // 1. existing.log 原本 >4096 被跳过，本回合被截断缩到 12 字节并 E2 编辑 → 进入 after 快照
+    writeFileSync(big, 'short-after\n');
+    tracker.noteEdit(sid, big, r, { toolCallId: 'tc-shrink', status: 'completed' });
+    // 2. still-big.bin 保持 >4096，但经 E2 编辑
+    writeFileSync(keepBig, 'C'.repeat(8192));
+    tracker.noteEdit(sid, keepBig, r, { toolCallId: 'tc-big', status: 'completed' });
+    tracker.noteTurnEnded(sid);
+    await tracker.scanTurnEnd(sid, r);
+
+    // 清单中 still-big.bin 必须降级展示 tracked:false 且严禁伪造 gitState:'ignored'（契约 737）
+    const list = await tracker.list(sid, r);
+    const bigEntry = list.find((e) => e.path === keepBig);
+    expect(bigEntry).toBeDefined();
+    expect(bigEntry?.tracked).toBe(false);
+    expect(bigEntry?.gitState).toBeUndefined();
+
+    // 无论普通回退还是 force=true，均必须拦截删除预存缩小的 existing.log（契约 738）
+    const revNormal = await tracker.revert(sid, r, big, false);
+    expect(revNormal.reverted).toEqual([]);
+    expect(revNormal.conflicts).toContain(big);
+    expect(readFileSync(big, 'utf8')).toBe('short-after\n');
+
+    const revForce = await tracker.revert(sid, r, big, true);
+    expect(revForce.reverted).toEqual([]);
+    expect(revForce.conflicts).toContain(big);
+    expect(readFileSync(big, 'utf8')).toBe('short-after\n');
+
+    // 契约 737：预存超大文件接受后不得挂 gitState:'ignored'；新建超大/媒体文件接受后不得静默蒸发
+    const createdMedia = join(r, 'created-clip.mp4');
+    await tracker.onTurnStart(sid, r);
+    await tracker.markPrompt(sid, r, 'msg-m1');
+    writeFileSync(createdMedia, Buffer.alloc(128, 0x33));
+    tracker.noteEdit(sid, createdMedia, r, { toolCallId: 'tc-media', status: 'completed' });
+    tracker.noteTurnEnded(sid);
+    await tracker.scanTurnEnd(sid, r);
+
+    // undoPreview 必须把未进快照的新建媒体归入 skipped:'git-invisible'
+    const preview = await tracker.undoPreview(sid, r, 'msg-m1');
+    expect(preview?.skipped?.[createdMedia]).toBe('git-invisible');
+
+    // accept 预存超大文件与新建媒体文件
+    await tracker.accept(sid, r, keepBig);
+    await tracker.accept(sid, r, createdMedia);
+    const listAfterAccept = await tracker.list(sid, r);
+    const accBig = listAfterAccept.find((e) => e.path === keepBig);
+    const accMedia = listAfterAccept.find((e) => e.path === createdMedia);
+    expect(accBig).toMatchObject({ status: 'accepted', tracked: false });
+    expect(accBig?.gitState).toBeUndefined();
+    expect(accMedia).toMatchObject({ status: 'accepted', tracked: false });
+    expect(accMedia?.gitState).toBeUndefined();
+  }, 60000);
+
+  it('★ 真实 gcShadow：baseline-only 保留只读基线并裁剪中间 turns；活跃 pendingTurns 即使 keepSessionIds=[] 也不被清索引销毁；在途回合拦阻 destroyShadowRepo', async () => {
+    const r = join(secRoot, 'gc-modes-and-active-pin');
+    mkdirSync(r, { recursive: true });
+    const f = join(r, 'app.ts');
+    writeFileSync(f, 'v0\n');
+
+    const tracker = new ChangeTracker();
+    tracker.setLimits({
+      maxFiles: 1000,
+      maxBytes: 1024 ** 3,
+      minFreeBytes: 0,
+      maxRepoBytes: 0,
+      maxFileBytes: 10 * 1024 * 1024,
+      allowDriveRoot: true,
+    });
+
+    // 会话 A：跑 2 回合，随后按 baseline-only 跑真实 gcShadow → baselineHash 仍可 diff，但中间 turn 树可裁剪
+    await tracker.onTurnStart('s-archived', r);
+    writeFileSync(f, 'v1\n');
+    tracker.noteEdit('s-archived', f, r, { toolCallId: 'tc1', status: 'completed' });
+    tracker.noteTurnEnded('s-archived');
+    await tracker.scanTurnEnd('s-archived', r);
+
+    await tracker.onTurnStart('s-archived', r);
+    writeFileSync(f, 'v2\n');
+    tracker.noteEdit('s-archived', f, r, { toolCallId: 'tc2', status: 'completed' });
+    tracker.noteTurnEnded('s-archived');
+    await tracker.scanTurnEnd('s-archived', r);
+
+    const baselineOnlyHashes = tracker.keepHashes('s-archived', { root: r, mode: 'baseline-only' });
+    expect(baselineOnlyHashes).toHaveLength(1);
+    const fullHashes = tracker.keepHashes('s-archived', { root: r, mode: 'full' });
+    expect(fullHashes.length).toBeGreaterThan(1);
+
+    await tracker.gcShadow(r, ['s-archived'], { modes: new Map([['s-archived', 'baseline-only']]) });
+    // 真实断言：baseline-only 后 refs/shadow/ 仅保留 baselineHash，中间 turn 树对象已被 gc 裁剪
+    const shadowDir = join(userData, 'shadow-git', ShadowGit.repoNameFor(r));
+    const refsOut = execFileSync('git', ['--git-dir', shadowDir, 'for-each-ref', '--format=%(objectname)', 'refs/shadow/'], {
+      cwd: shadowDir,
+      encoding: 'utf8',
+    })
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(refsOut).toEqual([baselineOnlyHashes[0]]);
+    const droppedTurnHash = fullHashes.find((h) => h !== baselineOnlyHashes[0])!;
+    expect(await (Reflect.get(tracker, 'shadow') as ShadowGit).hasSnapshot(r, droppedTurnHash)).toBe(false);
+
+    const diffAfterBaselineOnly = await tracker.diff('s-archived', r, f);
+    expect(diffAfterBaselineOnly?.before).toBe('v0\n');
+    expect(diffAfterBaselineOnly?.after).toBe('v2\n');
+
+    // 会话 B：处于活跃 pendingTurns 中，此时即使 gcShadow 传入 keepSessionIds=[]，锁内补采必须保住其基线且不清空 index
+    await tracker.onTurnStart('s-active', r);
+    await expect(tracker.destroyShadowRepo(ShadowGit.repoNameFor(r))).rejects.toThrow();
+
+    await tracker.gcShadow(r, []);
+    writeFileSync(f, 'v3\n');
+    tracker.noteEdit('s-active', f, r, { toolCallId: 'tc3', status: 'completed' });
+    tracker.noteTurnEnded('s-active');
+    await tracker.scanTurnEnd('s-active', r);
+
+    const diffB = await tracker.diff('s-active', r, f);
+    expect(diffB?.before).toBe('v2\n');
+    expect(diffB?.after).toBe('v3\n');
+
+    // 会话 C（锁内 gcLiveSessionIdsForRoot）：即便已完成短回合移出 pendingTurns 且不在 keepSessionIds 中，仍须在锁内全量保活
+    tracker.gcLiveSessionIdsForRoot = (rootArg) => (rootArg === r ? ['s-active'] : []);
+    const activeFullBefore = tracker.keepHashes('s-active', { root: r, mode: 'full' });
+    expect(activeFullBefore.length).toBeGreaterThanOrEqual(2);
+    await tracker.gcShadow(r, []);
+    const refsAfterLive = execFileSync('git', ['--git-dir', shadowDir, 'for-each-ref', '--format=%(objectname)', 'refs/shadow/'], {
+      cwd: shadowDir,
+      encoding: 'utf8',
+    })
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    for (const h of activeFullBefore) expect(refsAfterLive).toContain(h);
+  }, 60000);
+
+  it('★ P0-1 原地冻结防截断：已跟踪文件涨超 maxFileBytes 后不绕过 externalModified/stale/lastWriteHash，且 undoLastRevert 绝不覆写大文件、赛马多任回退拒动', async () => {
+    const r = join(secRoot, 'frozen-oversize-revert-safety');
+    mkdirSync(r, { recursive: true });
+    const notes = join(r, 'notes.txt');
+    const legacy = join(r, 'legacy.txt');
+    writeFileSync(notes, 'line1\nline2\nline3\n');
+    writeFileSync(legacy, 'base-legacy\n');
+
+    const tracker = new ChangeTracker();
+    tracker.setLimits({
+      maxFiles: 1000,
+      maxBytes: 1024 ** 3,
+      minFreeBytes: 0,
+      maxRepoBytes: 0,
+      maxFileBytes: 4096,
+      allowDriveRoot: true,
+    });
+
+    // 1. 回合内 AI 修改 notes.txt 第 1 行并落账
+    const sid = 'frozen-s1';
+    await tracker.markPrompt(sid, r, 'm-frozen');
+    await tracker.onTurnStart(sid, r);
+    writeFileSync(notes, 'AI-line1\nline2\nline3\n');
+    tracker.noteEdit(sid, notes, r, { toolCallId: 'tc-n1', status: 'completed' });
+    tracker.noteTurnEnded(sid);
+    await tracker.scanTurnEnd(sid, r);
+
+    // 用户随后追加 >4096 字节（触发影子索引原地冻结）
+    const bigTail = 'USER_PAYLOAD_'.repeat(500);
+    writeFileSync(notes, `AI-line1\nline2\nline3\n${bigTail}`);
+
+    // list() 必须识别 externalModified: true；undoPreview() 必须标 stale
+    const listed = await tracker.list(sid, r);
+    expect(listed.find((e) => e.path === notes)?.externalModified).toBe(true);
+    const preview = await tracker.undoPreview(sid, r, 'm-frozen');
+    expect(preview?.stale).toContain(notes);
+
+    // 赛马多任基线回退：因目标含当前超限大文件无法靠 safetyHash 原子回滚，必须动手前直接拒动
+    const raceRes = await tracker.revertSessionsToBaseline([sid], r, 'host-race');
+    expect(raceRes.reverted).toBe(false);
+    expect(readFileSync(notes, 'utf8')).toContain(bigTail);
+
+    // 普通 revert（mergeTurnsOut）：干净撤掉第 1 行并保留大段用户内容；
+    // 更关键：notes.txt 被排除在 lastUndoSafety 之外，随后 undoLastRevert 绝不会用冻结的旧 1KB blob 截断它！
+    const rev = await tracker.revert(sid, r, notes, false);
+    expect(rev.reverted).toContain(notes);
+    expect(readFileSync(notes, 'utf8')).toBe(`line1\nline2\nline3\n${bigTail}`);
+    const undone = await tracker.undoLastRevert(sid, r);
+    expect(undone).toEqual([]);
+    expect(readFileSync(notes, 'utf8')).toBe(`line1\nline2\nline3\n${bigTail}`);
+
+    // 2. 无 turns 仅 lastWriteHash 路径：文件涨超 maxFileBytes 后非 force revert 必须拦截为 external-after-claim，不覆写回旧基线
+    const sid2 = 'frozen-legacy-s2';
+    await tracker.onTurnStart(sid2, r);
+    writeFileSync(legacy, 'ai-small\n');
+    tracker.noteEdit(sid2, legacy, r, { toolCallId: 'tc-l1', status: 'completed' });
+    tracker.noteTurnEnded(sid2);
+    await tracker.scanTurnEnd(sid2, r);
+    // 模拟历史无 turns 台账（保留 lastWriteHash + touched）
+    const s2 = (Reflect.get(tracker, 'sessions') as Map<string, { turns: unknown[] }>).get(sid2)!;
+    s2.turns = [];
+    // 用户外部追加 >4096 字节
+    const bigLegacy = `ai-small\n${'L'.repeat(6000)}`;
+    writeFileSync(legacy, bigLegacy);
+
+    const revLegacy = await tracker.revert(sid2, r, legacy, false);
+    expect(revLegacy.reverted).toEqual([]);
+    expect(revLegacy.conflicts).toContain(legacy);
+    expect(revLegacy.blocked?.[legacy]).toBe('external-after-claim');
+    expect(readFileSync(legacy, 'utf8')).toBe(bigLegacy);
+
+    // 3. P1-2：先回退小文件写入 lastUndoSafety，随后修改小文件再回退涨超冻结大文件 → 必须清空旧 lastUndoSafety，
+    // undoLastRevert 绝不能把旧快照覆写到小文件上！
+    const small = join(r, 'small-guard.txt');
+    const frozen2 = join(r, 'frozen-guard.txt');
+    writeFileSync(small, 'small-v0\n');
+    writeFileSync(frozen2, 'f-line1\nf-line2\n');
+    const sid3 = 'safety-clear-s3';
+    await tracker.onTurnStart(sid3, r);
+    writeFileSync(small, 'small-v1\n');
+    writeFileSync(frozen2, 'f-AI1\nf-line2\n');
+    tracker.noteEdit(sid3, small, r, { toolCallId: 'tc-s1', status: 'completed' });
+    tracker.noteEdit(sid3, frozen2, r, { toolCallId: 'tc-f1', status: 'completed' });
+    tracker.noteTurnEnded(sid3);
+    await tracker.scanTurnEnd(sid3, r);
+
+    // 3a. 回退 small-guard.txt，填入 lastUndoSafety=[small]
+    const revSmall = await tracker.revert(sid3, r, small, false);
+    expect(revSmall.reverted).toContain(small);
+    // 用户后续修改 small-guard.txt
+    writeFileSync(small, 'small-user-new\n');
+    // 3b. frozen-guard.txt 涨超 maxFileBytes 后回退它（全目标被 buildFilteredUndoSafety 滤空）
+    const tail2 = 'Z'.repeat(5000);
+    writeFileSync(frozen2, `f-AI1\nf-line2\n${tail2}`);
+    const revFrozen2 = await tracker.revert(sid3, r, frozen2, false);
+    expect(revFrozen2.reverted).toContain(frozen2);
+    // 3c. 此时 undoLastRevert 必须返回空，绝不覆写 small-guard.txt 的新内容
+    expect(await tracker.undoLastRevert(sid3, r)).toEqual([]);
+    expect(readFileSync(small, 'utf8')).toBe('small-user-new\n');
+
+    // 4. P1-1 & P2-1：markPrompt / revert / undoRevert 同步入口即持 beginActiveOp，并发 destroyShadowRepo 绝不穿透删仓
+    const repoHash = ShadowGit.repoNameFor(r);
+    const pMark = tracker.markPrompt(sid3, r, 'm-race-destroy');
+    const pDestroy1 = tracker.destroyShadowRepo(repoHash);
+    await expect(pDestroy1).rejects.toThrow(/执行|active turn/i);
+    await pMark;
+
+    // 4b. revert 入口前置异步（findCurrentlyShadowSkipped）期间，并发 destroyShadowRepo 仍被同步租约拦阻
+    const raceFile = join(r, 'race-revert.txt');
+    writeFileSync(raceFile, 'rv-v0\n');
+    const sid4 = 'race-revert-s4';
+    await tracker.markPrompt(sid4, r, 'm-rv4');
+    await tracker.onTurnStart(sid4, r);
+    writeFileSync(raceFile, 'rv-v1\n');
+    tracker.noteEdit(sid4, raceFile, r, { toolCallId: 'tc-rv4', status: 'completed' });
+    tracker.noteTurnEnded(sid4);
+    await tracker.scanTurnEnd(sid4, r);
+
+    const pRev = tracker.revert(sid4, r, raceFile, false);
+    const pDestroy2 = tracker.destroyShadowRepo(repoHash);
+    await expect(pDestroy2).rejects.toThrow(/执行|active turn/i);
+    const rev4 = await pRev;
+    expect(rev4.reverted).toContain(raceFile);
+
+    // 4c. undoRevert 入口（computeUndoSet 多轮 git 子进程）期间，并发 destroyShadowRepo 同样被同步租约拦阻
+    await tracker.onTurnStart(sid4, r);
+    writeFileSync(raceFile, 'rv-v2\n');
+    tracker.noteEdit(sid4, raceFile, r, { toolCallId: 'tc-rv4b', status: 'completed' });
+    tracker.noteTurnEnded(sid4);
+    await tracker.scanTurnEnd(sid4, r);
+
+    const pUndo = tracker.undoRevert(sid4, r, 'm-rv4');
+    const pDestroy3 = tracker.destroyShadowRepo(repoHash);
+    await expect(pDestroy3).rejects.toThrow(/执行|active turn/i);
+    const undo4 = await pUndo;
+    expect(undo4.reverted).toContain(raceFile);
+  }, 60000);
 });

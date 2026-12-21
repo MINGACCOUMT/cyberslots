@@ -15,8 +15,11 @@ import * as fallback from './changeTrackerFallback';
 import {
   countActiveSessionIds,
   deleteByPathKey,
+  findCurrentlyShadowSkipped,
   findKeyByPathKey,
   hasByPathKey,
+  hasByRelKey,
+  isFrozenShadowBlobMismatch,
   lookupByPathKey,
   lookupByRelKey,
   lookupTurnStat,
@@ -228,6 +231,7 @@ export async function runListChanges(
   const index = host.pathIndexFor(root); // 建表一次，替代逐文件全表扫描
   const out: SessionChangeEntry[] = [];
   const ignoredCandidates: Array<{ abs: string; rel: string; sessions: number }> = [];
+  const externalCheckEntries: Array<{ idx: number; abs: string; rel: string; afterHash: string }> = [];
   for (const abs of s.touched.keys()) {
     const rel = host.relOf(root, abs);
     const relKey = relKeyOf(root, rel);
@@ -302,6 +306,7 @@ export async function runListChanges(
           ? !sameBlobHash(st.newHash, latestStats.afterHash)
           : existsSync(abs)
         : undefined;
+    const outIdx = out.length;
     out.push({
       path: abs,
       name: basename(abs),
@@ -314,11 +319,27 @@ export async function runListChanges(
       ...(externalModified !== undefined ? { externalModified } : {}),
       ...(mineTurns.length > 0 ? { verified } : {}),
     });
+    if (latestStats && latestStats.afterHashKnown !== false && latestStats.afterHash !== null && externalModified === false) {
+      externalCheckEntries.push({ idx: outIdx, abs, rel, afterHash: latestStats.afterHash });
+    }
+  }
+  if (externalCheckEntries.length > 0) {
+    // 若文件在回合落账后涨超 maxFileBytes 或命中媒体过滤导致影子索引原地冻结，绝不信任冻结的 st.newHash。
+    const currentlySkipped = await findCurrentlyShadowSkipped(
+      host.shadow,
+      root,
+      externalCheckEntries.map((x) => x.rel),
+    );
+    for (const item of externalCheckEntries) {
+      if (hasByRelKey(currentlySkipped, root, item.rel) && (await isFrozenShadowBlobMismatch(host.shadow, item.abs, item.afterHash))) {
+        out[item.idx]!.externalModified = true;
+      }
+    }
   }
   const acceptedToCheck: Array<{ path: string; rel: string }> = [];
   for (const acc of s.accepted.values()) {
     if (hasByPathKey(s.touched, acc.path, root)) continue;
-    if (acc.tracked === false && !host.isGitInvisible(root, acc.path) && !hasByPathKey(s.protectedUntracked, acc.path, root)) {
+    if (acc.tracked === false && !host.isGitInvisible(root, acc.path)) {
       const rel = host.relOf(root, acc.path);
       if (!isHeavyShadowExcludedRel(rel, root)) acceptedToCheck.push({ path: acc.path, rel });
     }
@@ -326,37 +347,54 @@ export async function runListChanges(
   const allIgnoreRels = [
     ...new Set([...ignoredCandidates.map((c) => c.rel), ...acceptedToCheck.map((a) => a.rel)]),
   ];
-  const ignoredCheck =
-    allIgnoreRels.length > 0 && typeof host.shadow.checkIgnored === 'function'
-      ? await host.shadow.checkIgnored(root, allIgnoreRels)
-      : null;
-  if (ignoredCheck) {
-    for (const c of ignoredCandidates) {
-      const st = lookupByRelKey(ignoredCheck.states, root, c.rel);
-      if (st === 'ignored') {
-        out.push({
-          path: c.abs,
-          name: basename(c.abs),
-          adds: 0,
-          dels: 0,
-          status: 'modified',
-          tracked: false,
-          sessions: c.sessions,
-          gitState: 'ignored',
-        });
-      } else if (st === 'unknown') {
-        // fail-closed：忽略探测失败时绝不让 E2 条目静默蒸发；已记录在 protectedUntracked 的维持 ignored 预置态。
-        out.push({
-          path: c.abs,
-          name: basename(c.abs),
-          adds: 0,
-          dels: 0,
-          status: 'modified',
-          tracked: false,
-          sessions: c.sessions,
-          ...(hasByPathKey(s.protectedUntracked, c.abs, root) ? { gitState: 'ignored' as const } : {}),
-        });
-      }
+  const [ignoredCheck, skippedCheck] =
+    allIgnoreRels.length > 0
+      ? await Promise.all([
+          typeof host.shadow.checkIgnored === 'function' ? host.shadow.checkIgnored(root, allIgnoreRels) : Promise.resolve(null),
+          typeof host.shadow.checkShadowSkipped === 'function' ? host.shadow.checkShadowSkipped(root, allIgnoreRels) : Promise.resolve(null),
+        ])
+      : [null, null];
+  for (const c of ignoredCandidates) {
+    const st = ignoredCheck ? lookupByRelKey(ignoredCheck.states, root, c.rel) : undefined;
+    const confirmedShadowSkipped =
+      skippedCheck !== null && skippedCheck.ok && hasByRelKey(skippedCheck.skipped, root, c.rel);
+    const skippedProbeFailed = skippedCheck !== null && !skippedCheck.ok;
+    if (st === 'ignored') {
+      out.push({
+        path: c.abs,
+        name: basename(c.abs),
+        adds: 0,
+        dels: 0,
+        status: 'modified',
+        tracked: false,
+        sessions: c.sessions,
+        gitState: 'ignored',
+      });
+    } else if (st === 'unknown') {
+      // fail-closed：忽略探测失败时绝不让 E2 条目静默蒸发；仅在非确认大文件/媒体跳过时沿用 protectedUntracked 预置 ignored（契约 737）。
+      out.push({
+        path: c.abs,
+        name: basename(c.abs),
+        adds: 0,
+        dels: 0,
+        status: 'modified',
+        tracked: false,
+        sessions: c.sessions,
+        ...(!confirmedShadowSkipped && hasByPathKey(s.protectedUntracked, c.abs, root)
+          ? { gitState: 'ignored' as const }
+          : {}),
+      });
+    } else if (confirmedShadowSkipped || skippedProbeFailed) {
+      // 大文件/纯二进制媒体过滤跳过或跳过滤探针异常：降级展示 tracked:false，绝不伪造 gitState:'ignored'（契约 737）。
+      out.push({
+        path: c.abs,
+        name: basename(c.abs),
+        adds: 0,
+        dels: 0,
+        status: 'modified',
+        tracked: false,
+        sessions: c.sessions,
+      });
     }
   }
   for (const acc of s.accepted.values()) {
@@ -364,11 +402,18 @@ export async function runListChanges(
     const rel = host.relOf(root, acc.path);
     const gitInvisible = host.isGitInvisible(root, acc.path);
     const untracked = acc.tracked === false || gitInvisible;
+    const ignoredStateAcc = ignoredCheck ? lookupByRelKey(ignoredCheck.states, root, rel) : undefined;
+    const confirmedShadowSkippedAcc =
+      skippedCheck !== null && skippedCheck.ok && hasByRelKey(skippedCheck.skipped, root, rel);
+    // 与 touched 项统一口径：真实 .gitignore 优先；仅确认跳过的大文件/媒体不因 protectedUntracked 伪造 gitState:'ignored'；
+    // skippedCheck 异常（如瞬时 scan-timeout）不得打断 .gitignore 的 protectedUntracked 回退链（契约 737）。
     const shadowIgnoredAcc =
       acc.tracked === false &&
       !gitInvisible &&
-      (hasByPathKey(s.protectedUntracked, acc.path, root) ||
-        (ignoredCheck ? lookupByRelKey(ignoredCheck.states, root, rel) === 'ignored' : false));
+      (ignoredStateAcc === 'ignored' ||
+        (!confirmedShadowSkippedAcc &&
+          (ignoredStateAcc === 'unknown' || ignoredStateAcc === undefined) &&
+          hasByPathKey(s.protectedUntracked, acc.path, root)));
     out.push({
       path: acc.path,
       name: acc.name,
@@ -493,10 +538,13 @@ export async function runAcceptChanges(
     }
   }
   const ignoredAcceptRelSet = new Set(ignoredAcceptRels.map((r) => relKeyOf(root, r)));
-  const ignoredAcceptCheck =
-    ignoredAcceptRels.length > 0 && typeof host.shadow.checkIgnored === 'function'
-      ? await host.shadow.checkIgnored(root, ignoredAcceptRels)
-      : null;
+  const [ignoredAcceptCheck, skippedAcceptCheck] =
+    ignoredAcceptRels.length > 0
+      ? await Promise.all([
+          typeof host.shadow.checkIgnored === 'function' ? host.shadow.checkIgnored(root, ignoredAcceptRels) : Promise.resolve(null),
+          typeof host.shadow.checkShadowSkipped === 'function' ? host.shadow.checkShadowSkipped(root, ignoredAcceptRels) : Promise.resolve(null),
+        ])
+      : [null, null];
   for (const abs of targets) {
     const touchedKey = findKeyByPathKey(s.touched, abs, root);
     if (touchedKey === undefined) continue;
@@ -512,15 +560,23 @@ export async function runAcceptChanges(
     deleteByPathKey(s.accepted, touchedKey, root);
     host.dropTurnFiles?.(s, rel, root);
     if (!st) {
-      const ignoreState = ignoredAcceptRelSet.has(relKeyOf(root, rel)) && ignoredAcceptCheck
-        ? lookupByRelKey(ignoredAcceptCheck.states, root, rel)
-        : undefined;
-      if (ignoreState === 'ignored' && !hasByPathKey(s.confirmedCreated, touchedKey, root)) {
+      const checked = ignoredAcceptRelSet.has(relKeyOf(root, rel));
+      const ignoreState = checked && ignoredAcceptCheck ? lookupByRelKey(ignoredAcceptCheck.states, root, rel) : undefined;
+      const confirmedShadowSkipped =
+        checked &&
+        skippedAcceptCheck !== null &&
+        skippedAcceptCheck.ok &&
+        hasByRelKey(skippedAcceptCheck.skipped, root, rel);
+      const skippedProbeFailed = checked && skippedAcceptCheck !== null && !skippedAcceptCheck.ok;
+      // 仅确认命中忽略或确认大文件/媒体跳过才固化 protectedUntracked；探针失败只做 fail-closed 保留 accepted 不污染台账。
+      if ((ignoreState === 'ignored' || confirmedShadowSkipped) && !hasByPathKey(s.confirmedCreated, touchedKey, root)) {
         s.protectedUntracked.add(touchedKey);
       }
       const shadowUntracked =
         host.isGitInvisible(root, touchedKey) ||
         hasByPathKey(s.protectedUntracked, touchedKey, root) ||
+        confirmedShadowSkipped ||
+        skippedProbeFailed ||
         (ignoreState !== undefined && ignoreState !== 'not-ignored');
       const acc = fallback.buildUntrackedAcceptedEntry(touchedKey, shadowUntracked, diffAvailable);
       if (acc) s.accepted.set(touchedKey, acc);
