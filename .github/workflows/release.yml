@@ -308,10 +308,11 @@ jobs:
           TARGET_SHA: ${{ needs.meta.outputs.targetSha }}
         run: |
           set -euo pipefail
+          # gh api --jq 不认 --arg：shell 拼接把 TARGET_SHA 写进 jq 字符串字面量。
           push_count=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&event=push&status=success&per_page=20" \
-            --jq --arg sha "$TARGET_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .status == "completed" and .conclusion == "success")] | length')
+            --jq '[.workflow_runs[] | select(.head_sha == "'"${TARGET_SHA}"'" and .event == "push" and .status == "completed" and .conclusion == "success")] | length')
           dispatch_count=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&event=workflow_dispatch&status=success&per_page=20" \
-            --jq --arg sha "$TARGET_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success")] | length')
+            --jq '[.workflow_runs[] | select(.head_sha == "'"${TARGET_SHA}"'" and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success")] | length')
           count=$((push_count + dispatch_count))
           if [ "${count:-0}" -lt 1 ]; then
             echo "::error::发布阻断：目标 SHA ${TARGET_SHA} 没有有效的 ci.yml（仅认 push / workflow_dispatch，不认 pull_request 合并树）成功运行记录。"
