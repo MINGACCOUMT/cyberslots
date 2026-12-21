@@ -3105,8 +3105,8 @@ input[type='number']::-webkit-inner-spin-button {
 
 @keyframes mc-arrive-right {
   0% {
-    opacity: 0;
-    transform: translate3d(-36px, -6px, 0) scale(0.96);
+    opacity: 0.45;
+    transform: translate3d(-10px, 0, 0) scale(0.985);
     border-color: color-mix(in srgb, var(--accent) 65%, transparent);
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent),
@@ -3130,8 +3130,8 @@ input[type='number']::-webkit-inner-spin-button {
 
 @keyframes mc-arrive-left {
   0% {
-    opacity: 0;
-    transform: translate3d(36px, -6px, 0) scale(0.96);
+    opacity: 0.45;
+    transform: translate3d(10px, 0, 0) scale(0.985);
     border-color: color-mix(in srgb, var(--accent) 65%, transparent);
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent),

@@ -351,7 +351,7 @@ describe('desktopEventProjector', () => {
     expect(useChatStore.getState().sessions[0]?.unread).toBe(false);
     expect(useChatStore.getState().sessions[0]?.completedAt).toBeUndefined();
 
-    // User-stopped turn with backgroundPending=true never defers completedAt.
+    // User-stopped turn with backgroundPending=true never defers completedAt, and does not mark unread.
     feed({
       event: {
         type: 'turn.ended',
@@ -362,6 +362,7 @@ describe('desktopEventProjector', () => {
       },
     });
     expect(useChatStore.getState().sessions[0]?.completedAt).toEqual(expect.any(Number));
+    expect(useChatStore.getState().sessions[0]?.unread).toBe(false);
   });
 
   it('marks turn.ended and session.meta(unread:true) as read with keepInterrupted when Quick Zoom is actively viewing the session', () => {

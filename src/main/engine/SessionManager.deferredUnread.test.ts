@@ -370,6 +370,7 @@ describe('主线程暂停等待后台任务时延迟未读与完成通知', () =
 
     expect(notify.calls).toHaveLength(0);
     expect(sm.metaOf('s-stop')?.completedAt).toEqual(expect.any(Number));
+    expect(sm.metaOf('s-stop')?.unread).toBe(false);
 
     emit(sm, 's-stop', { type: 'background.status', change: 'terminated', alive: 0, pending: 0 });
     vi.advanceTimersByTime(DEFERRED_REALIZE_QUIET_MS + 200);

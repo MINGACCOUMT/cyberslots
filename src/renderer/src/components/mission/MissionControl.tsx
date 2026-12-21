@@ -288,10 +288,15 @@ export default function MissionControl(): JSX.Element {
     runningOrderRef.current = orderedRunning;
   }, [orderedRunning]);
 
-  // 基于未截断权威 doneAll 与 isSessionUnreadVisible 计算未读总数与标已读清单（契约 292 / 761）。
+  // 右区顶栏计数与「未读 / 全部已读」跟随卡片实际落位（排除仍被交互租约滞留在左区的 heldIds），
+  // 但仍基于 30 条展示帽截断前的全量完成集（契约 292 / 761）。权威 doneAll 保留给状态机语义。
+  const visibleDoneAll = useMemo(
+    () => transitions.doneAll.filter((s) => !transitions.heldIds.has(s.id)),
+    [transitions.doneAll, transitions.heldIds],
+  );
   const unreadDoneIds = useMemo(() => {
     const ids: string[] = [];
-    for (const meta of transitions.doneAll) {
+    for (const meta of visibleDoneAll) {
       const activity = resolveSessionActivity({
         status: meta.status,
         sending: Boolean(sending[meta.id]),
@@ -306,17 +311,17 @@ export default function MissionControl(): JSX.Element {
       }
     }
     return ids;
-  }, [transitions.doneAll, sending, dispatching, bgRunning]);
+  }, [visibleDoneAll, sending, dispatching, bgRunning]);
   const unreadDoneSet = useMemo(() => new Set(unreadDoneIds), [unreadDoneIds]);
   const unreadCount = unreadDoneIds.length;
   const displayedDone = useMemo(
     () =>
       unreadOnly
-        ? transitions.doneAll
-            .filter((s) => !transitions.heldIds.has(s.id) && unreadDoneSet.has(s.id))
+        ? visibleDoneAll
+            .filter((s) => unreadDoneSet.has(s.id))
             .slice(0, DONE_DISPLAY_CAP)
         : transitions.done,
-    [unreadOnly, transitions.doneAll, transitions.heldIds, unreadDoneSet, transitions.done],
+    [unreadOnly, visibleDoneAll, unreadDoneSet, transitions.done],
   );
 
   // 「全部停止」只认真实回合（running / 发送或主进程投递在途）：后台任务挂起的会话
@@ -883,14 +888,14 @@ export default function MissionControl(): JSX.Element {
         {/* 右区：成果流水线（Completed Zone） */}
         <div className={`mc-pane-container flex min-h-0 min-w-0 ${ratioClasses.right} flex-col rounded-2xl bg-bg-canvas/60 pt-2 pb-1.5 overflow-hidden`}>
           <div className={`flex shrink-0 items-center gap-2 ${ACTIVITY_TEXT_AXIS_PL} pr-3.5 py-1`}>
-            <CircleCheck size={13} className="text-ok" />
-            <span className="text-[12px] font-semibold text-ink-soft">{t('mcColDone')}</span>
-            <span className="rounded-full bg-bg-hover px-1.5 text-[11px] tabular-nums text-ink-faint">
-              {transitions.doneAll.length}
+            <CircleCheck size={13} className="shrink-0 text-ok" />
+            <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold text-ink-soft">{t('mcColDone')}</span>
+            <span className="shrink-0 rounded-full bg-bg-hover px-1.5 text-[11px] tabular-nums text-ink-faint">
+              {visibleDoneAll.length}
             </span>
             {unreadCount > 0 && (
-              <span className="flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-accent">
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-accent">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
                 {t('mcUnreadCount', { n: unreadCount })}
               </span>
             )}
@@ -899,7 +904,7 @@ export default function MissionControl(): JSX.Element {
               type="button"
               aria-pressed={unreadOnly}
               onClick={() => setUnreadOnly((v) => !v)}
-              className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] transition ${
                 unreadOnly
                   ? 'bg-accent/15 font-medium text-accent'
                   : 'text-ink-faint hover:bg-bg-hover hover:text-ink'
@@ -911,9 +916,9 @@ export default function MissionControl(): JSX.Element {
               <button
                 type="button"
                 onClick={() => void useChatStore.getState().markSessionsRead(unreadDoneIds)}
-                className="flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] text-ink-faint transition hover:bg-bg-hover hover:text-ink"
               >
-                <ListChecks size={11} />
+                <ListChecks size={11} className="shrink-0" />
                 {t('mcMarkAllRead')}
               </button>
             )}

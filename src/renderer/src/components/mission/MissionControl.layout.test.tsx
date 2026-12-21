@@ -728,7 +728,8 @@ const tabLabel = (btn: Element): string =>
       card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     });
 
-    // 任务在悬停期间完成：原地滞留在左区运行中网格，右区绝不出现第二个幽灵拷贝
+    // 任务在悬停期间完成：原地滞留在左区运行中网格，右区绝不出现第二个幽灵拷贝，
+    // 且右区顶栏计数与「N 未读 / 全部标为已读」不得提前跳变
     await act(async () => {
       useChatStore.setState({
         sessions: [
@@ -736,24 +737,35 @@ const tabLabel = (btn: Element): string =>
             status: 'idle',
             completedAt: 5000,
             updatedAt: 5000,
+            unread: true,
             title: '租约任务',
           }),
         ],
       });
     });
 
+    const rightZone = board.children[1]!;
     expect(board.querySelectorAll('[data-mc-card="s-lease"]').length).toBe(1);
     expect(board.querySelector('[data-mc-running-grid] [data-mc-card="s-lease"]')).not.toBeNull();
     expect(board.querySelector('[data-mc-done-grid] [data-mc-card="s-lease"]')).toBeNull();
+    expect(rightZone.textContent).not.toContain('1 未读');
+    expect(rightZone.textContent).not.toContain('全部标为已读');
+    const rightHeader = rightZone.firstElementChild!;
+    expect(rightHeader.textContent).toContain('0');
+    const doneTitle = Array.from(rightHeader.querySelectorAll('span')).find((el) => el.textContent === '最近完成');
+    expect(doneTitle?.className).toContain('shrink-0');
+    expect(doneTitle?.className).toContain('whitespace-nowrap');
 
-    // 移出指针，宽限期（700ms）内仍滞留
+    // 移出指针，宽限期（700ms）内仍滞留且右区顶栏仍保持 0
     await act(async () => {
       card.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
       vi.advanceTimersByTime(HOLD_GRACE_POINTER_MS - 1);
     });
     expect(board.querySelector('[data-mc-running-grid] [data-mc-card="s-lease"]')).not.toBeNull();
+    expect(rightZone.textContent).not.toContain('1 未读');
+    expect(rightZone.textContent).not.toContain('全部标为已读');
 
-    // 宽限期满后迁移到右区并挂单段入场微光（mc-arrive-right）
+    // 宽限期满后迁移到右区并挂单段入场微光（mc-arrive-right），顶栏计数与未读同步更新
     await act(async () => {
       vi.advanceTimersByTime(1);
     });
@@ -761,6 +773,9 @@ const tabLabel = (btn: Element): string =>
     expect(arrivedCard).not.toBeNull();
     expect(arrivedCard?.className).toContain('mc-arrive-right');
     expect(board.querySelectorAll('[data-mc-card="s-lease"]').length).toBe(1);
+    expect(rightHeader.textContent).toContain('1');
+    expect(rightZone.textContent).toContain('1 未读');
+    expect(rightZone.textContent).toContain('全部标为已读');
 
     // 800ms 微光到期后清除到达类
     await act(async () => {

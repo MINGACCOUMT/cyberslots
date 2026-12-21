@@ -572,7 +572,13 @@ function handleTurnEnded(
     markActiveSessionRead(sessionId, activeView);
   }
   const retryInFlight = host.turnErrorRetryInFlight(event.stopReason, get().turnRetry[sessionId]);
-  const unread = retryInFlight ? false : deferCompletion && event.stopReason !== 'error' ? false : !active;
+  const unread = retryInFlight
+    ? false
+    : event.userStopped === true
+      ? false
+      : deferCompletion && event.stopReason !== 'error'
+        ? false
+        : !active;
   const completedAt = deferCompletion ? undefined : Date.now();
   clearPromptDispatchEpoch(sessionId);
   set((s) => {

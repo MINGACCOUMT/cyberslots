@@ -452,6 +452,9 @@ function applyTurnEndedEvent(
   }
   if (nextEvent.stopReason === 'error' && deps.hasActiveRetry(sessionId)) {
     s.meta.unread = false;
+  } else if (nextEvent.userStopped === true) {
+    // 用户主动停止的任务不点亮「已完成未查看」金点（契约 637 仅约束显式停止不延后 completedAt）。
+    s.meta.unread = false;
   } else if (deferCompletion && nextEvent.stopReason !== 'error') {
     // 主线程只是暂停等待后台任务时，状态仍在执行中/后台等待，不点亮「已完成未查看」金点。
     s.meta.unread = false;
