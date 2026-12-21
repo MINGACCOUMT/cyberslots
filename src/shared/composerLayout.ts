@@ -1087,7 +1087,6 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     ? resolveComposerPlacement(layout, platform, 'expand')
     : null;
   const expandAutoInline = expandPlacement === 'auto' && showCornerToggle === true;
-  const expandPreferenceInline = expandPlacement === 'inline';
 
   const mobileShortcuts =
     platform === 'mobile'
@@ -1122,7 +1121,8 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
 
   const solvePass = (withProvider: boolean): ComposerBarLayoutResult => {
     const hide = actionMap(true);
-    hide.expand = !(expandAutoInline || expandPreferenceInline);
+    // expand=auto 且有长文角标时固定在底栏；inline 偏好初始按隐藏，由候选循环在够宽时放开（窄宽退避进菜单）。
+    hide.expand = !expandAutoInline;
     const baseAvailPx = cardWidth - metrics.baseFixedPx - fixedExpandSlotPx;
     const recordingVoice = hasDesktopVoiceSlot && input.voiceActive === true;
 
