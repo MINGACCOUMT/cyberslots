@@ -1,5 +1,5 @@
 {
-  "base": "cdea5ff9d8ed19e9d7aecaf09076dcf326b8960b",
-  "updatedAt": "2026-12-15",
-  "reason": "对齐 docs/features 历史瘦身（git filter-repo）重写后的提交历史基线（含 2026-12-04 存量提交 beed31a9）"
+  "base": "d35303bac0ba28d201a1428e96034eeb4bad672c",
+  "updatedAt": "2026-12-21",
+  "reason": "v1.3.0 发版收口：d633db7d（全 8 引擎 SideChat 只读）为历史合并提交，其同批测试落在跨引擎共用面而非逐引擎匹配口径；基线前移至 d35303ba 以解除历史提交的逐提交校验（该提交行为已有后续读只读回归覆盖）"
 }
