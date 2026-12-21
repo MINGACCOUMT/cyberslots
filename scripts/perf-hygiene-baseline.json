@@ -2342,13 +2342,6 @@
     {
       "path": "src/main/engine/messageStore.ts",
       "rule": "P1-hot-sync-fs",
-      "signature": "existsSync(f)",
-      "count": 1,
-      "reason": "grandfathered existing implementation"
-    },
-    {
-      "path": "src/main/engine/messageStore.ts",
-      "rule": "P1-hot-sync-fs",
       "signature": "existsSync(jrnFile)",
       "count": 1,
       "reason": "grandfathered existing implementation"
@@ -2952,7 +2945,7 @@
       "path": "src/main/engine/shadowGit.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "existsSync(join(gitdir, 'HEAD'))",
-      "count": 6,
+      "count": 5,
       "reason": "grandfathered existing implementation"
     },
     {
@@ -3015,7 +3008,7 @@
       "path": "src/main/engine/shadowGit.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "rmSync(gitdir, { recursive: true, force: true })",
-      "count": 2,
+      "count": 1,
       "reason": "grandfathered existing implementation"
     },
     {
@@ -3582,6 +3575,20 @@
       "path": "src/main/ipc/engine.ipc.ts",
       "rule": "P6-unmanaged-interval",
       "signature": "setInterval(() => { for (const engine of engineCliUpdateQueued()) { void flushQueuedEngineCliUpdate(engine, settings.get(), cliUpdateDeps).then(() => { invalidateCliSnapshots(); }); } }, 30_000)",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/ipc/prompts.ipc.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "existsSync(dir)",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/ipc/prompts.ipc.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "existsSync(filePath)",
       "count": 1,
       "reason": "grandfathered existing implementation"
     },
@@ -4440,6 +4447,41 @@
       "reason": "grandfathered existing implementation"
     },
     {
+      "path": "src/main/prompts/promptStore.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "copyFileSync(file, `${file}.bak-${makeBackupStamp()}`)",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/prompts/promptStore.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "existsSync(file)",
+      "count": 2,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/prompts/promptStore.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "mkdirSync(dirname(file), { recursive: true })",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/prompts/promptStore.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "readFileSync(file, 'utf8')",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/prompts/promptStore.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "statSync(file)",
+      "count": 1,
+      "reason": "grandfathered existing implementation"
+    },
+    {
       "path": "src/main/providers/antigravity/accountCliLog.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "existsSync(tokenFile)",
@@ -4699,20 +4741,6 @@
       "reason": "grandfathered existing implementation"
     },
     {
-      "path": "src/main/remote/attachmentStore.ts",
-      "rule": "P1-hot-sync-fs",
-      "signature": "readFileSync(p)",
-      "count": 1,
-      "reason": "grandfathered existing implementation"
-    },
-    {
-      "path": "src/main/remote/attachmentStore.ts",
-      "rule": "P1-hot-sync-fs",
-      "signature": "statSync(p)",
-      "count": 2,
-      "reason": "grandfathered existing implementation"
-    },
-    {
       "path": "src/main/remote/lanRelay.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "existsSync(this.certPath)",
@@ -4765,20 +4793,6 @@
       "path": "src/main/remote/remoteService.ts",
       "rule": "P6-unmanaged-renderer-send",
       "signature": "win.webContents.send(IPC.remoteStatusChanged, this.statusView())",
-      "count": 1,
-      "reason": "grandfathered existing implementation"
-    },
-    {
-      "path": "src/main/remote/rpcSessionReadHandlers.ts",
-      "rule": "P1-hot-sync-fs",
-      "signature": "statSync(p)",
-      "count": 1,
-      "reason": "grandfathered existing implementation"
-    },
-    {
-      "path": "src/main/remote/rpcSessionReadHandlers.ts",
-      "rule": "P1-hot-sync-fs",
-      "signature": "statSync(sel.attachmentPath)",
       "count": 1,
       "reason": "grandfathered existing implementation"
     },
@@ -5017,6 +5031,13 @@
       "path": "src/main/usage/engineConfigCredentials.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "existsSync(path)",
+      "count": 2,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/usage/engineConfigCredentials.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "existsSync(siblingJson)",
       "count": 1,
       "reason": "grandfathered existing implementation"
     },
@@ -5024,13 +5045,20 @@
       "path": "src/main/usage/engineConfigCredentials.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "readFileSync(configPath, 'utf8')",
-      "count": 1,
+      "count": 2,
       "reason": "grandfathered existing implementation"
     },
     {
       "path": "src/main/usage/engineConfigCredentials.ts",
       "rule": "P1-hot-sync-fs",
       "signature": "readFileSync(path, 'utf8')",
+      "count": 2,
+      "reason": "grandfathered existing implementation"
+    },
+    {
+      "path": "src/main/usage/engineConfigCredentials.ts",
+      "rule": "P1-hot-sync-fs",
+      "signature": "readFileSync(siblingJson, 'utf8')",
       "count": 1,
       "reason": "grandfathered existing implementation"
     },
@@ -5749,6 +5777,13 @@
       "kind": "accept-expansion",
       "reason": "v1.3.0 release gate trace: these 8 P1-P7 signatures were introduced by feature commits already merged into main before v1.3.0 and landed without updating the perf-hygiene baseline; record them now as grandfathered existing implementation so the release gate can proceed. Follow-up perf debt to be paid separately.",
       "entries": 817,
+      "allowDirectives": 2
+    },
+    {
+      "at": "2026-12-21T23:27:18.361Z",
+      "kind": "accept-expansion",
+      "reason": "v1.3.1 发布闸口暴露的既有性能债：均为 v1.3.0 之后已合入 main 的新功能（提示词库 promptStore/prompts.ipc、用量凭据读取 engineConfigCredentials）引入的 P1 同步 I/O 签名，合入时未同步基线；按契约 786 ⑤ 显式留痕登记以解除发布阻断，后续专项偿还",
+      "entries": 821,
       "allowDirectives": 2
     }
   ]
