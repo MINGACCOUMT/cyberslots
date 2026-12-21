@@ -156,6 +156,7 @@ describe('会话行右键菜单 / F2 原位重命名 / 标题路径降噪', () =
       menuButton(menu, '归档对话').click();
     });
     expect(menu.textContent).toContain('再点一次确认归档');
+    expect(menuButton(menu, '再点一次确认归档').className).toContain('text-warn');
 
     // 切点「删除对话」→ 归档自动退出确认态，删除进入确认态
     await act(async () => {
@@ -165,6 +166,11 @@ describe('会话行右键菜单 / F2 原位重命名 / 标题路径降噪', () =
     expect(requestDeleteSession).not.toHaveBeenCalled();
     expect(menu.textContent).not.toContain('再点一次确认归档');
     expect(menu.textContent).toContain('再点一次确认删除');
+    // 删除确认态文案为红色（danger 语义），不得用琥珀色 warn
+    const armedDelete = menuButton(menu, '再点一次确认删除');
+    expect(armedDelete.className).toContain('bg-err/15');
+    expect(armedDelete.className).toContain('text-err');
+    expect(armedDelete.className).not.toContain('text-warn');
 
     // 鼠标移出后复位，避免误点
     await act(async () => {

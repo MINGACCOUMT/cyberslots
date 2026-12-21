@@ -121,6 +121,9 @@ describe('DotMenu 图标防挤压与交互契约', () => {
     });
     expect(onArchive).not.toHaveBeenCalled();
     expect(archiveBtn.textContent).toContain('Click again to archive');
+    // 非破坏性项武装态维持琥珀色警告调（红色仅用于 danger 项）
+    expect(archiveBtn.className).toContain('text-warn');
+    expect(archiveBtn.className).not.toContain('text-err');
     expect(archiveBtn.querySelector('svg.lucide-check')?.parentElement?.className).toContain('shrink-0');
 
     await act(async () => {
@@ -165,6 +168,10 @@ describe('DotMenu 图标防挤压与交互契约', () => {
     });
     expect(onDelete).not.toHaveBeenCalled();
     expect(deleteBtn.textContent).toContain('Click again to delete');
+    // danger 项武装态文案与勾选图标必须为红色（与删除破坏性语义一致，不再用琥珀色）
+    expect(deleteBtn.className).toContain('bg-err/15');
+    expect(deleteBtn.className).toContain('text-err');
+    expect(deleteBtn.className).not.toContain('text-warn');
 
     await act(async () => {
       deleteBtn.click();

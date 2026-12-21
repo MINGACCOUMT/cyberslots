@@ -882,7 +882,7 @@ export function SessionRow({
             className={`${menuItemCls} ${blocked
               ? 'cursor-not-allowed text-ink-faint/50'
               : ctxConfirmDelete
-                ? 'bg-warn/15 text-warn'
+                ? 'bg-err/15 text-err'
                 : 'text-err hover:bg-bg-hover'
               }`}
           >

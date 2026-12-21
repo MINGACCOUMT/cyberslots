@@ -117,6 +117,11 @@ describe('ChatView 顶栏 ⋯ 菜单「删除对话」', () => {
     });
     expect(requestDeleteSession).not.toHaveBeenCalled();
     expect(panel.textContent).toContain('再点一次确认删除');
+    // 原地确认态文案为红色（danger 语义），不得用琥珀色 warn
+    const armedDelete = menuButton(panel, '再点一次确认删除');
+    expect(armedDelete.className).toContain('bg-err/15');
+    expect(armedDelete.className).toContain('text-err');
+    expect(armedDelete.className).not.toContain('text-warn');
 
     await act(async () => {
       menuButton(panel, '再点一次确认删除').click();

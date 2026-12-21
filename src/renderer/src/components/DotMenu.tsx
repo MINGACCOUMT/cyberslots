@@ -124,7 +124,9 @@ export default function DotMenu({
                   className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-left text-ui transition ${item.disabled
                     ? 'cursor-not-allowed text-ink-faint/50'
                     : inConfirm
-                      ? 'bg-warn/15 text-warn'
+                      ? item.danger
+                        ? 'bg-err/15 text-err'
+                        : 'bg-warn/15 text-warn'
                       : `hover:bg-bg-hover ${item.danger ? 'text-err' : 'text-ink'}`
                     }`}
                 >
