@@ -188,6 +188,87 @@ describe('resolveAntigravity', () => {
     };
     expect(findAntigravityBinary(undefined, opts)).toBe(agy);
   });
+
+  it('Windows：自动探测桌面版落点 %USERPROFILE%\\.gemini\\bin\\agy.exe，且官方安装目录优先', () => {
+    const official = 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const desktop = 'C:\\Users\\alice\\.gemini\\bin\\agy.exe';
+    const makeOpts = (existing: string[]) => {
+      const files = new Set(existing.map((p) => win32.normalize(p).toLowerCase()));
+      const fsStub: CliResolveFileSystem = {
+        isFile: (p) => files.has(win32.normalize(p).toLowerCase()),
+        accessExecutable: () => undefined,
+        readFile: () => Buffer.from(''),
+        realpath: (p) => p,
+      };
+      return {
+        platform: 'win32' as const,
+        env: {
+          USERPROFILE: 'C:\\Users\\alice',
+          LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+          APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+          Path: 'C:\\Windows\\System32',
+          PATHEXT: '.EXE;.CMD',
+        },
+        fileSystem: fsStub,
+      };
+    };
+    expect(findAntigravityBinary(undefined, makeOpts([desktop]))).toBe(desktop);
+    expect(findAntigravityBinary(undefined, makeOpts([desktop, official]))).toBe(official);
+  });
+
+  it('Windows：LOCALAPPDATA 缺失或为空时回退到 %USERPROFILE%\\AppData\\Local\\agy\\bin\\agy.exe', () => {
+    const agy = 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const files = new Set([win32.normalize(agy).toLowerCase()]);
+    const fsStub: CliResolveFileSystem = {
+      isFile: (p) => files.has(win32.normalize(p).toLowerCase()),
+      accessExecutable: () => undefined,
+      readFile: () => Buffer.from(''),
+      realpath: (p) => p,
+    };
+    for (const localAppData of [undefined, '']) {
+      const opts = {
+        platform: 'win32' as const,
+        env: {
+          USERPROFILE: 'C:\\Users\\alice',
+          ...(localAppData !== undefined ? { LOCALAPPDATA: localAppData } : {}),
+          Path: 'C:\\Windows\\System32',
+          PATHEXT: '.EXE;.CMD',
+        },
+        fileSystem: fsStub,
+      };
+      expect(findAntigravityBinary(undefined, opts)).toBe(agy);
+    }
+  });
+
+  it('Windows：显式配置路径支持展开 %LOCALAPPDATA% 并补全无后缀 .exe', () => {
+    const agy = 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const files = new Set([win32.normalize(agy).toLowerCase()]);
+    const fsStub: CliResolveFileSystem = {
+      isFile: (p) => files.has(win32.normalize(p).toLowerCase()),
+      accessExecutable: () => undefined,
+      readFile: () => Buffer.from(''),
+      realpath: (p) => p,
+    };
+    const opts = {
+      platform: 'win32' as const,
+      env: {
+        USERPROFILE: 'C:\\Users\\alice',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+        PATHEXT: '.EXE;.CMD',
+      },
+      fileSystem: fsStub,
+    };
+    expect(resolveAntigravityCli(['acp'], '%LOCALAPPDATA%\\agy\\bin\\agy.exe', opts)).toMatchObject({
+      command: agy,
+      args: ['acp'],
+      installType: 'native',
+    });
+    expect(resolveAntigravityCli(['acp'], '"%localappdata%\\agy\\bin\\agy"', opts)).toMatchObject({
+      command: agy,
+      args: ['acp'],
+      installType: 'native',
+    });
+  });
 });
 
 describe('resolveAntigravity · 未安装（Windows spawn EINVAL 事故面）', () => {

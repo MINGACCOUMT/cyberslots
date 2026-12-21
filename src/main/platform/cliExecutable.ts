@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
 import { isWindowsPath } from '../util/pathFlavor';
-import { pathEntriesFor } from './processEnv';
+import { expandWindowsEnvRefs, pathEntriesFor } from './processEnv';
 
 export interface CliResolveFileSystem {
   isFile(path: string): boolean;
@@ -101,6 +101,9 @@ export function resolveExplicitCliTarget(
     if (home) {
       explicit = explicit === '~' ? home : posix.join(home, explicit.slice(2));
     }
+  } else if (platform === 'win32' && explicit.includes('%')) {
+    explicit = stripSurroundingQuotes(expandWindowsEnvRefs(explicit, opts.env ?? process.env));
+    if (!explicit) return undefined;
   }
   const fileSystem = opts.fileSystem ?? nodeFileSystem;
   if (isRegularFile(explicit, fileSystem)) return { kind: 'file', path: explicit };

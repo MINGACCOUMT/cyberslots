@@ -561,6 +561,52 @@ describe('unwrapPackageShim / resolveCliEntry', () => {
       bare: false,
     });
   });
+
+  it('resolveExplicitCliTarget 在 Windows 展开 %VAR%（含外层引号与无后缀补全），POSIX 绝不展开 %', () => {
+    const agyExe = 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe';
+    const quotedExe = 'C:\\Program Files\\agy\\agy.exe';
+    const winFs = virtualFileSystem({ [agyExe]: {}, [quotedExe]: {} }, 'win32');
+    const winOpts: CliResolveOptions = {
+      platform: 'win32',
+      env: {
+        LOCALAPPDATA: undefined,
+        localappdata: 'C:\\Users\\alice\\AppData\\Local',
+        QUOTED_AGY: `"${quotedExe}"`,
+        PATHEXT: '.EXE;.CMD',
+      },
+      fileSystem: winFs,
+    };
+    expect(resolveExplicitCliTarget('%LOCALAPPDATA%\\agy\\bin\\agy.exe', winOpts)).toEqual({
+      kind: 'file',
+      path: agyExe,
+    });
+    expect(resolveExplicitCliTarget('  "%localappdata%\\agy\\bin\\agy"  ', winOpts)).toEqual({
+      kind: 'file',
+      path: agyExe,
+    });
+    expect(resolveExplicitCliTarget('%QUOTED_AGY%', winOpts)).toEqual({
+      kind: 'file',
+      path: quotedExe,
+    });
+    expect(resolveExplicitCliTarget('%CS_UNKNOWN_DIR%\\agy.exe', winOpts)).toEqual({
+      kind: 'missing',
+      path: '%CS_UNKNOWN_DIR%\\agy.exe',
+      bare: false,
+    });
+
+    const posixLiteral = '/opt/%HOME%/bin/agy';
+    const posixFs = virtualFileSystem({ [posixLiteral]: { executable: true } }, 'linux');
+    expect(
+      resolveExplicitCliTarget(posixLiteral, {
+        platform: 'linux',
+        env: { HOME: '/home/alice' },
+        fileSystem: posixFs,
+      }),
+    ).toEqual({
+      kind: 'file',
+      path: posixLiteral,
+    });
+  });
 });
 
 describe('当前 OS 真实 spawn 参数保真', () => {
