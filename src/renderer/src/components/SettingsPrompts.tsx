@@ -242,26 +242,29 @@ export function SettingsPromptsSection(): JSX.Element {
             <Upload size={13} />
             <span>{t('promptsImport')}</span>
           </button>
-          <button
-            type="button"
-            disabled={items.length === 0}
-            onClick={() => void handleExport()}
-            className={`${SETTINGS_BTN_GHOST_CLS} inline-flex items-center gap-1.5`}
-          >
-            <Download size={13} />
-            <span>{t('promptsExport')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setEditorOpen(true);
-            }}
-            className={`${SETTINGS_BTN_ACCENT_CLS} inline-flex items-center gap-1.5`}
-          >
-            <Plus size={13} />
-            <span>{t('promptsNew')}</span>
-          </button>
+          {items.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleExport()}
+                className={`${SETTINGS_BTN_GHOST_CLS} inline-flex items-center gap-1.5`}
+              >
+                <Download size={13} />
+                <span>{t('promptsExport')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setEditorOpen(true);
+                }}
+                className={`${SETTINGS_BTN_ACCENT_CLS} inline-flex items-center gap-1.5`}
+              >
+                <Plus size={13} />
+                <span>{t('promptsNew')}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 

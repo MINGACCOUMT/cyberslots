@@ -13,7 +13,6 @@ import { Bookmark, Pin, Plus, X } from 'lucide-react';
 
 import {
   MAX_PROMPT_CONTENT_CHARS,
-  MAX_PROMPT_DESC_CHARS,
   MAX_PROMPT_TAGS,
   MAX_PROMPT_TITLE_CHARS,
   collectPromptTags,
@@ -54,7 +53,6 @@ export function PromptEditorDialog({
 
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [description, setDescription] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState('');
   const [pinned, setPinned] = useState(false);
@@ -67,7 +65,6 @@ export function PromptEditorDialog({
     () => ({
       title: editing?.title ?? initialTitle,
       content: editing?.content ?? '',
-      description: editing?.description ?? '',
       tags: editing?.tags ?? [],
       pinned: editing?.pinned ?? false,
     }),
@@ -79,7 +76,6 @@ export function PromptEditorDialog({
     if (!open) return;
     setTitle(baseSnapshot.title);
     setContent(baseSnapshot.content);
-    setDescription(baseSnapshot.description);
     setTags([...baseSnapshot.tags]);
     setTagDraft('');
     setPinned(baseSnapshot.pinned);
@@ -101,7 +97,6 @@ export function PromptEditorDialog({
   const isDirty =
     title !== baseSnapshot.title ||
     content !== baseSnapshot.content ||
-    description !== baseSnapshot.description ||
     pinned !== baseSnapshot.pinned ||
     !samePromptTags(effectiveTags, baseSnapshot.tags);
 
@@ -144,7 +139,6 @@ export function PromptEditorDialog({
       ...(editing?.id ? { id: editing.id } : {}),
       title,
       content,
-      description,
       tags: effectiveTags,
       pinned,
     });
@@ -175,7 +169,7 @@ export function PromptEditorDialog({
       open={open}
       onClose={() => void requestClose()}
       mode="window"
-      z="z-50"
+      z="z-40"
       closeOnBackdrop={false}
       source="prompts.editor"
       ariaLabel={t(editing ? 'promptsEditorEditTitle' : 'promptsEditorCreateTitle')}
@@ -245,21 +239,6 @@ export function PromptEditorDialog({
               }}
               placeholder={t('promptsFieldContentPlaceholder')}
               className="w-full resize-y rounded-xl bg-bg-panel px-3.5 py-2.5 text-ui leading-relaxed text-ink outline-none transition placeholder:text-ink-faint/70 focus:bg-bg-hover/80 focus:ring-1 focus:ring-accent/40 disabled:opacity-65"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="prompt-editor-desc" className="block text-[12px] font-medium text-ink-soft">
-              {t('promptsFieldDescription')}
-            </label>
-            <input
-              id="prompt-editor-desc"
-              type="text"
-              value={description}
-              maxLength={MAX_PROMPT_DESC_CHARS}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('promptsFieldDescriptionPlaceholder')}
-              className="w-full rounded-xl bg-bg-panel px-3.5 py-2 text-ui text-ink outline-none transition placeholder:text-ink-faint/70 focus:bg-bg-hover/80 focus:ring-1 focus:ring-accent/40 disabled:opacity-65"
             />
           </div>
 

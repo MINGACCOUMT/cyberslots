@@ -100,12 +100,13 @@ describe('PromptPickerSheet', () => {
     });
     await flush();
 
-    const newBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
-      /新建第一条|New prompt/.test(b.textContent ?? ''),
+    const newButtons = Array.from(document.body.querySelectorAll('button')).filter((b) =>
+      /(新建|New)/.test(b.textContent ?? ''),
     );
-    expect(newBtn).toBeTruthy();
+    expect(newButtons).toHaveLength(1);
+    expect(document.body.querySelector('input[type="text"]')).toBeNull();
     await act(async () => {
-      newBtn!.click();
+      newButtons[0]!.click();
     });
     await flush();
 

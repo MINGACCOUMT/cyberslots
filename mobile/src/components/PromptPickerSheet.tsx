@@ -26,7 +26,6 @@ import {
 
 import {
   MAX_PROMPT_CONTENT_CHARS,
-  MAX_PROMPT_DESC_CHARS,
   MAX_PROMPT_TAGS,
   MAX_PROMPT_TITLE_CHARS,
   collectPromptTags,
@@ -92,7 +91,6 @@ export function PromptPickerSheet({
   // 编辑表单状态
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [description, setDescription] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState('');
   const [pinned, setPinned] = useState(false);
@@ -164,12 +162,11 @@ export function PromptPickerSheet({
 
   const editBase = useMemo(() => {
     if (view.kind !== 'edit') {
-      return { title: '', content: '', description: '', tags: [] as string[], pinned: false };
+      return { title: '', content: '', tags: [] as string[], pinned: false };
     }
     return {
       title: view.editing?.title ?? view.initialTitle ?? '',
       content: view.editing?.content ?? '',
-      description: view.editing?.description ?? '',
       tags: view.editing?.tags ?? [],
       pinned: view.editing?.pinned ?? false,
     };
@@ -181,7 +178,6 @@ export function PromptPickerSheet({
     viewEpochRef.current += 1;
     setTitle(editing?.title ?? initialTitle ?? '');
     setContent(editing?.content ?? '');
-    setDescription(editing?.description ?? '');
     setTags(editing ? [...editing.tags] : []);
     setTagDraft('');
     setPinned(editing?.pinned ?? false);
@@ -198,7 +194,6 @@ export function PromptPickerSheet({
     view.kind === 'edit' &&
     (title !== editBase.title ||
       content !== editBase.content ||
-      description !== editBase.description ||
       pinned !== editBase.pinned ||
       !samePromptTags(effectiveTags, editBase.tags));
 
@@ -326,7 +321,6 @@ export function PromptPickerSheet({
       ...(view.editing?.id ? { id: view.editing.id } : {}),
       title,
       content,
-      description,
       tags: effectiveTags,
       pinned,
     });
@@ -422,7 +416,8 @@ export function PromptPickerSheet({
 
   const pinnedItems = showSections ? visibleItems.filter((it) => it.pinned) : [];
   const otherItems = showSections ? visibleItems.filter((it) => !it.pinned) : [];
-  const showFilterBar = hostSupported && items.length > 0 && (hasPinned || allTags.length > 0);
+  const hasPrompts = hostSupported && items.length > 0;
+  const showFilterBar = hasPrompts && (hasPinned || allTags.length > 0);
 
   return (
     <>
@@ -439,7 +434,7 @@ export function PromptPickerSheet({
                   <span className="truncate text-[15px] font-semibold text-ink">{t('promptsTitle')}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {hostSupported && (
+                  {hasPrompts && (
                     <button
                       type="button"
                       onClick={() => openEditor(null, query.trim() || undefined)}
@@ -463,7 +458,7 @@ export function PromptPickerSheet({
                 </div>
               </div>
 
-              {hostSupported && (
+              {hasPrompts && (
                 <div className="mt-3 flex shrink-0 items-center gap-2 rounded-[14px] bg-bg-panel/75 px-3 py-2">
                   <Search size={14} className="shrink-0 text-ink-faint" />
                   <input
@@ -785,20 +780,6 @@ export function PromptPickerSheet({
                       }}
                       placeholder={t('promptsFieldContentPlaceholder')}
                       className="w-full resize-none rounded-[14px] bg-bg-panel/75 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-ink outline-none placeholder:text-ink-faint/70 disabled:opacity-65"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block px-0.5 text-[12px] font-medium text-ink-soft">
-                      {t('promptsFieldDescription')}
-                    </label>
-                    <input
-                      type="text"
-                      value={description}
-                      maxLength={MAX_PROMPT_DESC_CHARS}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder={t('promptsFieldDescriptionPlaceholder')}
-                      className="w-full rounded-[14px] bg-bg-panel/75 px-3.5 py-2 text-[13px] text-ink outline-none placeholder:text-ink-faint/70 disabled:opacity-65"
                     />
                   </div>
 

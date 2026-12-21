@@ -176,12 +176,12 @@ describe('PromptPickerPopover', () => {
     });
     await flush();
 
-    const createBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
-      /新建第一条|New prompt/.test(b.textContent ?? ''),
-    );
-    expect(createBtn).toBeTruthy();
+    const buttons = Array.from(document.body.querySelectorAll('button'));
+    const newButtons = buttons.filter((b) => /(新建|New)/.test(b.textContent ?? ''));
+    expect(newButtons).toHaveLength(1);
+    expect(document.body.querySelector('input[type="text"]')).toBeNull();
     await act(async () => {
-      createBtn!.click();
+      newButtons[0]!.click();
     });
     expect(onCreateNew).toHaveBeenCalledTimes(1);
     btn.remove();

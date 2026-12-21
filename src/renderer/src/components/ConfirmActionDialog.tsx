@@ -39,6 +39,7 @@ export default function ConfirmActionDialog(): JSX.Element | null {
     <DialogFrame
       open={open}
       onClose={close}
+      z="z-[60]"
       closeOnBackdrop
       onEnter={confirm}
       ariaLabel={view?.title ?? view?.message ?? t('confirmTitle')}

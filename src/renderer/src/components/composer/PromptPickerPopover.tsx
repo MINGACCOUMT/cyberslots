@@ -259,7 +259,8 @@ export function PromptPickerPopover({
 
   const pinnedItems = showSections ? visibleItems.filter((it) => it.pinned) : [];
   const otherItems = showSections ? visibleItems.filter((it) => !it.pinned) : [];
-  const showFilterBar = items.length > 0 && (hasPinned || allTags.length > 0);
+  const hasPrompts = items.length > 0;
+  const showFilterBar = hasPrompts && (hasPinned || allTags.length > 0);
 
   return (
     <PopoverSurface
@@ -278,101 +279,103 @@ export function PromptPickerPopover({
         data-testid="prompt-picker-popover"
         className="flex w-[580px] max-w-[calc(100vw-24px)] h-[min(420px,calc(100vh-120px))] flex-col overflow-hidden rounded-[18px] border border-line/70 bg-bg-input shadow-xl"
       >
-        {/* 顶栏：柔和无框搜索框 + 新建入口 */}
-        <div className="shrink-0 px-3 pt-3 pb-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-xl bg-bg-hover/65 px-3 transition focus-within:bg-bg-hover">
-              <Search size={13} className="shrink-0 text-ink-faint" />
-              <input
-                type="text"
-                autoFocus
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    if (visibleItems.length > 0) {
-                      setActiveIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : visibleItems.length - 1)) % visibleItems.length);
+        {/* 顶栏：有条目时才展示搜索框 + 新建入口，避免空态出现双「新建」与无意义搜索框 */}
+        {hasPrompts && (
+          <div className="shrink-0 px-3 pt-3 pb-2.5">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-xl bg-bg-hover/65 px-3 transition focus-within:bg-bg-hover">
+                <Search size={13} className="shrink-0 text-ink-faint" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (visibleItems.length > 0) {
+                        setActiveIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : visibleItems.length - 1)) % visibleItems.length);
+                      }
+                    } else if (e.key === 'Enter' && activeItem) {
+                      e.preventDefault();
+                      handleInsert(activeItem);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dismiss();
                     }
-                  } else if (e.key === 'Enter' && activeItem) {
-                    e.preventDefault();
-                    handleInsert(activeItem);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    dismiss();
-                  }
-                }}
-                placeholder={t('promptsSearchPlaceholder')}
-                aria-label={t('promptsSearchPlaceholder')}
-                className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-faint/75"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const seed = query.trim();
-                dismiss();
-                onCreateNew(seed || undefined);
-              }}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-bg-hover/70 px-2.5 text-[12px] font-medium text-ink transition hover:bg-accent-soft hover:text-accent active:scale-[0.98]"
-            >
-              <Plus size={13} className="shrink-0" />
-              <span>{t('promptsNew')}</span>
-            </button>
-          </div>
-
-          {showFilterBar && (
-            <div className="no-scrollbar mt-2 flex items-center gap-1 overflow-x-auto pb-0.5">
+                  }}
+                  placeholder={t('promptsSearchPlaceholder')}
+                  aria-label={t('promptsSearchPlaceholder')}
+                  className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-faint/75"
+                />
+              </div>
               <button
                 type="button"
-                onClick={() => setSelectedTag('all')}
-                className={`h-6 shrink-0 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
-                  selectedTag === 'all'
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-ink-soft hover:bg-bg-hover hover:text-ink'
-                }`}
+                onClick={() => {
+                  const seed = query.trim();
+                  dismiss();
+                  onCreateNew(seed || undefined);
+                }}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-bg-hover/70 px-2.5 text-[12px] font-medium text-ink transition hover:bg-accent-soft hover:text-accent active:scale-[0.98]"
               >
-                {t('promptsFilterAll')}
+                <Plus size={13} className="shrink-0" />
+                <span>{t('promptsNew')}</span>
               </button>
-              {hasPinned && (
+            </div>
+
+            {showFilterBar && (
+              <div className="no-scrollbar mt-2 flex items-center gap-1 overflow-x-auto pb-0.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedTag('pinned')}
-                  className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
-                    selectedTag === 'pinned'
+                  onClick={() => setSelectedTag('all')}
+                  className={`h-6 shrink-0 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
+                    selectedTag === 'all'
                       ? 'bg-accent-soft text-accent'
                       : 'text-ink-soft hover:bg-bg-hover hover:text-ink'
                   }`}
                 >
-                  <Pin size={10} className="shrink-0" />
-                  <span>{t('promptsFilterPinned')}</span>
+                  {t('promptsFilterAll')}
                 </button>
-              )}
-              {allTags.map((tag) => {
-                const active = selectedTag.toLowerCase() === tag.toLowerCase();
-                return (
+                {hasPinned && (
                   <button
-                    key={tag}
                     type="button"
-                    onClick={() => setSelectedTag(tag)}
-                    className={`h-6 shrink-0 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
-                      active
+                    onClick={() => setSelectedTag('pinned')}
+                    className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
+                      selectedTag === 'pinned'
                         ? 'bg-accent-soft text-accent'
                         : 'text-ink-soft hover:bg-bg-hover hover:text-ink'
                     }`}
                   >
-                    {tag}
+                    <Pin size={10} className="shrink-0" />
+                    <span>{t('promptsFilterPinned')}</span>
                   </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                )}
+                {allTags.map((tag) => {
+                  const active = selectedTag.toLowerCase() === tag.toLowerCase();
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSelectedTag(tag)}
+                      className={`h-6 shrink-0 whitespace-nowrap rounded-xl px-2.5 text-[11.5px] font-medium transition ${
+                        active
+                          ? 'bg-accent-soft text-accent'
+                          : 'text-ink-soft hover:bg-bg-hover hover:text-ink'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 主体：左列表 + 右预览（窄视口自动收成单栏） */}
-        <div className="flex min-h-0 flex-1 border-t border-line/50">
+        <div className={`flex min-h-0 flex-1 ${hasPrompts ? 'border-t border-line/50' : ''}`}>
           {!loaded && loading ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2">
               <BrandHero size={48} />
