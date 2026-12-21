@@ -16,7 +16,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
-import { lstat, readdir, stat, unlink } from 'node:fs/promises';
+import { access, lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, win32 } from 'node:path';
 import { promisify } from 'node:util';
@@ -27,8 +27,20 @@ import { cutText } from '@shared/text';
 import { log } from '../log/logger';
 import { dirSize } from '../fs/dirSize';
 import { pathOpsForPaths } from '../util/pathFlavor';
-import { withTracing, shadowEventBus, generateTraceId } from './shadowGitObserver';
+import { shadowEventBus, generateTraceId } from './shadowGitObserver';
 import { prepareShadowIndexLock, recoverFailedShadowIndexLock } from './shadowGitLock';
+import { cleanStaleTmpPacksInDir, destroyShadowRepoByName, quickPackBytes, runShadowGc } from './shadowGitGc';
+import {
+  assessShadowRootByBfs,
+  buildShadowGitEnv,
+  DEFAULT_MAX_FILE_BYTES,
+  isCurrentlyShadowSkippedOnDisk,
+  isShadowBinarySkippedRel as isShadowBinarySkippedRelImpl,
+  shadowRepoNameFor,
+  SkippedPathsStore,
+  stageShadowChanges,
+  type ShadowAddLockResult,
+} from './shadowGitStaging';
 
 const execFileAsync = promisify(execFile);
 
@@ -207,14 +219,17 @@ export function isHeavyShadowExcludedRel(rel: string, root?: string): boolean {
     .some((seg) => SHADOW_EXCLUDE_SEGMENTS.has(seg.toLowerCase()));
 }
 
-/** 被打断的 pack 进程留下的 tmp_pack_* 残骸，超过该龄期即视为垃圾可删。 */
-const TMP_PACK_STALE_MS = 24 * 60 * 60 * 1000;
+/** 路径是否命中窄范围非文本媒体/安装包/WAL 过滤（不污染 .gitignore / checkIgnored）。 */
+export function isShadowBinarySkippedRel(rel: string, root?: string): boolean {
+  return isShadowBinarySkippedRelImpl(rel, normalizeShadowRel, root);
+}
 
 const DEFAULT_LIMITS: ShadowGitSettings = {
   maxFiles: 200_000,
-  maxBytes: 4 * 1024 ** 3,
+  maxBytes: 1 * 1024 ** 3,
   minFreeBytes: 1.5 * 1024 ** 3,
-  maxRepoBytes: 2 * 1024 ** 3,
+  maxRepoBytes: 1 * 1024 ** 3,
+  maxFileBytes: DEFAULT_MAX_FILE_BYTES,
   allowDriveRoot: false,
 };
 
@@ -274,8 +289,17 @@ export class ShadowGit {
   private readonly lowDiskWarnAt = new Map<string, number>();
   /** root → 上次仓库体积检测 ts（节流）。 */
   private readonly repoSizeCheckedAt = new Map<string, number>();
+  /** root → 仓库体积检测代次（gc/destroy/destroyRepo 递增，防旧异步 dirSize 回写错拒）。 */
+  private readonly repoSizeGen = new Map<string, number>();
+  /** gitdir → 已跳过大文件/媒体路径持久化护栏（info/skipped-paths，契约 738 回退防误删）。 */
+  private readonly skippedPaths = new SkippedPathsStore();
   /** statfs 缓存（STATFS_CACHE_MS 内共享）。 */
   private statfsCache: { at: number; free: number } | null = null;
+
+  private maxFileBytes(): number {
+    const v = this.limits.maxFileBytes;
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : DEFAULT_MAX_FILE_BYTES;
+  }
 
   /** 容量闸门阈值：SessionManager 运行期同步 settings.shadowGit 覆盖。 */
   limits: ShadowGitSettings = { ...DEFAULT_LIMITS };
@@ -292,18 +316,22 @@ export class ShadowGit {
 
   /** root → 仓库目录名（sha1）；孤儿清扫按目录名反查活引用。 */
   static repoNameFor(root: string): string {
-    return createHash('sha1').update(root).digest('hex');
+    return shadowRepoNameFor(root);
   }
 
   private gitdirFor(root: string): string {
     return join(this.base, ShadowGit.repoNameFor(root));
   }
 
-  private lock<T>(root: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.locks.get(root) ?? Promise.resolve();
+  private lockRepo<T>(repoKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(repoKey) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    this.locks.set(root, next.then(() => undefined, () => undefined));
+    this.locks.set(repoKey, next.then(() => undefined, () => undefined));
     return next;
+  }
+
+  private lock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    return this.lockRepo(ShadowGit.repoNameFor(root), fn);
   }
 
   hadRecentDiffFailure(root: string): boolean {
@@ -342,63 +370,39 @@ export class ShadowGit {
     root: string,
     args: string[],
     scoped: boolean,
-  ): Promise<GitResult> {
+    stdinInput?: string,
+    opts?: { deferFailureRecord?: boolean; deferClearFailure?: boolean },
+  ): Promise<ShadowAddLockResult> {
+    const execAdd = (): Promise<GitResult> =>
+      stdinInput !== undefined ? this.gitWithInput(gitdir, root, args, stdinInput) : this.git(gitdir, root, args);
     const pre = prepareShadowIndexLock(gitdir, root);
-    let add = await this.git(gitdir, root, args);
+    let add = await execAdd();
     let lockBlocked = pre.blocked;
     if (add.code !== 0) {
       const rec = recoverFailedShadowIndexLock(gitdir, root, pre.hadLock);
       lockBlocked ||= rec.blocked;
       // 超时被杀的 add -A 若遗留孤儿 index.lock 仍需清理，但不得盲目整趟重跑一次慢操作。
       if (rec.retryable && !add.timedOut) {
-        add = await this.git(gitdir, root, args);
+        add = await execAdd();
         if (add.code !== 0) {
           const post = recoverFailedShadowIndexLock(gitdir, root, pre.hadLock);
           lockBlocked ||= post.blocked;
         }
       }
     }
+    let failureRecorded = false;
     if (add.code === 0) {
-      this.clearSnapshotFailure(root);
-    } else {
+      if (!opts?.deferClearFailure) this.clearSnapshotFailure(root);
+    } else if (!opts?.deferFailureRecord || lockBlocked) {
       this.recordAddFailure(root, { scoped, lockBlocked, stderr: add.stderr });
+      failureRecorded = true;
     }
-    return add;
+    return { ...add, lockBlocked, failureRecorded };
   }
 
-  /** 继承的 GIT_* 重定向、pathspec 与配置注入变量会污染影子 index/对象库/忽略规则：
-   *  显式按大小写无关删除这些变量，影子仓库的坐标只由 --git-dir/--work-tree 决定，
-   *  且不被外部 GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM / GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT 覆写。
-   *  单一真源：所有 git 调用（git / gitWithInput / gitBuffer / merge3 / runCheckIgnore）共用这份净化结果。 */
+  /** 净化子进程环境变量并固定英文 locale（单一真源见 buildShadowGitEnv）。 */
   private gitEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    const stripExact = new Set([
-      'GIT_DIR',
-      'GIT_WORK_TREE',
-      'GIT_INDEX_FILE',
-      'GIT_OBJECT_DIRECTORY',
-      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-      'GIT_CEILING_DIRECTORIES',
-      'GIT_TEMPLATE_DIR',
-      // 继承的 pathspec 环境变量会导致 `git check-ignore` 直接以 128 拒绝执行或改变 pathspec 语义。
-      'GIT_LITERAL_PATHSPECS',
-      'GIT_GLOB_PATHSPECS',
-      'GIT_NOGLOB_PATHSPECS',
-      'GIT_ICASE_PATHSPECS',
-      // 继承的配置环境变量会覆盖影子仓 core.excludesFile 或注入外部配置，破坏历史规则隔离。
-      'GIT_CONFIG',
-      'GIT_CONFIG_GLOBAL',
-      'GIT_CONFIG_SYSTEM',
-      'GIT_CONFIG_PARAMETERS',
-      'GIT_CONFIG_COUNT',
-    ]);
-    for (const key of Object.keys(env)) {
-      const upper = key.toUpperCase();
-      if (stripExact.has(upper) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(upper)) {
-        delete env[key];
-      }
-    }
-    return env;
+    return buildShadowGitEnv();
   }
 
   private emptyExcludesPath(gitdir: string): string {
@@ -419,7 +423,7 @@ export class ShadowGit {
   }
 
   /** 影子仓库的固定坐标 + 机器可读参数（单一真源，text/buffer 通道共用）。 */
-  private gitArgv(gitdir: string, root: string, args: string[]): string[] {
+  private gitArgv(gitdir: string, root: string, args: string[], workTree = true): string[] {
     const emptyExcl = existsSync(join(gitdir, 'HEAD'))
       ? this.ensureEmptyExcludesFile(gitdir)
       : this.emptyExcludesPath(gitdir);
@@ -441,8 +445,7 @@ export class ShadowGit {
       '--literal-pathspecs',
       '--git-dir',
       gitdir,
-      '--work-tree',
-      root,
+      ...(workTree ? ['--work-tree', root] : []),
       ...args,
     ];
   }
@@ -451,11 +454,12 @@ export class ShadowGit {
     gitdir: string,
     root: string,
     args: string[],
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; workTree?: boolean },
   ): Promise<GitResult> {
+    const workTree = opts?.workTree !== false;
     try {
-      const { stdout, stderr } = await execFileAsync('git', this.gitArgv(gitdir, root, args), {
-        cwd: root,
+      const { stdout, stderr } = await execFileAsync('git', this.gitArgv(gitdir, root, args, workTree), {
+        cwd: workTree ? root : gitdir,
         env: this.gitEnv(),
         windowsHide: true,
         maxBuffer: 64 * 1024 * 1024,
@@ -481,14 +485,15 @@ export class ShadowGit {
     root: string,
     args: string[],
     input: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; workTree?: boolean },
   ): Promise<GitResult> {
+    const workTree = opts?.workTree !== false;
     return new Promise((resolve) => {
       const child = execFile(
         'git',
-        this.gitArgv(gitdir, root, args),
+        this.gitArgv(gitdir, root, args, workTree),
         {
-          cwd: root,
+          cwd: workTree ? root : gitdir,
           env: this.gitEnv(),
           windowsHide: true,
           maxBuffer: 64 * 1024 * 1024,
@@ -504,6 +509,9 @@ export class ShadowGit {
           });
         },
       );
+      child.stdin?.on('error', () => {
+        /* 子进程早退关闭管道时吞掉 EPIPE，结果以 execFile 回调为准 */
+      });
       child.stdin?.end(input);
     });
   }
@@ -579,8 +587,16 @@ export class ShadowGit {
         return null;
       }
       const gitdir = this.gitdirFor(root);
+      const hadRepo = existsSync(join(gitdir, 'HEAD'));
+      if (hadRepo && this.limits.maxRepoBytes > 0) {
+        const packBytes = await quickPackBytes(gitdir);
+        if (packBytes > this.limits.maxRepoBytes) {
+          await this.refuse(root, { reason: 'repo-too-large', bytes: packBytes });
+          return null;
+        }
+      }
       try {
-        if (!existsSync(join(gitdir, 'HEAD'))) {
+        if (!hadRepo) {
           mkdirSync(gitdir, { recursive: true });
           const init = await this.git(gitdir, root, ['init', '-q']);
           if (init.code !== 0) {
@@ -657,7 +673,7 @@ export class ShadowGit {
       try {
         if (existsSync(join(gitdir, 'HEAD'))) {
           freedBytes = await dirSize(gitdir);
-          await this.destroy(root);
+          this.destroyUnlocked(root);
         }
       } catch {
         /* best effort */
@@ -743,11 +759,13 @@ export class ShadowGit {
       return { reason: 'scan-timeout', files: listed.size };
     }
     if (ls.code !== 0) return 'fallback';
-    if (listed.size > this.limits.maxFiles) {
+    // 先按纯内存正则剔除被过滤媒体/安装包再触发快速文件数闸门，与 assessByBfs 口径一致。
+    const paths = [...listed].filter((p) => !isShadowBinarySkippedRel(p, root));
+    if (paths.length > this.limits.maxFiles) {
       // 文件数闸在 lstat 之前命中：字节数未知（同上，不伪造 0 B）。
-      return { reason: 'too-large', files: listed.size };
+      return { reason: 'too-large', files: paths.length };
     }
-    const paths = [...listed];
+    const maxFile = this.maxFileBytes();
     let files = 0;
     let bytes = 0;
     for (let i = 0; i < paths.length; i += 64) {
@@ -757,6 +775,7 @@ export class ShadowGit {
           if (rel.endsWith('/')) return 0; // 嵌套仓库 gitlink
           try {
             const st = await lstat(join(root, rel));
+            if (maxFile > 0 && st.isFile() && st.size > maxFile) return null;
             return st.size;
           } catch (e) {
             if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; // 扫描期间消失
@@ -777,70 +796,28 @@ export class ShadowGit {
   }
 
   /**
-   * 旧 BFS 口径（git 不可用时的兜底；与旧实现逐行一致）：累计工作树文件数/
-   * 字节数，超阈值或超时返回判拒原因（null = 放行）。
-   * 跳过影子 exclude 目录、任何 .git 目录（git add 同样不下钻嵌套仓库）、
-   * symlink/junction（防穿透别盘与环）与无权限目录（如 System Volume Information）。
-   * 与 assessVisibleSet 共享同一个 deadline —— git 尝试耗尽时间后很快
-   * scan-timeout，如实表达「没扫完」而不是误报 too-large。
+   * 旧 BFS 口径（git 不可用时的兜底）：累计工作树文件数/字节数，超阈值或超时返回判拒原因（null = 放行）。
+   * 逻辑下沉至 `shadowGitStaging.ts` 保持单文件体量与分支预算受控。
    */
   private async assessByBfs(root: string, deadline: number): Promise<ShadowRefusal | null> {
-    const skip = new Set(SHADOW_EXCLUDE.map((x) => x.replace(/\/+$/, '').toLowerCase()));
-    skip.add('.git');
-    let files = 0;
-    let bytes = 0;
-    const queue: string[] = [root];
-    let batch: string[] = [];
-    const flush = async (): Promise<boolean> => {
-      if (batch.length === 0) return false;
-      const pending = batch;
-      batch = [];
-      const sizes = await Promise.all(
-        pending.map(async (f) => {
-          try {
-            return (await stat(f)).size;
-          } catch {
-            return 0;
-          }
-        }),
-      );
-      for (const s of sizes) bytes += s;
-      return bytes > this.limits.maxBytes;
-    };
-    while (queue.length > 0) {
-      // 超时 = **没扫完**，判据不可信：单独给 scan-timeout，让 refuse() 走保库分支。
-      // 混进 too-large 会让一次 I/O 抖动销毁整仓（2026-09-29 事故，见 refuse 注释）。
-      if (Date.now() > deadline) return { reason: 'scan-timeout', files, bytes };
-      const dir = queue.shift()!;
-      let entries;
-      try {
-        entries = await readdir(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const e of entries) {
-        if (e.isSymbolicLink()) continue;
-        if (e.isDirectory()) {
-          if (!skip.has(e.name.toLowerCase())) queue.push(join(dir, e.name));
-        } else if (e.isFile()) {
-          files++;
-          batch.push(join(dir, e.name));
-          if (files > this.limits.maxFiles) return { reason: 'too-large', files, bytes };
-          if (batch.length >= 64 && (await flush())) return { reason: 'too-large', files, bytes };
-        }
-      }
-    }
-    if (await flush()) return { reason: 'too-large', files, bytes };
-    return null;
+    return assessShadowRootByBfs(root, deadline, {
+      excludeDirs: SHADOW_EXCLUDE,
+      maxFiles: this.limits.maxFiles,
+      maxBytes: this.limits.maxBytes,
+      maxFileBytes: this.maxFileBytes(),
+      normalize: normalizeShadowRel,
+    });
   }
 
-  /** userData 所在盘空闲字节（STATFS_CACHE_MS 缓存；探测失败放行不阻断快照）。 */
-  private freeDiskBytes(): number {
+  /** userData 所在盘对当前用户可用空闲字节（优先 bavail 排除 Linux ext4 root 保留块；探测失败放行不阻断快照）。 */
+  private freeDiskBytes(fresh = false): number {
     const now = Date.now();
-    if (this.statfsCache && now - this.statfsCache.at < STATFS_CACHE_MS) return this.statfsCache.free;
+    if (!fresh && this.statfsCache && now - this.statfsCache.at < STATFS_CACHE_MS) return this.statfsCache.free;
     try {
       const s = statfsSync(app.getPath('userData'));
-      const free = s.bfree * s.bsize;
+      const blocks = typeof s.bavail === 'number' && Number.isFinite(s.bavail) ? s.bavail : s.bfree;
+      if (!(s.bsize > 0) || !(blocks >= 0)) return Number.POSITIVE_INFINITY;
+      const free = blocks * s.bsize;
       this.statfsCache = { at: now, free };
       return free;
     } catch {
@@ -871,19 +848,71 @@ export class ShadowGit {
     const now = Date.now();
     if (now - (this.repoSizeCheckedAt.get(root) ?? 0) < REPO_SIZE_CHECK_MS) return;
     this.repoSizeCheckedAt.set(root, now);
+    const gen = this.repoSizeGen.get(root) ?? 0;
     void dirSize(gitdir)
       .then((bytes) => {
+        if ((this.repoSizeGen.get(root) ?? 0) !== gen) return;
         if (bytes > this.limits.maxRepoBytes) void this.refuse(root, { reason: 'repo-too-large', bytes });
       })
       .catch(() => undefined);
   }
 
-  /** 快照当前工作树 → tree hash（尊重工作树 .gitignore + 影子 exclude）。
+  /** 仅按当前磁盘状态判定路径是否正被大文件/媒体过滤冻结（供回退 safety 排除与 external-after-claim 校验）。 */
+  checkCurrentlyShadowSkipped(root: string, rels: readonly string[]): Promise<Set<string>> {
+    if (rels.length === 0) return Promise.resolve(new Set());
+    return isCurrentlyShadowSkippedOnDisk(root, rels, {
+      maxFileBytes: this.maxFileBytes(),
+      normalize: normalizeShadowRel,
+      isValid: isValidShadowRel,
+    });
+  }
+
+  /**
+   * 判定相对路径是否曾因单文件体积上限或纯二进制媒体/安装包过滤被影子快照跳过。
+   * 契约 738 回退删盘护栏与契约 737 清单降级共用：文件损坏/截断/非 ENOENT stat 失败均 fail-closed（ok=false）。
+   */
+  async checkShadowSkipped(root: string, rels: readonly string[]): Promise<{ ok: boolean; skipped: Set<string> }> {
+    if (rels.length === 0) return { ok: true, skipped: new Set() };
+    return this.lock(root, async () => {
+      const gitdir = this.existingGitdir(root);
+      if (!gitdir) return { ok: false, skipped: new Set(rels) };
+      return this.skippedPaths.check(gitdir, root, rels, {
+        maxFileBytes: this.maxFileBytes(),
+        normalize: normalizeShadowRel,
+        isValid: isValidShadowRel,
+        isWinFlavor: isWinPathFlavor(root),
+      });
+    });
+  }
+
+  private async stageChanges(gitdir: string, root: string, paths?: readonly string[]): Promise<GitResult> {
+    return stageShadowChanges(
+      {
+        maxFileBytes: () => this.maxFileBytes(),
+        normalizeRel: normalizeShadowRel,
+        isValidRel: isValidShadowRel,
+        isWinFlavor: isWinPathFlavor,
+        hasSafeParentChain: hasSafeShadowParentChain,
+        git: (gd, r, args, opts) => this.git(gd, r, args, opts),
+        gitWithInput: (gd, r, args, input, opts) => this.gitWithInput(gd, r, args, input, opts),
+        runAddWithLockRecovery: (gd, r, args, scoped, stdin, opts) =>
+          this.runAddWithLockRecovery(gd, r, args, scoped, stdin, opts),
+        clearSnapshotFailure: (r) => this.clearSnapshotFailure(r),
+        recordAddFailure: (r, o) => this.recordAddFailure(r, o),
+        skippedPaths: this.skippedPaths,
+      },
+      gitdir,
+      root,
+      paths,
+    );
+  }
+
+  /** 快照当前工作树 → tree hash（尊重工作树 .gitignore + 影子 exclude + 单文件体积/纯二进制过滤）。
    *
    *  失败路径（ensure 失败 / 低磁盘跳过 / `add -A` 或 `write-tree` 非零退出）
    *  此前一律 `return null` 且**零留痕** —— 调用方只看到「基线没拍成」，
    *  排查时无从区分「磁盘不够 / git 挂了 / 判拒中」。故每次快照都发一条事件。 */
-  async snapshot(root: string, ctx?: ShadowOpContext): Promise<string | null> {
+  snapshot(root: string, ctx?: ShadowOpContext): Promise<string | null> {
     return this.lock(root, async () => {
       const traceId = generateTraceId();
       const startedAt = Date.now();
@@ -893,7 +922,7 @@ export class ShadowGit {
       const gitdir = await this.ensure(root);
       if (gitdir && !this.lowOnDisk(root)) {
         phase = 'add';
-        const add = await this.runAddWithLockRecovery(gitdir, root, ['add', '-A'], false);
+        const add = await this.stageChanges(gitdir, root);
         if (add.code === 0) {
           phase = 'writeTree';
           const wt = await this.git(gitdir, root, ['write-tree']);
@@ -922,34 +951,7 @@ export class ShadowGit {
   }
 
   private async stageForDiff(gitdir: string, root: string, paths?: readonly string[]): Promise<GitResult> {
-    const scoped = !!paths && paths.length > 0;
-    const spec = scoped ? [...paths] : ['.'];
-    const add = await this.runAddWithLockRecovery(
-      gitdir,
-      root,
-      scoped ? ['add', '-A', '--', ...spec] : ['add', '-A'],
-      scoped,
-    );
-    if (add.code === 0 || !paths?.length || add.timedOut) return add;
-
-    const retryPaths: string[] = [];
-    for (const path of paths) {
-      const status = await this.git(gitdir, root, [
-        'status',
-        '--ignored',
-        '--porcelain=v1',
-        '-z',
-        '--untracked-files=all',
-        '--',
-        path,
-      ]);
-      const entries = status.stdout.split('\0').filter(Boolean);
-      if (status.code === 0 && entries.every((entry) => entry.startsWith('!! '))) continue;
-      retryPaths.push(path);
-    }
-    if (retryPaths.length === paths.length) return add;
-    if (retryPaths.length === 0) return { ...add, code: 0, stderr: '' };
-    return this.git(gitdir, root, ['add', '-A', '--', ...retryPaths]);
+    return this.stageChanges(gitdir, root, paths);
   }
 
   private diffError(...stages: Array<readonly [string, GitResult]>): string {
@@ -1966,15 +1968,64 @@ export class ShadowGit {
     });
   }
 
-  /** 会话/工作区清理时删除影子仓库（可选，节省空间）。 */
-  async destroy(root: string): Promise<void> {
+  private bumpRepoSizeGen(root: string): void {
+    this.repoSizeGen.set(root, (this.repoSizeGen.get(root) ?? 0) + 1);
+  }
+
+  /** 清空某 root 关联的全部内存缓存与运行期失败/判拒态；返回是否清除了任一已广播判拒。 */
+  private resetRootMemory(root: string, clearRefusal: boolean): boolean {
+    this.ready.delete(root);
+    this.addFailures.delete(root);
+    this.diffFailedRoots.delete(root);
+    this.repoSizeCheckedAt.delete(root);
+    this.scanTimeoutAt.delete(root);
+    this.lowDiskWarnAt.delete(root);
+    this.bumpRepoSizeGen(root);
+    const hadSnap = this.snapshotRefusals.delete(root);
+    const hadRef = clearRefusal && this.refusals.delete(root);
+    return hadSnap || hadRef;
+  }
+
+  private collectRootsForRepoName(key: string): string[] {
+    const all = [
+      ...this.ready.keys(),
+      ...this.refusals.keys(),
+      ...this.snapshotRefusals.keys(),
+      ...this.addFailures.keys(),
+      ...this.diffFailedRoots,
+      ...this.repoSizeCheckedAt.keys(),
+      ...this.scanTimeoutAt.keys(),
+    ];
+    return [...new Set(all)].filter((r) => ShadowGit.repoNameFor(r) === key);
+  }
+
+  private destroyUnlocked(root: string): void {
     const gitdir = this.gitdirFor(root);
     this.ready.delete(root);
+    this.bumpRepoSizeGen(root);
+    this.skippedPaths.evictCache(gitdir);
     try {
       rmSync(gitdir, { recursive: true, force: true });
     } catch {
       /* ignore */
     }
+  }
+
+  /** 会话/工作区清理时删除影子仓库（持 repo 级锁，异步删盘并仅在真实删净后清判拒与广播恢复）。 */
+  async destroy(root: string): Promise<void> {
+    await this.lock(root, async () => {
+      this.bumpRepoSizeGen(root);
+      const gitdir = this.gitdirFor(root);
+      await rm(gitdir, { recursive: true, force: true }).catch(() => undefined);
+      this.skippedPaths.evictCache(gitdir);
+      const stillExists = await access(gitdir).then(() => true, () => false);
+      if (stillExists) {
+        this.ready.delete(root);
+        this.bumpRepoSizeGen(root);
+        return;
+      }
+      if (this.resetRootMemory(root, true)) this.onRecovered?.(root);
+    });
   }
 
   // ------------------------------------------------------------ maintenance
@@ -1989,190 +2040,74 @@ export class ShadowGit {
     }
   }
 
-  /** 按目录名整仓删除（孤儿清扫用）。返回释放字节数；非法目录名拒绝。 */
-  async destroyRepo(name: string): Promise<number> {
-    if (!/^[0-9a-f]{40}$/i.test(name)) return 0;
-    const gitdir = join(this.base, name);
-    const freed = await dirSize(gitdir);
-    try {
-      rmSync(gitdir, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
-    return freed;
+  /** 按目录名整仓删除（孤儿/手动清仓用）。无条件持 repo 级锁防冷启动撕裂；删除失败抛出错误不谎报释放字节。 */
+  async destroyRepo(name: string, opts?: { beforeRemove?: () => void }): Promise<number> {
+    const key = typeof name === 'string' ? name.toLowerCase() : '';
+    return destroyShadowRepoByName({
+      base: this.base,
+      name,
+      lockRepo: (rk, fn) => this.lockRepo(rk, fn),
+      collectMatchedRoots: () => this.collectRootsForRepoName(key),
+      canDestroy: opts?.beforeRemove,
+      onBeforeRemove: (r) => this.bumpRepoSizeGen(r),
+      evictSkippedPaths: (gd) => this.skippedPaths.evictCache(gd),
+      invalidateReady: (r) => {
+        this.ready.delete(r);
+        this.bumpRepoSizeGen(r);
+      },
+      resetRootMemory: (r, clearRefusal) => this.resetRootMemory(r, clearRefusal),
+      onRecovered: this.onRecovered,
+    });
   }
 
-  /** 清陈旧 tmp_pack_*（被打断的 pack 进程残骸；<1 天的视为在途不动）。
-   *  返回 { removed, freedBytes }。 */
+  /** 清陈旧 tmp_pack_*（被打断的 pack 进程残骸；<1 天的视为在途不动）。 */
   async cleanStaleTmpPacks(name: string): Promise<{ removed: number; freedBytes: number }> {
-    const packDir = join(this.base, name, 'objects', 'pack');
-    let entries;
-    try {
-      entries = await readdir(packDir);
-    } catch {
-      return { removed: 0, freedBytes: 0 };
-    }
-    let removed = 0;
-    let freedBytes = 0;
-    for (const f of entries) {
-      if (!f.startsWith('tmp_pack_')) continue;
-      const full = join(packDir, f);
-      try {
-        const st = await stat(full);
-        if (Date.now() - st.mtimeMs < TMP_PACK_STALE_MS) continue; // 在途 pack 保护
-        freedBytes += st.size;
-        await unlink(full);
-        removed++;
-      } catch {
-        /* ignore */
-      }
-    }
-    return { removed, freedBytes };
+    return cleanStaleTmpPacksInDir(this.base, name);
   }
 
   /**
-   * 安全 gc：把台账引用的快照 tree hash 落成 refs/shadow/<hash>（内容寻址
-   * 对象对 git 本不可达，裸 prune 会把活会话的回退能力一起删掉），再
-   * `gc --prune=now` 打包压缩。refs/shadow 每次全量重建为当前投影 —— 已删
-   * 会话的旧快照随本次 prune 清除。index 引用的当前工作树对象天然存活。
-   * 全程持 root 锁，与快照互斥；仓库不存在返回 null（不为 gc 建仓）。
+   * 安全 gc：纯 `--git-dir` 执行（不依赖工作区目录在磁盘上仍存在），在 `this.lock(root)` 内动态
+   * 采集保活集 → 批投影 → 磁盘预检 → `kept === 0` 清僵尸索引 → `gc --prune=now`（详见 `shadowGitGc.ts`）。
    */
   async gc(
     root: string,
-    keepHashes: Iterable<string>,
-    ctx?: ShadowOpContext,
-  ): Promise<{ beforeBytes: number; afterBytes: number } | null> {
-    return this.lock(root, async () =>
-      withTracing(
+    keepHashes: Iterable<string> | (() => Iterable<string>),
+    ctx?: ShadowOpContext & {
+      canClearEmptyIndex?: () => boolean;
+      skipIfUnchanged?: boolean;
+    },
+  ): Promise<{ beforeBytes: number; afterBytes: number; skippedLowDisk?: boolean; skippedUnchanged?: boolean } | null> {
+    return this.lock(root, () => {
+      // 入口即递增代次，防止前序快照的异步 dirSize 在 repack 临时膨胀期回写误报 repo-too-large。
+      this.bumpRepoSizeGen(root);
+      return runShadowGc(
+        {
+          gitdirFor: (r) => this.gitdirFor(r),
+          minFreeBytes: () => this.limits.minFreeBytes,
+          maxRepoBytes: () => this.limits.maxRepoBytes,
+          gcTimeoutMs: () => GC_TIMEOUT_MS,
+          freeDiskBytes: (fresh) => this.freeDiskBytes(fresh),
+          git: (gd, r, args, opts) => this.git(gd, r, args, opts),
+          gitWithInput: (gd, r, args, input, opts) => this.gitWithInput(gd, r, args, input, opts),
+          clearSkippedPaths: (gd) => this.skippedPaths.clear(gd),
+          recoverRepoTooLargeIfBelow: (r, beforeBytes, afterBytes) => {
+            this.bumpRepoSizeGen(r);
+            if (
+              this.refusals.get(r)?.reason === 'repo-too-large' &&
+              this.limits.maxRepoBytes > 0 &&
+              afterBytes <= this.limits.maxRepoBytes
+            ) {
+              this.refusals.delete(r);
+              this.ready.delete(r);
+              log.info('changes', 'shadow git repo-too-large recovered after gc', { root: r, beforeBytes, afterBytes });
+              this.onRecovered?.(r);
+            }
+          },
+        },
         root,
-        'gc',
-        'main',
-        async (traceId) => {
-        const ctxFields = {
-          ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
-          ...(ctx?.caller ? { caller: ctx.caller } : {}),
-        };
-        const gitdir = this.gitdirFor(root);
-        if (!existsSync(join(gitdir, 'HEAD'))) {
-          // 仓库不存在**不为 gc 建仓**（首回合才建）：留一条 warn 事件，把「没跑」
-          // 与「跑了但没效果」在日志面区分开。
-          shadowEventBus.emitEvent({
-            timestamp: Date.now(),
-            traceId,
-            root,
-            scope: 'gc',
-            phase: 'finish',
-            status: 'warn',
-            keptRefs: 0,
-            ...ctxFields,
-          });
-          return null;
-        }
-        const before = await dirSize(gitdir);
-
-        // Phase 1: 清掉上一轮投影。refs/shadow 每次全量重建（跨实例 stale ref 会保活死对象）。
-        shadowEventBus.emitEvent({
-          timestamp: Date.now(),
-          traceId,
-          root,
-          scope: 'gc',
-          phase: 'projectRefs',
-          status: 'start',
-          ...ctxFields,
-        });
-        const refs = await this.git(gitdir, root, ['for-each-ref', '--format=%(refname)', 'refs/shadow/']);
-        let deletedRefs = 0;
-        for (const line of refs.stdout.split('\n')) {
-          const r = line.trim();
-          if (!r) continue;
-          if ((await this.git(gitdir, root, ['update-ref', '-d', r])).code === 0) deletedRefs++;
-        }
-
-        // Phase 2: 投影本轮保活集。逐 hash 先验存活 —— 台账 hash 已悬空时
-        // `update-ref` 写进去只是死引用，gc 之后保活失败且**无从得知丢了哪一个**；
-        // 跳过原因必须分类留痕（invalid format / non-existent / update-ref failed）。
-        const skippedHashes: string[] = [];
-        let kept = 0;
-        const hashSet = new Set(keepHashes);
-        for (const h of hashSet) {
-          if (!VALID_TREE_HASH_RE.test(h)) {
-            skippedHashes.push(`${h.slice(0, 8)}... (invalid format)`);
-            continue;
-          }
-          const verify = await this.git(gitdir, root, ['cat-file', '-e', `${h}^{tree}`]);
-          if (verify.code !== 0) {
-            skippedHashes.push(`${h.slice(0, 8)}... (non-existent)`);
-            continue;
-          }
-          const updateResult = await this.git(gitdir, root, ['update-ref', `refs/shadow/${h}`, h]);
-          if (updateResult.code === 0) kept++;
-          else skippedHashes.push(`${h.slice(0, 8)}... (update-ref failed: ${updateResult.stderr.slice(0, 100)})`);
-        }
-        shadowEventBus.emitEvent({
-          timestamp: Date.now(),
-          traceId,
-          root,
-          scope: 'gc',
-          phase: 'createRefs',
-          status: skippedHashes.length > 0 ? 'warn' : 'success',
-          keptRefs: kept,
-          skippedHashes,
-          skippedCount: skippedHashes.length,
-          ...ctxFields,
-        });
-        log.info('changes', 'shadow git gc ref projection', {
-          root,
-          deletedRefs,
-          totalRequested: hashSet.size,
-          keptRefs: kept,
-          skippedCount: skippedHashes.length,
-          skippedExamples: skippedHashes.slice(0, 10),
-        });
-
-        // Phase 3: prune。
-        const r = await this.git(gitdir, root, ['gc', '--prune=now', '--quiet'], { timeoutMs: GC_TIMEOUT_MS });
-        if (r.code !== 0) {
-          const error = cutText(r.stderr.trim() || `git gc exited with code ${r.code}`, 500);
-          shadowEventBus.emitEvent({
-            timestamp: Date.now(),
-            traceId,
-            root,
-            scope: 'gc',
-            phase: 'prune',
-            status: 'error',
-            error,
-            ...ctxFields,
-          });
-          log.warn('changes', 'shadow git gc failed', { root, stderr: cutText(error, 300) });
-          throw new Error(`shadow git gc prune failed: ${error}`);
-        }
-        const after = await dirSize(gitdir);
-
-        shadowEventBus.emitEvent({
-          timestamp: Date.now(),
-          traceId,
-          root,
-          scope: 'gc',
-          phase: 'finish',
-          status: 'success',
-          keptRefs: kept,
-          beforeBytes: before,
-          afterBytes: after,
-          ...ctxFields,
-        });
-        log.info('changes', 'shadow git gc done', {
-          root,
-          keptRefs: kept,
-          requestedHashes: hashSet.size,
-          skippedHashes: skippedHashes.length,
-          beforeBytes: before,
-          afterBytes: after,
-          freedBytes: before - after,
-        });
-        return { beforeBytes: before, afterBytes: after };
-      },
-      ctx,
-    ),
-    );
+        keepHashes,
+        ctx,
+      );
+    });
   }
 }

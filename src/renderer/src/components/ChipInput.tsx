@@ -68,8 +68,8 @@ export interface ChipInputHandle {
     },
     silent?: boolean,
   ): boolean;
-  /** 在当前光标或记忆落点（无落点则在文末）插入文本，供 shortcuts 打字即聚焦使用。 */
-  insertTextAtCaret(s: string): void;
+  /** 在当前光标或记忆落点（无落点则在文末）插入文本；返回是否实际执行插入。 */
+  insertTextAtCaret(s: string): boolean;
   /** 将光标恢复到「排除胶囊文本」坐标系下的指定文本偏移并聚焦（跨宿主交接用；chipsBefore 区分胶囊两侧）。 */
   restoreCaretAtOffset(offset: number, chipsBefore?: number): void;
   /** 光标（实时选区，退化到记忆的最后落点）在「排除胶囊文本」的纯文本坐标系
@@ -934,15 +934,17 @@ const ChipInput = forwardRef<ChipInputHandle, Props>(function ChipInput(
     },
     insertTextAtCaret: (s) => {
       const el = elRef.current;
-      if (!el || disabled) return;
+      if (!el || disabled || !s) return false;
       // 与 insertChipNode 同序：先解析插入点再 focus — focus 可能重置光标。
       const range = resolveInsertRange();
       el.focus();
       const sel = window.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(range);
-      document.execCommand('insertText', false, s);
+      // 走契约 275 保真通道（多行文本避免 execCommand('insertText') 将行首空格转 NBSP / 多插换行）。
+      insertPlainText(s);
       emit();
+      return true;
     },
     restoreCaretAtOffset: (targetOffset, chipsBefore) => {
       const el = elRef.current;

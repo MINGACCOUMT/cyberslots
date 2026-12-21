@@ -273,6 +273,17 @@ let enginesLoading: Promise<EngineConfigsSnapshot> | null = null;
 let enginesLoadingForce = false;
 let enginesLoadingGen = -1;
 let enginesSnapGen = 0;
+let enginesSnapRevision = 0;
+
+/** 当前引擎配置作废代次（单调递增，供远端目录水合守卫丢弃在途陈旧结果）。 */
+export function engineConfigsGeneration(): number {
+  return enginesSnapGen;
+}
+
+/** 当前引擎配置快照修订号（作废或刷新落盘缓存时递增，供远端按需重刷 providerBaseUrls）。 */
+export function engineConfigsRevision(): number {
+  return enginesSnapRevision;
+}
 
 let engineCatalogCache: { at: number; data: RemoteEngineSettingsCatalog; hasAgy: boolean } | null = null;
 let engineCatalogLoading: Promise<RemoteEngineSettingsCatalog> | null = null;
@@ -322,6 +333,7 @@ export function invalidateEngineSettingsCatalog(opts?: { coldAntigravityPopulate
   segmentCacheGeneration += 1;
   engineCatalogLoadingAgySettledVer = null;
   enginesSnapGen += 1;
+  enginesSnapRevision += 1;
   enginesCache = null;
   enginesLoading = null;
   enginesLoadingForce = false;
@@ -349,6 +361,7 @@ function startEngineSnapLoad(settings: SettingsStore, force = false): Promise<En
   if (enginesLoading && enginesLoadingGen === enginesSnapGen && (!force || enginesLoadingForce)) return enginesLoading;
   if (force) {
     enginesSnapGen += 1;
+    enginesSnapRevision += 1;
     enginesCache = null;
   }
   const gen = enginesSnapGen;
@@ -361,8 +374,11 @@ function startEngineSnapLoad(settings: SettingsStore, force = false): Promise<En
     antigravityCliPath: s.antigravityCliPath,
     ...(force ? { force: true } : {}),
   }).then((snap) => {
-    // 含 unknown 探针结果的快照绝不写进 60s SWR 缓存，确保下次读取立即自愈。
-    if (gen === enginesSnapGen && !hasUnknownProbe(snap)) enginesCache = { at: Date.now(), snap };
+    if (gen === enginesSnapGen) {
+      // 含 unknown 探针结果的快照绝不写进 60s SWR 缓存，确保下次读取立即自愈。
+      if (!hasUnknownProbe(snap)) enginesCache = { at: Date.now(), snap };
+      enginesSnapRevision += 1;
+    }
     return snap;
   });
   const chained = p.finally(() => {

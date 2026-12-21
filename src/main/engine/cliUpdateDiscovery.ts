@@ -144,8 +144,31 @@ export function locateAnchorViaShim(command: string, declaredPackage?: string): 
 
 const NPM_PREFIX_FAIL_TTL_MS = 10_000;
 const NPM_CACHE_FAIL_TTL_MS = 10_000;
+const NPM_REGISTRY_FAIL_TTL_MS = 10_000;
 let npmGlobalPrefixCache: { value: string } | { failedAt: number } | undefined;
+let npmGlobalPrefixInFlight: Promise<string | undefined> | undefined;
+let npmGlobalPrefixGeneration = 0;
 let npmCacheDirCache: { key: string; value: string } | { key: string; failedAt: number } | undefined;
+let npmCacheDirInFlight: { key: string; promise: Promise<string> } | undefined;
+let npmCacheDirGeneration = 0;
+
+async function runNpmAsync(args: readonly string[], prefix?: string): Promise<{ status: number | null; stdout: string; timedOut?: boolean } | undefined> {
+  try {
+    const launch = npmLaunch(args, prefix);
+    const res = await spawnProbe(
+      {
+        command: launch.command,
+        args: launch.args,
+        shell: launch.shell,
+        env: launch.env,
+      },
+      15_000,
+    );
+    return { status: res.status, stdout: res.stdout, timedOut: res.timedOut };
+  } catch {
+    return undefined;
+  }
+}
 
 function runNpmSync(args: readonly string[], prefix?: string): SpawnSyncReturns<string> | undefined {
   try {
@@ -224,8 +247,53 @@ export function npmCacheDir(prefix?: string): string {
   return join(homedir(), '.npm');
 }
 
+/** 异步版 npmCacheDir（单飞 + 复用缓存 + 10s 失败 TTL），避免安装监控回调里同步执行 npm config get cache。 */
+export async function npmCacheDirAsync(prefix?: string): Promise<string> {
+  const configured = envNpmCacheDir();
+  if (configured) return expandLeadingTilde(configured);
+
+  const key = prefix ?? '';
+  if (npmCacheDirCache && npmCacheDirCache.key === key) {
+    if ('value' in npmCacheDirCache) return npmCacheDirCache.value;
+    if (Date.now() - npmCacheDirCache.failedAt < NPM_CACHE_FAIL_TTL_MS) return join(homedir(), '.npm');
+    npmCacheDirCache = undefined;
+  }
+  if (npmCacheDirInFlight && npmCacheDirInFlight.key === key) return npmCacheDirInFlight.promise;
+  const gen = npmCacheDirGeneration;
+  const load = (async (): Promise<string> => {
+    const res = await runNpmAsync(['config', 'get', 'cache'], prefix);
+    const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+    const ok =
+      Boolean(res) &&
+      !res!.timedOut &&
+      (res!.status === 0 || res!.status === undefined) &&
+      Boolean(line) &&
+      line !== 'undefined' &&
+      line !== 'null';
+    if (ok && line) {
+      const resolved = expandLeadingTilde(line);
+      if (gen === npmCacheDirGeneration) npmCacheDirCache = { key, value: resolved };
+      return resolved;
+    }
+    if (gen === npmCacheDirGeneration) npmCacheDirCache = { key, failedAt: Date.now() };
+    log.warn('engine.update', 'npm config get cache unavailable; falling back to default cache dir', {
+      status: res?.status,
+      timedOut: res?.timedOut,
+      output: line,
+    });
+    return join(homedir(), '.npm');
+  })();
+  const entry = { key, promise: load };
+  npmCacheDirInFlight = entry;
+  return load.finally(() => {
+    if (npmCacheDirInFlight === entry) npmCacheDirInFlight = undefined;
+  });
+}
+
 export function resetNpmCacheDirCache(): void {
+  npmCacheDirGeneration += 1;
   npmCacheDirCache = undefined;
+  npmCacheDirInFlight = undefined;
 }
 
 /** 安装命令写入的 debug 日志文件名（本次运行的最大时间戳）。 */
@@ -283,8 +351,37 @@ export function npmGlobalPrefix(): string | undefined {
   return npmGlobalPrefixCache && 'value' in npmGlobalPrefixCache ? npmGlobalPrefixCache.value : undefined;
 }
 
+/** 异步版 npmGlobalPrefix（单飞 + 复用缓存 + 代数隔离），避免启动期 spawnSync 冻住主进程事件循环。 */
+export async function npmGlobalPrefixAsync(): Promise<string | undefined> {
+  if (npmGlobalPrefixCache) {
+    if ('value' in npmGlobalPrefixCache) return npmGlobalPrefixCache.value;
+    if (Date.now() - npmGlobalPrefixCache.failedAt < NPM_PREFIX_FAIL_TTL_MS) return undefined;
+    npmGlobalPrefixCache = undefined;
+  }
+  if (npmGlobalPrefixInFlight) return npmGlobalPrefixInFlight;
+  const gen = npmGlobalPrefixGeneration;
+  const load = (async (): Promise<string | undefined> => {
+    const res = await runNpmAsync(['prefix', '-g']);
+    const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+    const ok = Boolean(res) && !res!.timedOut && (res!.status === 0 || res!.status === undefined) && Boolean(line);
+    if (gen === npmGlobalPrefixGeneration) {
+      npmGlobalPrefixCache = ok ? { value: normalizePath(line!) } : { failedAt: Date.now() };
+      return 'value' in npmGlobalPrefixCache ? npmGlobalPrefixCache.value : undefined;
+    }
+    return ok ? normalizePath(line!) : undefined;
+  })();
+  let tracked!: Promise<string | undefined>;
+  tracked = load.finally(() => {
+    if (npmGlobalPrefixInFlight === tracked) npmGlobalPrefixInFlight = undefined;
+  });
+  npmGlobalPrefixInFlight = tracked;
+  return tracked;
+}
+
 export function resetNpmGlobalPrefixCache(): void {
+  npmGlobalPrefixGeneration += 1;
   npmGlobalPrefixCache = undefined;
+  npmGlobalPrefixInFlight = undefined;
 }
 
 export interface NpmLaunchSpec {
@@ -334,19 +431,60 @@ interface LatestEntry extends LatestVersionLookup {
 const latestCache = new Map<string, LatestEntry>();
 const latestInFlight = new Map<string, Promise<LatestVersionLookup>>();
 
-let registryCache: string | undefined;
+let registryCache: { value: string } | { failedAt: number } | undefined;
+let registryInFlight: Promise<string> | undefined;
+let registryGeneration = 0;
 export function npmRegistry(): string {
-  if (registryCache !== undefined) return registryCache;
-  let value = 'https://registry.npmjs.org';
+  if (registryCache) {
+    if ('value' in registryCache) return registryCache.value;
+    if (Date.now() - registryCache.failedAt < NPM_REGISTRY_FAIL_TTL_MS) return 'https://registry.npmjs.org';
+    registryCache = undefined;
+  }
   const res = runNpmSync(['config', 'get', 'registry']);
   const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
-  if (line && /^https?:\/\//.test(line)) value = line.replace(/\/+$/, '');
-  registryCache = value;
-  return value;
+  const ok = Boolean(res) && !res!.error && (res!.status === 0 || res!.status === undefined) && Boolean(line && /^https?:\/\//.test(line));
+  if (ok && line) {
+    const value = line.replace(/\/+$/, '');
+    registryCache = { value };
+    return value;
+  }
+  registryCache = { failedAt: Date.now() };
+  return 'https://registry.npmjs.org';
+}
+
+/** 异步版 npmRegistry（单飞 + 失败 TTL + 代数隔离），消除冷启阻塞与失败永久投毒。 */
+export async function npmRegistryAsync(): Promise<string> {
+  if (registryCache) {
+    if ('value' in registryCache) return registryCache.value;
+    if (Date.now() - registryCache.failedAt < NPM_REGISTRY_FAIL_TTL_MS) return 'https://registry.npmjs.org';
+    registryCache = undefined;
+  }
+  if (registryInFlight) return registryInFlight;
+  const gen = registryGeneration;
+  const load = (async (): Promise<string> => {
+    const res = await runNpmAsync(['config', 'get', 'registry']);
+    const line = (res?.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).pop();
+    const ok = Boolean(res) && !res!.timedOut && (res!.status === 0 || res!.status === undefined) && Boolean(line && /^https?:\/\//.test(line));
+    if (ok && line) {
+      const value = line.replace(/\/+$/, '');
+      if (gen === registryGeneration) registryCache = { value };
+      return value;
+    }
+    if (gen === registryGeneration) registryCache = { failedAt: Date.now() };
+    return 'https://registry.npmjs.org';
+  })();
+  let tracked!: Promise<string>;
+  tracked = load.finally(() => {
+    if (registryInFlight === tracked) registryInFlight = undefined;
+  });
+  registryInFlight = tracked;
+  return tracked;
 }
 
 export function resetNpmRegistryCache(): void {
+  registryGeneration += 1;
   registryCache = undefined;
+  registryInFlight = undefined;
 }
 
 function npmViewFailure(res: { status: number | null; stdout: string; stderr: string; error?: string }): string {
@@ -406,13 +544,14 @@ export function latestFor(
       latestCache.set(key, { value });
       return { value };
     })
-    .catch((err) => {
+    .catch(async (err) => {
       const error = err instanceof Error && err.message.trim() ? err.message.trim() : String(err);
       latestCache.set(key, { failedAt: Date.now(), error });
+      const registry = cleanRegistry || (await npmRegistryAsync());
       log.warn(
         'engine.update',
         'latest version lookup failed',
-        { packageName, tag, registry: cleanRegistry || npmRegistry() },
+        { packageName, tag, registry },
         err,
       );
       return { error };

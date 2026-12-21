@@ -13,7 +13,12 @@ import type { CodexCatalogModel, CodexConfigProvider, CodexConfigSnapshot, Engin
 import { isCodexAuthed } from './engineAuth';
 import { engineManifest } from './engines';
 import type { ModelDisplayParts } from './modelCatalog';
-import { PROVIDER_DISPLAY_NAMES } from './modelCatalog';
+import {
+  CODEX_OFFICIAL_HOSTS,
+  PROVIDER_DISPLAY_NAMES,
+  extractEndpointHost,
+  sanitizePublicEndpointUrl,
+} from './modelCatalog';
 
 /** 该引擎是否支持会话级 Provider 轴（当前为 Codex `[model_providers.*]`，由清单能力位派生，零引擎字面量）。 */
 export function engineSupportsSessionProviderSwitch(engine: EngineId | string | undefined): boolean {
@@ -74,6 +79,8 @@ export interface SessionProviderChoice {
   readonly isDefault?: boolean;
   readonly isBuiltin?: boolean;
   readonly defaultModel?: string;
+  /** 脱敏后的公开 baseUrl（已剥 userinfo / query / fragment），仅自定义 Provider 存在。 */
+  readonly baseUrl?: string;
   readonly invalidReason?: string;
   readonly unavailableReason?: string;
 }
@@ -85,6 +92,8 @@ export interface SessionProviderScope {
   readonly current: string;
   /** 本会话当前生效的 Provider 友好名。 */
   readonly currentLabel: string;
+  /** 本会话当前生效 Provider 的脱敏公开 baseUrl（仅自定义端点存在）。 */
+  readonly currentBaseUrl?: string;
   /** 本机可切换的 Provider 列表。 */
   readonly providers: readonly SessionProviderChoice[];
   /** 是否实际具备 ≥ 2 个可用/声明的 Provider（场景 A 单 Provider 时为 false，零 UI 侵入）。 */
@@ -275,6 +284,10 @@ export function buildCodexSessionProviderScope(input: {
     const isDefault = p.id === activeConfigProvider;
     const ready = p.invalidReason ? false : (p.ready ?? p.hasKey);
     const defaultModel = p.profileModel || (isDefault ? snap.model : undefined);
+    const publicOrigin =
+      extractEndpointHost(p.baseUrl, { excludeOfficialHosts: CODEX_OFFICIAL_HOSTS })
+        ? sanitizePublicEndpointUrl(p.baseUrl)
+        : '';
     choices.push({
       id: p.id,
       label: codexProviderDisplayLabel(p.id, snap.providers),
@@ -282,6 +295,7 @@ export function buildCodexSessionProviderScope(input: {
       ...(p.authKind ? { authKind: p.authKind } : {}),
       ...(isDefault ? { isDefault: true } : {}),
       ...(defaultModel ? { defaultModel } : {}),
+      ...(publicOrigin ? { baseUrl: publicOrigin } : {}),
       ...(p.invalidReason ? { invalidReason: p.invalidReason } : {}),
       ...(!ready && !p.invalidReason ? { unavailableReason: 'auth-missing' } : {}),
     });
@@ -308,6 +322,7 @@ export function buildCodexSessionProviderScope(input: {
     kind: 'codex-provider',
     current,
     currentLabel,
+    ...(currentChoice?.baseUrl ? { currentBaseUrl: currentChoice.baseUrl } : {}),
     providers: choices,
     effectiveMultiProvider: realChoiceCount >= 2,
     ...(snap.providerConfigIssue ? { configIssue: snap.providerConfigIssue } : {}),
@@ -322,9 +337,13 @@ export function buildCodexSessionProviderScope(input: {
 export function resolveSessionProviderDisplayParts(
   modelLabel: string,
   providerScope: Pick<SessionProviderScope, 'effectiveMultiProvider' | 'currentLabel'> | null | undefined,
+  opts?: { allowSingleProvider?: boolean },
 ): ModelDisplayParts {
   const cleanModel = modelLabel.trim();
-  const provider = providerScope?.effectiveMultiProvider ? providerScope.currentLabel.trim() : '';
+  const provider =
+    providerScope && (providerScope.effectiveMultiProvider || opts?.allowSingleProvider)
+      ? providerScope.currentLabel.trim()
+      : '';
   if (!cleanModel || !provider) {
     return { model: cleanModel, combined: cleanModel, alreadyPrefixed: false };
   }

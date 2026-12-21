@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 import type { SessionProviderChoice, SessionProviderScope } from '@shared/codexProvider';
+import { CODEX_OFFICIAL_HOSTS, extractEndpointHost, sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import { useT } from '../../i18n';
 import { BrandSpinner } from '../brand';
 import { Tip } from '../Tip';
@@ -14,18 +15,23 @@ function choiceStatusClass(choice: SessionProviderChoice): string {
 export function CodexProviderSwitcher({
   scope,
   browsingProviderId,
+  showProviderHost = false,
   loading,
   switching,
   onSelectProvider,
 }: {
   scope: SessionProviderScope;
   browsingProviderId: string;
+  showProviderHost?: boolean;
   loading?: boolean;
   switching?: boolean;
   onSelectProvider: (providerId: string) => void;
 }): JSX.Element {
   const t = useT();
   const browsingChoice = scope.providers.find((p) => p.id === browsingProviderId);
+  const browsingHost = extractEndpointHost(browsingChoice?.baseUrl, {
+    excludeOfficialHosts: CODEX_OFFICIAL_HOSTS,
+  });
 
   return (
     <div className="shrink-0 space-y-1.5 px-2.5 pb-1.5 pt-1.5" data-codex-provider-switcher="">
@@ -33,7 +39,7 @@ export function CodexProviderSwitcher({
         {scope.providers.map((p) => {
           const active = p.id === browsingProviderId;
           const isCurrent = p.id === scope.current;
-          const tip = p.invalidReason
+          const statusTip = p.invalidReason
             ? p.invalidReason
             : p.authUnknown
               ? t('onboardingEngineChecking')
@@ -42,6 +48,18 @@ export function CodexProviderSwitcher({
                 : !p.ready
                   ? t('codexProviderUnavailableAuth')
                   : undefined;
+          const tipOrigin = extractEndpointHost(p.baseUrl, { excludeOfficialHosts: CODEX_OFFICIAL_HOSTS })
+            ? sanitizePublicEndpointUrl(p.baseUrl)
+            : '';
+          const tip =
+            statusTip && tipOrigin ? (
+              <span className="block">
+                <span>{statusTip}</span>
+                <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">{tipOrigin}</span>
+              </span>
+            ) : (
+              statusTip || tipOrigin || undefined
+            );
           const pill = (
             <button
               key={p.id}
@@ -75,6 +93,15 @@ export function CodexProviderSwitcher({
         })}
         {loading && <BrandSpinner size={11} color="var(--accent)" />}
       </div>
+
+      {showProviderHost && browsingHost && (
+        <div
+          data-codex-provider-host=""
+          className="truncate px-0.5 font-mono text-[10.5px] text-ink-faint/85"
+        >
+          {browsingHost}
+        </div>
+      )}
 
       {scope.configIssue && (
         <div className="flex items-start gap-1.5 rounded-lg bg-warn/10 px-2 py-1 text-[10.5px] leading-4 text-warn">

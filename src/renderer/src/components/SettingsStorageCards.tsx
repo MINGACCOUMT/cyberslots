@@ -4,17 +4,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, CircleCheck, FolderInput, Plus, Trash2, X } from 'lucide-react';
 import type { FsGuardRule } from '@shared/types';
-import type { DataDirInspect, DataDirMigrateProgress, StorageCategoryId, StorageUsage } from '@shared/ipc';
+import type { DataDirInspect, DataDirMigrateProgress, ShadowRepoInfo, StorageCategoryId, StorageUsage } from '@shared/ipc';
+import { pathBaseName } from '@shared/remote';
 import { useT, type MsgKey } from '../i18n';
 import { BrandSpinner } from './brand';
 import { fmtBytes } from '@shared/format';
 import { stripIpcError } from '@shared/ipcError';
 import OverlaySurface from './OverlaySurface';
+import { useLayerEscape } from '../layers/useLayerEscape';
 import { useLayerTransition } from '../layers/useLayerTransition';
+import { ESCAPE_PRIORITY } from '../layers/zIndex';
 import { MOTION_MODAL } from '../lib/motionTokens';
 import { IconButton } from './IconButton';
 import { Select } from './Select';
 import { SettingInfoTip } from './SettingRow';
+import { Tip } from './Tip';
 import { type PaneProps, Section } from './SettingsPrimitives';
 
 /** 敏感目录权限控制表（settings.fsGuard）— 规则表格编辑器。
@@ -546,55 +550,232 @@ export const STORAGE_CAT_KEYS: Record<StorageCategoryId, MsgKey> = {
 /** 堆叠条按序取色（分类数不定，循环使用品牌/语义色板）。 */
 export const STORAGE_PALETTE = ['var(--accent)', 'var(--ok)', 'var(--warn)', 'var(--err)', 'var(--ink-soft)', 'var(--ink-faint)'];
 
-/** 存储占用卡 — userData 分类占用一览 + 影子快照的孤儿清理 / 安全压缩。 */
+/** 存储占用卡 — userData 分类占用一览 + 影子快照的孤儿清理 / 归档清理 / 安全压缩 / 按仓管理。 */
 export function StorageUsageCard(): JSX.Element {
   const t = useT();
+  const mountedRef = useRef(true);
+  const usageSeqRef = useRef(0);
+  const reposSeqRef = useRef(0);
+  const reposOpenRef = useRef(false);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [acting, setActing] = useState<'clean' | 'gc' | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [scanErr, setScanErr] = useState<string | null>(null);
+  const [acting, setActing] = useState<'clean' | 'gc' | 'prune-archived' | null>(null);
+  const [note, setNote] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [reposOpen, setReposOpen] = useState(false);
+  const [reposLoading, setReposLoading] = useState(false);
+  const [reposErr, setReposErr] = useState<string | null>(null);
+  const [repos, setRepos] = useState<ShadowRepoInfo[] | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deletingRepo, setDeletingRepo] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    reposOpenRef.current = reposOpen;
+  }, [reposOpen]);
+
+  // 契约 445：经由 useLayerEscape 参与全局 Esc 仲裁（优先级 shellView+5=25：既高于 SettingsView(20) 先退确认不关设置页，
+  // 又严格低于 window 级模态弹窗 dialog(40)/confirm(50)，绝不劫持前景弹窗）；仅在明细可见、无错且非删仓中时激活，杜绝幽灵拦截。
+  useLayerEscape(reposOpen && !reposErr && confirmDelete !== null && deletingRepo === null, () => setConfirmDelete(null), {
+    scope: 'window',
+    priority: ESCAPE_PRIORITY.shellView + 5,
+  });
+
   const load = (force: boolean): void => {
+    const seq = ++usageSeqRef.current;
     setScanning(true);
+    setScanErr(null);
     void window.cyberslots
       .storageUsageGet(force)
-      .then(setUsage)
-      .catch(() => undefined)
-      .finally(() => setScanning(false));
+      .then((res) => {
+        if (!mountedRef.current || usageSeqRef.current !== seq) return;
+        setUsage(res);
+        // 删空最后一个影子仓后若 shadow 分类已从占用列表消失，自动收起明细防面板无收起入口卡死。
+        if (!res.categories.some((c) => c.id === 'shadow')) {
+          setReposOpen(false);
+          reposOpenRef.current = false;
+          setConfirmDelete(null);
+        }
+      })
+      .catch((err) => {
+        if (mountedRef.current && usageSeqRef.current === seq) {
+          setScanErr(t('storageActionFailed', { msg: stripIpcError(err) }));
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && usageSeqRef.current === seq) setScanning(false);
+      });
   };
+
+  const loadRepos = (): void => {
+    const seq = ++reposSeqRef.current;
+    setReposLoading(true);
+    setReposErr(null);
+    void window.cyberslots
+      .storageShadowRepos()
+      .then((res) => {
+        if (!mountedRef.current || reposSeqRef.current !== seq) return;
+        setRepos(res);
+        // 仓库若已被外部删除，同步清除幽灵确认态，防止空占一次 Esc 拦截。
+        setConfirmDelete((cur) => (cur && res.some((r) => r.name === cur) ? cur : null));
+      })
+      .catch((err) => {
+        if (!mountedRef.current || reposSeqRef.current !== seq) return;
+        setConfirmDelete(null);
+        setReposErr(t('storageShadowReposError', { msg: stripIpcError(err) }));
+      })
+      .finally(() => {
+        if (mountedRef.current && reposSeqRef.current === seq) setReposLoading(false);
+      });
+  };
+
   useEffect(() => load(false), []);
-  const run = async (kind: 'clean' | 'gc'): Promise<void> => {
+
+  const rescanAll = (): void => {
+    setNote(null);
+    load(true);
+    if (reposOpenRef.current) loadRepos();
+  };
+
+  const toggleRepos = (): void => {
+    const next = !reposOpen;
+    setReposOpen(next);
+    reposOpenRef.current = next;
+    setConfirmDelete(null);
+    if (next) loadRepos();
+  };
+
+  const formatGcFeedback = (
+    kind: 'gc' | 'prune-archived',
+    r: { repos: number; beforeBytes: number; afterBytes: number; failedRepos?: number; skippedLowDiskRepos?: number } | null,
+  ): { kind: 'ok' | 'warn' | 'err'; text: string } => {
+    if (!r) return { kind: 'ok', text: t('storageCleanNoop') };
+    const failed = r.failedRepos ?? 0;
+    const lowDisk = r.skippedLowDiskRepos ?? 0;
+    if (r.repos === 0 && failed === 0 && lowDisk === 0) {
+      return { kind: 'ok', text: t('storageCleanNoop') };
+    }
+    const before = fmtBytes(r.beforeBytes);
+    const after = fmtBytes(r.afterBytes);
+    const isPrune = kind === 'prune-archived';
+    if (failed > 0 && lowDisk > 0) {
+      return {
+        kind: r.repos === 0 ? 'err' : 'warn',
+        text: t(isPrune ? 'storageShadowPruneArchivedPartialFull' : 'storageGcDonePartialFull', { before, after, failed, lowDisk }),
+      };
+    }
+    if (failed > 0) {
+      return {
+        kind: r.repos === 0 ? 'err' : 'warn',
+        text: t(isPrune ? 'storageShadowPruneArchivedPartial' : 'storageGcDonePartial', { before, after, failed }),
+      };
+    }
+    if (lowDisk > 0) {
+      return {
+        kind: 'warn',
+        text: t(isPrune ? 'storageShadowPruneArchivedLowDisk' : 'storageGcDoneLowDisk', { before, after, lowDisk }),
+      };
+    }
+    if (isPrune && r.beforeBytes <= r.afterBytes) {
+      return { kind: 'ok', text: t('storageCleanNoop') };
+    }
+    return {
+      kind: 'ok',
+      text: t(isPrune ? 'storageShadowPruneArchivedDone' : 'storageGcDone', { before, after }),
+    };
+  };
+
+  const run = async (kind: 'clean' | 'gc' | 'prune-archived'): Promise<void> => {
     setActing(kind);
     setNote(null);
+    setConfirmDelete(null);
     try {
       if (kind === 'clean') {
         const r = await window.cyberslots.storageShadowClean();
-        setNote(r.freedBytes > 0 ? t('storageCleanDone', { size: fmtBytes(r.freedBytes), repos: r.removedRepos, tmps: r.removedTmpPacks }) : t('storageCleanNoop'));
+        if (!mountedRef.current) return;
+        setNote({
+          kind: 'ok',
+          text: r.freedBytes > 0 ? t('storageCleanDone', { size: fmtBytes(r.freedBytes), repos: r.removedRepos, tmps: r.removedTmpPacks }) : t('storageCleanNoop'),
+        });
+      } else if (kind === 'prune-archived') {
+        const r = await window.cyberslots.storageShadowPruneArchived();
+        if (!mountedRef.current) return;
+        setNote(formatGcFeedback('prune-archived', r));
       } else {
         const r = await window.cyberslots.storageShadowGc();
-        setNote(r ? t('storageGcDone', { before: fmtBytes(r.beforeBytes), after: fmtBytes(r.afterBytes) }) : t('storageCleanNoop'));
+        if (!mountedRef.current) return;
+        setNote(formatGcFeedback('gc', r));
       }
       load(true); // 磁盘占用已变，重扫刷新
-    } catch {
-      /* 主进程已记日志 */
+      if (reposOpenRef.current) loadRepos();
+    } catch (err) {
+      if (mountedRef.current) {
+        setNote({ kind: 'err', text: t('storageActionFailed', { msg: stripIpcError(err) }) });
+      }
     } finally {
-      setActing(null);
+      if (mountedRef.current) setActing(null);
     }
   };
-  // 混排对齐规范①②：行内容高定死 26px（按钮 = leading 24 + border 上下各 1），
-  // 文本行 leading 跟随 26、items-baseline 锚定；按钮/色点/spinner 一律 self-center。
-  const actionBtn = 'inline-flex shrink-0 items-center justify-center self-center rounded-lg border border-line px-2.5 text-[11px] leading-[24px] text-ink-soft transition hover:bg-bg-hover disabled:opacity-50';
+
+  const destroyOneRepo = async (repo: ShadowRepoInfo): Promise<void> => {
+    if (confirmDelete !== repo.name) {
+      setConfirmDelete(repo.name);
+      return;
+    }
+    setDeletingRepo(repo.name);
+    setNote(null);
+    try {
+      const r = await window.cyberslots.storageShadowDestroyRepo(repo.name);
+      if (!mountedRef.current) return;
+      setNote({
+        kind: 'ok',
+        text: r.freedBytes > 0 ? t('storageShadowRepoDeleted', { size: fmtBytes(r.freedBytes) }) : t('storageCleanNoop'),
+      });
+      setConfirmDelete(null);
+      load(true);
+      if (reposOpenRef.current) loadRepos();
+    } catch (err) {
+      if (mountedRef.current) {
+        setConfirmDelete(null);
+        setNote({ kind: 'err', text: t('storageActionFailed', { msg: stripIpcError(err) }) });
+      }
+    } finally {
+      if (mountedRef.current) setDeletingRepo(null);
+    }
+  };
+
+  const describeRepo = (repo: ShadowRepoInfo): string => {
+    if (repo.status === 'orphan') return t('storageShadowRepoOrphan');
+    if (repo.status === 'dead-worktree') return t('storageShadowRepoDeadWorktree');
+    if (repo.activeSessions === 0) return t('storageShadowRepoArchivedOnly', { n: repo.archivedSessions });
+    if (repo.archivedSessions === 0) return t('storageShadowRepoActiveOnly', { n: repo.activeSessions });
+    return t('storageShadowRepoSessions', { active: repo.activeSessions, archived: repo.archivedSessions });
+  };
+
+  // D2 禁套娃框 + A5 定高整数行盒：卡片内部动作一律无实线边框的柔和底衬态，避免 Box-in-Box 与切 spinner 高度跳动。
+  const actionBtn =
+    'inline-flex h-6 shrink-0 items-center justify-center self-center whitespace-nowrap rounded-md bg-bg-hover/70 px-2.5 text-[11px] text-ink-soft transition hover:bg-bg-hover hover:text-ink disabled:opacity-50';
+  const noteColor = note?.kind === 'err' ? 'text-err' : note?.kind === 'warn' ? 'text-warn' : 'text-ok';
+
   return (
     <div data-settings-row data-settings-hint={t('storageUsageHint')} className="group/row rounded-xl border border-line bg-bg-panel px-4 py-3.5">
-      <div className="mb-1 flex items-baseline gap-1.5">
+      <div className="mb-1 flex items-center gap-1.5">
         <span className="text-[13px] font-semibold leading-[26px]">{t('storageUsage')}</span>
         <SettingInfoTip content={t('storageUsageHint')} />
         <span className="flex-1" />
-        {scanning && (
-          <span className="self-center">
-            <BrandSpinner size={12} color="var(--accent)" />
-          </span>
-        )}
-        <button onClick={() => load(true)} disabled={scanning || acting !== null} className={actionBtn}>
+        {scanning && <BrandSpinner size={12} color="var(--accent)" />}
+        <button
+          type="button"
+          onClick={rescanAll}
+          disabled={scanning || reposLoading || acting !== null || deletingRepo !== null}
+          className={actionBtn}
+        >
           {t('storageRescan')}
         </button>
       </div>
@@ -622,26 +803,137 @@ export function StorageUsageCard(): JSX.Element {
           </div>
           <div className="mt-2.5 space-y-1.5">
             {usage.categories.map((c, i) => (
-              <div key={c.id} className="flex items-baseline gap-2 text-[12px] leading-[26px]">
-                <span className="h-2 w-2 shrink-0 self-center rounded-full" style={{ background: STORAGE_PALETTE[i % STORAGE_PALETTE.length] }} />
-                <span className="min-w-0 flex-1 truncate text-ink-soft">{t(STORAGE_CAT_KEYS[c.id])}</span>
-                <span className="shrink-0 font-mono text-[11px] text-ink-faint">{fmtBytes(c.bytes)}</span>
+              <div key={c.id}>
+                <div className="flex items-baseline gap-2 text-[12px] leading-[26px]">
+                  <span className="h-2 w-2 shrink-0 self-center rounded-full" style={{ background: STORAGE_PALETTE[i % STORAGE_PALETTE.length] }} />
+                  <span className="min-w-0 flex-1 truncate text-ink-soft">{t(STORAGE_CAT_KEYS[c.id])}</span>
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint">{fmtBytes(c.bytes)}</span>
+                </div>
                 {c.id === 'shadow' && (
-                  <span className="flex shrink-0 items-center gap-1.5 self-center">
-                    <button onClick={() => void run('clean')} disabled={acting !== null} className={actionBtn}>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
+                    <button
+                      type="button"
+                      onClick={() => void run('clean')}
+                      disabled={acting !== null || deletingRepo !== null}
+                      className={actionBtn}
+                    >
                       {acting === 'clean' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowClean')}
                     </button>
-                    <button onClick={() => void run('gc')} disabled={acting !== null} className={actionBtn}>
+                    <button
+                      type="button"
+                      onClick={() => void run('prune-archived')}
+                      disabled={acting !== null || deletingRepo !== null}
+                      className={actionBtn}
+                    >
+                      {acting === 'prune-archived' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowPruneArchived')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void run('gc')}
+                      disabled={acting !== null || deletingRepo !== null}
+                      className={actionBtn}
+                    >
                       {acting === 'gc' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowGc')}
                     </button>
-                  </span>
+                    <button
+                      type="button"
+                      onClick={toggleRepos}
+                      disabled={acting !== null || deletingRepo !== null}
+                      className={actionBtn}
+                    >
+                      {reposOpen ? t('storageShadowManageHide') : t('storageShadowManage')}
+                    </button>
+                  </div>
                 )}
               </div>
             ))}
           </div>
-          {note && <div className="mt-2 text-[11px] leading-5 text-ok">{note}</div>}
+          {reposOpen && (
+            <div className="mt-2.5 max-h-56 overflow-y-auto overscroll-contain rounded-lg bg-bg-hover/40 px-2.5 py-1 divide-y divide-line/40">
+              {reposLoading && !repos && !reposErr && (
+                <div className="flex items-center gap-2 py-2 text-[11px] text-ink-faint">
+                  <BrandSpinner size={11} color="var(--accent)" /> {t('storageScanning')}
+                </div>
+              )}
+              {reposErr && (
+                <div className="flex items-center gap-2 py-2 text-[11px] text-err">
+                  <Tip content={reposErr} onlyOverflow maxWidth={380}>
+                    <span className="min-w-0 flex-1 truncate">{reposErr}</span>
+                  </Tip>
+                  <button type="button" onClick={loadRepos} disabled={reposLoading} className={actionBtn}>
+                    {t('storageRetry')}
+                  </button>
+                </div>
+              )}
+              {!reposErr && repos && repos.length === 0 && (
+                <div className="py-2 text-[11px] text-ink-faint">{t('storageShadowReposEmpty')}</div>
+              )}
+              {!reposErr &&
+                repos &&
+                repos.map((repo) => {
+                  const confirming = confirmDelete === repo.name;
+                  const busy = deletingRepo === repo.name;
+                  const fullTarget = repo.root ?? repo.name;
+                  const title = repo.root ? pathBaseName(repo.root) : repo.name.slice(0, 12);
+                  const subtitle = `${describeRepo(repo)}${repo.root ? ` · ${repo.root}` : ''}`;
+                  return (
+                    <div key={repo.name} className="py-1.5 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <Tip content={fullTarget} onlyOverflow={title === fullTarget} maxWidth={380}>
+                            <div className="truncate font-medium text-ink">{title}</div>
+                          </Tip>
+                          <Tip content={subtitle} onlyOverflow maxWidth={380}>
+                            <div className="truncate text-[10.5px] text-ink-faint">{subtitle}</div>
+                          </Tip>
+                        </div>
+                        <span className="shrink-0 whitespace-nowrap font-mono tabular-nums text-ink-faint">
+                          {fmtBytes(repo.bytes)}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void destroyOneRepo(repo)}
+                            disabled={acting !== null || deletingRepo !== null}
+                            className={`inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] transition disabled:opacity-50 ${
+                              confirming
+                                ? 'bg-err/15 text-err hover:bg-err/25'
+                                : 'text-ink-soft hover:bg-bg-hover hover:text-err'
+                            }`}
+                          >
+                            {busy ? (
+                              <BrandSpinner size={10} color="var(--err)" />
+                            ) : confirming ? (
+                              t('storageShadowRepoDeleteConfirm')
+                            ) : (
+                              t('storageShadowRepoDelete')
+                            )}
+                          </button>
+                          {confirming && !busy && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+                            >
+                              {t('storageShadowRepoDeleteCancel')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {confirming && repo.status === 'active' && (
+                        <div className="mt-1 text-[10.5px] leading-4 text-warn">
+                          {t('storageShadowRepoDeleteActiveWarn', { n: repo.activeSessions })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
         </>
       )}
+      {scanErr && <div className="mt-2 text-[11px] leading-5 text-err">{scanErr}</div>}
+      {note && <div className={`mt-2 text-[11px] leading-5 ${noteColor}`}>{note.text}</div>}
     </div>
   );
 }

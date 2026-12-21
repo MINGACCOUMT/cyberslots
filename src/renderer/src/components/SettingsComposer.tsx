@@ -11,6 +11,7 @@
 import { useState, type DragEvent, type JSX } from 'react';
 import {
   ArrowUp,
+  Bookmark,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -32,6 +33,7 @@ import {
   DESKTOP_PREVIEW_CARD_WIDTH,
   MOBILE_ACTIVE_SHORTCUT_ACTIONS,
   MOBILE_PREVIEW_CARD_WIDTH,
+  buildComposerModelProviderModePatch,
   buildComposerWysiwygDropPatch,
   buildComposerZoneTogglePatch,
   composerPreviewCardWidth,
@@ -39,13 +41,16 @@ import {
   resolveComposerActionEngineSupport,
   resolveComposerBarLayout,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   resolveComposerWysiwygDropIndex,
   resolveComposerWysiwygZones,
   type ComposerActionId,
   type ComposerLayout,
   type ComposerLayoutPatch,
+  type ComposerModelProviderMode,
   type ComposerPlatform,
   type ComposerWysiwygZone,
 } from '@shared/composerLayout';
@@ -53,6 +58,7 @@ import { isDesktopVoiceEnabled } from '@shared/stt';
 import { useT, type MsgKey } from '../i18n';
 import { ModelPillLabel } from './ModelPillLabel';
 import { RaceHorse } from './RaceHorse';
+import { Select } from './Select';
 import { SettingGroup, SettingRow, Toggle } from './SettingRow';
 import { Segmented, SETTINGS_BTN_GHOST_CLS, type PaneProps } from './SettingsPrimitives';
 import { Tip } from './Tip';
@@ -60,6 +66,7 @@ import TowerGlyph from './TowerGlyph';
 
 const ACTION_LABEL_KEYS: Record<ComposerActionId, MsgKey> = {
   plan: 'modePlan',
+  prompts: 'composerSettingsActionPrompts',
   permission: 'permission',
   swarm: 'composerSettingsActionSwarm',
   tower: 'composerSettingsActionTower',
@@ -84,6 +91,8 @@ function ActionGlyph({
   switch (action) {
     case 'plan':
       return <ClipboardList size={size} className={className} />;
+    case 'prompts':
+      return <Bookmark size={size} className={className} />;
     case 'permission':
       return <Hand size={size} className={className} />;
     case 'swarm':
@@ -148,10 +157,13 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
   const desktopVoiceEnabled = isDesktopVoiceEnabled(settings.stt);
   const previewVoiceEnabled = platform === 'mobile' ? voiceEnabled : desktopVoiceEnabled;
   const showModelProvider = resolveComposerShowModelProvider(layout, platform);
+  const modelProviderMode = resolveComposerModelProviderMode(layout, platform);
+  const showProviderHost = resolveComposerShowProviderHost(layout, platform);
+  const sampleProvider = modelProviderMode === 'always' ? 'Anthropic' : 'Trae';
   const sampleProviderParts = {
-    provider: 'Trae',
+    provider: sampleProvider,
     model: 'Sonnet',
-    combined: 'Trae/Sonnet',
+    combined: `${sampleProvider}/Sonnet`,
     alreadyPrefixed: false,
   };
   const bar = resolveComposerBarLayout({
@@ -620,6 +632,14 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
                   </span>
                 </div>
               </div>
+              {showProviderHost && (
+                <div
+                  data-composer-preview-host="1"
+                  className="mt-1 flex justify-end pr-8 font-mono text-[10px] text-ink-faint/80"
+                >
+                  relay.example.com
+                </div>
+              )}
             </div>
           </div>
 
@@ -646,10 +666,28 @@ export function SettingsComposer({ settings, commit }: PaneProps): JSX.Element {
             ) : undefined
           }
         >
+          <Select
+            value={modelProviderMode}
+            onChange={(next) =>
+              writeLayout(buildComposerModelProviderModePatch(platform, next as ComposerModelProviderMode))
+            }
+            aria-label={t('composerSettingsShowModelProvider')}
+            className="h-7 min-w-[168px] rounded-lg border border-line/70 bg-bg-input px-2.5 text-[12px] text-ink"
+          >
+            <option value="multi">{t('composerSettingsShowModelProviderModeMulti')}</option>
+            <option value="always">{t('composerSettingsShowModelProviderModeAlways')}</option>
+            <option value="never">{t('composerSettingsShowModelProviderModeNever')}</option>
+          </Select>
+        </SettingRow>
+
+        <SettingRow
+          label={t('composerSettingsShowProviderHost')}
+          hint={t('composerSettingsShowProviderHostHint')}
+        >
           <Toggle
-            checked={showModelProvider}
-            onChange={(next) => writeLayout({ [platform]: { showModelProvider: next } })}
-            ariaLabel={t('composerSettingsShowModelProvider')}
+            checked={showProviderHost}
+            onChange={(next) => writeLayout({ [platform]: { showProviderHost: next } })}
+            ariaLabel={t('composerSettingsShowProviderHost')}
           />
         </SettingRow>
 

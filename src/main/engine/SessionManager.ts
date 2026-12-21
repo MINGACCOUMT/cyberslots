@@ -935,13 +935,15 @@ export class SessionManager implements SessionPort {
     this.subagentCoordinator.attachHostConfigProviders();
   }
 
-  /** 内存压力分级回收：仅向 memoryPressureRelief 上报真实完成释放的增量（不含 pending/scheduled/failed）。 */
+  /** 内存压力分级回收：合并搜索索引分级裁剪、子代理转录缓存回收与消息库异步排空（仅上报真实完成释放增量）。 */
   reclaimMemory(level: 'warn' | 'critical'): Record<string, number> {
     const search = this.persistenceCoordinator.reclaimSearchIndex(level);
+    const caches = this.persistenceCoordinator.reclaimMemory(level === 'critical');
     const store = this.messageStore.reclaimMemory(level, this.desktopActiveSessionId);
     return {
       searchEntries: search.evictedEntries,
       searchBytes: search.evictedBytes,
+      transcriptsCleared: caches.transcriptsCleared,
       cleanEvicted: store.cleanEvicted,
       dirtyCompleted: store.completedDelta,
     };
@@ -2811,8 +2813,16 @@ export class SessionManager implements SessionPort {
     return this.shadowGuard.refusalForCwd(cwd);
   }
 
-  shadowMaintenance(mode: 'startup' | 'clean' | 'gc'): Promise<ShadowMaintResult> {
+  shadowMaintenance(mode: 'startup' | 'clean' | 'gc' | 'prune-archived'): Promise<ShadowMaintResult> {
     return this.shadowGuard.maintenance(mode);
+  }
+
+  listShadowRepos(): Promise<import('@shared/ipc').ShadowRepoInfo[]> {
+    return this.shadowGuard.inspectRepos();
+  }
+
+  destroyShadowRepo(name: string): Promise<{ freedBytes: number }> {
+    return this.shadowGuard.destroyRepo(name);
   }
 
   // -------------------------------------------------- message persistence

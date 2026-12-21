@@ -1875,6 +1875,16 @@ export class ComputerService {
     });
     this.pushState();
   }
+
+  reclaimMemory(severe = false): { clearedScreenshot: number } {
+    if (!severe) return { clearedScreenshot: 0 };
+    const clearedScreenshot = Number(Boolean(this.screenshot));
+    this.screenshot = undefined;
+    this.screenshotAt = 0;
+    this.screenshotSessionId = undefined;
+    this.screenshotTarget = { kind: 'screen' };
+    return { clearedScreenshot };
+  }
 }
 
 // ------------------------------------------------------------ helpers

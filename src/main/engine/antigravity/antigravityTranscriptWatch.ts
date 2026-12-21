@@ -21,6 +21,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 
+import { appendBoundedTailWindow } from '@shared/text';
 import type { ToolCallStatus, UsageInfo } from '@shared/types';
 
 import { isValidSwarmSessionId, resolveSwarmAppDataPath } from '../../swarm/swarmPath';
@@ -1610,7 +1611,7 @@ export class AntigravityTranscriptWatcher {
       this.cb.onToolCall(update, false);
     }
     if (step.content) {
-      this.tailText = (this.tailText + step.content).slice(-2048);
+      this.tailText = appendBoundedTailWindow(this.tailText, step.content, 2048);
       this.cb.onText(step.content);
     }
     if (step.toolCalls.length === 0) {

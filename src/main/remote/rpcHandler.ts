@@ -30,6 +30,7 @@ import {
   type RpcSessionRouteHost,
 } from './rpcSessionRoutes';
 import { createArchiveDeleteFlowRoutes } from './rpcArchiveDeleteFlow';
+import { createPromptRoutes } from './rpcPromptRoutes';
 import { createSessionLinkRoutes } from './rpcSessionLinkRoutes';
 import { createSystemRoutes } from './rpcSystemRoutes';
 import { createWorktreeRoutes } from './rpcWorktreeRoutes';
@@ -88,6 +89,9 @@ export class RpcHandler {
         apps: this.applications(),
         deps: this.deps,
         requireSession: (sid) => requireRemoteSession(this.deps.sessions, sid),
+      })),
+      ...createPromptRoutes(() => ({
+        apps: this.applications(),
       })),
     };
   }

@@ -15,6 +15,7 @@
 export {
   resolveOmpCli,
   ompSpawnEnv,
+  ompSpawnEnvAsync,
   findOmpBinary,
   readOmpSnapshot,
   readOmpSnapshotAsync,

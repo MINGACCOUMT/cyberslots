@@ -19,6 +19,9 @@ import {
   applyHiddenModels,
   buildEffectiveModelOptions,
   collectProviderNames,
+  CLAUDE_OFFICIAL_HOSTS,
+  CODEX_OFFICIAL_HOSTS,
+  extractEndpointHost,
   filterHiddenSlugs,
   filterModelOptions,
   flattenModelGroups,
@@ -32,6 +35,7 @@ import {
   modelProviderOf,
   modelVisibilitySpec,
   resolveModelDisplayParts,
+  sanitizePublicEndpointUrl,
   shouldShowModelSearch,
   stripProviderPrefix,
   summarizeModelProviders,
@@ -475,5 +479,44 @@ describe('summarizeModelProviders / resolveModelDisplayParts / buildEffectiveMod
     );
     expect(withGhost[0]).toMatchObject({ value: 'wb/gone', group: 'wb', groupLabel: 'WB Studio' });
     expect(groupModelOptions(withGhost).find((g) => g.group === 'wb')?.groupLabel).toBe('WB Studio');
+  });
+
+  it('sanitizePublicEndpointUrl 仅保留 origin（剥凭据与路径），extractEndpointHost 归一化尾点并排除官方域名，filterModelOptions 支持按 groupHost 搜索', () => {
+    expect(
+      sanitizePublicEndpointUrl('https://user:pass@Relay-A.Example.COM:8443/v1/sk-secret?key=secret#frag'),
+    ).toBe('https://relay-a.example.com:8443');
+    expect(sanitizePublicEndpointUrl('https://Relay-A.Example.COM.:443/v1/secret')).toBe(
+      'https://relay-a.example.com',
+    );
+    expect(sanitizePublicEndpointUrl('https://[::1]:8443/v1/sk-secret?k=1#frag')).toBe('https://[::1]:8443');
+    expect(sanitizePublicEndpointUrl('user:pass@relay-a.example.com/v1')).toBe('');
+    expect(sanitizePublicEndpointUrl('file:///etc/passwd')).toBe('');
+    expect(extractEndpointHost('https://user:pass@Relay-A.Example.COM:8443/v1?k=1')).toBe(
+      'relay-a.example.com:8443',
+    );
+    expect(extractEndpointHost('https://api.anthropic.com/v1', { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS })).toBe(
+      '',
+    );
+    expect(
+      extractEndpointHost('https://API.ANTHROPIC.COM.:443/v1', { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS }),
+    ).toBe('');
+    expect(extractEndpointHost('https://api.openai.com./v1', { excludeOfficialHosts: CODEX_OFFICIAL_HOSTS })).toBe('');
+    expect(extractEndpointHost('https://relay-a.example.com/v1', { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS })).toBe(
+      'relay-a.example.com',
+    );
+
+    const opts: ModelOption[] = [
+      { value: 'a/m1', label: 'DeepSeek', group: 'a', groupLabel: 'Station A', groupHost: 'relay-a.example.com' },
+      { value: 'b/m1', label: 'DeepSeek', group: 'b', groupLabel: 'Station B', groupHost: 'relay-b.example.org' },
+    ];
+    expect(groupModelOptions(opts).map((g) => g.groupHost)).toEqual(['relay-a.example.com', 'relay-b.example.org']);
+    expect(filterModelOptions(opts, 'relay-b.example').map((o) => o.value)).toEqual(['b/m1']);
+
+    // 混合端点组（同 provider 下不同模型配了不同 host）：组头不误提升单个 host，避免误导同组其余模型
+    const mixed: ModelOption[] = [
+      { value: 'mix/m1', label: 'M1', group: 'mix', groupLabel: 'Mix', groupHost: 'a.example.com' },
+      { value: 'mix/m2', label: 'M2', group: 'mix', groupLabel: 'Mix', groupHost: 'b.example.com' },
+    ];
+    expect(groupModelOptions(mixed)[0]?.groupHost).toBeUndefined();
   });
 });

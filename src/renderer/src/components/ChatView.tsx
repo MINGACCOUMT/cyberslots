@@ -32,10 +32,11 @@ import {
   PinOff,
   Search,
   SquareTerminal,
+  Trash2,
 } from 'lucide-react';
 
 import { useChatStore, type TerminalTab } from '../store/chatStore';
-import { runSingleSessionArchive } from '../store/chatStoreManageActions';
+import { runSingleSessionArchive, runSingleSessionDelete, sessionActionBlockedKey } from '../store/chatStoreManageActions';
 import { showToast } from '../store/toastStore';
 import { useRaceStore } from '../store/raceStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -63,6 +64,7 @@ import WorktreeMigrateDialog from './WorktreeMigrateDialog';
 import WorktreeBranchChip from './WorktreeBranchChip';
 import DshModeChip from './DshModeChip';
 import { SessionUsageChip } from './SessionUsageChip';
+import { summarizeDesktopSessionDeleteWarning } from './hostRaceDeleteWarn';
 import { nextRunAtAny } from './mission/cronNext';
 import { ChatStreamEmptyState } from './ChatStreamEmptyState';
 import { BrandSpinner } from './brand';
@@ -187,6 +189,7 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
   const [migrateOpen, setMigrateOpen] = useState(false);
   const [isolatePrecheck, setIsolatePrecheck] = useState<WorktreeIsolatePrecheck | null>(null);
   const [isolateChecking, setIsolateChecking] = useState(false);
+  const [deleteWarnText, setDeleteWarnText] = useState<string | null>(null);
   const isolateSessionRef = useRef(sessionId);
   isolateSessionRef.current = sessionId;
   const isolateNonceRef = useRef(0);
@@ -264,19 +267,11 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
           ? t('slotBusy')
           : undefined;
   const archiveBlocked = archived ? false : activity.archiveBlocked;
-  const archiveBlockedTitle = meta?.locked
-    ? t('archiveBlockedLocked')
-    : activity.raceActive
-      ? t('archiveBlockedRace')
-      : activity.sidechatActive
-        ? t('archiveBlockedSidechat')
-        : meta?.status === 'awaiting'
-          ? t('archiveBlockedAwaiting')
-          : meta?.status === 'starting' || (activity.inFlight && meta?.status !== 'running')
-            ? t('archiveBlockedStarting')
-            : meta?.status === 'running'
-              ? t('archiveBlockedRunning')
-              : undefined;
+  const archiveBlockedKey = sessionActionBlockedKey(meta, activity, 'archive');
+  const archiveBlockedTitle = archiveBlockedKey ? t(archiveBlockedKey) : undefined;
+  const deleteBlocked = activity.archiveBlocked;
+  const deleteBlockedKey = sessionActionBlockedKey(meta, activity, 'delete');
+  const deleteBlockedTitle = deleteBlockedKey ? t(deleteBlockedKey) : t('deleteBlockedBusy');
   // 切会话时关掉上一个会话的工作区弹窗（组件实例跨会话复用）。
   useEffect(() => {
     setWorkspaceDialog(null);
@@ -789,6 +784,11 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
                 hoverReveal={false}
                 align="left"
                 onOpenChange={(open) => {
+                  if (open) {
+                    setDeleteWarnText(
+                      summarizeDesktopSessionDeleteWarning(useRaceStore.getState().races, sessionId, t).warningText,
+                    );
+                  }
                   // 在隔离 Worktree 中继续：仅非归档、空闲的普通 work 会话每次打开菜单重查预检，
                   // 依赖自增 isolateNonceRef 丢弃迟到旧回包；失败置 null 以便重试或进弹窗处理。
                   if (!open || !meta || meta.chatMode !== 'work' || meta.worktree || archived || workspaceBusy) {
@@ -894,6 +894,16 @@ export default function ChatView({ sessionId }: { sessionId: string }): JSX.Elem
                   disabled: archived ? false : archiveBlocked,
                   title: archived ? undefined : archiveBlockedTitle,
                   onClick: () => runSingleSessionArchive(useChatStore.getState().archiveSession, sessionId, !archived),
+                },
+                {
+                  icon: <Trash2 size={13} />,
+                  label: t('deleteChat'),
+                  confirmLabel: t('confirmDelete'),
+                  danger: true,
+                  closeOnConfirm: true,
+                  disabled: deleteBlocked,
+                  title: deleteBlocked ? deleteBlockedTitle : deleteWarnText ?? undefined,
+                  onClick: () => runSingleSessionDelete(useChatStore.getState().requestDeleteSession, sessionId),
                 },
                 // === 组 3：定时任务自动化 ===
                 {

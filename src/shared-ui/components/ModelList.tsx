@@ -33,6 +33,10 @@ export interface ModelListProps {
   /** 是否按 provider 分组渲染。缺省按 `items` 自身是否包含 ≥2 个非空 provider 推导；
    *  带搜索框的宿主应显式传入**过滤前**完整候选集算出的 `isMultiProvider`，避免搜剩单组时组头闪烁。 */
   showGroups?: boolean;
+  /** 是否在分组头右侧极淡展示自定义站点域名（由设置「显示自定义站点地址（Host）」控制，默认 false）。 */
+  showGroupHost?: boolean;
+  /** 是否在行尾极淡展示自定义站点域名（平铺/跨站混排场景使用，默认 false）。 */
+  showRowHost?: boolean;
   /** multi：已勾选集合。 */
   checked?: readonly string[];
   onToggle?: (value: string) => void;
@@ -52,6 +56,8 @@ export function ModelList({
   onPick,
   mode = 'single',
   showGroups,
+  showGroupHost = false,
+  showRowHost = false,
   checked,
   onToggle,
   emptyText,
@@ -74,7 +80,7 @@ export function ModelList({
     );
   }
 
-  const renderRow = (item: ModelOption) => {
+  const renderRow = (item: ModelOption, forceRowHost = false) => {
     const flatIndex = indexOf.get(item.value) ?? 0;
     const isCurrent = !multi && item.value === current;
     const isChecked = multi && (checked?.includes(item.value) ?? false);
@@ -106,6 +112,14 @@ export function ModelList({
 
     const trailing = (
       <span className="flex shrink-0 items-center gap-1.5">
+        {(showRowHost || forceRowHost) && item.groupHost ? (
+          <span
+            data-model-row-host=""
+            className="max-w-[100px] truncate font-mono text-[10px] text-ink-faint/80"
+          >
+            {item.groupHost}
+          </span>
+        ) : null}
         {item.meta?.ctx ? (
           <span className="font-mono text-[10px] text-ink-faint">{item.meta.ctx}</span>
         ) : null}
@@ -164,7 +178,7 @@ export function ModelList({
         className={`space-y-0.5 pt-0.5 ${className}`}
         {...(keyboard ? { role: 'presentation' as const } : {})}
       >
-        {flat.map(renderRow)}
+        {flat.map((item) => renderRow(item))}
       </div>
     );
   }
@@ -187,16 +201,26 @@ export function ModelList({
           {g.group ? (
             <div
               data-model-group-header={g.group}
-              className="flex items-center justify-between px-2.5 pb-1 pt-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-faint"
+              className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-faint"
             >
-              <span className="truncate">{g.groupLabel || g.group}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="min-w-0 truncate">{g.groupLabel || g.group}</span>
+                {showGroupHost && g.groupHost ? (
+                  <span
+                    data-model-group-host={g.group}
+                    className="min-w-0 max-w-[45%] truncate font-normal normal-case tracking-normal text-ink-faint/75"
+                  >
+                    · {g.groupHost}
+                  </span>
+                ) : null}
+              </span>
               <span className="shrink-0 text-[9.5px] font-normal tabular-nums text-ink-faint/70">
                 {g.items.length}
               </span>
             </div>
           ) : null}
           <div className="space-y-0.5">
-            {g.items.map(renderRow)}
+            {g.items.map((item) => renderRow(item, showGroupHost && !g.groupHost))}
           </div>
         </div>
       ))}

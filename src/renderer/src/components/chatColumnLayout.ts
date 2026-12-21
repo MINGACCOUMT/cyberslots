@@ -3,10 +3,10 @@
  *
  * 唯一横向基准线 = 输入框外框上部水平直线的左右视觉切点 `[cardLeft + 16, cardRight - 16]`。
  * （`chat` 宿主外框为 24px `rounded-modal`，在 x=16px 处圆弧距顶边平直落差仅 1.3px，视觉上已落平；
- *  `mission-zoom` 宿主外框在 `rounded-modal` 弹窗内留 12px 对称外距配 12px `rounded-xl`，
- *  与 `TopRails` `mx-4` / `ChipInput` `px-4` / 底栏首图标统一在 16px 处收束对齐；
+ *  `mission-zoom` 宿主沿用 `chat` 同款 24px `rounded-modal` 输入盒、12px `rounded-t-xl` TopRails 与 32px 同心圆钮，
+ *  在 `rounded-modal` 弹窗内留 12px 对称外距以保住左侧 `TurnRail` 28px 悬停槽位，内容列与 TopRails 均收束于 16px 切点；
  *  `mission-card` 宿主外框为 16px `rounded-card`，留 6px 对称外距配 10px `rounded-[10px]`，
- *  消息流 `px-[18px]`、TopRails `mx-3`（6+12=18px）、`ChipInput` `px-[11px]`（6+1+11=18px）与底栏首图标 `pl-1`（6+1+4+7=18px）共线）。
+ *  TopRails 以 `mx-0` 全宽一体并入输入盒内部顶部，消息流 `px-[18px]`、行条左图标 `pl-[11px]`、`ChipInput` `px-[11px]` 与底栏首图标 `pl-1` 共线于 18px）。
  * 主对话内容、吸顶提问胶囊、审批提问浮层、输入框文本与 TopRails 完全同轴对齐，
  * 严禁 TopRails 单独额外内收（如 18px）导致正文边缘、工具卡与横向分隔线向外悬空突出 1~2px。
  *
@@ -55,7 +55,7 @@ export const CHAT_CONTENT_COLUMN = 'mx-auto w-full max-w-3xl px-4';
 
 export const MISSION_ZOOM_HOST_RADIUS_PX = 24;
 export const MISSION_ZOOM_OUTER_GUTTER_PX = 12;
-export const MISSION_ZOOM_CARD_RADIUS_PX = 12;
+export const MISSION_ZOOM_CARD_RADIUS_PX = 24;
 export const MISSION_ZOOM_OUTER_GUTTER = 'px-3';
 export const MISSION_ZOOM_SCROLLER_GUTTER = 'pl-3 pr-2 [scrollbar-gutter:stable]';
 export const MISSION_ZOOM_SCROLL_OVERLAY_GUTTER = 'pl-3 pr-2';
@@ -97,13 +97,13 @@ const COLUMN_LAYOUTS: Record<ChatColumnMode, ChatColumnLayoutTokens> = {
     scrollOverlayGutter: MISSION_ZOOM_SCROLL_OVERLAY_GUTTER,
     cardFrame: MISSION_ZOOM_CARD_FRAME,
     contentColumn: MISSION_ZOOM_CONTENT_COLUMN,
-    cardRadiusClass: 'rounded-xl',
-    topRailsRadiusClass: 'rounded-t-lg',
+    cardRadiusClass: 'rounded-modal',
+    topRailsRadiusClass: 'rounded-t-xl',
     topRailsMx: COMPOSER_TOP_RAILS_MX,
     composerInputPx: COMPOSER_INPUT_PX,
     composerBarPl: COMPOSER_BAR_PL,
-    composerBarEdge: 'pr-1.5 pb-1.5',
-    compactSendButton: true,
+    composerBarEdge: 'pr-2 pb-2',
+    compactSendButton: false,
   },
   'mission-card': {
     outerGutter: MISSION_CARD_OUTER_GUTTER,
@@ -112,8 +112,8 @@ const COLUMN_LAYOUTS: Record<ChatColumnMode, ChatColumnLayoutTokens> = {
     cardFrame: MISSION_CARD_CARD_FRAME,
     contentColumn: MISSION_CARD_CONTENT_COLUMN,
     cardRadiusClass: 'rounded-[10px]',
-    topRailsRadiusClass: 'rounded-t-md',
-    topRailsMx: 'mx-3',
+    topRailsRadiusClass: 'rounded-t-[9px]',
+    topRailsMx: 'mx-0',
     composerInputPx: 'px-[11px]',
     composerBarPl: 'pl-1',
     composerBarEdge: 'pr-1.5 pb-1.5',

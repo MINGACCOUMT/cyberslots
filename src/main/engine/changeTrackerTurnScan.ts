@@ -72,6 +72,8 @@ export interface TurnScanHost {
   relOf(root: string, abs: string): string;
   turnsFor(root: string, rel: string): IndexedTurn[];
   isGitInvisible(root: string, abs: string): boolean;
+  /** 保护刚拍完、尚未落盘入台账的新快照树 hash，防并发 GC 误回收（契约 615）。 */
+  pinSnapshotHash?(root: string, hash: string | null): () => void;
 }
 
 type VerifyVerdict =
@@ -460,9 +462,11 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
     }
   };
   const scanCtx: ShadowOpContext = { sessionId, caller: 'scanTurnEnd' };
+  let releaseAfterPin: (() => void) | undefined;
   try {
   if (pending) {
     const after = await host.shadow.snapshot(root, scanCtx);
+    releaseAfterPin = host.pinSnapshotHash?.(root, after);
     if (after) {
       attributed = new Set();
       if (after !== pending.hash) {
@@ -805,15 +809,22 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
         }
       }
     }
-    const ignoredCheck =
-      e2IgnoredCheckRels.length > 0 && typeof host.shadow.checkIgnored === 'function'
-        ? await host.shadow.checkIgnored(root, e2IgnoredCheckRels)
-        : null;
+    const e2IgnoredCheckRelSet = new Set(e2IgnoredCheckRels.map((r) => relKeyOf(root, r)));
+    const [ignoredCheck, skippedCheck] =
+      e2IgnoredCheckRels.length > 0
+        ? await Promise.all([
+            typeof host.shadow.checkIgnored === 'function' ? host.shadow.checkIgnored(root, e2IgnoredCheckRels) : Promise.resolve(null),
+            typeof host.shadow.checkShadowSkipped === 'function'
+              ? host.shadow.checkShadowSkipped(root, e2IgnoredCheckRels)
+              : Promise.resolve(null),
+          ])
+        : [null, null];
     for (const { abs, rel } of pruneCandidates) {
       // 方案 1A：AI 编辑工具（E2 证据）显式改写的 .gitignore 文件（非重目录且磁盘现存），
       // 影子 git 按契约 427 不拍基线，但保留 E2 记录供清单「已忽略」分组只读展示；
-      // 确认命中忽略时固化进 protectedUntracked，探测失败（unknown）则 fail-closed 不剪枝。
-      const ignoreState = ignoredCheck ? lookupByRelKey(ignoredCheck.states, root, rel) : undefined;
+      // 确认命中忽略/确认大文件跳过时固化进 protectedUntracked，探测失败（unknown / !skippedCheck.ok）仅 fail-closed 不剪枝而不污染台账。
+      const inE2Check = e2IgnoredCheckRelSet.has(relKeyOf(root, rel));
+      const ignoreState = inE2Check && ignoredCheck ? lookupByRelKey(ignoredCheck.states, root, rel) : undefined;
       if (ignoreState === 'ignored') {
         if (!hasByPathKey(s.confirmedCreated, abs, root) && !hasByPathKey(s.protectedUntracked, abs, root)) {
           s.protectedUntracked.add(abs);
@@ -821,7 +832,17 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
         }
         continue;
       }
-      if (ignoreState === 'unknown') continue;
+      const confirmedShadowSkipped =
+        inE2Check && skippedCheck !== null && skippedCheck.ok && hasByRelKey(skippedCheck.skipped, root, rel);
+      const skippedProbeFailed = inE2Check && skippedCheck !== null && !skippedCheck.ok;
+      if (confirmedShadowSkipped) {
+        if (!hasByPathKey(s.confirmedCreated, abs, root) && !hasByPathKey(s.protectedUntracked, abs, root)) {
+          s.protectedUntracked.add(abs);
+          dirty = true;
+        }
+        continue;
+      }
+      if (ignoreState === 'unknown' || skippedProbeFailed) continue;
       deleteByPathKey(s.touched, abs, root);
       deleteByPathKey(s.evidence, abs, root);
       deleteByPathKey(s.lastWriteHash, abs, root);
@@ -867,6 +888,7 @@ export async function runTurnEndScan(host: TurnScanHost, sessionId: string, root
     if (retrySafe && !turnStats && !dirty) deferTurnForRetry();
     throw err;
   } finally {
+    releaseAfterPin?.();
     if (!retryDeferred) settleTurn();
     if (dirty) {
       try {

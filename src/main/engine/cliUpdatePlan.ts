@@ -16,8 +16,8 @@ import {
   latestFor,
   locateAnchorViaShim,
   locateNpmAnchor,
-  npmGlobalPrefix,
-  npmRegistry,
+  npmGlobalPrefixAsync,
+  npmRegistryAsync,
 } from './cliUpdateDiscovery';
 import { computeRollbackTargets, readEngineCliHistoryEntry } from './cliUpdateHistory';
 import {
@@ -303,7 +303,7 @@ export async function computeEngineCliPlan(input: PlanInput): Promise<EngineCliP
   const latestLookup = input.skipLatestCheck
     ? { value: undefined, error: undefined }
     : await latestFor(packageName, force, spec.distTag, overrideRegistry);
-  const activeRegistry = overrideRegistry || npmRegistry();
+  const activeRegistry = overrideRegistry || (await npmRegistryAsync());
   const latest = latestLookup.value;
   const latestError = latestLookup.error;
   const certifiedList = certifiedVersionList(engine);
@@ -330,7 +330,7 @@ export async function computeEngineCliPlan(input: PlanInput): Promise<EngineCliP
     };
   }
 
-  const globalPrefix = npmGlobalPrefix();
+  const globalPrefix = await npmGlobalPrefixAsync();
   const state: EngineCliVersionInfo['state'] =
     !currentVersion && anchor
       ? 'unknown'

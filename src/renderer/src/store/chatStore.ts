@@ -1196,6 +1196,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
       ompThinking: get().ui[sessionId]?.thinking,
     });
     let dispatchSucceeded = false;
+    let errorHandled = false;
     try {
       const delivery = await window.cyberslots.sessionPrompt({
         sessionId,
@@ -1208,7 +1209,9 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         effort: effectiveEffort && effectiveEffort.explicit ? effectiveEffort.value : undefined,
         userMessageId: userMsg.id,
         origin,
-        ack,
+        // 桌面 IPC 统一以 dispatch ack 返回（引擎受理即返），避免单次 session:prompt
+        // 悬停整轮回合（600s+）；错误恢复/重抛仍按调用方显式传入的 ack 语义分流。
+        ack: 'dispatch',
         // 用户消息完整字段随调用下发：主进程权威消息库据此落库（渲染层只是视图）。
         selections: userMsg.selections,
         webDebugCard: userMsg.webDebugCard,
@@ -1232,6 +1235,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
           }));
           showToast({ message: translate('xagentUnavailable'), kind: 'warn' });
           if (ack === 'dispatch') throw err;
+          errorHandled = true;
           return;
         }
         // workspaceTrust 卡口兜底（历史会话懒唤醒触发）：撤回乐观气泡，
@@ -1249,6 +1253,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
               resume: () => get().sendPromptTo(sessionId, typedText, attachments, enginePrefix, selections, webDebugCard, origin, ack, xagentDispatch, sessionLinks),
             });
           }
+          errorHandled = true;
           return;
         }
         // 主进程安全门复验拦截（转写/启动期间会话变忙）：撤回乐观气泡；
@@ -1263,6 +1268,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
             webDebugCard,
           });
           if (!queued) throw err;
+          errorHandled = true;
           return;
         }
         // 主进程早期拒绝（undoing/compacting/worktree/closing/archived 或引擎未受理前抛错）
@@ -1276,13 +1282,14 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         }
         throw err;
       });
-      if (ack === 'dispatch' && delivery?.delivered === false) {
+      if (delivery?.delivered === false) {
         removePendingMessage(set, sessionId, userMsg.id);
-        throw new Error('prompt not delivered');
+        if (ack === 'dispatch') throw new Error('prompt not delivered');
+        return;
       }
-      dispatchSucceeded = true;
+      if (!errorHandled) dispatchSucceeded = true;
     } finally {
-      set((s) => applyPromptSendingEnd(s, sessionId, ack, dispatchSucceeded, dispatchEpoch));
+      set((s) => applyPromptSendingEnd(s, sessionId, 'dispatch', dispatchSucceeded, dispatchEpoch));
     }
   },
 
@@ -1346,13 +1353,16 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
     mutateUi(set, sessionId, (ui) => ({ ...ui, messages: [...ui.messages, userMsg] }));
     // 本轮计时起点：必须在 sending 置位前盖章（守卫按忙碌态跳过）。
     stampTurnStart(set, get, sessionId);
-    set((s) => ({ sending: { ...s.sending, [sessionId]: true } }));
+    const dispatchEpoch = beginPromptDispatchEpoch(sessionId);
+    set((s) => applyPromptSendingStart(s, sessionId));
+    let dispatchSucceeded = false;
     try {
-      await window.cyberslots.sessionPrompt({
+      const delivery = await window.cyberslots.sessionPrompt({
         sessionId,
         text: engineText,
         userMessageId: userMsg.id,
         origin: 'auto',
+        ack: 'dispatch',
         // 赛马结果卡随用户消息落库（主进程权威消息库）。
         raceResult: result,
       }).catch((err) => {
@@ -1363,8 +1373,13 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
         rlog.error('chat', 'sendRaceResult prompt failed', { sessionId, raceId: result.raceId }, err);
         throw err;
       });
+      if (delivery?.delivered === false) {
+        mutateUi(set, sessionId, (ui) => ({ ...ui, messages: ui.messages.filter((x) => x.id !== userMsg.id) }));
+        throw new Error('prompt not delivered');
+      }
+      dispatchSucceeded = true;
     } finally {
-      set((s) => ({ sending: { ...s.sending, [sessionId]: false } }));
+      set((s) => applyPromptSendingEnd(s, sessionId, 'dispatch', dispatchSucceeded, dispatchEpoch));
     }
   },
 

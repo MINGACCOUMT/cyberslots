@@ -20,6 +20,7 @@
  * 进程退出由 host.onExit 通知 adapter，hub 不负责懒重启 server。
  */
 
+import { detachDisplayText } from '@shared/text';
 import { compatAudit } from '../compatAudit';
 import { log } from '../../log/logger';
 import type { OpencodeServerHost } from './OpencodeServerHost';
@@ -287,11 +288,16 @@ export class OpencodeEventHub {
         if (done) break;
         resetStall();
         buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let start = 0;
         let idx: number;
-        while ((idx = buf.indexOf('\n\n')) !== -1) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
+        while ((idx = buf.indexOf('\n\n', start)) !== -1) {
+          const block = buf.slice(start, idx);
+          start = idx + 2;
           this.dispatch(ch, block);
+        }
+        // 仅在本轮确实消费过分隔帧且仍有残余尾巴时剥离一次，避免大帧未闭合分片期 O(N²) 拷贝。
+        if (start > 0) {
+          buf = start < buf.length ? detachDisplayText(buf.slice(start)) : '';
         }
       }
     } finally {

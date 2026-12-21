@@ -16,6 +16,7 @@ import { invalidateFailedCliVersionProbes } from '../engine/cliVersionProbe';
 import { emitMetadataInvalidated } from '../engine/metadataInvalidation';
 import { compatAudit } from '../engine/compatAudit';
 import { invalidateAntigravityCliPresence } from '../engine/engineCatalogFacade';
+import { projectMetaForBroadcast } from '../engine/session/sessionTypes';
 import { engineCliReadingFromSnapshot, engineCliReadingsFromSnapshot } from '../engine/engineCliReadings';
 import {
   cancelEngineCliUpdate,
@@ -523,8 +524,8 @@ export function registerEngineIpc({
   handle(IPC.antigravityAccountAdd, () => accountPool().addSlot());
   handle(IPC.antigravityAccountRemove, (_e, slot: unknown) => accountPool().removeSlot(accountSlot(slot)));
   handle(IPC.antigravityAccountSelect, (_e, slot: unknown) => accountPool().setActiveSlot(accountSlot(slot)));
-  handle(IPC.sessionSwitchAntigravityAccount, (_e, sessionId: string, slot: unknown) =>
-    sessions.switchAntigravityAccount(sessionId, accountSlot(slot)),
+  handle(IPC.sessionSwitchAntigravityAccount, async (_e, sessionId: string, slot: unknown) =>
+    projectMetaForBroadcast(await sessions.switchAntigravityAccount(sessionId, accountSlot(slot))),
   );
   handle(IPC.antigravityAccountLogin, (_e, slot: unknown) => accountPool().login(accountSlot(slot)));
   handle(IPC.antigravityAccountAuthSubmit, (_e, slot: unknown, input: string) => accountPool().submitLogin(accountSlot(slot), input), 'ipc', (args) => [

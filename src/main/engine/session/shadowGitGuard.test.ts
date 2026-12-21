@@ -9,7 +9,7 @@
  *  ⑤ marker 损坏读回 0，写失败 best-effort 不抛；
  *  ⑥ cwd='' 会话不进入 liveRoots，也不触发 gcShadow。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,7 +18,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ShadowCleanResult } from '@shared/ipc';
 import type { EngineEvent, ShadowRefusal } from '@shared/types';
 
-import { sessionCatalogReadyFromFile, SHADOW_GC_INTERVAL_MS, ShadowGitGuard, type ShadowGitGuardHost } from './shadowGitGuard';
+import {
+  ARCHIVED_BASELINE_KEEP_MS,
+  ARCHIVED_FULL_KEEP_MS,
+  isDeadManagedWorktree,
+  keepModeForSession,
+  sessionCatalogReadyFromFile,
+  SHADOW_GC_FAILURE_BACKOFF_MS,
+  SHADOW_GC_INTERVAL_MS,
+  ShadowGitGuard,
+  type ShadowGitGuardHost,
+  type ShadowSessionInfo,
+} from './shadowGitGuard';
+import type { KeepHashMode } from '../changeTrackerHistorical';
 import { shadowEventBus, type ShadowGitAllEvent } from '../shadowGitObserver';
 
 vi.mock('../../log/logger', () => ({
@@ -36,13 +48,31 @@ interface Forwarded {
 interface Harness {
   guard: ShadowGitGuard;
   forwarded: Forwarded[];
-  sessions: Array<{ id: string; cwd: string }>;
+  sessions: ShadowSessionInfo[];
   sweepCalls: Array<{ liveRoots: ReadonlySet<string>; removeOrphans: boolean }>;
-  gcCalls: Array<{ root: string; ids: string[] }>;
+  gcCalls: Array<{
+    root: string;
+    ids: string[];
+    modes?: ReadonlyMap<string, KeepHashMode>;
+    dropSessionIds?: ReadonlySet<string>;
+    skipIfUnchanged?: boolean;
+  }>;
   setNow: (value: number) => void;
   setCatalogReady: (value: boolean) => void;
-  setSweep: (impl: (liveRoots: ReadonlySet<string>) => Promise<ShadowCleanResult>) => void;
-  setGc: (impl: (root: string, ids: string[]) => Promise<{ beforeBytes: number; afterBytes: number } | null>) => void;
+  setSweep: (impl: (liveRoots: ReadonlySet<string>, opts: { removeOrphans: boolean }) => Promise<ShadowCleanResult>) => void;
+  setGc: (
+    impl: (
+      root: string,
+      ids: string[],
+      opts?: {
+        modes?: ReadonlyMap<string, KeepHashMode>;
+        dropSessionIds?: ReadonlySet<string>;
+        skipIfUnchanged?: boolean;
+      },
+    ) => Promise<{ beforeBytes: number; afterBytes: number; skippedLowDisk?: boolean; skippedUnchanged?: boolean } | null>,
+  ) => void;
+  setListRepos: (impl: () => Promise<string[]>) => void;
+  setDestroyRepo: (impl: (name: string) => Promise<number>) => void;
 }
 
 let dirs: string[] = [];
@@ -51,27 +81,51 @@ let nowMs = 1_000_000_000_000;
 function makeHarness(opts: { userDataDir?: string } = {}): Harness {
   const dir = opts.userDataDir ?? dirs[dirs.length - 1]!;
   const forwarded: Forwarded[] = [];
-  const sessions: Array<{ id: string; cwd: string }> = [];
+  const sessions: ShadowSessionInfo[] = [];
   const sweepCalls: Array<{ liveRoots: ReadonlySet<string>; removeOrphans: boolean }> = [];
-  const gcCalls: Array<{ root: string; ids: string[] }> = [];
+  const gcCalls: Array<{
+    root: string;
+    ids: string[];
+    modes?: ReadonlyMap<string, KeepHashMode>;
+    dropSessionIds?: ReadonlySet<string>;
+    skipIfUnchanged?: boolean;
+  }> = [];
   let catalogReady = true;
-  let sweepImpl: (liveRoots: ReadonlySet<string>) => Promise<ShadowCleanResult> = async () => EMPTY_CLEAN;
-  let gcImpl: (root: string, ids: string[]) => Promise<{ beforeBytes: number; afterBytes: number } | null> = async () => ({
+  let sweepImpl: (liveRoots: ReadonlySet<string>, opts: { removeOrphans: boolean }) => Promise<ShadowCleanResult> = async () => EMPTY_CLEAN;
+  let gcImpl: (
+    root: string,
+    ids: string[],
+    opts?: {
+      modes?: ReadonlyMap<string, KeepHashMode>;
+      dropSessionIds?: ReadonlySet<string>;
+      skipIfUnchanged?: boolean;
+    },
+  ) => Promise<{ beforeBytes: number; afterBytes: number; skippedLowDisk?: boolean; skippedUnchanged?: boolean } | null> = async () => ({
     beforeBytes: 10,
     afterBytes: 5,
   });
+  let listReposImpl: () => Promise<string[]> = async () => [];
+  let destroyRepoImpl: (name: string) => Promise<number> = async () => 0;
   const host: ShadowGitGuardHost = {
     listSessions: () => sessions,
     sessionCatalogReady: () => catalogReady,
     forward: (sessionId, event) => forwarded.push({ sessionId, event }),
     sweepShadow: (liveRoots, opts) => {
       sweepCalls.push({ liveRoots, removeOrphans: opts.removeOrphans });
-      return sweepImpl(liveRoots);
+      return sweepImpl(liveRoots, opts);
     },
-    gcShadow: (root, ids) => {
-      gcCalls.push({ root, ids });
-      return gcImpl(root, ids);
+    gcShadow: (root, ids, opts) => {
+      gcCalls.push({
+        root,
+        ids,
+        ...(opts?.modes ? { modes: opts.modes } : {}),
+        ...(opts?.dropSessionIds ? { dropSessionIds: opts.dropSessionIds } : {}),
+        ...(opts?.skipIfUnchanged !== undefined ? { skipIfUnchanged: opts.skipIfUnchanged } : {}),
+      });
+      return gcImpl(root, ids, opts);
     },
+    listShadowRepos: () => listReposImpl(),
+    destroyShadowRepo: (name) => destroyRepoImpl(name),
     userDataDir: () => dir,
     now: () => nowMs,
     emitShadowEvent: (event) => shadowEventBus.emit('shadow-git-event', event),
@@ -93,6 +147,12 @@ function makeHarness(opts: { userDataDir?: string } = {}): Harness {
     },
     setGc: (impl) => {
       gcImpl = impl;
+    },
+    setListRepos: (impl) => {
+      listReposImpl = impl;
+    },
+    setDestroyRepo: (impl) => {
+      destroyRepoImpl = impl;
     },
   };
 }
@@ -330,5 +390,269 @@ describe('ShadowGitGuard 维护', () => {
 
     expect(h.sweepCalls[0]).toEqual({ liveRoots: new Set(['/root-x']), removeOrphans: false });
     expect(h.gcCalls).toEqual([{ root: '/root-x', ids: ['x'] }]);
+  });
+
+  it('★ 单仓 GC 抛错隔离：不中断后续仓库、正常推进 marker 并上报 failedRepos；全仓失败走 24h 退避', async () => {
+    const h = makeHarness();
+    h.sessions.push({ id: 'a', cwd: '/bad-root' }, { id: 'b', cwd: '/good-root' });
+    h.setGc(async (root) => {
+      if (root === '/bad-root') throw new Error('boom');
+      return { beforeBytes: 100, afterBytes: 40 };
+    });
+
+    const partial = await h.guard.maintenance('gc');
+    expect(partial.gc).toEqual({ repos: 1, beforeBytes: 100, afterBytes: 40, failedRepos: 1 });
+    expect(JSON.parse(readFileSync(markerPath(dirs[0]!), 'utf8'))).toEqual({ lastGc: nowMs });
+
+    // 全仓均失败：写入 24h 重试退避，避免每次启动无限打转也不掩盖整周故障
+    h.setGc(async () => {
+      throw new Error('all boom');
+    });
+    const allFail = await h.guard.maintenance('startup');
+    expect(allFail.gc).toBeNull(); // 刚才已推进，未满 7 天跳过
+
+    h.setNow(nowMs + SHADOW_GC_INTERVAL_MS + 1000);
+    const retry = await h.guard.maintenance('startup');
+    expect(retry.gc).toEqual({ repos: 0, beforeBytes: 0, afterBytes: 0, failedRepos: 2 });
+    const backoff = JSON.parse(readFileSync(markerPath(dirs[0]!), 'utf8')) as { lastGc: number };
+    expect(backoff.lastGc).toBe(nowMs - SHADOW_GC_INTERVAL_MS + SHADOW_GC_FAILURE_BACKOFF_MS);
+  });
+
+  it('★ 归档三档衰减（≤7d full / 7–30d baseline-only / >30d none）与 prune-archived 立即全清归档保活', async () => {
+    expect(keepModeForSession({ id: 'a', cwd: '/r', archived: false }, nowMs, false)).toBe('full');
+    expect(keepModeForSession({ id: 'b', cwd: '/r', archived: true, archivedAt: nowMs - ARCHIVED_FULL_KEEP_MS }, nowMs, false)).toBe('full');
+    expect(keepModeForSession({ id: 'c', cwd: '/r', archived: true, archivedAt: nowMs - ARCHIVED_FULL_KEEP_MS - 1 }, nowMs, false)).toBe('baseline-only');
+    expect(keepModeForSession({ id: 'd', cwd: '/r', archived: true, archivedAt: nowMs - ARCHIVED_BASELINE_KEEP_MS - 1 }, nowMs, false)).toBe('none');
+    // 缺 archivedAt 回落 updatedAt；prune-archived 忽略年龄直接 none
+    expect(keepModeForSession({ id: 'e', cwd: '/r', archived: true, updatedAt: nowMs - 40 * DAY_MS }, nowMs, false)).toBe('none');
+    expect(keepModeForSession({ id: 'f', cwd: '/r', archived: true, archivedAt: nowMs - 1000 }, nowMs, true)).toBe('none');
+
+    const h = makeHarness();
+    h.sessions.push(
+      { id: 'live', cwd: '/r', archived: false },
+      { id: 'mid', cwd: '/r', archived: true, archivedAt: nowMs - 15 * DAY_MS },
+      { id: 'old', cwd: '/r', archived: true, archivedAt: nowMs - 40 * DAY_MS },
+    );
+    await h.guard.maintenance('gc');
+    expect(h.gcCalls[0]?.ids).toEqual(['live', 'mid']);
+    expect(h.gcCalls[0]?.modes?.get('live')).toBe('full');
+    expect(h.gcCalls[0]?.modes?.get('mid')).toBe('baseline-only');
+
+    await h.guard.maintenance('prune-archived');
+    expect(h.gcCalls[1]?.ids).toEqual(['live']);
+  });
+
+  it('★ 死托管 worktree 四重判定与双轨处置（startup/gc 压空不删仓，clean 整仓清除；普通缺失目录与含 meta.worktree 绝不误判）', async () => {
+    const base = dirs[0]!;
+    mkdirSync(join(base, 'shadow-git'), { recursive: true });
+    mkdirSync(join(base, 'worktrees', '070218b2'), { recursive: true });
+    const deadWt = join(base, 'worktrees', '070218b2', 'cs-1118-8wfe');
+    const missingExternal = join(base, 'unmounted-project');
+
+    expect(await isDeadManagedWorktree(deadWt, [{ id: 'r1', cwd: deadWt, hasWorktreeMeta: false }], base)).toBe(true);
+    // 仍有 meta.worktree → 不可判死（可 ensureAlive 重建）
+    expect(await isDeadManagedWorktree(deadWt, [{ id: 'r1', cwd: deadWt, hasWorktreeMeta: true }], base)).toBe(false);
+    // 非 userData/worktrees 下的缺失目录（如网络盘掉线）→ 绝不判死（只认明确 ENOENT 与 userData/worktrees 归属）
+    expect(await isDeadManagedWorktree(missingExternal, [{ id: 'x1', cwd: missingExternal, hasWorktreeMeta: false }], base)).toBe(false);
+
+    const h = makeHarness();
+    h.sessions.push(
+      { id: 'r1', cwd: deadWt, hasWorktreeMeta: false },
+      { id: 'x1', cwd: missingExternal, hasWorktreeMeta: false },
+    );
+
+    // gc 模式：死 worktree 传入空 ids（压空）且携带 dropSessionIds 防锁内复活，sweepShadow 禁止删整仓（契约 501）
+    await h.guard.maintenance('gc');
+    expect(h.sweepCalls[0]?.removeOrphans).toBe(false);
+    expect(h.gcCalls[0]).toMatchObject({ root: deadWt, ids: [] });
+    expect(h.gcCalls[0]?.dropSessionIds).toEqual(new Set(['r1']));
+    expect(h.gcCalls[1]).toMatchObject({ root: missingExternal, ids: ['x1'] });
+
+    // clean 模式：死 worktree 退出 liveRoots 由 sweepShadow 删除，普通缺失目录仍保在 liveRoots 内
+    await h.guard.maintenance('clean');
+    expect(h.sweepCalls[1]).toEqual({ liveRoots: new Set([missingExternal]), removeOrphans: true });
+  });
+
+  it('inspectRepos 按体积降序归类，destroyRepo 校验 40 位 hex 并落 maintain/destroy-repo 事件', async () => {
+    const base = dirs[0]!;
+    const sha1 = (await import('node:crypto')).createHash('sha1');
+    const activeRoot = '/proj-active';
+    const activeHash = sha1.update(activeRoot).digest('hex');
+    const orphanHash = 'b'.repeat(40);
+    mkdirSync(join(base, 'shadow-git', activeHash), { recursive: true });
+    mkdirSync(join(base, 'shadow-git', orphanHash), { recursive: true });
+    writeFileSync(join(base, 'shadow-git', activeHash, 'blob'), 'x'.repeat(200));
+    writeFileSync(join(base, 'shadow-git', orphanHash, 'blob'), 'y'.repeat(500));
+
+    const h = makeHarness();
+    h.sessions.push({ id: 's1', cwd: activeRoot, archived: false });
+    h.setListRepos(async () => [activeHash, orphanHash]);
+    h.setDestroyRepo(async (name) => (name === orphanHash ? 500 : 0));
+
+    const repos = await h.guard.inspectRepos();
+    expect(repos.map((r) => [r.name, r.status, r.bytes])).toEqual([
+      [orphanHash, 'orphan', 500],
+      [activeHash, 'active', 200],
+    ]);
+
+    const events: ShadowGitAllEvent[] = [];
+    const onEvent = (ev: ShadowGitAllEvent): void => {
+      if (ev.scope === 'maintain') events.push(ev);
+    };
+    shadowEventBus.on('shadow-git-event', onEvent);
+    try {
+      expect(await h.guard.destroyRepo('../evil')).toEqual({ freedBytes: 0 });
+      expect(await h.guard.destroyRepo(orphanHash)).toEqual({ freedBytes: 500 });
+    } finally {
+      shadowEventBus.off('shadow-git-event', onEvent);
+    }
+    expect(events[0]).toMatchObject({
+      phase: 'destroy-repo',
+      removedRepos: 1,
+      removedRepoNames: [orphanHash],
+      freedBytes: 500,
+    });
+  });
+
+  it('inspectRepos 在 catalog 不可信时 fail-closed 抛错；软链 userDataDir 正确识别死托管 worktree', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const base = dirs[0]!;
+    const realData = join(base, 'real-userdata');
+    const linkData = join(base, 'link-userdata');
+    mkdirSync(join(realData, 'shadow-git'), { recursive: true });
+    mkdirSync(join(realData, 'worktrees', '070218b2'), { recursive: true });
+    symlinkSync(realData, linkData, 'dir');
+
+    // 模拟 macOS /var → /private/var：session.cwd 是 realpath，而 userDataDir 是软链路径
+    const deadWtRealPath = join(realData, 'worktrees', '070218b2', 'cs-symlink-dead');
+    expect(await isDeadManagedWorktree(deadWtRealPath, [{ id: 'r1', cwd: deadWtRealPath, hasWorktreeMeta: false }], linkData)).toBe(true);
+
+    // catalog 不可信时 inspectRepos 必须 fail-closed 抛错（绝不静默返回 [] 诱导误解为无仓库）
+    const h = makeHarness();
+    h.setCatalogReady(false);
+    h.setListRepos(async () => ['a'.repeat(40)]);
+    await expect(h.guard.inspectRepos()).rejects.toThrow();
+  });
+
+  it('跨模式 maintenance 串行不串味；prune-archived 只扫含归档仓且不推进全局 7 天 marker；skippedUnchanged 不掩盖 24h 退避', async () => {
+    const h = makeHarness();
+    h.sessions.push(
+      { id: 's-active-only', cwd: '/proj-active-only', archived: false },
+      { id: 's-archived', cwd: '/proj-with-archive', archived: true, archivedAt: nowMs - 2 * DAY_MS },
+    );
+
+    // 1. prune-archived 跳过 0 归档活跃仓，且不写 maintenance.json
+    const markerPath = join(dirs[0]!, 'shadow-git', 'maintenance.json');
+    await h.guard.maintenance('prune-archived');
+    expect(h.gcCalls.map((c) => c.root)).toEqual(['/proj-with-archive']);
+    expect(existsSync(markerPath)).toBe(false);
+
+    // 2. 跨模式单飞：startup 挂起期间点 clean 必须排队执行 clean，而不是直接返回 startup 的结果
+    let releaseSweep!: () => void;
+    let calls = 0;
+    const hCross = makeHarness();
+    hCross.setSweep(async (_roots, opts) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((r) => {
+          releaseSweep = r;
+        });
+      }
+      return { removedRepos: opts.removeOrphans ? 1 : 0, removedTmpPacks: 0, freedBytes: opts.removeOrphans ? 100 : 0 };
+    });
+    hCross.sessions.push({ id: 's1', cwd: '/a' });
+    const pStartup = hCross.guard.maintenance('startup');
+    const pClean = hCross.guard.maintenance('clean');
+    expect(pClean).not.toBe(pStartup);
+    releaseSweep();
+    const [rStartup, rClean] = await Promise.all([pStartup, pClean]);
+    expect(rStartup.clean.removedRepos).toBe(0);
+    expect(rClean.clean.removedRepos).toBe(1);
+
+    // 3. skippedUnchanged 小仓不得掩盖另一大仓失败/低磁盘跳过，仍须走 24h 退避而非 7 天
+    nowMs += SHADOW_GC_INTERVAL_MS + 1000;
+    const hBackoff = makeHarness();
+    hBackoff.setGc(async (root) => {
+      if (root === '/small-unchanged') return { beforeBytes: 100, afterBytes: 100, skippedUnchanged: true };
+      return { beforeBytes: 1000, afterBytes: 1000, skippedLowDisk: true };
+    });
+    hBackoff.sessions.push({ id: 'a', cwd: '/small-unchanged' }, { id: 'b', cwd: '/big-low-disk' });
+    const resBackoff = await hBackoff.guard.maintenance('startup');
+    expect(resBackoff.gc?.skippedLowDiskRepos).toBe(1);
+    const written = JSON.parse(readFileSync(join(dirs[0]!, 'shadow-git', 'maintenance.json'), 'utf8')) as { lastGc: number };
+    expect(written.lastGc).toBe(nowMs - SHADOW_GC_INTERVAL_MS + SHADOW_GC_FAILURE_BACKOFF_MS);
+  });
+
+  it('destroyRepo 与 maintenance 严格串行不并发交错，且多模式排队时同模式单飞去重不互相覆盖', async () => {
+    const order: string[] = [];
+    let releaseDestroy!: () => void;
+    let releaseClean!: () => void;
+    const h = makeHarness();
+    h.sessions.push({ id: 's1', cwd: '/proj-q' });
+    h.setDestroyRepo(async () => {
+      order.push('destroy:start');
+      await new Promise<void>((r) => {
+        releaseDestroy = r;
+      });
+      order.push('destroy:end');
+      return 123;
+    });
+    h.setSweep(async (_roots, opts) => {
+      const label = opts.removeOrphans ? 'clean' : 'other';
+      order.push(`${label}:start`);
+      if (opts.removeOrphans) {
+        await new Promise<void>((r) => {
+          releaseClean = r;
+        });
+      }
+      order.push(`${label}:end`);
+      return { removedRepos: opts.removeOrphans ? 1 : 0, removedTmpPacks: 0, freedBytes: 0 };
+    });
+
+    // 1. destroyRepo 进行中时发起 clean 与 gc，绝不得抢跑与 destroyRepo 并发
+    const pDestroy = h.guard.destroyRepo('a'.repeat(40));
+    const pClean1 = h.guard.maintenance('clean');
+    const pGc = h.guard.maintenance('gc');
+    // 2. 多模式排队下，重复请求 clean 必须命中 pendingByMode 单飞去重（不被 pGc 覆盖）
+    const pClean2 = h.guard.maintenance('clean');
+    expect(pClean2).toBe(pClean1);
+    expect(order).toEqual(['destroy:start']);
+
+    releaseDestroy();
+    await pDestroy;
+    // destroy 结束后才启动 clean，且 gc 仍在等待 clean 完成
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['destroy:start', 'destroy:end', 'clean:start']);
+
+    releaseClean();
+    await Promise.all([pClean1, pGc]);
+    expect(order).toEqual(['destroy:start', 'destroy:end', 'clean:start', 'clean:end', 'other:start', 'other:end']);
+
+    // 3. destroyRepo 抛错时必须补发 maintain/destroy-repo status:'error' 观测事件，且队列复位不卡死后续 maintenance
+    const hErr = makeHarness();
+    hErr.sessions.push({ id: 's1', cwd: '/proj-err' });
+    hErr.setDestroyRepo(async () => {
+      throw new Error('active turn blocks destroy');
+    });
+    const events: ShadowGitAllEvent[] = [];
+    const onEv = (ev: ShadowGitAllEvent): void => {
+      if (ev.scope === 'maintain' && ev.phase === 'destroy-repo') events.push(ev);
+    };
+    shadowEventBus.on('shadow-git-event', onEv);
+    try {
+      await expect(hErr.guard.destroyRepo('c'.repeat(40))).rejects.toThrow('active turn blocks destroy');
+      const afterErr = await hErr.guard.maintenance('clean');
+      expect(afterErr.clean).toEqual(EMPTY_CLEAN);
+    } finally {
+      shadowEventBus.off('shadow-git-event', onEv);
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      phase: 'destroy-repo',
+      status: 'error',
+      error: 'active turn blocks destroy',
+      removedRepos: 0,
+    });
   });
 });

@@ -127,6 +127,9 @@ export function attachDesktopShellSubscriber(
     bus.on('sessionLink.changed', ({ snapshot }) => {
       port.send(IPC.sessionLinkChanged, snapshot);
     }),
+    bus.on('prompts.changed', ({ items }) => {
+      port.send(IPC.promptsChanged, { count: items.length, updatedAt: Date.now() });
+    }),
     bus.on('antigravity.warmupUpdated', ({ status }) => {
       port.send(IPC.antigravityWarmupUpdated, status);
     }),

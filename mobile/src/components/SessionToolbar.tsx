@@ -34,14 +34,21 @@ import {
   resolveSessionProviderDisplayParts,
 } from '@shared/codexProvider';
 import {
+  resolveComposerModelProviderMode,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
+  type ComposerModelProviderMode,
 } from '@shared/composerLayout';
 import { effortLabel, fmtTokens } from '@shared/format';
 import {
+  CLAUDE_OFFICIAL_HOSTS,
+  CODEX_OFFICIAL_HOSTS,
+  extractEndpointHost,
   filterModelOptions,
   formatSelectedModelLabel,
   modelDisplayLabel,
   resolveModelDisplayParts,
+  sanitizePublicEndpointUrl,
   shouldShowModelSearch,
   summarizeModelProviders,
   withCurrent,
@@ -70,8 +77,14 @@ export interface MobileSessionModelPresentation {
   readonly activeShortParts: ModelDisplayParts;
   /** 三态判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪。 */
   readonly multiProvider?: boolean;
-  /** 喂给宽度退避求解器的 provider 文案（仅设置开启 && multiProvider === true 时非空）。 */
+  /** 按三态模式（multi / always / never）推导的胶囊是否应展示前缀（不含宽度退避）。 */
+  readonly pillShouldShowProvider: boolean;
+  /** 喂给宽度退避求解器的 provider 文案（仅 `pillShouldShowProvider` 为 true 时非空）。 */
   readonly providerLabelForLayout: string;
+  /** 当前会话生效的脱敏自定义站点域名（仅非官方自定义端点存在）。 */
+  readonly activeEndpointHost?: string;
+  /** 当前会话生效的脱敏完整端点 URL。 */
+  readonly activeEndpointBaseUrl?: string;
 }
 
 export function resolveMobileSessionModelPresentation(input: {
@@ -81,8 +94,21 @@ export function resolveMobileSessionModelPresentation(input: {
   langAutoLabel: string;
   showModelProvider: boolean;
   fallbackLabels?: Record<string, string>;
+  modelProviderMode?: ComposerModelProviderMode;
+  showProviderHost?: boolean;
+  customFallbackLabel?: string;
 }): MobileSessionModelPresentation {
-  const { runtime, engine, locale, langAutoLabel, showModelProvider, fallbackLabels } = input;
+  const {
+    runtime,
+    engine,
+    locale,
+    langAutoLabel,
+    showModelProvider,
+    fallbackLabels,
+    showProviderHost = false,
+    customFallbackLabel = 'Custom',
+  } = input;
+  const mode: ComposerModelProviderMode = input.modelProviderMode ?? (showModelProvider ? 'multi' : 'never');
   const currentModel = runtime?.models?.current ?? '';
   const cleanModels = runtime?.models?.available?.filter(Boolean) ?? [];
   const runtimeLabels = runtime?.models?.labels;
@@ -95,6 +121,8 @@ export function resolveMobileSessionModelPresentation(input: {
     lang: locale,
   };
   const labelModel = (id: string): string => modelDisplayLabel(id, labelSources);
+  const providerBaseUrls = runtime?.models?.providerBaseUrls;
+  const modelBaseUrls = runtime?.models?.modelBaseUrls;
   const modelOptionOf = (value: string): ModelOption => {
     const { group, groupLabel } = resolveWireModelGroup(
       engine,
@@ -102,25 +130,49 @@ export function resolveMobileSessionModelPresentation(input: {
       runtime?.models?.providers,
       runtime?.models?.providerNames,
     );
+    const rawBaseUrl = modelBaseUrls?.[value] ?? (group ? providerBaseUrls?.[group] : undefined);
+    const groupBaseUrl = sanitizePublicEndpointUrl(rawBaseUrl);
+    const groupHost = extractEndpointHost(groupBaseUrl);
     return {
       value,
       label: labelModel(value),
       ...(group ? { group, groupLabel } : {}),
+      ...(groupHost ? { groupHost } : {}),
+      ...(groupBaseUrl ? { groupBaseUrl } : {}),
     };
   };
   const modelOptions = [...withCurrent(cleanModels.map(modelOptionOf), currentModel, modelOptionOf)];
   const activeName = currentModel ? labelModel(currentModel) : langAutoLabel;
   const activeShortName = currentModel ? modelDisplayLabel(currentModel, labelSources, { short: true }) : langAutoLabel;
 
-  if (runtime?.providerScope?.effectiveMultiProvider) {
-    const activeParts = resolveSessionProviderDisplayParts(activeName, runtime.providerScope);
-    const activeShortParts = resolveSessionProviderDisplayParts(activeShortName, runtime.providerScope);
+  if (runtime?.providerScope) {
+    const scope = runtime.providerScope;
+    const isMulti = scope.effectiveMultiProvider;
+    const showInPill = mode === 'always' || (mode === 'multi' && isMulti);
+    const showInDashboard = mode === 'always' || isMulti;
+    const endpointHost =
+      extractEndpointHost(scope.currentBaseUrl, { excludeOfficialHosts: CODEX_OFFICIAL_HOSTS }) || undefined;
+    const endpointBaseUrl = endpointHost ? sanitizePublicEndpointUrl(scope.currentBaseUrl) || undefined : undefined;
+    const activeParts = showInDashboard
+      ? resolveSessionProviderDisplayParts(activeName, scope, {
+          allowSingleProvider: mode === 'always',
+        })
+      : { model: activeName, combined: activeName, alreadyPrefixed: false };
+    const activeShortParts = showInPill
+      ? resolveSessionProviderDisplayParts(activeShortName, scope, {
+          allowSingleProvider: mode === 'always',
+        })
+      : { model: activeShortName, combined: activeShortName, alreadyPrefixed: false };
+    const pillShouldShowProvider = showInPill && Boolean(activeShortParts.provider);
     return {
       modelOptions,
       activeParts,
       activeShortParts,
-      multiProvider: true,
-      providerLabelForLayout: showModelProvider ? (activeShortParts.provider ?? '') : '',
+      multiProvider: isMulti,
+      pillShouldShowProvider,
+      providerLabelForLayout: pillShouldShowProvider ? (activeShortParts.provider ?? '') : '',
+      ...(endpointHost ? { activeEndpointHost: endpointHost } : {}),
+      ...(endpointBaseUrl ? { activeEndpointBaseUrl: endpointBaseUrl } : {}),
     };
   }
 
@@ -129,21 +181,59 @@ export function resolveMobileSessionModelPresentation(input: {
     multiProvider = summarizeModelProviders(modelOptions).isMultiProvider;
   }
 
-  const allowPrefix = multiProvider === true;
+  const allowDashboardPrefix = multiProvider === true;
   const activeGroup = currentModel
     ? resolveWireModelGroup(engine, currentModel, runtime?.models?.providers, runtime?.models?.providerNames)
     : { group: '', groupLabel: '' };
-  const activeParts = resolveModelDisplayParts(activeName, activeGroup.group, activeGroup.groupLabel, allowPrefix);
-  const activeShortParts = resolveModelDisplayParts(activeShortName, activeGroup.group, activeGroup.groupLabel, allowPrefix);
-  const providerLabelForLayout =
-    showModelProvider && allowPrefix ? (activeShortParts.provider ?? '') : '';
+  const activeOpt = currentModel ? modelOptions.find((o) => o.value === currentModel) : undefined;
+  const rawClaudeBaseUrl = usesClaudeModelLabels(engine)
+    ? sanitizePublicEndpointUrl(runtime?.models?.endpointBaseUrl) || undefined
+    : undefined;
+  const claudeHost = rawClaudeBaseUrl
+    ? extractEndpointHost(rawClaudeBaseUrl, { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS }) || undefined
+    : undefined;
+  const claudeBaseUrl = claudeHost ? rawClaudeBaseUrl : undefined;
+  const activeEndpointBaseUrl = activeOpt?.groupBaseUrl || claudeBaseUrl;
+  const activeEndpointHost = activeOpt?.groupHost || claudeHost;
+
+  const resolveSingleProviderParts = (label: string): ModelDisplayParts => {
+    if (activeGroup.group) {
+      return resolveModelDisplayParts(label, activeGroup.group, activeGroup.groupLabel, true);
+    }
+    if (usesClaudeModelLabels(engine)) {
+      const claudeProviderLabel = claudeHost
+        ? (showProviderHost ? claudeHost : customFallbackLabel)
+        : 'Anthropic';
+      return resolveModelDisplayParts(label, claudeProviderLabel, claudeProviderLabel, true);
+    }
+    return resolveModelDisplayParts(label, '', '', false);
+  };
+
+  const activeParts =
+    mode === 'always' && !allowDashboardPrefix
+      ? resolveSingleProviderParts(activeName)
+      : resolveModelDisplayParts(activeName, activeGroup.group, activeGroup.groupLabel, allowDashboardPrefix);
+
+  const activeShortParts =
+    mode === 'never'
+      ? resolveModelDisplayParts(activeShortName, '', '', false)
+      : mode === 'always' && !allowDashboardPrefix
+        ? resolveSingleProviderParts(activeShortName)
+        : resolveModelDisplayParts(activeShortName, activeGroup.group, activeGroup.groupLabel, allowDashboardPrefix);
+
+  const pillShouldShowProvider =
+    mode !== 'never' && (mode === 'always' || allowDashboardPrefix) && Boolean(activeShortParts.provider);
+  const providerLabelForLayout = pillShouldShowProvider ? (activeShortParts.provider ?? '') : '';
 
   return {
     modelOptions,
     activeParts,
     activeShortParts,
     multiProvider,
+    pillShouldShowProvider,
     providerLabelForLayout,
+    ...(activeEndpointHost ? { activeEndpointHost } : {}),
+    ...(activeEndpointBaseUrl ? { activeEndpointBaseUrl } : {}),
   };
 }
 
@@ -298,6 +388,12 @@ export function ModelEffortPicker({
   const showModelProvider = useRemoteStore((s) =>
     resolveComposerShowModelProvider(s.settings?.composerLayout, 'mobile'),
   );
+  const modelProviderMode = useRemoteStore((s) =>
+    resolveComposerModelProviderMode(s.settings?.composerLayout, 'mobile'),
+  );
+  const showProviderHost = useRemoteStore((s) =>
+    resolveComposerShowProviderHost(s.settings?.composerLayout, 'mobile'),
+  );
   const sessionBusy = isSettingEffectBusy(sessionStatus, busy);
   /** 本引擎当前是否有待生效/未应用的子代理配置（决定静态机制提示是否让位）。
    *  必须在任何 early return 之前订阅：放到 `if (!runtime) return null` 之后
@@ -409,12 +505,15 @@ export function ModelEffortPicker({
     langAutoLabel: t('langAuto'),
     showModelProvider,
     fallbackLabels: fallbackDisplayLabels,
+    modelProviderMode,
+    showProviderHost,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
   });
   const activeParts = presentation.activeParts;
   const activeShortParts = presentation.activeShortParts;
+  const activeEndpointHost = presentation.activeEndpointHost;
   const isMultiProvider = presentation.multiProvider === true;
-  const showProviderInBar =
-    showModelProvider && isMultiProvider && !hideModelProvider && Boolean(activeShortParts.provider);
+  const showProviderInBar = presentation.pillShouldShowProvider && !hideModelProvider;
 
   const effortAvailable = runtime.thinking?.available.filter(Boolean) ?? [];
   const hasEffort = effortAvailable.length >= 2;
@@ -645,27 +744,37 @@ export function ModelEffortPicker({
           {view === 'dashboard' ? (
             <div className="space-y-4 px-1 py-1">
               {/* 1. 主脑模型行（水平居中，大字纯净，整行点击切模型） */}
-              <div
-                data-model-dashboard-row=""
-                onClick={() => {
-                  haptics.impact('light');
-                  setView('models');
-                }}
-                className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center transition active:bg-bg-hover"
-              >
-                <span className="shrink-0 text-accent text-[13px]">✦</span>
-                <span className="min-w-0 text-[15px]">
-                  <ModelPillLabel
-                    parts={activeParts}
-                    showProvider={Boolean(activeParts.provider)}
-                    modelClassName="font-semibold text-ink"
-                    providerClassName="font-normal text-ink-faint"
-                  />
-                </span>
-                {/* 引擎启动期列表仍是兜底：主模型名旁给转圈，否则用户会把这唯一的
-                    兜底名当成「该引擎只有一个模型」（桌面退化态胶囊转圈的手机端对应物）。 */}
-                {runtime.models?.pending && <BrandSpinner size={12} />}
-                <ChevronRight size={15} className="shrink-0 text-ink-faint" />
+              <div>
+                <div
+                  data-model-dashboard-row=""
+                  onClick={() => {
+                    haptics.impact('light');
+                    setView('models');
+                  }}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-center transition active:bg-bg-hover"
+                >
+                  <span className="shrink-0 text-accent text-[13px]">✦</span>
+                  <span className="min-w-0 text-[15px]">
+                    <ModelPillLabel
+                      parts={activeParts}
+                      showProvider={Boolean(activeParts.provider)}
+                      modelClassName="font-semibold text-ink"
+                      providerClassName="font-normal text-ink-faint"
+                    />
+                  </span>
+                  {/* 引擎启动期列表仍是兜底：主模型名旁给转圈，否则用户会把这唯一的
+                      兜底名当成「该引擎只有一个模型」（桌面退化态胶囊转圈的手机端对应物）。 */}
+                  {runtime.models?.pending && <BrandSpinner size={12} />}
+                  <ChevronRight size={15} className="shrink-0 text-ink-faint" />
+                </div>
+                {showProviderHost && activeEndpointHost && (
+                  <div
+                    data-model-dashboard-host=""
+                    className="mt-0.5 truncate px-4 text-center font-mono text-[10.5px] text-ink-faint/80"
+                  >
+                    {activeEndpointHost}
+                  </div>
+                )}
               </div>
 
               {/* 2. 思考深度星尘能量舱（紧随主脑，自然延展，无嵌套小框） */}
@@ -818,6 +927,19 @@ export function ModelEffortPicker({
                     })}
                     {browsingLoading && <BrandSpinner size={12} color="var(--accent)" />}
                   </div>
+                  {showProviderHost &&
+                    extractEndpointHost(browsingProviderChoice?.baseUrl, {
+                      excludeOfficialHosts: CODEX_OFFICIAL_HOSTS,
+                    }) && (
+                      <div
+                        data-codex-provider-host=""
+                        className="truncate px-0.5 font-mono text-[10.5px] text-ink-faint/85"
+                      >
+                        {extractEndpointHost(browsingProviderChoice?.baseUrl, {
+                          excludeOfficialHosts: CODEX_OFFICIAL_HOSTS,
+                        })}
+                      </div>
+                    )}
                   {providerScope.configIssue && (
                     <div className="rounded-lg bg-warn/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warn">
                       {t('codexProviderConfigIssueHint', { issue: providerScope.configIssue })}
@@ -865,6 +987,8 @@ export function ModelEffortPicker({
                 <ModelList
                   items={browsingBlocked ? filteredModels.map((item) => ({ ...item, disabled: true })) : filteredModels}
                   showGroups={isMultiProvider && !hasCodexMultiProvider}
+                  showGroupHost={showProviderHost}
+                  showRowHost={showProviderHost && !(isMultiProvider && !hasCodexMultiProvider) && Boolean(trimmedQuery)}
                   current={browsingDifferentProvider ? '' : currentModel}
                   onPick={handlePickModel}
                   emptyText={

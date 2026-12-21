@@ -30,7 +30,7 @@ import { useHostRaceSummaries, useSessionActivityMap } from '../hooks/useSession
 import { CollapsibleGroup } from './CollapsibleGroup';
 import { Tip } from './Tip';
 import { EdgeFade } from './FadeScroll';
-import { ArrangedRows } from './sidebar/SessionRow';
+import { ArrangedRows, SidebarLeadSlot } from './sidebar/SessionRow';
 import { GroupHeader, EmptyHint, ProjectGroup, WorkspaceGroup } from './sidebar/SidebarGroups';
 import { FilterMenu, GearMenu, type EnginePickOpts } from './sidebar/SidebarMenus';
 import { useSidebarPeekLock } from './sidebar/SidebarOverlayContext';
@@ -321,20 +321,25 @@ export default function Sidebar({ overlay }: { overlay?: boolean }): JSX.Element
           <EdgeFade from="canvas" start={listFade.start} end={listFade.end} />
         </div>
 
-        {/* 左下角功能入口区 — 靠留白分隔，不用分隔线 */}
+        {/* 左下角功能入口区 — 靠留白分隔，不用分隔线；三行首图标统一走 SidebarLeadSlot
+            与上方会话树对齐 23.5px 图标轴 / 39px 文字轴（契约 291）。 */}
         <div className="px-2 pb-2 pt-2">
           <button
             onClick={() => useChatStore.getState().openShellView('cron')}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
           >
-            <CalendarClock size={15} />
+            <SidebarLeadSlot>
+              <CalendarClock size={15} className="shrink-0" />
+            </SidebarLeadSlot>
             {t('scheduled')}
           </button>
           <button
             onClick={() => useChatStore.getState().openShellView('archived')}
-            className="flex w-full items-center gap-2.5 rounded-lg py-2 pl-2 pr-1 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+            className="flex w-full items-center gap-2 rounded-lg py-2 pl-2 pr-1 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
           >
-            <Archive size={15} />
+            <SidebarLeadSlot>
+              <Archive size={15} className="shrink-0" />
+            </SidebarLeadSlot>
             <span className="min-w-0 flex-1 truncate text-left">{t('archivedEntry')}</span>
             {archivedCount > 0 && (
               <span className="shrink-0 rounded-md bg-bg-active px-1.5 text-[10.5px] tabular-nums text-ink-faint">{archivedCount}</span>
@@ -342,9 +347,12 @@ export default function Sidebar({ overlay }: { overlay?: boolean }): JSX.Element
           </button>
           <div className="mt-1 flex items-center justify-between pl-2 pr-0 pt-1">
             <span className="flex items-center gap-2 text-[11px] text-ink-faint">
-              {/* ≥20px 完整形态 + accent 金色 —— 否则退化成认不出的灰色小方框。
-                  -ml 光学校正：24px 下墨迹偏右 4.8px，左移 4px 与上方 lucide 图标墨迹同线 */}
-              <BrandMark size={24} className="-ml-1 text-accent" />
+              <SidebarLeadSlot>
+                {/* ≥20px 完整形态 + accent 金色 —— 否则退化成认不出的灰色小方框。
+                    24px 图标 shrink-0 居中落 15px 插槽内（SVG 留白越界不占流宽），
+                    图标墨迹与上方 lucide 齐平（差 ≤0.4px），文字首字严格落 39px 纵轴。 */}
+                <BrandMark size={24} className="shrink-0 text-accent" />
+              </SidebarLeadSlot>
               {t('appName')}
             </span>
             <div className="flex items-center gap-0.5">

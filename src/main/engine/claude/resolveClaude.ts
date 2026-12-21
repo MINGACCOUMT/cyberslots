@@ -21,6 +21,7 @@ import { join, posix, win32 } from 'node:path';
 
 import { BoundedLruCache } from '@shared/boundedCache';
 import { errorActualTypeOf } from '@shared/errorDetail';
+import { CLAUDE_OFFICIAL_HOSTS, extractEndpointHost, sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import type { ClaudeConfigSnapshot } from '@shared/types';
 import { stripModelVariantSuffix } from '@shared/modelName';
 import { builtinAgentEnvOverrides } from '@shared/subagentPresets';
@@ -590,8 +591,7 @@ export interface ClaudeAliasModelMapping {
  *  单别名访问走 resolveClaudeActualModelId（本表的薄封装）。
  *  读 ~/.claude/settings.json 的 env 段，与 CLI 自身生效顺序一致；
  *  展示名不参与 spawn — 模型路由仍由 CLI 自身按 env 生效。 */
-export function readClaudeAliasModelMap(): Record<string, ClaudeAliasModelMapping> {
-  const env = readClaudeEnv();
+function readClaudeAliasModelMapFromEnv(env: Record<string, string | undefined>): Record<string, ClaudeAliasModelMapping> {
   const out: Record<string, ClaudeAliasModelMapping> = {};
   for (const [alias, key] of CLAUDE_ALIAS_KEYS) {
     const model = asString(pickEnv(env, `ANTHROPIC_DEFAULT_${key}_MODEL`))?.trim();
@@ -613,6 +613,10 @@ export function readClaudeAliasModelMap(): Record<string, ClaudeAliasModelMappin
     out.default = { actualId: 'default' };
   }
   return out;
+}
+
+export function readClaudeAliasModelMap(): Record<string, ClaudeAliasModelMapping> {
+  return readClaudeAliasModelMapFromEnv(readClaudeEnv());
 }
 
 /** 把 claude 别名槽位解析为实际下发的模型 ID（readClaudeAliasModelMap 的单别名
@@ -659,6 +663,30 @@ export function readClaudeModelSlugs(): string[] {
     : ['default', ...CLAUDE_ALIAS_KEYS.map(([alias]) => alias)];
 }
 
+function readClaudeCustomBaseUrlFromEnv(env: Record<string, string | undefined>): string | undefined {
+  const raw = asString(pickEnv(env, 'ANTHROPIC_BASE_URL'));
+  const host = extractEndpointHost(raw, { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS });
+  if (!host) return undefined;
+  return sanitizePublicEndpointUrl(raw) || undefined;
+}
+
+/** Claude 非官方 `ANTHROPIC_BASE_URL` 脱敏 origin（官方 `api.anthropic.com` 或未配返回 undefined，绝不含凭据/路径/查询串）。 */
+export function readClaudeCustomBaseUrl(): string | undefined {
+  return readClaudeCustomBaseUrlFromEnv(readClaudeEnv());
+}
+
+/** 单次 env 读取同时解析 Claude 别名映射表与非官方自定义端点 origin（避免热路径两次 statSync + mergeClaudeEnv）。 */
+export function readClaudeRuntimeDisplay(): {
+  aliasMap: Record<string, ClaudeAliasModelMapping>;
+  customBaseUrl?: string;
+} {
+  const env = readClaudeEnv();
+  return {
+    aliasMap: readClaudeAliasModelMapFromEnv(env),
+    customBaseUrl: readClaudeCustomBaseUrlFromEnv(env),
+  };
+}
+
 /** 静态只读快照（设置页展示用）：CLI 安装状态/版本 + 登录布尔态。永不写入。 */
 function buildClaudeSnapshot(
   explicitEntry: string | undefined,
@@ -683,14 +711,15 @@ function buildClaudeSnapshot(
           : spec.shell
             ? cleanExplicit || spec.command
             : spec.command;
-    // 别名映射整表（SSOT：readClaudeAliasModelMap）→ 派生 modelLabels：
+    // 别名映射整表与自定义端点单次 env 读取（SSOT）：
     // 只含被网关重定向的槽位（全空 = undefined 回落内置别名展示）。
-    const map = readClaudeAliasModelMap();
+    const { aliasMap, customBaseUrl } = readClaudeRuntimeDisplay();
     const labels: Record<string, string> = {};
-    for (const [alias, m] of Object.entries(map)) {
+    for (const [alias, m] of Object.entries(aliasMap)) {
       if (m.label) labels[alias] = m.label;
     }
     snap.modelLabels = Object.keys(labels).length ? labels : undefined;
+    snap.customBaseUrl = customBaseUrl;
     if (snap.installed && auth) {
       snap.loggedIn = auth.loggedIn;
       snap.authMethod = auth.authMethod;

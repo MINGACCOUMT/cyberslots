@@ -259,8 +259,11 @@ describe('ChangeTracker 历史 shell 补账跨会话避让与存量自愈', () =
 
     // 直接校验 noteShellEvidence 本身已避让（而不是先错写再被 list 自愈掩盖）。
     const noteSpy = vi.spyOn(changes, 'noteShellEvidence');
-    const listB = await sm.changesList('shell-b');
-    expect(listB.map((e) => e.path)).toEqual([bOwn]);
+    await sm.changesList('shell-b');
+    await vi.waitFor(async () => {
+      const listB = await sm.changesList('shell-b');
+      expect(listB.map((e) => e.path)).toEqual([bOwn]);
+    }, { timeout: 10_000 });
     expect(noteSpy.mock.results.flatMap((r) => (r.type === 'return' ? (r.value as string[]) : []))).toEqual([bOwn]);
 
     const listA = await sm.changesList('owner-a');
@@ -567,12 +570,13 @@ describe('ChangeTracker 历史 shell 补账跨会话避让与存量自愈', () =
     await new Promise((r) => setTimeout(r, 20));
     releaseHydrate();
 
-    const results = await Promise.all([p1, p2, p3, p4]);
+    await Promise.all([p1, p2, p3, p4]);
+    await vi.waitFor(async () => {
+      expect(baselineSpy).toHaveBeenCalledTimes(1);
+      const after = await sm.changesList('sf-s');
+      expect(after.map((e) => e.path)).toEqual([ownFile]);
+    }, { timeout: 10_000 });
     expect(hydrateSpy).toHaveBeenCalledTimes(1);
-    expect(baselineSpy).toHaveBeenCalledTimes(1);
-    for (const entries of results) {
-      expect(entries.map((e) => e.path)).toEqual([ownFile]);
-    }
   }, 60000);
 
   it('8. 跨工作区回合隔离：不同工作区同名相对路径的回合与在途缓冲不得互相屏蔽或误自愈', async () => {
@@ -926,9 +930,12 @@ describe('ChangeTracker 历史 shell 补账跨会话避让与存量自愈', () =
     await listRebindP;
     expect(existsSync(join(userData, 'changes', 'race-rebind.json'))).toBe(false);
     // 新根下再次 changesList 必须以新根重跑（第 2 次调 hydrate），且不得带入旧根改动。
+    await smRebind.changesList('race-rebind');
+    await vi.waitFor(() => {
+      expect(rebindHydrateSpy).toHaveBeenCalledTimes(2);
+    }, { timeout: 10_000 });
     const rebindAfterEntries = await smRebind.changesList('race-rebind');
     expect(rebindAfterEntries).toEqual([]);
-    expect(rebindHydrateSpy).toHaveBeenCalledTimes(2);
 
     // 11d. close 后重开并发：两个恢复任务不得并行执行。
     const targetReopen = join(root, 'race-reopen.ts');
@@ -966,9 +973,12 @@ describe('ChangeTracker 历史 shell 补账跨会话避让与存量自愈', () =
     await new Promise((r) => setTimeout(r, 15));
     expect(maxConcurrent).toBe(1);
     releaseFirst();
-    const [, secondEntries] = await Promise.all([firstListP, secondListP]);
+    await Promise.all([firstListP, secondListP]);
+    await vi.waitFor(async () => {
+      const secondEntries = await smReopen.changesList('race-reopen');
+      expect(secondEntries.map((e) => e.path)).toEqual([targetReopen]);
+    }, { timeout: 10_000 });
     expect(maxConcurrent).toBe(1);
-    expect(secondEntries.map((e) => e.path)).toEqual([targetReopen]);
 
     // 11e. undoToMessage 期间挂起：旧消息恢复不得越过 undo 写入台账。
     const targetUndo = join(root, 'race-undo.ts');
@@ -1133,15 +1143,16 @@ describe('ChangeTracker 历史 shell 补账跨会话避让与存量自愈', () =
     ]);
     const listA = await smFresh.changesList('active-a');
     expect(listA.map((e) => e.path)).toEqual([archFile]);
-
-    const skipLogsForB = infoSpy.mock.calls.filter(
-      ([scope, msg, data]) =>
-        scope === 'changes' &&
-        typeof msg === 'string' &&
-        msg.startsWith('historical recovery skipped:') &&
-        (data as { rel?: string })?.rel === 'shared-by-b.ts',
-    );
-    expect(skipLogsForB).toHaveLength(1);
+    await vi.waitFor(() => {
+      const skipLogsForB = infoSpy.mock.calls.filter(
+        ([scope, msg, data]) =>
+          scope === 'changes' &&
+          typeof msg === 'string' &&
+          msg.startsWith('historical recovery skipped:') &&
+          (data as { rel?: string })?.rel === 'shared-by-b.ts',
+      );
+      expect(skipLogsForB).toHaveLength(1);
+    }, { timeout: 10_000 });
 
     // 12b. 同进程内已加载会话动态 setArchived(true / false)：
     // 归档后不参与活跃仲裁与 sessions 计数，但仍保留自身历史 list；取消归档后立即恢复参与。

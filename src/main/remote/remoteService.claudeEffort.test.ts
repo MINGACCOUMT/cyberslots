@@ -16,6 +16,7 @@ vi.mock('../log/logger', () => ({
 }));
 vi.mock('../engine/claude/resolveClaude', () => ({
   readClaudeAliasModelMap: () => ({}),
+  readClaudeCustomBaseUrl: () => undefined,
 }));
 
 import { CLAUDE_EFFORTS } from '@shared/engineModelCatalog';

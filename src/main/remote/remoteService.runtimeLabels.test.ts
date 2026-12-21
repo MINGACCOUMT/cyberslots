@@ -19,7 +19,10 @@ vi.mock('../engine/claude/resolveClaude', () => ({
   // 可控 SSOT stub：真实 readClaudeAliasModelMap 读 ~/.claude/settings.json，
   // 单测注入映射表验证投影链路。
   readClaudeAliasModelMap: vi.fn(() => MOCK_MAP),
+  readClaudeCustomBaseUrl: vi.fn(() => MOCK_CLAUDE_CUSTOM_BASE_URL),
 }));
+
+let MOCK_CLAUDE_CUSTOM_BASE_URL: string | undefined;
 
 const MOCK_MAP: Record<string, { actualId: string; label?: string }> = {
   default: { actualId: 'deepseek-chat', label: 'deepseek-chat' },
@@ -270,5 +273,31 @@ describe('RemoteService models.providerNames 投影（组头友好名）', () =>
     const filledView = kimiSvc.buildRuntimeView(kimiMeta);
     expect(filledView.models.providers).toEqual({ 'GLM 5.3': 'runtime-wb', 'Kimi K3': 'moonshot' });
     expect(filledView.models.multiProvider).toBe(true);
+  });
+
+  it('★ 投影 Claude endpointBaseUrl 与可见 provider/model 的 origin（绝不泄漏不可见 provider 或隐藏模型）', () => {
+    MOCK_CLAUDE_CUSTOM_BASE_URL = 'https://relay-a.example.com';
+    try {
+      const claudeView = makeService().buildRuntimeView(META);
+      expect(claudeView.models.endpointBaseUrl).toBe('https://relay-a.example.com');
+    } finally {
+      MOCK_CLAUDE_CUSTOM_BASE_URL = undefined;
+    }
+
+    const kimiMeta = { ...OC_META, id: 's10', engine: 'kimi', modelId: 'GLM 5.3' } as unknown as SessionMeta;
+    const kimiSvc = makeService(kimiMeta);
+    kimiSvc.setModelFallback('kimi', ['GLM 5.3']);
+    kimiSvc.setModelProviders('kimi', { 'GLM 5.3': 'relay-a', 'Other': 'relay-hidden' });
+    kimiSvc.setModelProviderBaseUrls('kimi', {
+      'relay-a': 'https://relay-a.example.com',
+      'relay-hidden': 'https://hidden.example.org',
+    });
+    kimiSvc.setModelBaseUrls('kimi', {
+      'GLM 5.3': 'https://model-override.example.com',
+      'Other': 'https://hidden-model.example.org',
+    });
+    const view = kimiSvc.buildRuntimeView(kimiMeta);
+    expect(view.models.providerBaseUrls).toEqual({ 'relay-a': 'https://relay-a.example.com' });
+    expect(view.models.modelBaseUrls).toEqual({ 'GLM 5.3': 'https://model-override.example.com' });
   });
 });

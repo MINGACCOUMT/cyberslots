@@ -4,6 +4,7 @@
 import { changesEn, changesZh, type ChangesI18nKey } from './changes';
 import { composerSettingsEn, composerSettingsZh, type ComposerSettingsI18nKey } from './composer';
 import { errorRetryEn, errorRetryZh, type ErrorRetryI18nKey } from './errorRetry';
+import { promptsEn, promptsZh, type PromptsI18nKey } from './prompts';
 import { raceOverrideEn, raceOverrideZh, type RaceOverrideI18nKey } from './raceOverride';
 import { railsMiscEn, railsMiscZh, type RailsMiscI18nKey } from './railsMisc';
 import { railsOnboardingEn, railsOnboardingZh, type RailsOnboardingI18nKey } from './railsOnboarding';
@@ -23,6 +24,8 @@ export {
   composerSettingsZh,
   errorRetryEn,
   errorRetryZh,
+  promptsEn,
+  promptsZh,
   raceOverrideEn,
   raceOverrideZh,
   railsMiscEn,
@@ -50,6 +53,7 @@ export type {
   ChangesI18nKey,
   ComposerSettingsI18nKey,
   ErrorRetryI18nKey,
+  PromptsI18nKey,
   RaceOverrideI18nKey,
   RailsMiscI18nKey,
   RailsOnboardingI18nKey,
@@ -67,6 +71,7 @@ export const sharedI18nZh = {
   ...changesZh,
   ...composerSettingsZh,
   ...errorRetryZh,
+  ...promptsZh,
   ...raceOverrideZh,
   ...swarmZh,
   ...railsMiscZh,
@@ -86,6 +91,7 @@ export const sharedI18nEn: Record<SharedI18nKey, string> = {
   ...changesEn,
   ...composerSettingsEn,
   ...errorRetryEn,
+  ...promptsEn,
   ...raceOverrideEn,
   ...swarmEn,
   ...railsMiscEn,

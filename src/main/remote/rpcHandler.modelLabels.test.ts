@@ -26,7 +26,11 @@ const mockWarmPiCatalog = vi.fn<
   (...args: unknown[]) => Promise<{ ok: boolean; models: number; cliIdentity?: string; error?: string }>
 >(async () => ({ ok: false, models: 0, error: 'not configured' }));
 
-let kimiConfigProviders: Array<{ id: string; models: Array<{ alias: string; model: string }> }> = [];
+let kimiConfigProviders: Array<{
+  id: string;
+  baseUrl?: string;
+  models: Array<{ alias: string; model: string; baseUrl?: string }>;
+}> = [];
 
 vi.mock('../config/engineConfigs', () => ({
   readEngineConfigs: async () => ({
@@ -43,7 +47,14 @@ vi.mock('../config/engineConfigs', () => ({
 
 /** 可控的 omp 目录（每次 warmUp 都会经 fetchOmpCatalogCached 读它）。 */
 let ompCatalog: {
-  models: Array<{ slug: string; provider: string; providerName?: string; modelID: string; displayName?: string }>;
+  models: Array<{
+    slug: string;
+    provider: string;
+    providerName?: string;
+    modelID: string;
+    displayName?: string;
+    baseUrl?: string;
+  }>;
   error?: string;
 } = { models: [] };
 /** 可控的 KAP 目录（kimi 分支读 `sessions.kimiCatalog()`；`provider` 是分组权威面）。 */
@@ -507,6 +518,285 @@ describe('session.warmUp / session.getRuntime — 多 provider 引擎 providers 
     } finally {
       kimiConfigProviders = [];
       vi.useRealTimers();
+    }
+  });
+
+  it('★ Kimi 水合在切引擎守卫后才落桶，且并发慢水合受代次守卫拦截不倒灌旧 baseUrl', async () => {
+    kimiConfigProviders = [
+      {
+        id: 'wb',
+        baseUrl: 'https://old-relay.example.com/v1/secret',
+        models: [{ alias: 'GLM 5.3', model: 'glm-5.3', baseUrl: 'https://old-override.example.com/v1' }],
+      },
+    ];
+    invalidateEngineSettingsCatalog();
+    const setModelProviderBaseUrls = vi.fn();
+    const setModelBaseUrls = vi.fn();
+    const markModelBaseUrlsHydrated = vi.fn();
+
+    let resolveFirst!: (v: KimiCatalogModel[]) => void;
+    let resolveSecond!: (v: KimiCatalogModel[]) => void;
+    let firstEntered!: () => void;
+    let secondEntered!: () => void;
+    let firstEnteredPromise = new Promise<void>((r) => { firstEntered = r; });
+    let secondEnteredPromise = new Promise<void>((r) => { secondEntered = r; });
+    let callIdx = 0;
+    let liveEngine: SessionMeta['engine'] = 'kimi';
+    const meta1 = { ...KIMI_META, id: 'kimi-race-1', modelId: 'GLM 5.3' } as unknown as SessionMeta;
+    const meta2 = { ...KIMI_META, id: 'kimi-race-2', modelId: 'GLM 5.3' } as unknown as SessionMeta;
+    const svc = {
+      push: vi.fn(),
+      buildRuntimeView: () => ({
+        models: { current: meta1.modelId, available: ['GLM 5.3'] },
+        thinking: { current: 'off', available: [] },
+        modes: { current: 'default', available: ['default'], planMode: false },
+      }),
+      pushRuntimeFor: vi.fn(),
+      setThinkingFallback: vi.fn(),
+      setModelLabels: vi.fn(),
+      setModelFallback: vi.fn(),
+      setModelProviders: vi.fn(),
+      setModelProviderNames: vi.fn(),
+      setModelProviderBaseUrls,
+      setModelBaseUrls,
+      markModelBaseUrlsHydrated,
+    };
+
+    const rpc = new RpcHandler({
+      settings: {
+        get: () => ({ language: 'zh', remote: { enabled: false } }) as unknown as AppSettings,
+        set: (p: Partial<AppSettings>) => p as AppSettings,
+      } as never,
+      sessions: {
+        list: () => [meta1, meta2],
+        metaOf: (id: string) => ({ ...(id === meta2.id ? meta2 : meta1), engine: liveEngine }),
+        warmUp: async () => undefined,
+        engineEffortsFor: async () => ({ efforts: [], defaultEffort: '' }),
+        kimiCatalog: () => {
+          callIdx += 1;
+          if (callIdx === 1) {
+            firstEntered();
+            return new Promise<KimiCatalogModel[]>((r) => { resolveFirst = r; });
+          }
+          secondEntered();
+          return new Promise<KimiCatalogModel[]>((r) => { resolveSecond = r; });
+        },
+        isUndoing: () => false,
+      } as never,
+      notifications: {} as never,
+      cron: {} as never,
+      registry: {} as never,
+      tracker: {} as never,
+      service: svc as never,
+      webPush: {} as never,
+      onSettingsChanged: vi.fn(),
+    } as never);
+
+    try {
+      // 1) 同引擎并发两次水合：p1 持旧快照挂起，配置变更后 p2 持新快照先落，迟到的 p1 不得倒灌旧 URL
+      const p1 = rpc.handle('session.warmUp', { sessionId: meta1.id }, ctx);
+      await firstEnteredPromise;
+
+      kimiConfigProviders = [
+        {
+          id: 'wb',
+          baseUrl: 'https://new-relay.example.com/v1/secret',
+          models: [{ alias: 'GLM 5.3', model: 'glm-5.3', baseUrl: 'https://model-override.example.com/v1' }],
+        },
+      ];
+      invalidateEngineSettingsCatalog();
+
+      const p2 = rpc.handle('session.warmUp', { sessionId: meta2.id }, ctx);
+      await secondEnteredPromise;
+      expect(callIdx).toBe(2);
+
+      resolveSecond([{ model: 'GLM 5.3', displayName: 'GLM 5.3', provider: 'wb' }]);
+      await p2;
+      expect(setModelProviderBaseUrls).toHaveBeenCalledTimes(1);
+      expect(setModelProviderBaseUrls).toHaveBeenCalledWith('kimi', { wb: 'https://new-relay.example.com' });
+      expect(setModelBaseUrls).toHaveBeenCalledWith('kimi', {
+        'GLM 5.3': 'https://model-override.example.com',
+        'glm-5.3': 'https://model-override.example.com',
+      });
+
+      resolveFirst([{ model: 'GLM 5.3', displayName: 'GLM Old', provider: 'wb' }]);
+      await p1;
+      expect(setModelProviderBaseUrls).toHaveBeenCalledTimes(1);
+
+      // 2) 在途切引擎 → 守卫拦下，不写 kimi baseUrl 桶
+      setModelProviderBaseUrls.mockClear();
+      callIdx = 0;
+      firstEnteredPromise = new Promise<void>((r) => { firstEntered = r; });
+      const pSwitch = rpc.handle('session.warmUp', { sessionId: meta1.id }, ctx);
+      await firstEnteredPromise;
+      liveEngine = 'codex';
+      resolveFirst([{ model: 'GLM 5.3', displayName: 'GLM 5.3', provider: 'wb' }]);
+      await pSwitch;
+      expect(setModelProviderBaseUrls).not.toHaveBeenCalled();
+    } finally {
+      kimiConfigProviders = [];
+    }
+  });
+
+  it('★ OMP 混合模型端点落 modelBaseUrls、失败清空旧端点桶，配置作废后 session.getRuntime 自动刷新', async () => {
+    ompCatalog = {
+      models: [
+        { slug: 'mix/m1', provider: 'mix', modelID: 'm1', displayName: 'M1', baseUrl: 'https://a.example.com/v1' },
+        { slug: 'mix/m2', provider: 'mix', modelID: 'm2', displayName: 'M2', baseUrl: 'https://b.example.com/v1' },
+        { slug: 'uni/m3', provider: 'uni', modelID: 'm3', displayName: 'M3', baseUrl: 'https://uni.example.com/v1' },
+      ],
+    };
+    const setModelProviderBaseUrls = vi.fn();
+    const setModelBaseUrls = vi.fn();
+    let hydratedRev: number | undefined;
+    const svc = {
+      push: vi.fn(),
+      buildRuntimeView: () => ({
+        models: { current: OMP_META.modelId, available: ['mix/m1', 'mix/m2', 'uni/m3'], labels: { 'mix/m1': 'M1' }, multiProvider: true },
+        thinking: { current: 'high', available: ['low', 'high'] },
+        modes: { current: 'default', available: ['default'], planMode: false },
+      }),
+      pushRuntimeFor: vi.fn(),
+      setThinkingFallback: vi.fn(),
+      setModelLabels: vi.fn(),
+      setModelFallback: vi.fn(),
+      setModelProviders: vi.fn(),
+      setModelProviderNames: vi.fn(),
+      setModelProviderBaseUrls,
+      setModelBaseUrls,
+      markModelBaseUrlsHydrated: (_engine: string, rev: number) => {
+        hydratedRev = rev;
+      },
+      needsModelBaseUrlRefresh: (_engine: string, rev: number) => hydratedRev !== undefined && hydratedRev !== rev,
+    };
+    const rpc = new RpcHandler({
+      settings: {
+        get: () => ({ language: 'zh', remote: { enabled: false } }) as unknown as AppSettings,
+        set: (p: Partial<AppSettings>) => p as AppSettings,
+      } as never,
+      sessions: {
+        list: () => [OMP_META],
+        warmUp: async () => undefined,
+        engineEffortsFor: async () => ({ efforts: ['low', 'high'], defaultEffort: 'high' }),
+        isUndoing: () => false,
+      } as never,
+      notifications: {} as never,
+      cron: {} as never,
+      registry: {} as never,
+      tracker: {} as never,
+      service: svc as never,
+      webPush: {} as never,
+      onSettingsChanged: vi.fn(),
+    } as never);
+
+    try {
+      await rpc.handle('session.warmUp', { sessionId: OMP_META.id }, ctx);
+      expect(setModelProviderBaseUrls).toHaveBeenLastCalledWith('omp', { uni: 'https://uni.example.com' });
+      expect(setModelBaseUrls).toHaveBeenLastCalledWith('omp', {
+        'mix/m1': 'https://a.example.com',
+        'mix/m2': 'https://b.example.com',
+      });
+
+      // 配置作废（如用户改了 models.yml 后刷新）→ session.getRuntime 触发重刷，若此时探测失败则清空旧端点桶
+      setModelProviderBaseUrls.mockClear();
+      setModelBaseUrls.mockClear();
+      ompCatalog = { models: [], error: 'probe failed' };
+      invalidateEngineSettingsCatalog();
+      await rpc.handle('session.getRuntime', { sessionId: OMP_META.id }, ctx);
+      expect(setModelProviderBaseUrls).toHaveBeenCalledWith('omp', {});
+      expect(setModelBaseUrls).toHaveBeenCalledWith('omp', {});
+    } finally {
+      ompCatalog = { models: [] };
+    }
+  });
+
+  it('★ Pi 探测报错且带旧缓存模型时，清空旧端点桶且不动 labels/fallback、不推进 revision', async () => {
+    vi.resetModules();
+    const [{ RpcHandler: FreshRpcHandler }, piCatalogMod] = await Promise.all([
+      import('./rpcHandler'),
+      import('../engine/pi/piCatalog'),
+    ]);
+    piInstalled = true;
+    // 进程内已有旧 Pi 目录（带旧 baseUrl）
+    piCatalogMod.rememberPiCatalog(
+      [
+        {
+          id: 'claude-sonnet-4',
+          name: 'Claude Sonnet 4',
+          provider: 'relay',
+          baseUrl: 'https://stale-pi.example.com/v1',
+          reasoning: true,
+          thinkingLevelMap: { max: 'max' },
+        },
+      ],
+      '/opt/pi',
+    );
+    mockWarmPiCatalog.mockImplementationOnce(async () => ({
+      ok: false,
+      models: 1,
+      cliIdentity: '/opt/pi',
+      error: 'probe failed',
+    }));
+
+    const piMeta = {
+      id: 'pi-fail-1',
+      engine: 'pi',
+      modelId: 'relay/claude-sonnet-4',
+      permissionMode: 'default',
+      planMode: false,
+      archived: false,
+      sidechat: false,
+    } as unknown as SessionMeta;
+    const setModelLabels = vi.fn();
+    const setModelFallback = vi.fn();
+    const setModelProviderBaseUrls = vi.fn();
+    const setModelBaseUrls = vi.fn();
+    const markModelBaseUrlsHydrated = vi.fn();
+    const rpc = new FreshRpcHandler({
+      settings: {
+        get: () => ({ language: 'zh', remote: { enabled: false } }) as unknown as AppSettings,
+        set: (p: Partial<AppSettings>) => p as AppSettings,
+      } as never,
+      sessions: {
+        list: () => [piMeta],
+        warmUp: async () => undefined,
+        engineEffortsFor: async () => ({ efforts: ['max'], defaultEffort: 'max' }),
+        kimiCatalog: async () => [],
+        isUndoing: () => false,
+      } as never,
+      notifications: {} as never,
+      cron: {} as never,
+      registry: {} as never,
+      tracker: {} as never,
+      service: {
+        push: vi.fn(),
+        buildRuntimeView: () => ({
+          models: { current: piMeta.modelId, available: [piMeta.modelId] },
+          modes: { current: 'default', available: ['default'], planMode: false },
+        }),
+        pushRuntimeFor: vi.fn(),
+        setThinkingFallback: vi.fn(),
+        setModelLabels,
+        setModelFallback,
+        setModelProviders: vi.fn(),
+        setModelProviderBaseUrls,
+        setModelBaseUrls,
+        markModelBaseUrlsHydrated,
+      } as never,
+      webPush: {} as never,
+      onSettingsChanged: vi.fn(),
+    } as never);
+
+    try {
+      await rpc.handle('session.warmUp', { sessionId: piMeta.id }, ctx);
+      expect(setModelLabels).not.toHaveBeenCalled();
+      expect(setModelFallback).not.toHaveBeenCalled();
+      expect(setModelProviderBaseUrls).toHaveBeenCalledWith('pi', {});
+      expect(setModelBaseUrls).toHaveBeenCalledWith('pi', {});
+      expect(markModelBaseUrlsHydrated).not.toHaveBeenCalled();
+    } finally {
+      piInstalled = false;
+      piCatalogMod.clearPiCatalog();
     }
   });
 });

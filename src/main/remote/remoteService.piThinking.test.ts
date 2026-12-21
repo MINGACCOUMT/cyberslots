@@ -22,6 +22,7 @@ vi.mock('../log/logger', () => ({
 }));
 vi.mock('../engine/claude/resolveClaude', () => ({
   readClaudeAliasModelMap: () => ({}),
+  readClaudeCustomBaseUrl: () => undefined,
 }));
 
 import type { EngineEventEnvelope, SessionMeta } from '@shared/types';

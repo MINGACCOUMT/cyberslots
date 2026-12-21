@@ -13,6 +13,7 @@ import {
   MOBILE_COMPOSER_BAR_METRICS,
   MOBILE_PREVIEW_CARD_WIDTH,
   applySwarmSlashPrefix,
+  buildComposerModelProviderModePatch,
   buildComposerWysiwygDropPatch,
   buildComposerZoneTogglePatch,
   composerPlacementOptions,
@@ -31,8 +32,10 @@ import {
   resolveComposerBarLayout,
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   resolveComposerWysiwygDropIndex,
   resolveComposerWysiwygZones,
   sanitizeComposerLayout,
@@ -41,7 +44,7 @@ import {
   type ComposerLayout,
 } from './composerLayout';
 
-const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'];
+const DESKTOP_SEVEN: readonly ComposerActionId[] = ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'];
 
 function solveDesktop(
   cardWidth: number,
@@ -79,6 +82,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -91,6 +95,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -104,6 +109,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -120,7 +126,7 @@ describe('默认位置、通用优先顺序与 platform 动作面', () => {
     expect(getComposerDefaultPlacement('desktop', 'expand')).toBe('auto');
     expect(getComposerDefaultPlacement('desktop', 'photos')).toBeNull();
 
-    for (const action of ['photos', 'files', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
+    for (const action of ['photos', 'files', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
       expect(getComposerDefaultPlacement('mobile', action)).toBe('menu');
     }
     expect(getComposerDefaultPlacement('mobile', 'expand')).toBe('auto');
@@ -226,11 +232,11 @@ describe('sanitize 与 merge：按设备 placements + order + v1→v2 迁移 + O
     expect(cleaned).toEqual({
       desktop: {
         placements: { plan: 'menu', swarm: 'inline' },
-        order: ['goal', 'race', 'files', 'expand', 'permission', 'plan', 'swarm', 'tower', 'xagent', 'sessionLink'],
+        order: ['goal', 'race', 'files', 'expand', 'permission', 'plan', 'prompts', 'swarm', 'tower', 'xagent', 'sessionLink'],
       },
       mobile: {
         placements: { expand: 'menu' },
-        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['swarm', 'photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
   });
@@ -338,7 +344,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     const defaultZones = resolveComposerWysiwygZones(undefined, 'desktop');
     expect(defaultZones).toEqual({
       menu: ['files', 'expand', 'sessionLink'],
-      inline: ['permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent'],
+      inline: ['permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent'],
     });
 
     // 把 files 从 menu 拖入 inline 的 permission 之前
@@ -352,7 +358,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     expect(pinFiles).toEqual({
       desktop: {
         placements: { files: 'inline' },
-        order: ['expand', 'files', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['expand', 'files', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
 
@@ -387,7 +393,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
 
   it('mobile Option B 只在 + 菜单内重排，禁止落入 inline 区', () => {
     expect(resolveComposerWysiwygZones(undefined, 'mobile')).toEqual({
-      menu: ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+      menu: ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
       inline: [],
     });
     expect(
@@ -408,7 +414,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
     });
     expect(moved).toEqual({
       mobile: {
-        order: ['photos', 'swarm', 'files', 'expand', 'permission', 'plan', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
+        order: ['photos', 'swarm', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'tower', 'race', 'xagent', 'sessionLink'],
       },
     });
   });
@@ -416,7 +422,7 @@ describe('WYSIWYG 分区与拖拽重排（buildComposerWysiwygDropPatch）', () 
 
 describe('顺序驱动宽度退避、菜单排序与迟滞', () => {
   it('按用户 order 从后往前退避；排在前面的项在窄屏最后收起', () => {
-    const customOrder: ComposerActionId[] = ['tower', 'swarm', 'race', 'xagent', 'sessionLink', 'files', 'expand', 'permission', 'plan', 'goal'];
+    const customOrder: ComposerActionId[] = ['tower', 'swarm', 'race', 'xagent', 'sessionLink', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal'];
     const layout: ComposerLayout = { desktop: { order: customOrder } };
     const narrow = solveDesktop(465, { layout });
 
@@ -489,7 +495,7 @@ describe('placement menu / inline / expand / mobileActiveShortcuts', () => {
       mobileActiveShortcuts: false,
       active: { plan: true, goal: true, swarm: true, tower: true, race: true, xagent: true, sessionLink: true, permission: true },
     });
-    for (const id of ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
+    for (const id of ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'] as const) {
       expect(res.hide[id]).toBe(true);
     }
     const menu = resolveComposerMenuActions({ platform: 'mobile', hide: res.hide });
@@ -499,6 +505,7 @@ describe('placement menu / inline / expand / mobileActiveShortcuts', () => {
       'expand',
       'permission',
       'plan',
+      'prompts',
       'goal',
       'swarm',
       'tower',
@@ -832,6 +839,54 @@ describe('showModelProvider 设置与两阶段单调宽度退避', () => {
     const resetNull = mergeComposerLayout(off, { mobile: { showModelProvider: null } });
     expect(resolveComposerShowModelProvider(resetNull, 'mobile')).toBe(true);
     expect(resetNull.mobile).toBeUndefined();
+  });
+
+  it('三态 modelProviderMode（multi/always/never）与正交 showProviderHost 往返且落盘稀疏', () => {
+    expect(resolveComposerModelProviderMode(undefined, 'desktop')).toBe('multi');
+    expect(resolveComposerShowProviderHost(undefined, 'desktop')).toBe(false);
+
+    // always：仅落盘 showSingleProvider: true
+    const always = mergeComposerLayout(undefined, buildComposerModelProviderModePatch('desktop', 'always'));
+    expect(always).toEqual({ desktop: { showSingleProvider: true } });
+    expect(resolveComposerModelProviderMode(always, 'desktop')).toBe('always');
+    expect(resolveComposerShowModelProvider(always, 'desktop')).toBe(true);
+
+    // always → never：仅落盘 showModelProvider: false（清除 showSingleProvider）
+    const never = mergeComposerLayout(always, buildComposerModelProviderModePatch('desktop', 'never'));
+    expect(never).toEqual({ desktop: { showModelProvider: false } });
+    expect(resolveComposerModelProviderMode(never, 'desktop')).toBe('never');
+    expect(resolveComposerShowModelProvider(never, 'desktop')).toBe(false);
+
+    // never → multi：稀疏剥除回空对象
+    const multi = mergeComposerLayout(never, buildComposerModelProviderModePatch('desktop', 'multi'));
+    expect(multi).toEqual({});
+    expect(resolveComposerModelProviderMode(multi, 'desktop')).toBe('multi');
+
+    // 正交 showProviderHost：开启仅落盘 showProviderHost: true，关闭稀疏清回空，且不影响 mode
+    const withHost = mergeComposerLayout(never, { desktop: { showProviderHost: true } });
+    expect(withHost).toEqual({ desktop: { showModelProvider: false, showProviderHost: true } });
+    expect(resolveComposerModelProviderMode(withHost, 'desktop')).toBe('never');
+    expect(resolveComposerShowProviderHost(withHost, 'desktop')).toBe(true);
+    expect(sanitizeComposerLayout({ desktop: { showProviderHost: false } }, true)).toEqual({
+      desktop: { showProviderHost: false },
+    });
+    expect(sanitizeComposerLayout({ desktop: { showProviderHost: false } })).toEqual({});
+    expect(migrateLegacyComposerLayout({ desktop: { showSingleProvider: true, showProviderHost: true } })).toEqual({
+      desktop: { showSingleProvider: true, showProviderHost: true },
+    });
+
+    // 旧版 PWA 仅发送布尔 showModelProvider（不携带 showSingleProvider）：always → 旧 false → 旧 true 须回到默认 multi
+    const mobileAlways = mergeComposerLayout(undefined, buildComposerModelProviderModePatch('mobile', 'always'));
+    expect(resolveComposerModelProviderMode(mobileAlways, 'mobile')).toBe('always');
+    const legacyOff = mergeComposerLayout(mobileAlways, { mobile: { showModelProvider: false } });
+    expect(resolveComposerModelProviderMode(legacyOff, 'mobile')).toBe('never');
+    expect(legacyOff).toEqual({ mobile: { showModelProvider: false } });
+    const legacyOn = mergeComposerLayout(legacyOff, { mobile: { showModelProvider: true } });
+    expect(resolveComposerModelProviderMode(legacyOn, 'mobile')).toBe('multi');
+    expect(legacyOn).toEqual({});
+    const legacyDirectOn = mergeComposerLayout(mobileAlways, { mobile: { showModelProvider: true } });
+    expect(resolveComposerModelProviderMode(legacyDirectOn, 'mobile')).toBe('multi');
+    expect(legacyDirectOn).toEqual({});
   });
 
   it('两阶段单调矩阵（桌面 320..680px 步长 1px）：无锯齿、非空收、语音先于 Provider、激活态优先于 Provider', () => {

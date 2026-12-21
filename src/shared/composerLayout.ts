@@ -22,6 +22,7 @@ export type ComposerPlatform = 'desktop' | 'mobile';
 /** 可自定义位置与顺序的动作。浏览器控制、电脑控制、账号切换固定在加号菜单内，不在本模型内。 */
 export type ComposerActionId =
   | 'plan'
+  | 'prompts'
   | 'permission'
   | 'swarm'
   | 'tower'
@@ -46,6 +47,7 @@ export const COMPOSER_ACTION_IDS: readonly ComposerActionId[] = [
   'expand',
   'permission',
   'plan',
+  'prompts',
   'goal',
   'swarm',
   'tower',
@@ -56,8 +58,8 @@ export const COMPOSER_ACTION_IDS: readonly ComposerActionId[] = [
 
 /** 单设备可用的动作集合兼出厂默认顺序：photos 仅移动；其余双端共享。 */
 export const COMPOSER_PLATFORM_ACTIONS: Readonly<Record<ComposerPlatform, readonly ComposerActionId[]>> = {
-  desktop: ['files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
-  mobile: ['photos', 'files', 'expand', 'permission', 'plan', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+  desktop: ['files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
+  mobile: ['photos', 'files', 'expand', 'permission', 'plan', 'prompts', 'goal', 'swarm', 'tower', 'race', 'xagent', 'sessionLink'],
 };
 
 /** 默认退避优先级（越靠前越晚收起；用户重排 `order` 时按用户顺序覆写）。 */
@@ -83,6 +85,7 @@ export const COMPOSER_DEFAULT_PLACEMENTS: Readonly<
     expand: 'auto',
     permission: 'inline',
     plan: 'inline',
+    prompts: 'inline',
     goal: 'inline',
     swarm: 'inline',
     tower: 'inline',
@@ -96,6 +99,7 @@ export const COMPOSER_DEFAULT_PLACEMENTS: Readonly<
     expand: 'auto',
     permission: 'menu',
     plan: 'menu',
+    prompts: 'menu',
     goal: 'menu',
     swarm: 'menu',
     tower: 'menu',
@@ -120,11 +124,18 @@ export function composerPreviewCardWidth(platform: ComposerPlatform): number {
 
 export type ComposerActionPlacements = Partial<Record<ComposerActionId, ComposerPlacement | null>>;
 
+/** 输入框 Provider 名显示模式：仅多 Provider（默认）/ 一律显示 / 不显示。 */
+export type ComposerModelProviderMode = 'multi' | 'always' | 'never';
+
 export interface ComposerDeviceLayout {
   placements?: Partial<Record<ComposerActionId, ComposerPlacement>>;
   order?: ComposerActionId[];
-  /** 是否在输入框模型名前显示 provider 名（仅实际多 provider 时生效，默认 true）。 */
+  /** 是否在输入框模型名前显示 provider 名（false = 不显示；缺省 = 启用，由 `showSingleProvider` 区分 multi / always）。 */
   showModelProvider?: boolean;
+  /** 单 Provider 时是否也在输入框显示 Provider 名（true = 一律显示；缺省 = 仅多 Provider）。 */
+  showSingleProvider?: boolean;
+  /** 是否在模型选择器与自定义端点场景展示脱敏站点域名 Host（默认 false，保护截屏隐私）。 */
+  showProviderHost?: boolean;
 }
 
 export interface ComposerLayout {
@@ -139,6 +150,10 @@ export interface ComposerDeviceLayoutPatch {
   order?: ComposerActionId[] | null;
   /** true/null = 恢复默认开启（稀疏剥除）；false = 显式关闭。 */
   showModelProvider?: boolean | null;
+  /** true = 显式一律显示；false/null = 恢复默认仅多 Provider（稀疏剥除）。 */
+  showSingleProvider?: boolean | null;
+  /** true = 显示自定义站点 Host；false/null = 恢复默认关闭（稀疏剥除）。 */
+  showProviderHost?: boolean | null;
 }
 
 export interface ComposerLayoutPatch {
@@ -332,6 +347,7 @@ const SWARM_SLASH_PREFIX_RE = /^\/swarm(?=\s|$)/i;
 function actionMap<T>(value: T): Record<ComposerActionId, T> {
   return {
     plan: value,
+    prompts: value,
     permission: value,
     swarm: value,
     tower: value,
@@ -653,6 +669,31 @@ export function sanitizeComposerLayout(raw: unknown, forPatch = false): Composer
       }
     }
 
+    if (rawDevice.showSingleProvider === null) {
+      if (forPatch) {
+        devicePatch.showSingleProvider = null;
+        hasDeviceField = true;
+      }
+    } else if (typeof rawDevice.showSingleProvider === 'boolean') {
+      // patch 必须保留显式 false（否则 true → false 会被吞掉）；持久化态才稀疏剥除默认 false。
+      if (forPatch || rawDevice.showSingleProvider === true) {
+        devicePatch.showSingleProvider = rawDevice.showSingleProvider;
+        hasDeviceField = true;
+      }
+    }
+
+    if (rawDevice.showProviderHost === null) {
+      if (forPatch) {
+        devicePatch.showProviderHost = null;
+        hasDeviceField = true;
+      }
+    } else if (typeof rawDevice.showProviderHost === 'boolean') {
+      if (forPatch || rawDevice.showProviderHost === true) {
+        devicePatch.showProviderHost = rawDevice.showProviderHost;
+        hasDeviceField = true;
+      }
+    }
+
     if (hasDeviceField) out[platform] = devicePatch;
   }
 
@@ -680,7 +721,13 @@ export function migrateLegacyComposerLayout(
   const isLegacyDevice = (dev: unknown): boolean => {
     if (!isPlainObject(dev)) return false;
     return Object.keys(dev).some(
-      (k) => k !== 'placements' && k !== 'order' && k !== 'showModelProvider' && normalizeEngineId(k) !== undefined,
+      (k) =>
+        k !== 'placements' &&
+        k !== 'order' &&
+        k !== 'showModelProvider' &&
+        k !== 'showSingleProvider' &&
+        k !== 'showProviderHost' &&
+        normalizeEngineId(k) !== undefined,
     );
   };
 
@@ -774,6 +821,12 @@ export function mergeComposerLayout(
       ...(out[platform]?.showModelProvider !== undefined
         ? { showModelProvider: out[platform]!.showModelProvider }
         : {}),
+      ...(out[platform]?.showSingleProvider !== undefined
+        ? { showSingleProvider: out[platform]!.showSingleProvider }
+        : {}),
+      ...(out[platform]?.showProviderHost !== undefined
+        ? { showProviderHost: out[platform]!.showProviderHost }
+        : {}),
     };
 
     if (rawPatch.placements === null) {
@@ -809,13 +862,37 @@ export function mergeComposerLayout(
       }
     }
 
+    const legacyBooleanToggle =
+      rawPatch.showModelProvider !== undefined && rawPatch.showSingleProvider === undefined;
+
     if (rawPatch.showModelProvider === null || rawPatch.showModelProvider === true) {
       delete currentDevice.showModelProvider;
     } else if (rawPatch.showModelProvider === false) {
       currentDevice.showModelProvider = false;
     }
 
-    if (currentDevice.placements || currentDevice.order || currentDevice.showModelProvider !== undefined) {
+    // 旧版客户端（旧 PWA / 旧桌面）只发布尔 showModelProvider（不携带 showSingleProvider 键）：
+    // 其语义是「隐藏（never）⇄ 恢复默认多 Provider（multi）」，须同步清除历史 showSingleProvider，
+    // 防止 always → 旧关 → 旧开 误留在 always。新版三态补丁恒成对下发两键，不受影响。
+    if (legacyBooleanToggle || rawPatch.showSingleProvider === null || rawPatch.showSingleProvider === false) {
+      delete currentDevice.showSingleProvider;
+    } else if (rawPatch.showSingleProvider === true) {
+      currentDevice.showSingleProvider = true;
+    }
+
+    if (rawPatch.showProviderHost === null || rawPatch.showProviderHost === false) {
+      delete currentDevice.showProviderHost;
+    } else if (rawPatch.showProviderHost === true) {
+      currentDevice.showProviderHost = true;
+    }
+
+    if (
+      currentDevice.placements ||
+      currentDevice.order ||
+      currentDevice.showModelProvider !== undefined ||
+      currentDevice.showSingleProvider !== undefined ||
+      currentDevice.showProviderHost !== undefined
+    ) {
       out[platform] = currentDevice;
     } else {
       delete out[platform];
@@ -828,12 +905,45 @@ export function mergeComposerLayout(
   return out;
 }
 
-/** 读取指定设备「输入框模型名前显示 Provider」开关（默认 true）。 */
+/** 读取指定设备「输入框模型名前显示 Provider」三态模式（默认 `'multi'`）。 */
+export function resolveComposerModelProviderMode(
+  layout: ComposerLayout | undefined,
+  platform: ComposerPlatform,
+): ComposerModelProviderMode {
+  const dev = layout?.[platform];
+  if (dev?.showModelProvider === false) return 'never';
+  if (dev?.showSingleProvider === true) return 'always';
+  return 'multi';
+}
+
+/** 构造三态模式变更补丁（向后兼容旧版布尔 `showModelProvider`）。 */
+export function buildComposerModelProviderModePatch(
+  platform: ComposerPlatform,
+  mode: ComposerModelProviderMode,
+): ComposerLayoutPatch {
+  if (mode === 'never') {
+    return { [platform]: { showModelProvider: false, showSingleProvider: false } };
+  }
+  if (mode === 'always') {
+    return { [platform]: { showModelProvider: true, showSingleProvider: true } };
+  }
+  return { [platform]: { showModelProvider: true, showSingleProvider: false } };
+}
+
+/** 读取指定设备「输入框模型名前显示 Provider」总开关（非 `'never'` 即 true）。 */
 export function resolveComposerShowModelProvider(
   layout: ComposerLayout | undefined,
   platform: ComposerPlatform,
 ): boolean {
-  return layout?.[platform]?.showModelProvider !== false;
+  return resolveComposerModelProviderMode(layout, platform) !== 'never';
+}
+
+/** 读取指定设备「显示自定义站点地址（Host）」副开关（默认 false，保护截屏隐私）。 */
+export function resolveComposerShowProviderHost(
+  layout: ComposerLayout | undefined,
+  platform: ComposerPlatform,
+): boolean {
+  return layout?.[platform]?.showProviderHost === true;
 }
 
 export function resolveComposerMobileActiveShortcuts(layout: ComposerLayout | undefined): boolean {

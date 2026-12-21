@@ -6,7 +6,8 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 
 export interface EngineConfigCredential {
   baseUrl: string;
@@ -26,6 +27,7 @@ function unsafeIndirectKey(value: string): boolean {
 // ---------------------------------------------------------------- omp YAML
 
 interface OmpProviderFields {
+  id: string;
   baseUrl?: string;
   apiKey?: string;
 }
@@ -84,12 +86,9 @@ function resolveOmpKey(raw: string | undefined, env: NodeJS.ProcessEnv): string 
 
 /**
  * 行级读取 providers.<id> 的直属 baseUrl/apiKey。更深缩进的 models[] 同名字段
- * 不会覆盖 provider 字段；损坏或不受支持的 YAML 形态只表现为少探测到一条凭据。
+ * 不会覆盖 provider 字段；损坏或不受支持的 YAML 形态只表现为少探测到一条记录。
  */
-export function parseOmpModelsCredentials(
-  text: string,
-  env: NodeJS.ProcessEnv = process.env,
-): EngineConfigCredential[] {
+function parseOmpProvidersYaml(text: string): OmpProviderFields[] {
   const providers: OmpProviderFields[] = [];
   let inProviders = false;
   let providersIndent = -1;
@@ -114,7 +113,7 @@ export function parseOmpModelsCredentials(
 
     if (providerIndent < 0) providerIndent = indent;
     if (indent === providerIndent) {
-      current = entry.value ? undefined : {};
+      current = entry.value ? undefined : { id: entry.key };
       if (current) providers.push(current);
       fieldIndent = -1;
       continue;
@@ -126,13 +125,43 @@ export function parseOmpModelsCredentials(
     else if (entry.key === 'apiKey') current.apiKey = yamlScalar(entry.value);
   }
 
+  return providers;
+}
+
+export function parseOmpModelsCredentials(
+  text: string,
+  env: NodeJS.ProcessEnv = process.env,
+): EngineConfigCredential[] {
   const credentials: EngineConfigCredential[] = [];
-  for (const provider of providers) {
+  for (const provider of parseOmpProvidersYaml(text)) {
     const baseUrl = nonEmpty(provider.baseUrl);
     const apiKey = resolveOmpKey(provider.apiKey, env);
     if (baseUrl && apiKey) credentials.push({ baseUrl, apiKey });
   }
   return credentials;
+}
+
+/** 从 OMP `models.yml` 提取 `providerId → 脱敏公开 origin` 映射（不要求存在 apiKey；源头强制仅保留 origin）。 */
+export function parseOmpProviderBaseUrls(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const provider of parseOmpProvidersYaml(text)) {
+    const origin = sanitizePublicEndpointUrl(provider.baseUrl);
+    if (provider.id && origin && !(provider.id in out)) out[provider.id] = origin;
+  }
+  return out;
+}
+
+export function readOmpProviderBaseUrls(agentDir: string): Record<string, string> {
+  for (const name of ['models.yml', 'models.yaml']) {
+    const path = join(agentDir, name);
+    if (!existsSync(path)) continue;
+    try {
+      return parseOmpProviderBaseUrls(readFileSync(path, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+  return {};
 }
 
 export function detectOmpCredentials(
@@ -218,22 +247,28 @@ function resolveOpencodeKey(raw: unknown, env: NodeJS.ProcessEnv): string | unde
   return envRef ? nonEmpty(env[envRef[1]!]) : value;
 }
 
-export function parseOpencodeConfigCredentials(
-  text: string,
-  env: NodeJS.ProcessEnv = process.env,
-): EngineConfigCredential[] {
+function parseOpencodeProvidersMap(text: string): Record<string, unknown> | undefined {
   let doc: Json;
   try {
     doc = JSON.parse(stripTrailingCommas(stripJsonComments(text.replace(/^\uFEFF/, '')))) as Json;
   } catch {
-    return [];
+    return undefined;
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return [];
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return undefined;
   const providers = doc.provider;
-  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return [];
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return undefined;
+  return providers as Record<string, unknown>;
+}
+
+export function parseOpencodeConfigCredentials(
+  text: string,
+  env: NodeJS.ProcessEnv = process.env,
+): EngineConfigCredential[] {
+  const providers = parseOpencodeProvidersMap(text);
+  if (!providers) return [];
 
   const credentials: EngineConfigCredential[] = [];
-  for (const value of Object.values(providers as Record<string, unknown>)) {
+  for (const value of Object.values(providers)) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const options = (value as Json).options;
     if (!options || typeof options !== 'object' || Array.isArray(options)) continue;
@@ -243,6 +278,45 @@ export function parseOpencodeConfigCredentials(
     if (baseUrl && apiKey) credentials.push({ baseUrl, apiKey });
   }
   return credentials;
+}
+
+/** 从 `opencode.json(c)` 提取 `providerId → 脱敏公开 origin` 映射（白名单读取地址并在源头强制仅保留 origin）。 */
+export function parseOpencodeProviderBaseUrls(text: string): Record<string, string> {
+  const providers = parseOpencodeProvidersMap(text);
+  if (!providers) return {};
+  const out: Record<string, string> = {};
+  for (const [id, value] of Object.entries(providers)) {
+    if (!id || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const options = (value as Json).options;
+    if (!options || typeof options !== 'object' || Array.isArray(options)) continue;
+    const opts = options as Json;
+    const origin = sanitizePublicEndpointUrl(nonEmpty(opts.baseURL) ?? nonEmpty(opts.baseUrl));
+    if (origin) out[id] = origin;
+  }
+  return out;
+}
+
+export function readOpencodeProviderBaseUrls(configPath: string, configExists: boolean): Record<string, string> {
+  if (!configExists || !configPath) return {};
+  const merged: Record<string, string> = {};
+  // 上游 ConfigDiscovery 按 opencode.json → opencode.jsonc 顺序合并（后者覆盖前者）：
+  // 当解析路径落在 opencode.jsonc 时，若同目录存在 opencode.json 也须先读入并被 .jsonc 覆盖。
+  if (/(?:^|[\\/])opencode\.jsonc$/i.test(configPath)) {
+    const siblingJson = join(dirname(configPath), 'opencode.json');
+    if (existsSync(siblingJson)) {
+      try {
+        Object.assign(merged, parseOpencodeProviderBaseUrls(readFileSync(siblingJson, 'utf8')));
+      } catch {
+        /* ignore unreadable sibling opencode.json */
+      }
+    }
+  }
+  try {
+    Object.assign(merged, parseOpencodeProviderBaseUrls(readFileSync(configPath, 'utf8')));
+  } catch {
+    /* ignore unreadable primary config */
+  }
+  return merged;
 }
 
 export function detectOpencodeCredentials(

@@ -34,6 +34,7 @@ export interface PromptInFlightFlags {
   status?: SessionStatus;
   sending?: boolean;
   dispatching?: boolean;
+  dispatchAcked?: boolean;
   undoing?: boolean;
 }
 
@@ -41,6 +42,7 @@ export interface PromptDeliveryState {
   sessions: ReadonlyArray<Pick<SessionMeta, 'id' | 'status' | 'archived'> & Partial<Pick<SessionMeta, 'engine' | 'cwd'>>>;
   sending?: Record<string, boolean>;
   dispatching?: Record<string, boolean>;
+  dispatchAcked?: Record<string, boolean>;
   undoing?: Record<string, boolean>;
   queues?: Record<string, readonly QueuedMessage[]>;
 }
@@ -101,6 +103,7 @@ export function isPromptInFlightFlags(flags: PromptInFlightFlags): boolean {
     flags.status === 'awaiting' ||
     flags.sending === true ||
     flags.dispatching === true ||
+    flags.dispatchAcked === true ||
     flags.undoing === true
   );
 }
@@ -112,6 +115,7 @@ export function isSessionPromptInFlight(state: PromptDeliveryState, sessionId: s
     status,
     sending: state.sending?.[sessionId] === true,
     dispatching: state.dispatching?.[sessionId] === true,
+    dispatchAcked: state.dispatchAcked?.[sessionId] === true,
     undoing: state.undoing?.[sessionId] === true,
   });
 }

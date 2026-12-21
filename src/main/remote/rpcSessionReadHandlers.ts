@@ -3,7 +3,6 @@
  */
 import { isAbsolute, join, relative } from 'node:path';
 import { stat, writeFile } from 'node:fs/promises';
-import { statSync } from 'node:fs';
 import { app } from 'electron';
 import type { SearchHit } from '@shared/ipc';
 import type { SessionMeta, UnifiedMessage, WorkflowAgentTranscript } from '@shared/types';
@@ -17,12 +16,13 @@ import { isUsageSeedScanCandidate, usageSeedFromMessages } from '@shared/usageSe
 import { xagentDigestFields } from './xagentRpc';
 import { isRemoteVisible, type RemoteMessage, type RemoteMessageBody, type RemoteSelectionSnapshotResult, type RemoteStreamSnapshot, type SafeSessionMeta, type SessionDigest, type SessionSummary, type RemoteTurnOutlineResult } from '@shared/remote';
 import { buildSessionExportContent, exportFormatExtension, safeFileName } from '../engine/sessionExport';
+import * as engineCatalogFacade from '../engine/engineCatalogFacade';
 import { assertFsEditAllowed } from '../fs/guard';
 import { buildRemoteTurnOutline, sliceRemoteMessages, tailRemoteMessages } from './sessionMessageReads';
 import { log } from '../log/logger';
 import { RemoteError } from './deviceRegistry';
 import { USER_IMAGE_RETURN_MAX_BYTES } from './attachmentStore';
-import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
+import { inlineImageDataUrlAsync, inlineImageMime } from '../engine/attachments';
 import { toSafeMeta, toSessionDigest, toSessionSummary } from './settingsProjection';
 import { resolveRemoteCatalogScope } from './remoteCatalogFallbacks';
 import { readMessageStampForRemote } from './sessionRuntimeMirror';
@@ -455,7 +455,7 @@ export async function sessionWorkflowTranscript(host: RpcSessionReadHost, params
 /** session.selectionSnapshot：手机端点击选区/批注魔法贴时按需拉取快照正文（支持 `queue:<id>` 排队项与历史 user 消息）。
  *  快照可能达数万字符，不随消息投影下发（投影只带 RemoteSelectionRef 标记视图）；
  *  命中带截图路径的批注时在字节上限内附带 screenshotDataUrl。 */
-export function sessionSelectionSnapshot(host: RpcSessionReadHost, params: Record<string, unknown>): RemoteSelectionSnapshotResult {
+export async function sessionSelectionSnapshot(host: RpcSessionReadHost, params: Record<string, unknown>): Promise<RemoteSelectionSnapshotResult> {
   const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
   const messageId = str(params.messageId, 'messageId', 128);
   const selectionId = str(params.selectionId, 'selectionId', 128);
@@ -470,8 +470,8 @@ export function sessionSelectionSnapshot(host: RpcSessionReadHost, params: Recor
   let screenshotDataUrl: string | undefined;
   if (isAnnotationSelection(sel) && sel.attachmentPath) {
     try {
-      if (inlineImageMime(sel.attachmentPath) && statSync(sel.attachmentPath).size <= USER_IMAGE_RETURN_MAX_BYTES) {
-        screenshotDataUrl = inlineImageDataUrl(sel.attachmentPath);
+      if (inlineImageMime(sel.attachmentPath) && (await stat(sel.attachmentPath)).size <= USER_IMAGE_RETURN_MAX_BYTES) {
+        screenshotDataUrl = await inlineImageDataUrlAsync(sel.attachmentPath, USER_IMAGE_RETURN_MAX_BYTES);
       }
     } catch {
       // 文件不存在/不可读时静默省略截图，仍返回选区快照
@@ -575,7 +575,7 @@ export async function sessionExportToHost(host: RpcSessionReadHost, params: Reco
 /** session.getUserImages — 按 messageIds 批量回传用户消息中的图片 data URL，
  *  供手机端历史消息缩略图/灯箱使用；只返回 2MB 内的白名单图片，不暴露附件路径。
  *  sidechat 分支放行（手机 SideChatOverlay 重开后回读分支历史图）。 */
-export function sessionGetUserImages(host: RpcSessionReadHost, params: Record<string, unknown>): Record<string, string[]> {
+export async function sessionGetUserImages(host: RpcSessionReadHost, params: Record<string, unknown>): Promise<Record<string, string[]>> {
   const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
   const rawIds = params.messageIds;
   if (!Array.isArray(rawIds)) throw new RemoteError(-32602, 'invalid_params: messageIds');
@@ -591,8 +591,8 @@ export function sessionGetUserImages(host: RpcSessionReadHost, params: Record<st
     for (const p of m.attachments ?? []) {
       if (!inlineImageMime(p)) continue;
       try {
-        if (statSync(p).size > USER_IMAGE_RETURN_MAX_BYTES) continue;
-        const url = inlineImageDataUrl(p);
+        if ((await stat(p)).size > USER_IMAGE_RETURN_MAX_BYTES) continue;
+        const url = await inlineImageDataUrlAsync(p, USER_IMAGE_RETURN_MAX_BYTES);
         if (url) urls.push(url);
       } catch {
         // 文件被移动/删除时跳过该图，保留其它图。
@@ -720,7 +720,23 @@ export async function sessionGetRuntime(host: RpcSessionReadHost, params: Record
     (!view.providerScope ||
       (typeof host.deps.service.hasCatalogFallback === 'function' &&
         !host.deps.service.hasCatalogFallback(meta.engine, resolveRemoteCatalogScope(meta))));
-  if (needsThinking || needsLabels || needsProviders || needsSlotFallback || needsCodexProviderScope) {
+  const configRev =
+    Object.keys(engineCatalogFacade).includes('engineConfigsRevision') &&
+    typeof engineCatalogFacade.engineConfigsRevision === 'function'
+      ? engineCatalogFacade.engineConfigsRevision()
+      : 0;
+  const needsBaseUrlRefresh =
+    (engineHasModelProvider(meta.engine) || engineSupportsSessionProviderSwitch(meta.engine)) &&
+    host.deps.service.needsModelBaseUrlRefresh?.(meta.engine, configRev) === true &&
+    canRetryProviderHydrate(host.deps.service, `baseUrl:${meta.engine}:${configRev}`, Date.now());
+  if (
+    needsThinking ||
+    needsLabels ||
+    needsProviders ||
+    needsSlotFallback ||
+    needsCodexProviderScope ||
+    needsBaseUrlRefresh
+  ) {
     await host.hydrateEngineCatalog(meta);
     view = usageOpts ? host.deps.service.buildRuntimeView(meta, usageOpts) : host.deps.service.buildRuntimeView(meta);
   }

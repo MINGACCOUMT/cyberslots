@@ -21,7 +21,7 @@ import type {
 } from '@shared/types';
 import type { SessionPolicy } from '@shared/sessionPolicy';
 import { OutboxStore } from '../../outbox';
-import { pathKeyOf } from '../../util/pathFlavor';
+import { isPathWithin, pathKeyOf } from '../../util/pathFlavor';
 import type { NotifyOptions } from '../../notify';
 import type { SettingsStore } from '../../config/settings';
 import type { DirectUsageRecorder } from '../../usage/directUsage';
@@ -460,6 +460,9 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
       ? deps.settings.onChanged((next, before) => {
           if (before?.xagent?.enabled === false && next.xagent?.enabled !== false) {
             queueCoordinator.onDispatchCapabilityRestored();
+          }
+          if (next.shadowGit) {
+            deps.getChanges().setLimits(next.shadowGit);
           }
         })
       : undefined;
@@ -1173,16 +1176,73 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
     return out;
   };
 
+  const resolveEffectiveArchive = (
+    meta: SessionMeta,
+  ): { archived: boolean; archivedAt?: number; updatedAt?: number; createdAt?: number } => {
+    if (meta.archived === true) {
+      return { archived: true, archivedAt: meta.archivedAt, updatedAt: meta.updatedAt, createdAt: meta.createdAt };
+    }
+    if (!deps.policyOf(meta).familyLinked) {
+      return { archived: false, archivedAt: meta.archivedAt, updatedAt: meta.updatedAt, createdAt: meta.createdAt };
+    }
+    // 隐藏派生子会话（赛马角色/XAgent）不可被用户单独归档：向上沿 parentId 继承宿主归档态与归档时刻；
+    // 若宿主已删除、缺失 parentId 或引用成环（未能到达非 familyLinked 可见宿主），只要派生子会话已非活跃/派发中即按归档态以自身时间计龄。
+    const isBusy = (): boolean =>
+      meta.status === 'running' ||
+      meta.status === 'starting' ||
+      meta.status === 'awaiting' ||
+      deps.isDispatching(meta.id);
+    const orphanArchiveResult = (): { archived: boolean; archivedAt?: number; updatedAt?: number; createdAt?: number } =>
+      isBusy()
+        ? { archived: false, archivedAt: meta.archivedAt, updatedAt: meta.updatedAt, createdAt: meta.createdAt }
+        : { archived: true, archivedAt: meta.updatedAt ?? meta.createdAt, updatedAt: meta.updatedAt, createdAt: meta.createdAt };
+    const visited = new Set<string>([meta.id]);
+    let cur: SessionMeta | undefined = meta;
+    // 到达非 familyLinked 的可见宿主即止步（与 resolveChangeFamilyRoot 同口径），绝不沿 fork/切引擎/branch-to-worktree 的 parentId 继续爬到已归档或已删前代会话。
+    while (cur && deps.policyOf(cur).familyLinked && cur.parentId && !visited.has(cur.parentId)) {
+      visited.add(cur.parentId);
+      const parent: SessionMeta | undefined = state.sessions.get(cur.parentId)?.meta;
+      if (!parent) return orphanArchiveResult();
+      if (parent.archived === true) {
+        return {
+          archived: true,
+          archivedAt: parent.archivedAt ?? parent.updatedAt ?? parent.createdAt,
+          updatedAt: meta.updatedAt,
+          createdAt: meta.createdAt,
+        };
+      }
+      cur = parent;
+    }
+    if (cur && deps.policyOf(cur).familyLinked) return orphanArchiveResult();
+    return { archived: false, archivedAt: meta.archivedAt, updatedAt: meta.updatedAt, createdAt: meta.createdAt };
+  };
+
   const shadowGuard = new ShadowGitGuard({
     listSessions: () =>
       [...state.sessions.values()].flatMap((s) => {
         const roots = allRootsForMeta(s.meta);
-        return roots.length > 0 ? roots.map((cwd) => ({ id: s.meta.id, cwd })) : [{ id: s.meta.id, cwd: '' }];
+        const wtEntryPaths = (s.meta.worktree?.entries ?? []).map((e) => e.path).filter(Boolean);
+        const effArchive = resolveEffectiveArchive(s.meta);
+        const common = {
+          id: s.meta.id,
+          ...effArchive,
+        };
+        return roots.length > 0
+          ? roots.map((cwd) => ({
+              ...common,
+              cwd,
+              // 用 isPathWithin 兼容 monorepo 子目录 worktree（entry.relCwd），防止活子目录会话被误判为死库。
+              hasWorktreeMeta: wtEntryPaths.some((ep) => isPathWithin(cwd, ep)),
+            }))
+          : [{ ...common, cwd: '', hasWorktreeMeta: false }];
       }),
     sessionCatalogReady: () => sessionCatalogReadyFromFile(deps.metaFile),
     forward: deps.forward,
     sweepShadow: (liveRoots, opts) => deps.getChanges().sweepShadow(liveRoots, opts),
-    gcShadow: (root, keepSessionIds) => deps.getChanges().gcShadow(root, keepSessionIds),
+    gcShadow: (root, keepSessionIds, opts) =>
+      opts ? deps.getChanges().gcShadow(root, keepSessionIds, opts) : deps.getChanges().gcShadow(root, keepSessionIds),
+    listShadowRepos: () => deps.getChanges().listShadowRepos(),
+    destroyShadowRepo: (name) => deps.getChanges().destroyShadowRepo(name),
     userDataDir: deps.getUserDataDir,
     emitShadowEvent: deps.emitShadowEvent,
   });
@@ -1205,6 +1265,15 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
   changes.sessionCwdFor = (id) => state.sessions.get(id)?.meta.cwd;
   changes.sessionWorkspaceRootsFor = (id) => allRootsForMeta(state.sessions.get(id)?.meta);
   changes.isSessionArchived = (id) => state.sessions.get(id)?.meta.archived === true;
+  changes.gcLiveSessionIdsForRoot = (root) => {
+    const key = pathKeyOf(root);
+    const ids: string[] = [];
+    for (const [id, live] of state.sessions) {
+      if (resolveEffectiveArchive(live.meta).archived) continue;
+      if (allRootsForMeta(live.meta).some((r) => pathKeyOf(r) === key)) ids.push(id);
+    }
+    return ids;
+  };
   changes.changeFamilyRootFor = (id) => changeRollupCoordinator.resolveChangeFamilyRoot(id);
   changes.onChangesVisible = (id) => changeRollupCoordinator.onChangesVisible(id);
   queueMicrotask(() => changeRollupCoordinator.autoLinkAll());

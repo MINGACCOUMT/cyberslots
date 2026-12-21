@@ -3,6 +3,7 @@ import { useEffortSliderController } from '@shared-ui/hooks/useEffortSliderContr
 import {
   AppWindow,
   ArrowUp,
+  Bookmark,
   Bot,
   Check,
   ChevronLeft,
@@ -744,6 +745,7 @@ export function AddMenuItems({
   onToggleGoal,
   onOpenXAgent,
   onOpenSessionLink,
+  onOpenPrompts,
   onToggleVoice,
 }: {
   expanded: boolean;
@@ -780,6 +782,7 @@ export function AddMenuItems({
   onToggleGoal?: () => void;
   onOpenXAgent?: () => void;
   onOpenSessionLink?: () => void;
+  onOpenPrompts?: () => void;
   onToggleVoice?: () => void;
 }): JSX.Element {
   const t = useT();
@@ -913,6 +916,20 @@ export function AddMenuItems({
             {xagentSummary}
           </span>
         )}
+      </button>
+    ) : null,
+    prompts: collapsed.promptsCollapsedVisible && onOpenPrompts ? (
+      <button
+        key="prompts"
+        type="button"
+        onClick={() => {
+          onClose();
+          onOpenPrompts();
+        }}
+        className={item}
+      >
+        <Bookmark size={13} className="shrink-0 text-ink-faint" />
+        <span>{t('composerSettingsActionPrompts')}</span>
       </button>
     ) : null,
     sessionLink: collapsed.sessionLinkCollapsedVisible ? (

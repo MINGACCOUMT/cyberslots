@@ -25,8 +25,8 @@ import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { cutText } from '@shared/text';
-import { log } from '../log/logger';
-import { logDir } from '../log/logger';
+import { log, logDir } from '../log/logger';
+import { getKnownManagedChildPids } from '../platform/processOwnership';
 import {
   attributeByTree,
   buildDiagnosisReport,
@@ -280,7 +280,8 @@ export async function captureDiagnosis(input: {
 
   const elapsedMs = Date.now() - startedAt;
   const usage = diffUsage(before, after, elapsedMs, input.cores);
-  const { ours } = attributeByTree(after, input.rootPid);
+  const ownedPids = input.rootPid === process.pid ? new Set(getKnownManagedChildPids()) : undefined;
+  const { ours } = attributeByTree(after, input.rootPid, ownedPids);
   const oursPids = new Set(ours.map((r) => r.pid));
   const appUsage = usage.filter((u) => oursPids.has(u.pid));
   const externalUsage = usage.filter((u) => !oursPids.has(u.pid));

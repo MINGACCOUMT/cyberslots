@@ -21,6 +21,7 @@ import {
   clampAntigravityEffort,
   type AntigravityAccountSlotId,
 } from '@shared/antigravity';
+import { appendBoundedTailWindow } from '@shared/text';
 import type {
   PermissionMode,
   ToolCallContent,
@@ -509,7 +510,7 @@ export class AntigravityAdapter
         onText: (text) => {
           this.turnWatchdog.feed();
           this.turnHasVisibleOutput = true;
-          this.turnTextTail = (this.turnTextTail + text).slice(-2048);
+          this.turnTextTail = appendBoundedTailWindow(this.turnTextTail, text, 2048);
           this.kernel.applyIntent({ kind: 'text.delta', turnId: this.turnId, text });
         },
         onToolCall: (update, isUpdate) => {
@@ -764,7 +765,7 @@ export class AntigravityAdapter
       },
       getTurnTextTail: () => this.turnTextTail,
       appendTurnTextTail: (text) => {
-        this.turnTextTail = (this.turnTextTail + text).slice(-2048);
+        this.turnTextTail = appendBoundedTailWindow(this.turnTextTail, text, 2048);
         this.turnTextNonWsLen += countNonWhitespace(text);
       },
       getTurnUsageUpdateSeen: () => this.turnUsageUpdateSeen,

@@ -9,6 +9,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -42,10 +43,32 @@ export function readInlineImage(path: string): InlineImage | undefined {
   }
 }
 
+/** 异步读取图片文件为 base64（IPC 热路径使用，避免同步 readFileSync 阻塞主进程事件循环；可选 maxBytes 防止大文件爆内存）。 */
+export async function readInlineImageAsync(path: string, maxBytes?: number): Promise<InlineImage | undefined> {
+  const mediaType = inlineImageMime(path);
+  if (!mediaType) return undefined;
+  try {
+    if (maxBytes !== undefined) {
+      const st = await stat(path);
+      if (!st.isFile() || st.size > maxBytes) return undefined;
+    }
+    const buf = await readFile(path);
+    return { mediaType, data: buf.toString('base64') };
+  } catch {
+    return undefined;
+  }
+}
+
 /** 读图片附件为可直接用于 <img src> 的 data URL；非图片或读取失败返回
  *  undefined（渲染层据此退化为文件 chip，附件信息不丢）。 */
 export function inlineImageDataUrl(path: string): string | undefined {
   const img = readInlineImage(path);
+  return img ? `data:${img.mediaType};base64,${img.data}` : undefined;
+}
+
+/** 异步读取图片附件为 data URL（IPC 热路径专用）。 */
+export async function inlineImageDataUrlAsync(path: string, maxBytes?: number): Promise<string | undefined> {
+  const img = await readInlineImageAsync(path, maxBytes);
   return img ? `data:${img.mediaType};base64,${img.data}` : undefined;
 }
 

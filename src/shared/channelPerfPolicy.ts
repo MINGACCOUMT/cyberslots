@@ -25,6 +25,8 @@ export const CHANNEL_PAYLOAD_MAX_NODES = 64;
 
 export const CHANNEL_PERF_OVERRIDES: readonly ChannelPerfOverride[] = Object.freeze([
   { channel: 'session:create', transport: 'ipc', profile: 'long-async', reason: 'session creation may start an engine and persist initial state' },
+  { channel: 'session:prompt', transport: 'ipc', profile: 'long-async', reason: 'prompt dispatch may wait on cold engine start, trust/seed prep, or synchronous turn callers' },
+  { channel: 'session:warm-up', transport: 'ipc', profile: 'long-async', reason: 'warm-up may wait on engine adapter spawn queue and handshake' },
   { channel: 'worktree:', transport: 'ipc', match: 'prefix', profile: 'long-async', reason: 'worktree operations may wait on real git subprocesses' },
   { channel: 'session-link:submit', transport: 'ipc', profile: 'long-async', reason: 'cross-session dispatch may initialize and prompt target session' },
   { channel: 'sessionLink.submit', transport: 'rpc', profile: 'long-async', reason: 'cross-session dispatch may initialize and prompt target session' },
@@ -39,6 +41,7 @@ export const CHANNEL_PERF_OVERRIDES: readonly ChannelPerfOverride[] = Object.fre
   { channel: 'session:message-transcript', transport: 'ipc', profile: 'bulk-transfer', reason: 'explicit transcript expansion is a bulk transfer' },
   { channel: 'session:workflow-transcript', transport: 'ipc', profile: 'bulk-transfer', reason: 'explicit workflow transcript expansion is a bulk transfer' },
   { channel: 'fs:read', transport: 'ipc', profile: 'bulk-transfer', reason: 'explicit file reads may return a large file' },
+  { channel: 'attachment:data-url', transport: 'ipc', profile: 'bulk-transfer', reason: 'inline image previews return base64 data URLs' },
   { channel: 'session.getMessages', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote history reads are bulk transfers' },
   { channel: 'session.getMessagesTail', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote history windows are bulk transfers' },
   { channel: 'session.workflowTranscript', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote workflow transcripts are bulk transfers' },
@@ -46,6 +49,16 @@ export const CHANNEL_PERF_OVERRIDES: readonly ChannelPerfOverride[] = Object.fre
   { channel: 'race.messageBody', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote race message bodies are bulk transfers' },
   { channel: 'session.exportData', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote exports are bulk transfers' },
   { channel: 'fs.read', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote file reads are bulk transfers' },
+  { channel: 'prompts:list', transport: 'ipc', profile: 'bulk-transfer', reason: 'full saved prompts library may exceed 512KB' },
+  { channel: 'prompts:import', transport: 'ipc', profile: 'bulk-transfer', reason: 'prompt import returns the full merged library' },
+  { channel: 'prompts:import-file', transport: 'ipc', profile: 'bulk-transfer', reason: 'prompt file import returns the full merged library' },
+  { channel: 'prompts:import-starters', transport: 'ipc', profile: 'bulk-transfer', reason: 'starter import returns the full merged library' },
+  { channel: 'prompts:reorder-pinned', transport: 'ipc', profile: 'bulk-transfer', reason: 'reorder returns the full library snapshot' },
+  { channel: 'prompts.list', transport: 'rpc', profile: 'bulk-transfer', reason: 'full saved prompts library may exceed 512KB' },
+  { channel: 'prompts.save', transport: 'rpc', profile: 'bulk-transfer', reason: 'prompt save returns the updated library snapshot' },
+  { channel: 'prompts.delete', transport: 'rpc', profile: 'bulk-transfer', reason: 'prompt delete returns the updated library snapshot' },
+  { channel: 'prompts.togglePin', transport: 'rpc', profile: 'bulk-transfer', reason: 'pin toggle returns the updated library snapshot' },
+  { channel: 'prompts.importStarters', transport: 'rpc', profile: 'bulk-transfer', reason: 'starter import returns the updated library snapshot' },
 ]);
 
 export interface IpcBudget {

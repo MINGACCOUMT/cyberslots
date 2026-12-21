@@ -40,7 +40,14 @@ export const composerSettingsZh = {
     "开启后，计划、目标、Swarm、Tower、赛马、跨引擎子代理与关联对话在激活时额外出现在输入框内；加号菜单仍保留入口。",
   composerSettingsShowModelProvider: "输入框显示 Provider 名",
   composerSettingsShowModelProviderHint:
-    "仅对实际包含多个 Provider 的引擎生效；宽度不足时自动优先省略 Provider，晚于功能按钮、早于思考深度与模型名。",
+    "默认仅在多 Provider 引擎生效；选「一律显示」时单 Provider 也会显示。宽度不足时自动优先省略 Provider，保模型名完整。",
+  composerSettingsShowModelProviderModeMulti: "仅多 Provider（默认）",
+  composerSettingsShowModelProviderModeAlways: "一律显示",
+  composerSettingsShowModelProviderModeNever: "不显示",
+  composerSettingsShowProviderHost: "显示自定义站点地址（Host）",
+  composerSettingsShowProviderHostHint:
+    "开启后在模型选择器仪表盘、分组头与切换条展示自定义中转站域名；关闭时仅悬停提示与搜索可见，避免截屏暴露地址。",
+  composerSettingsProviderCustomFallback: "自定义",
   composerSettingsPreviewProviderHidden: "当前预览宽度较窄，Provider 名将自动优先省略",
   composerSettingsPlaceholderSample: "输入消息…",
   composerSettingsEngineUnsupported: "{engines} 不支持",
@@ -116,7 +123,14 @@ export const composerSettingsEn: Record<ComposerSettingsI18nKey, string> = {
     "When on, Plan, Goal, Swarm, Tower, Race, cross-engine subagents, and linked chats also appear inline while active; the plus menu keeps its entry.",
   composerSettingsShowModelProvider: "Show provider in composer",
   composerSettingsShowModelProviderHint:
-    "Only applies when an engine actually has multiple providers. Auto-hides on narrow widths after toolbar buttons and before effort or model name.",
+    "Shown by default only when an engine has multiple providers; choose 'Always show' for single-provider setups too. Auto-hides on narrow widths to keep the model name visible.",
+  composerSettingsShowModelProviderModeMulti: "Multiple providers (default)",
+  composerSettingsShowModelProviderModeAlways: "Always show",
+  composerSettingsShowModelProviderModeNever: "Never show",
+  composerSettingsShowProviderHost: "Show custom endpoint host",
+  composerSettingsShowProviderHostHint:
+    "Displays custom relay hostnames in the model picker dashboard, group headers, and provider tabs. When off, hosts stay hidden except in tooltips and search.",
+  composerSettingsProviderCustomFallback: "Custom",
   composerSettingsPreviewProviderHidden: "Provider prefix auto-hides at this narrow preview width",
   composerSettingsPlaceholderSample: "Message AI…",
   composerSettingsEngineUnsupported: "Not in {engines}",

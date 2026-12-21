@@ -120,6 +120,7 @@ import {
 } from './raceSnapshotReducer';
 import type { RaceSnapshotCursor } from '@shared/raceSnapshotSync';
 import { bindMobileSessionLinkRpc } from './sessionLinkStore';
+import { bindMobilePromptsRpc, useMobilePromptsStore } from './promptsStore';
 import {
   RpcClient,
   RpcError,
@@ -659,6 +660,7 @@ const messageBodyInflight = new Map<string, Promise<boolean>>();
  *  （2026-08-26 实测：桌面 07:26 已取消收尾，手机 07:46 仍 busy）。 */
 export const client = new RpcClient();
 bindMobileSessionLinkRpc(client);
+bindMobilePromptsRpc(client);
 
 /** 生效进度快照的乱序防护（模块级，与 store 生命周期同源）。
  *  快照是「整表替换」，一旦它在途期间有实时事件到达，两者就会打架：
@@ -948,6 +950,7 @@ export const useRemoteStore = create<RemoteStore>()(
         resetAntigravityPoolCache(client.call);
         resetMobileXAgentStore();
         useMobileSessionLinkStore.getState().resetHostState();
+        useMobilePromptsStore.getState().resetHostState();
         bumpRaceWindowEpoch();
         bumpArchiveBatchEpoch();
         set({
@@ -1007,6 +1010,7 @@ export const useRemoteStore = create<RemoteStore>()(
         resetAntigravityPoolCache(client.call);
         resetMobileXAgentStore();
         useMobileSessionLinkStore.getState().resetHostState();
+        useMobilePromptsStore.getState().resetHostState();
         volatileTouchedAt.clear();
         bumpRaceWindowEpoch();
         bumpArchiveBatchEpoch();
@@ -1073,6 +1077,7 @@ export const useRemoteStore = create<RemoteStore>()(
               void get().refreshRaces();
               void get().refreshDigests();
               void get().refreshSubagentApplyStatus();
+              useMobilePromptsStore.getState().markStaleAndMaybeRefresh();
             }
           }
           return ok;
@@ -2574,6 +2579,7 @@ function ensureClientWiring(): void {
       resetAntigravityPoolCache(client.call);
       resetMobileXAgentStore();
       useMobileSessionLinkStore.getState().resetHostState();
+      useMobilePromptsStore.getState().resetHostState();
       volatileTouchedAt.clear();
       bumpRaceWindowEpoch();
       bumpArchiveBatchEpoch();

@@ -41,6 +41,7 @@ import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import type { NotifyOptions } from '../../notify';
 import type { TrustService } from '../../trust/trustService';
+import { isPathWithin } from '../../util/pathFlavor';
 import {
   canonicalWorkspaceFolders,
   canonicalWorkspaceRoot,
@@ -53,6 +54,7 @@ import type { WorktreeError, worktreeService } from '../../worktree/WorktreeServ
 import type { ChangeTracker } from '../changeTracker';
 import { resolveCompactedHistory } from '../compactionHistory';
 import type { FacetedEngineAdapter } from '../EngineAdapter';
+import { shadowRepoNameFor } from '../shadowGitStaging';
 import { evaluateHostControlCommand, type HostControlState } from '../ir';
 import type { MessageStore } from '../messageStore';
 import { buildWorktreeMergeSummaryText, resolveRehomeNativeCodec, shouldWarnMergeReturnTrimsContext } from '../sessionRehome';
@@ -162,6 +164,8 @@ export interface WorktreeHost {
 }
 
 /** 工作区实体、多根计算、隔离 worktree 合流/迁移与启动扫描协调器。 */
+const WORKTREE_PENDING_SUMMARY_CONCURRENCY = 4;
+
 export class SessionWorktreeCoordinator {
   constructor(private readonly host: WorktreeHost) {}
 
@@ -667,15 +671,19 @@ export class SessionWorktreeCoordinator {
   async worktreePendingSummary(): Promise<WorktreePendingSummary> {
     const out: WorktreePendingSummary = {};
     const targets = [...this.host.sessions.values()].filter((s) => s.meta.worktree && !s.meta.archived);
-    await Promise.all(
-      targets.map(async (s) => {
+    const concurrency = Math.min(WORKTREE_PENDING_SUMMARY_CONCURRENCY, targets.length);
+    let nextIdx = 0;
+    const worker = async (): Promise<void> => {
+      while (nextIdx < targets.length) {
+        const s = targets[nextIdx++]!;
         try {
           out[s.meta.id] = await this.host.worktree.pendingSummary(s.meta.worktree!);
         } catch {
           /* 单会话探测失败视为无数据 */
         }
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     return out;
   }
 
@@ -720,58 +728,83 @@ export class SessionWorktreeCoordinator {
     force?: boolean;
   }): Promise<WorktreeManageRemoveCheckoutResult> {
     const key = workspacePathKey(req.path);
-    let holder: LiveSession | undefined;
+    const holders: LiveSession[] = [];
     for (const s of this.host.sessions.values()) {
       if (!s.meta.worktree) continue;
       if (this.host.uniqueWorktreeEntries(s.meta.worktree).some((e) => workspacePathKey(e.path) === key)) {
-        holder = s;
-        break;
+        holders.push(s);
       }
     }
-    if (holder && this.manageBusyOf(holder.meta.id)) {
+    const isWithinCheckout = (p: string | undefined): boolean => !!p && isPathWithin(p, req.path);
+    const busyInCheckout =
+      holders.find((h) => this.manageBusyOf(h.meta.id)) ??
+      [...this.host.sessions.values()].find(
+        (s) =>
+          this.manageBusyOf(s.meta.id) &&
+          (isWithinCheckout(s.meta.cwd) ||
+            s.meta.workspaceRoots?.some((r) => isWithinCheckout(r)) === true ||
+            (s.meta.worktree !== undefined &&
+              this.host
+                .uniqueWorktreeEntries(s.meta.worktree)
+                .some((e) => isPathWithin(req.path, e.path) || isPathWithin(e.path, req.path)))),
+      );
+    if (busyInCheckout) {
       throw new Error(
         L(
-          `检出正被会话「${holder.meta.title}」使用（执行中），结束后才能删除`,
-          `Checkout is in use by session "${holder.meta.title}" (running) — finish it before deleting`,
+          `检出正被会话「${busyInCheckout.meta.title}」使用（执行中），结束后才能删除`,
+          `Checkout is in use by session "${busyInCheckout.meta.title}" (running) — finish it before deleting`,
         ),
       );
     }
-    const res = await this.host.worktree.manageRemoveCheckout(req.path, { force: req.force, keepBranch: !!holder });
-    if (!holder) {
-      this.destroyUnreferencedWorktreeShadowRoots([req.path]);
+    const res = await this.host.worktree.manageRemoveCheckout(req.path, { force: req.force, keepBranch: holders.length > 0 });
+    if (holders.length === 0) {
+      await this.destroyUnreferencedWorktreeShadowRoots([req.path]);
     }
     return res;
   }
 
-  private destroyUnreferencedWorktreeShadowRoots(
+  private async destroyUnreferencedWorktreeShadowRoots(
     removedCheckouts: readonly string[],
     extraCandidates: readonly string[] = [],
-  ): void {
-    const removedKeys = removedCheckouts.filter(Boolean).map((p) => workspacePathKey(p));
-    if (removedKeys.length === 0) return;
-    const seen = new Set<string>();
-    for (const candidate of [...removedCheckouts, ...extraCandidates]) {
-      if (!candidate) continue;
+  ): Promise<void> {
+    const validRemoved = removedCheckouts.filter(Boolean);
+    if (validRemoved.length === 0) return;
+    const isUnderRemoved = (p: string): boolean => validRemoved.some((rc) => isPathWithin(p, rc));
+    // 自动收集全部位于已移除检出子目录下的会话路径（兼容 monorepo entry.relCwd 与 worktreeMergeFinalize）。
+    const candidates: string[] = [...validRemoved, ...extraCandidates];
+    for (const s of this.host.sessions.values()) {
+      if (s.meta.cwd && isUnderRemoved(s.meta.cwd)) candidates.push(s.meta.cwd);
+      for (const r of s.meta.workspaceRoots ?? []) {
+        if (r && isUnderRemoved(r)) candidates.push(r);
+      }
+    }
+    // 按原始路径 sha1（shadowRepoNameFor）去重，确保 Windows 大小写/分隔符变体对应的真实影子目录均被清理；
+    // 引用/归属判定仍按 pathKeyOf / isPathWithin 折叠比对。
+    const seenRepos = new Set<string>();
+    for (const candidate of candidates) {
+      if (!candidate || !isUnderRemoved(candidate)) continue;
+      const repoId = shadowRepoNameFor(candidate);
+      if (seenRepos.has(repoId)) continue;
+      seenRepos.add(repoId);
       const key = workspacePathKey(candidate);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (!removedKeys.some((rk) => key === rk || key.startsWith(rk + '/'))) continue;
       const referenced = [...this.host.sessions.values()].some((x) => {
+        // 检出目录已物理移除后，仅靠 cwd 挂在旧路径上、自身不持 meta.worktree 且已终态的派生会话（如赛马角色/XAgent）
+        // 永远无法重建该目录，不得阻断其影子仓库销毁（根治 cs-1118-* 僵尸影子库泄漏）。
+        if (!x.meta.worktree && this.host.policyOf(x.meta).familyLinked && !this.manageBusyOf(x.meta.id)) {
+          return false;
+        }
         if (x.meta.cwd && workspacePathKey(x.meta.cwd) === key) return true;
         if (x.meta.workspaceRoots?.some((r) => workspacePathKey(r) === key)) return true;
         if (
           x.meta.worktree &&
-          this.host.uniqueWorktreeEntries(x.meta.worktree).some((e) => {
-            const ek = workspacePathKey(e.path);
-            return key === ek || key.startsWith(ek + '/');
-          })
+          this.host.uniqueWorktreeEntries(x.meta.worktree).some((e) => isPathWithin(candidate, e.path))
         ) {
           return true;
         }
         return false;
       });
       if (!referenced) {
-        void this.host.changes.destroyRoot(candidate).catch(() => undefined);
+        await this.host.changes.destroyRoot(candidate).catch(() => undefined);
       }
     }
   }
@@ -985,7 +1018,7 @@ export class SessionWorktreeCoordinator {
         returned = true;
       }
       if (removedCheckouts.length > 0) {
-        this.destroyUnreferencedWorktreeShadowRoots(removedCheckouts, [prevCwd, ...prevRoots]);
+        await this.destroyUnreferencedWorktreeShadowRoots(removedCheckouts, [prevCwd, ...prevRoots]);
       }
       log.info('worktree', 'merge finalized', {
         sessionId: s.meta.id,

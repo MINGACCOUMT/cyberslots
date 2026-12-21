@@ -228,7 +228,32 @@ export function WorkspaceFilesSheet({
     }
   };
 
+  const rootsKey = roots.join('|');
+  const treeOwner = `${sessionId}|${rootsKey}`;
+  const treeInFlightRef = useRef<{ owner: string; pending: boolean } | null>(null);
+  const latestRefreshTreeRef = useRef<() => Promise<void>>(async () => undefined);
+  const treeMountedRef = useRef(true);
+  const treeOpenRef = useRef(open);
+  const activeTreeOwnerRef = useRef(treeOwner);
+  treeOpenRef.current = open;
+  activeTreeOwnerRef.current = treeOwner;
+  useEffect(() => {
+    treeMountedRef.current = true;
+    return () => {
+      treeMountedRef.current = false;
+      loadSeqRef.current += 1;
+      treeInFlightRef.current = null;
+    };
+  }, []);
+
   const refreshTree = async (): Promise<void> => {
+    const curFlight = treeInFlightRef.current;
+    if (curFlight && curFlight.owner === treeOwner) {
+      curFlight.pending = true;
+      return;
+    }
+    const token = { owner: treeOwner, pending: false };
+    treeInFlightRef.current = token;
     const seq = ++loadSeqRef.current;
     setTreeLoading(true);
     setTreeError('');
@@ -266,20 +291,38 @@ export function WorkspaceFilesSheet({
         return next;
       });
     } finally {
-      if (seq === loadSeqRef.current) setTreeLoading(false);
+      if (treeInFlightRef.current === token) {
+        const rerun = token.pending;
+        treeInFlightRef.current = null;
+        if (seq === loadSeqRef.current) setTreeLoading(false);
+        if (
+          rerun &&
+          treeMountedRef.current &&
+          treeOpenRef.current &&
+          activeTreeOwnerRef.current === token.owner
+        ) {
+          void latestRefreshTreeRef.current();
+        }
+      }
     }
   };
+  latestRefreshTreeRef.current = refreshTree;
 
   // 打开/切会话/根变化：重置过期树状态并重读。refreshKey 变化只重读、不清状态，
   // 并走 250ms 节流（AI 过程消息节流推送时避免频繁重拉）。
-  const rootsKey = roots.join('|');
   const prevTreeOwnerRef = useRef('');
   useEffect(() => {
-    if (!open || roots.length === 0) return;
-    const owner = `${sessionId}|${rootsKey}`;
+    if (!open || roots.length === 0) {
+      loadSeqRef.current += 1;
+      treeInFlightRef.current = null;
+      return;
+    }
+    const owner = treeOwner;
     const reset = prevTreeOwnerRef.current !== owner;
     prevTreeOwnerRef.current = owner;
     if (reset) {
+      loadSeqRef.current += 1;
+      treeInFlightRef.current = null;
       setChildren({});
       setExpanded(new Set());
       setCollapsedRoots(new Set());
@@ -289,7 +332,7 @@ export function WorkspaceFilesSheet({
       setTreeTruncatedDirs(new Set());
       setDetail(null);
     }
-    const t = setTimeout(() => void refreshTree(), 250);
+    const t = setTimeout(() => void latestRefreshTreeRef.current(), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sessionId, rootsKey, refreshKey]);
@@ -521,10 +564,20 @@ export function WorkspaceFilesSheet({
     setChangesErrorState(null);
   }, [sessionId, externalChanges]);
 
+  const sheetChangesFlightRef = useRef<{ sessionId: string; pending: boolean } | null>(null);
+  const activeChangesOwnerRef = useRef<string | null>(null);
+  activeChangesOwnerRef.current = open && tab === 'changes' ? sessionId : null;
+  useEffect(() => {
+    return () => {
+      activeChangesOwnerRef.current = null;
+      if (sheetChangesFlightRef.current) sheetChangesFlightRef.current.pending = false;
+      sheetChangesFlightRef.current = null;
+    };
+  }, []);
   const fetchSheetChanges = useCallback(async (): Promise<void> => {
-    const seq = ++changesSeqRef.current;
     const parentRefresh = onRequestRefreshRef.current;
     if (parentRefresh) {
+      const seq = ++changesSeqRef.current;
       let applied = true;
       try {
         const res = await parentRefresh();
@@ -548,6 +601,14 @@ export function WorkspaceFilesSheet({
       }
       return;
     }
+    const flight = sheetChangesFlightRef.current;
+    if (flight && flight.sessionId === sessionId) {
+      flight.pending = true;
+      return;
+    }
+    const seq = ++changesSeqRef.current;
+    const token = { sessionId, pending: false };
+    sheetChangesFlightRef.current = token;
     try {
       const entries = await client.call<RemoteSessionChangeEntry[]>('session.changesList', { sessionId }, 30_000);
       if (seq !== changesSeqRef.current) return;
@@ -562,6 +623,13 @@ export function WorkspaceFilesSheet({
         forExternal: externalChangesRef.current,
       });
     } finally {
+      if (sheetChangesFlightRef.current === token) {
+        const rerun = token.pending;
+        sheetChangesFlightRef.current = null;
+        if (rerun && activeChangesOwnerRef.current === sessionId && seq === changesSeqRef.current) {
+          void fetchSheetChanges();
+        }
+      }
       if (seq === changesSeqRef.current) {
         setChangesState((prev) =>
           prev.sessionId === sessionId ? { ...prev, loading: false } : prev,

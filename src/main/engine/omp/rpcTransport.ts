@@ -34,7 +34,9 @@ import { killEngineTree, awaitEngineTreeExit } from '../killTree';
 import {
   managedChildPathHint,
   registerDarwinManagedChild,
+  trackAppChildPid,
   unregisterDarwinManagedChild,
+  untrackAppChildPid,
 } from '../../platform/processOwnership';
 import { isolateLinuxChildProcess } from '../../platform/linuxChildIsolation';
 import { createStdioLineReader } from '../stdioLines';
@@ -232,6 +234,7 @@ export class OmpTransport {
     });
     this.child = child;
     const childPid = child.pid;
+    if (childPid) trackAppChildPid(childPid);
     if (childPid && process.platform === 'darwin') {
       registerDarwinManagedChild({
         pid: childPid,
@@ -376,7 +379,10 @@ export class OmpTransport {
       killEngineTree(child);
     }
     await awaitEngineTreeExit(child, SIGTERM_GRACE_MS + 1_000);
-    if (child.pid) unregisterDarwinManagedChild(child.pid);
+    if (child.pid) {
+      untrackAppChildPid(child.pid);
+      unregisterDarwinManagedChild(child.pid);
+    }
   }
 
   // -------------------------------------------------------------- 内部实现
@@ -606,7 +612,10 @@ export class OmpTransport {
 
   private handleProcessError(err: Error, pid?: number): void {
     const targetPid = pid ?? this.child?.pid;
-    if (targetPid) unregisterDarwinManagedChild(targetPid);
+    if (targetPid) {
+      untrackAppChildPid(targetPid);
+      unregisterDarwinManagedChild(targetPid);
+    }
     if (this.disposed) return;
     log.error('engine.omp', 'engine spawn failed', { command: this.options.command }, err);
     this.failReady(err);
@@ -616,7 +625,10 @@ export class OmpTransport {
   private handleProcessExit(code: number | null, signal: NodeJS.Signals | null, pid?: number): void {
     this.exited = true;
     const targetPid = pid ?? this.child?.pid;
-    if (targetPid) unregisterDarwinManagedChild(targetPid);
+    if (targetPid) {
+      untrackAppChildPid(targetPid);
+      unregisterDarwinManagedChild(targetPid);
+    }
     const error = new Error(
       `omp: 进程已退出（code=${code ?? 'null'} signal=${signal ?? 'null'}）\n${this.stderrTail}`.trim(),
     );

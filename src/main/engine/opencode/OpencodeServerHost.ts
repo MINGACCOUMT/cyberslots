@@ -24,11 +24,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { app } from 'electron';
 
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import type { OpencodeCatalog, OpencodeIntegrationsSnapshot, OpencodeModelEntry } from '@shared/types';
 import { L } from '../../i18n';
 import { killEngineTree } from '../killTree';
 import { EngineStartError } from '../engineError';
 import { log } from '../../log/logger';
+import { readOpencodeProviderBaseUrls } from '../../usage/engineConfigCredentials';
 import { spawnParentWatchdog } from '../../platform/parentWatchdog';
 import { identity } from '../../platform/processIdentity';
 import {
@@ -41,7 +43,12 @@ import {
 import { isolateLinuxChildProcess } from '../../platform/linuxChildIsolation';
 import { findFreePort } from '../../util/net';
 import { pathKeyOf } from '../../util/pathFlavor';
-import { resolveOpencodeCli, rejectNonV2, probeOpencodeVersion } from './resolveOpencode';
+import {
+  probeOpencodeVersion,
+  rejectNonV2,
+  resolveOpencodeCli,
+  resolveOpencodeConfigPath,
+} from './resolveOpencode';
 import { opencodeFetchWithTimeout, opencodeFetchWithTimeoutBody } from './opencodeHttp';
 import { OC_V2_ROUTES, isOpencodeTodoCapableVersion, looksLikeHtml } from './opencodeProtocol';
 import {
@@ -811,7 +818,9 @@ export class OpencodeServerHost {
         if (looksLikeHtml(raw)) {
           throw new Error(`GET ${OC_V2_ROUTES.models} 返回 HTML（协议不符：需要 opencode v2 的 /api 面）`);
         }
-        catalog = normalizeCatalog(parseOpencodeCatalogJson(raw));
+        const cfg = typeof resolveOpencodeConfigPath === 'function' ? resolveOpencodeConfigPath() : undefined;
+        const configBaseUrls = cfg ? readOpencodeProviderBaseUrls(cfg.configPath, cfg.configExists) : undefined;
+        catalog = normalizeCatalog(parseOpencodeCatalogJson(raw), configBaseUrls);
       } catch (err) {
         // 协议错配（HTML / 非 JSON）：硬失败，不重试。
         return {
@@ -1221,7 +1230,10 @@ function projectConfigEntries(
  * 调用方也绝不把原始 body 写日志/审计/RPC。回归锚点见
  * `OpencodeServerHost.test.ts` 的「目录凭据不外泄」用例。
  */
-function normalizeCatalog(body: Json): OpencodeCatalog {
+function normalizeCatalog(
+  body: Json,
+  configProviderBaseUrls?: Readonly<Record<string, string>>,
+): OpencodeCatalog {
   const rows = Array.isArray(body.data) ? (body.data as Json[]) : [];
   const models: OpencodeModelEntry[] = [];
   const defaults: Record<string, string> = {};
@@ -1235,6 +1247,19 @@ function normalizeCatalog(body: Json): OpencodeCatalog {
     const limit = (m.limit ?? {}) as Json;
     const variants = Array.isArray(m.variants) ? (m.variants as Json[]) : [];
     const efforts = variants.map((v) => String(v.id ?? '')).filter(Boolean);
+
+    // 白名单提取端点地址并严格脱敏为 origin（绝不拷贝/透传 settings 其余键或 headers，防 apiKey/Authorization 外泄）。
+    const settingsObj =
+      m.settings && typeof m.settings === 'object' && !Array.isArray(m.settings)
+        ? (m.settings as Json)
+        : undefined;
+    const rawSettingsUrl =
+      typeof settingsObj?.baseURL === 'string'
+        ? settingsObj.baseURL
+        : typeof settingsObj?.baseUrl === 'string'
+          ? settingsObj.baseUrl
+          : undefined;
+    const baseUrl = sanitizePublicEndpointUrl(rawSettingsUrl ?? configProviderBaseUrls?.[providerID]) || undefined;
 
     // 定价：v2 是分档数组，取**首档**（无 tier 的基础档）作展示价；
     // 非内置 opencode 的本地/自定义 provider 全 0 时按「未定价」抹成 undefined，
@@ -1251,6 +1276,7 @@ function normalizeCatalog(body: Json): OpencodeCatalog {
       providerName: String(m.providerName ?? m.providerID ?? providerID),
       modelID,
       displayName: m.name ? String(m.name) : undefined,
+      ...(baseUrl ? { baseUrl } : {}),
       contextWindow: numOr(limit.context),
       inputModalities: strArray(caps.input),
       outputModalities: strArray(caps.output),

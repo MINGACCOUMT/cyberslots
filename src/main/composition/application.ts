@@ -11,6 +11,7 @@
 import { ArchiveDeleteFlowService } from '../app/archiveDeleteFlow';
 import { CronAppService, type CronAppDeps } from '../app/cronApp';
 import { createDomainEventBus, type DomainEventBus } from '../app/domainEventBus';
+import { PromptAppService, type PromptAppDeps } from '../app/promptApp';
 import { RaceControlAppService, type RaceControlAppDeps } from '../app/raceControl';
 import { SessionDispatchAppService, type SessionDispatchDeps } from '../app/sessionDispatch';
 import { SessionLinkAppService, type SessionLinkAppDeps } from '../app/sessionLinkApp';
@@ -43,6 +44,7 @@ export interface ApplicationDeps extends Omit<UpdateSettingsDeps, 'sessions'>, O
   cronHelpers?: CronAppDeps['cronHelpers'];
   trust?: RaceControlAppDeps['trust'];
   sessionLink?: SessionLinkAppDeps['sessionLink'];
+  prompts?: PromptAppDeps['prompts'];
 }
 
 export interface ApplicationServices {
@@ -52,6 +54,7 @@ export interface ApplicationServices {
   readonly archiveDeleteFlow: ArchiveDeleteFlowService;
   readonly sessionDispatch: SessionDispatchAppService;
   readonly sessionLink: SessionLinkAppService;
+  readonly prompts: PromptAppService;
   readonly skillProposal: SkillProposalAppService;
   readonly worktree: WorktreeAppService;
   readonly workspaceCatalog: WorkspaceCatalogAppService;
@@ -88,6 +91,9 @@ export function createApplicationServices(deps: ApplicationDeps): ApplicationSer
   });
   const sessionLink = new SessionLinkAppService({
     sessionLink: deps.sessionLink,
+  });
+  const prompts = new PromptAppService({
+    prompts: deps.prompts,
   });
   const skillProposal = new SkillProposalAppService({
     settings: deps.settings,
@@ -127,6 +133,7 @@ export function createApplicationServices(deps: ApplicationDeps): ApplicationSer
     archiveDeleteFlow,
     sessionDispatch,
     sessionLink,
+    prompts,
     skillProposal,
     worktree,
     workspaceCatalog,

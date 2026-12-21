@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 会话行就地操作闭环回归：
- *   · 右键上下文菜单四项（置顶 / 重命名 / 锁定 / 归档），不增加行内常驻元素；
+ *   · 右键上下文菜单五项（置顶 / 重命名 / 锁定 / 归档 / 删除），不增加行内常驻元素；
  *   · F2 / 菜单「重命名」→ 标题原位切换为紧凑输入框，Enter 落盘、Esc 还原、空值不落库；
  *   · 展示层标题路径降噪：`xxx.md(C:\Users\…)` 在侧栏只显示文件名（原始标题仍在输入框）。
  */
@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import Sidebar from './Sidebar';
 import { useChatStore } from '../store/chatStore';
 import { useSidebarLayoutStore } from '../store/sidebarLayoutStore';
+import { useToastStore } from '../store/toastStore';
 import type { SessionMeta } from '@shared/types';
 
 class FakeResizeObserver {
@@ -116,10 +117,11 @@ describe('会话行右键菜单 / F2 原位重命名 / 标题路径降噪', () =
     expect(card.textContent).not.toContain('C:\\Users');
   });
 
-  it('右键菜单提供置顶 / 重命名 / 锁定 / 归档四项，点置顶走 store 的 pinSession', async () => {
+  it('右键菜单提供置顶 / 重命名 / 锁定 / 归档 / 删除五项，点置顶走 store 的 pinSession', async () => {
     const pinSession = vi.fn(async () => {});
     const archiveSession = vi.fn(async () => {});
-    useChatStore.setState({ pinSession, archiveSession });
+    const requestDeleteSession = vi.fn(async () => {});
+    useChatStore.setState({ pinSession, archiveSession, requestDeleteSession });
     await mount();
 
     const menu = await openContextMenu();
@@ -127,13 +129,97 @@ describe('会话行右键菜单 / F2 原位重命名 / 标题路径降噪', () =
     expect(menu.textContent).toContain('重命名会话');
     expect(menu.textContent).toContain('锁定对话');
     expect(menu.textContent).toContain('归档对话');
+    expect(menu.textContent).toContain('删除对话');
+
+    const labels = [...menu.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    const archiveIdx = labels.findIndex((t) => t.includes('归档对话'));
+    const deleteIdx = labels.findIndex((t) => t.includes('删除对话'));
+    expect(deleteIdx).toBe(archiveIdx + 1);
 
     await act(async () => {
       menuButton(menu, '置顶对话').click();
     });
     expect(pinSession).toHaveBeenCalledWith('s-1', true);
+    expect(requestDeleteSession).not.toHaveBeenCalled();
     // 点完即收起
     expect(document.body.querySelector('[data-airspace-popover]')).toBeNull();
+  });
+
+  it('菜单「删除对话」原地二次确认：首击武装、次击调用 requestDeleteSession 并关菜单，且与归档确认态互斥', async () => {
+    const archiveSession = vi.fn(async () => {});
+    const requestDeleteSession = vi.fn(async () => {});
+    useChatStore.setState({ archiveSession, requestDeleteSession });
+    await mount();
+
+    const menu = await openContextMenu();
+    await act(async () => {
+      menuButton(menu, '归档对话').click();
+    });
+    expect(menu.textContent).toContain('再点一次确认归档');
+
+    // 切点「删除对话」→ 归档自动退出确认态，删除进入确认态
+    await act(async () => {
+      menuButton(menu, '删除对话').click();
+    });
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(requestDeleteSession).not.toHaveBeenCalled();
+    expect(menu.textContent).not.toContain('再点一次确认归档');
+    expect(menu.textContent).toContain('再点一次确认删除');
+
+    // 鼠标移出后复位，避免误点
+    await act(async () => {
+      menuButton(menu, '再点一次确认删除').dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+    });
+    expect(menu.textContent).toContain('删除对话');
+    expect(menu.textContent).not.toContain('再点一次确认删除');
+
+    // 重新武装并再次点击 → 真正调用删除并关菜单
+    await act(async () => {
+      menuButton(menu, '删除对话').click();
+    });
+    await act(async () => {
+      menuButton(menu, '再点一次确认删除').click();
+    });
+    expect(requestDeleteSession).toHaveBeenCalledWith('s-1');
+    expect(document.body.querySelector('[data-airspace-popover]')).toBeNull();
+  });
+
+  it('锁定 / 执行中 / awaiting 会话禁用「删除对话」；删除失败弹告警 Toast', async () => {
+    const requestDeleteSession = vi.fn(async () => {
+      throw new Error('delete denied');
+    });
+    useToastStore.setState({ active: null });
+    for (const override of [{ locked: true }, { status: 'running' as const }, { status: 'awaiting' as const }]) {
+      useChatStore.setState({ sessions: [session(override)], requestDeleteSession });
+      await mount();
+      const menu = await openContextMenu();
+      const delBtn = menuButton(menu, '删除对话');
+      expect(delBtn.disabled).toBe(true);
+      await act(async () => {
+        delBtn.click();
+      });
+      expect(requestDeleteSession).not.toHaveBeenCalled();
+      act(() => {
+        root?.unmount();
+      });
+      root = null;
+      document.body.innerHTML = '';
+      container = document.createElement('div');
+      document.body.appendChild(container);
+    }
+
+    useChatStore.setState({ sessions: [session()], requestDeleteSession });
+    await mount();
+    const menu = await openContextMenu();
+    await act(async () => {
+      menuButton(menu, '删除对话').click();
+    });
+    await act(async () => {
+      menuButton(menu, '再点一次确认删除').click();
+    });
+    expect(requestDeleteSession).toHaveBeenCalledWith('s-1');
+    expect(useToastStore.getState().active?.message).toContain('delete denied');
+    expect(useToastStore.getState().active?.kind).toBe('warn');
   });
 
   it('菜单「重命名」→ 原位输入框（默认值 = 原始完整标题），Enter 落盘 renameSession', async () => {

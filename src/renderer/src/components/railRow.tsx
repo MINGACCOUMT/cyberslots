@@ -148,6 +148,8 @@ export interface RailHeaderRowProps {
   trail?: 'chevron' | 'none';
   /** 隐藏动作；常态 0px 不留空槽，hover / 键盘聚焦时平滑滑出。 */
   dismiss?: { label: string; onClick: () => void };
+  /** 总控台卡内一体态：收紧上下内距，左图标对齐卡内 18px 纵轴，右缘 10px。 */
+  compact?: boolean;
 }
 
 /** 行条主行：具名插槽 + 对称 `pl-3 pr-3` + 标题内联箭头 + 悬停滑出隐藏钮。 */
@@ -168,6 +170,7 @@ export function RailHeaderRow({
   disabled,
   trail = 'chevron',
   dismiss,
+  compact = false,
 }: RailHeaderRowProps): JSX.Element {
   const showChevron = trail === 'chevron' && Boolean(onClick);
 
@@ -211,7 +214,10 @@ export function RailHeaderRow({
   ) : null;
 
   return (
-    <div data-rail-header="" className={`group ${RAIL_HEADER_ROW}`}>
+    <div
+      data-rail-header=""
+      className={`group ${compact ? 'relative flex items-center gap-2 py-1 pl-[11px] pr-2.5' : RAIL_HEADER_ROW}`}
+    >
       {onClick ? (
         <button
           type="button"

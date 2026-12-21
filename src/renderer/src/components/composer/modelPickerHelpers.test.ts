@@ -254,4 +254,205 @@ describe('resolveSessionModelPresentation — 三态 multiProvider', () => {
     expect(sceneB.activeShortParts.model).toBe('wb/g:deepseek-flash');
     expect(sceneB.activeShortParts.alreadyPrefixed).toBe(false);
   });
+
+  it('方案 Y（1B 口径）：always 放开单 Provider、never 隐藏、Claude 自定义端点按 showProviderHost 决定是否露 host', () => {
+    // 1. Codex 单自定义表（CCS 覆写场景）：1B 原样显示 custom，但 activeEndpointHost 暴露脱敏 host
+    const codexSingleAlways = resolveSessionModelPresentation({
+      ...src({ engine: 'codex' }),
+      available: ['gpt-6.3-astra'],
+      activeId: 'gpt-6.3-astra',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+      modelProviderMode: 'always',
+      showProviderHost: true,
+      providerScope: {
+        kind: 'codex-provider',
+        current: 'custom',
+        currentLabel: 'custom',
+        currentBaseUrl: 'https://user:pass@relay-a.example.com/v1?k=1',
+        providers: [{ id: 'custom', label: 'custom', baseUrl: 'https://relay-a.example.com/v1', ready: true }],
+        effectiveMultiProvider: false,
+      },
+    });
+    expect(codexSingleAlways.pillShouldShowProvider).toBe(true);
+    expect(codexSingleAlways.activeParts.provider).toBe('custom');
+    expect(codexSingleAlways.activeShortParts.provider).toBe('custom');
+    expect(codexSingleAlways.activeEndpointHost).toBe('relay-a.example.com');
+    expect(codexSingleAlways.activeEndpointBaseUrl).toBe('https://relay-a.example.com');
+
+    // Codex 显式写官方 api.openai.com（含尾随点）不视为自定义中转站
+    const codexOfficial = resolveSessionModelPresentation({
+      ...src({ engine: 'codex' }),
+      available: ['gpt-5'],
+      activeId: 'gpt-5',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+      modelProviderMode: 'always',
+      showProviderHost: true,
+      providerScope: {
+        kind: 'codex-provider',
+        current: 'openai-custom',
+        currentLabel: 'OpenAI',
+        currentBaseUrl: 'https://api.openai.com./v1',
+        providers: [{ id: 'openai-custom', label: 'OpenAI', baseUrl: 'https://api.openai.com./v1', ready: true }],
+        effectiveMultiProvider: false,
+      },
+    });
+    expect(codexOfficial.activeEndpointHost).toBeUndefined();
+    expect(codexOfficial.activeEndpointBaseUrl).toBeUndefined();
+
+    // 2. Claude 自定义 ANTHROPIC_BASE_URL：always + Host 关 → 自定义（不泄域名）；always + Host 开 → host
+    const claudeAlwaysNoHost = resolveSessionModelPresentation({
+      ...src({ engine: 'claude' }),
+      available: ['sonnet'],
+      activeId: 'sonnet',
+      labelFor: () => 'glm-5.3-flash（Sonnet）',
+      shortLabelFor: () => 'glm-5.3-flash',
+      showModelProvider: true,
+      modelProviderMode: 'always',
+      showProviderHost: false,
+      claudeCustomBaseUrl: 'https://user:secret@relay-a.example.com/v1/sk-token?token=x',
+      customFallbackLabel: '自定义',
+    });
+    expect(claudeAlwaysNoHost.pillShouldShowProvider).toBe(true);
+    expect(claudeAlwaysNoHost.activeParts.provider).toBe('自定义');
+    expect(claudeAlwaysNoHost.activeShortParts.provider).toBe('自定义');
+    expect(claudeAlwaysNoHost.activeEndpointHost).toBe('relay-a.example.com');
+    expect(claudeAlwaysNoHost.activeEndpointBaseUrl).toBe('https://relay-a.example.com');
+
+    const claudeAlwaysWithHost = resolveSessionModelPresentation({
+      ...src({ engine: 'claude' }),
+      available: ['sonnet'],
+      activeId: 'sonnet',
+      labelFor: () => 'glm-5.3-flash（Sonnet）',
+      shortLabelFor: () => 'glm-5.3-flash',
+      showModelProvider: true,
+      modelProviderMode: 'always',
+      showProviderHost: true,
+      claudeCustomBaseUrl: 'https://relay-a.example.com/v1',
+      customFallbackLabel: '自定义',
+    });
+    expect(claudeAlwaysWithHost.pillShouldShowProvider).toBe(true);
+    expect(claudeAlwaysWithHost.activeParts.provider).toBe('relay-a.example.com');
+    expect(claudeAlwaysWithHost.activeShortParts.provider).toBe('relay-a.example.com');
+
+    // 3. Claude 官方端点（含尾随点）：always 显示 Anthropic，无 activeEndpointHost / activeEndpointBaseUrl
+    const claudeOfficialAlways = resolveSessionModelPresentation({
+      ...src({ engine: 'claude' }),
+      available: ['sonnet'],
+      activeId: 'sonnet',
+      labelFor: () => 'Claude Sonnet',
+      shortLabelFor: () => 'Sonnet',
+      showModelProvider: true,
+      modelProviderMode: 'always',
+      showProviderHost: true,
+      claudeCustomBaseUrl: 'https://api.anthropic.com./v1',
+    });
+    expect(claudeOfficialAlways.activeParts.provider).toBe('Anthropic');
+    expect(claudeOfficialAlways.activeShortParts.provider).toBe('Anthropic');
+    expect(claudeOfficialAlways.activeEndpointHost).toBeUndefined();
+    expect(claudeOfficialAlways.activeEndpointBaseUrl).toBeUndefined();
+
+    // 4. 单 Provider omp 在 always 模式下仪表盘与胶囊同显 provider；never 模式下 activeShortParts 不含 provider
+    const ompAlways = resolveSessionModelPresentation({
+      ...src({ engine: 'omp', ompCatalog: OMP }),
+      available: ['trae/minimax-m4'],
+      activeId: 'trae/minimax-m4',
+      labelFor: () => 'MiniMax M4',
+      shortLabelFor: () => 'MiniMax M4',
+      showModelProvider: true,
+      modelProviderMode: 'always',
+    });
+    expect(ompAlways.pillShouldShowProvider).toBe(true);
+    expect(ompAlways.activeParts.provider).toBe('Trae');
+    expect(ompAlways.activeShortParts.provider).toBe('Trae');
+
+    const ompNever = resolveSessionModelPresentation({
+      ...src({ engine: 'omp', ompCatalog: OMP }),
+      available: ['trae/minimax-m4', 'qoder/cantus'],
+      activeId: 'trae/minimax-m4',
+      labelFor: () => 'MiniMax M4',
+      shortLabelFor: () => 'MiniMax M4',
+      showModelProvider: false,
+      modelProviderMode: 'never',
+    });
+    expect(ompNever.pillShouldShowProvider).toBe(false);
+    expect(ompNever.activeShortParts.provider).toBeUndefined();
+    expect(ompNever.activeShortParts.combined).toBe('MiniMax M4');
+    expect(ompNever.activeParts.provider).toBe('Trae');
+  });
+
+  it('★ 跨引擎 Host 隔离（P1-1）与 OMP/OpenCode/Kimi 模型级 baseUrl 生效', () => {
+    const kimiProviders = [
+      {
+        id: 'openai',
+        baseUrl: 'https://kimi-secret.example.com/v1',
+        models: [
+          { alias: 'm-prov', model: 'm-prov' },
+          { alias: 'm-override', model: 'm-override', baseUrl: 'https://kimi-model-override.example.org/v1/sk-hide' },
+        ],
+      },
+    ];
+
+    // 1. OpenCode / OMP / Pi 存在同名 provider "openai" 时绝不得串台读取 Kimi 的 baseUrl
+    const ocRes = resolveSessionModelPresentation({
+      ...src({
+        engine: 'opencode',
+        opencodeCatalog: {
+          models: [{ slug: 'openai/gpt-5', providerID: 'openai', providerName: 'OpenAI', modelID: 'gpt-5' }],
+          defaults: {},
+        },
+        kimiProviders,
+      }),
+      available: ['openai/gpt-5'],
+      activeId: 'openai/gpt-5',
+      labelFor: () => 'GPT-5',
+      shortLabelFor: () => 'GPT-5',
+      showModelProvider: true,
+    });
+    expect(ocRes.activeEndpointHost).toBeUndefined();
+    expect(ocRes.options[0]?.groupHost).toBeUndefined();
+
+    // 2. OMP 与 OpenCode 自身目录的 baseUrl 正常生效且仅保留 origin
+    const ompWithUrl = resolveSessionModelPresentation({
+      ...src({
+        engine: 'omp',
+        ompCatalog: {
+          models: [
+            {
+              slug: 'openai/gpt-5',
+              provider: 'openai',
+              modelID: 'gpt-5',
+              baseUrl: 'https://omp-relay.example.com/v1/sk-secret',
+            },
+          ],
+        },
+        kimiProviders,
+      }),
+      available: ['openai/gpt-5'],
+      activeId: 'openai/gpt-5',
+      labelFor: () => 'GPT-5',
+      shortLabelFor: () => 'GPT-5',
+      showModelProvider: true,
+    });
+    expect(ompWithUrl.activeEndpointHost).toBe('omp-relay.example.com');
+    expect(ompWithUrl.activeEndpointBaseUrl).toBe('https://omp-relay.example.com');
+
+    // 3. Kimi 优先使用模型级 baseUrl，缺省回退 provider 级 baseUrl（均仅保留 origin）
+    const kimiRes = resolveSessionModelPresentation({
+      ...src({ engine: 'kimi', kimiProviders }),
+      available: ['m-prov', 'm-override'],
+      activeId: 'm-override',
+      labelFor: (s) => s,
+      shortLabelFor: (s) => s,
+      showModelProvider: true,
+    });
+    expect(kimiRes.options.find((o) => o.value === 'm-prov')?.groupBaseUrl).toBe('https://kimi-secret.example.com');
+    expect(kimiRes.options.find((o) => o.value === 'm-override')?.groupBaseUrl).toBe(
+      'https://kimi-model-override.example.org',
+    );
+    expect(kimiRes.activeEndpointHost).toBe('kimi-model-override.example.org');
+  });
 });

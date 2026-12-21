@@ -30,7 +30,7 @@ import {
  * 失败的，带 `!` 前缀标记，便于排障时区分「杀不掉」与「杀成功」）。
  */
 export const PS_SCRIPT = `
-$patterns = @('*kimi-code*main.mjs* acp*', '*codex*app-server*', '*ai-server*-server.js*', '*opencode*serve --hostname 127.0.0.1*', '*claude-code*cli.js*--input-format stream-json*', '*chrome.exe*--remote-debugging-port=*--user-data-dir=*CyberSlots*browser-profile*', '*browser-mcp*server.mjs*', '*computer-mcp*server.mjs*', '*computer-sidecar*sidecar.exe*');
+$patterns = @('*kimi-code*main.mjs* acp*', '*codex*app-server*', '*ai-server*-server.js*', '*opencode*serve --hostname 127.0.0.1*', '*claude-code*cli.js*--input-format stream-json*', '*omp*--mode rpc-ui*', '*@oh-my-pi*pi-coding-agent*--mode rpc-ui*', '*chrome.exe*--remote-debugging-port=*--user-data-dir=*CyberSlots*browser-profile*', '*browser-mcp*server.mjs*', '*computer-mcp*server.mjs*', '*computer-sidecar*sidecar.exe*');
 $alive = @{}; Get-Process | ForEach-Object { $alive[$_.Id] = $true };
 $killed = @();
 $failed = @();
@@ -108,6 +108,7 @@ export const DARWIN_ORPHAN_PATTERNS = [
   /ai-server.*-server\.js/,
   /opencode.*serve\s+--hostname\s+127\.0\.0\.1/,
   /claude-code.*cli\.js.*--input-format\s+stream-json/,
+  /(?:\bomp\b|@oh-my-pi[\\/]pi-coding-agent).*--mode\s+rpc-ui/,
   /(?:Google Chrome|Chromium|Brave Browser|Microsoft Edge).*--remote-debugging-port=.*--user-data-dir=.*browser-profile\b/,
   /browser-mcp.*server\.mjs/,
   /computer-mcp.*server\.mjs/,

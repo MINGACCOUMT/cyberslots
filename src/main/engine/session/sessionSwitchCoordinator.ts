@@ -163,6 +163,41 @@ function hasHistorySeedBody(seed: string): boolean {
   return seed.slice(open + '<history>'.length, close).trim().length > 0;
 }
 
+export const PLAN_SWITCH_WINDOW_TIMEOUT_MS = 3_000;
+
+function withResolveTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  fallback: T,
+): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      log.warn('session', 'planEngineSwitch lookup timed out', { label, timeoutMs });
+      resolve(fallback);
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        log.warn('session', 'planEngineSwitch lookup failed', { label }, err);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 export class SessionSwitchCoordinator {
   constructor(private readonly host: SwitchHost) {}
 
@@ -560,12 +595,24 @@ export class SessionSwitchCoordinator {
     const src = this.host.require(sessionId);
     const { recovered: history } = this.handoverHistorySnapshot(sessionId, src.meta.modelId);
     const { targetModel } = this.resolveSwitchTarget(src, engine, opts);
-    const resolvedWindow = targetModel
-      ? await this.host.resolveModelContextWindow(engine, targetModel)
-      : undefined;
+    const [resolvedWindow, targetModelIssue] = targetModel
+      ? await Promise.all([
+          withResolveTimeout<number | undefined>(
+            this.host.resolveModelContextWindow(engine, targetModel),
+            PLAN_SWITCH_WINDOW_TIMEOUT_MS,
+            `contextWindow:${engine}`,
+            undefined,
+          ),
+          withResolveTimeout<EngineSwitchPlan['targetModelIssue']>(
+            this.targetModelIssueFor(engine, targetModel),
+            PLAN_SWITCH_WINDOW_TIMEOUT_MS,
+            `targetModelIssue:${engine}`,
+            'catalog-unavailable',
+          ),
+        ])
+      : [undefined, undefined];
     const window = resolvedWindow && resolvedWindow > 0 ? resolvedWindow : this.knownContextWindowFor(engine, targetModel);
     const nativeCapable = this.nativeHandoverCapable(engine, targetModel, history);
-    const targetModelIssue = targetModel ? await this.targetModelIssueFor(engine, targetModel) : undefined;
     const measurementHistory = this.hydrateUnfinishedSubagents(sessionId, history);
     const { plan, effectiveHistory } = planSwitchMeasurement({
       srcMeta: src.meta,
@@ -604,7 +651,12 @@ export class SessionSwitchCoordinator {
   private async maxAvailableContextWindowFor(engine: SessionMeta['engine'], currentWindow: number): Promise<number> {
     const hidden = new Set(hiddenModelSlugs(this.host.settings.get(), engine));
     const catalogMax = this.host.resolveMaxEngineContextWindow
-      ? await this.host.resolveMaxEngineContextWindow(engine, hidden).catch(() => undefined)
+      ? await withResolveTimeout<number | undefined>(
+          this.host.resolveMaxEngineContextWindow(engine, hidden).catch(() => undefined),
+          PLAN_SWITCH_WINDOW_TIMEOUT_MS,
+          `maxContextWindow:${engine}`,
+          undefined,
+        )
       : undefined;
     // 目录/别名表已声明有效窗口时直接采信（不拿历史会话残留值盖过当前目录，避免已移除模型或改配别名虚抬窗口）；
     // 仅目录不报窗口时（如 dsh / 目录未就绪）才回退同引擎已学最大窗口。

@@ -22,7 +22,15 @@ import { advanceGoalBarClock, clearGoalClockLedger } from './composerHelpers';
 
 /** Goal 状态行 —— 内嵌输入框顶部的一体行条（引擎真实 goal 状态，
  *  codex thread/goal/updated 推 objective/status/usage，无客户端伪造）。 */
-export function GoalBar({ sessionId, onEdit }: { sessionId: string; onEdit: (initial: string) => void }): JSX.Element | null {
+export function GoalBar({
+  sessionId,
+  onEdit,
+  compact = false,
+}: {
+  sessionId: string;
+  onEdit: (initial: string) => void;
+  compact?: boolean;
+}): JSX.Element | null {
   const t = useT();
   const goal = useChatStore((s) => s.goals[sessionId]);
   const meta = useChatStore((s) => s.sessions.find((m) => m.id === sessionId));
@@ -110,9 +118,10 @@ export function GoalBar({ sessionId, onEdit }: { sessionId: string; onEdit: (ini
   const goalTokenTip = `${t('goalTokensTitle', { n: fmtTokens(goal.tokensUsed) })}${goal.tokenBudget ? t('goalTokensBudget', { n: fmtTokens(goal.tokenBudget) }) : ''}`;
 
   return (
-    <div className="border-b border-line bg-bg-panel/60">
+    <div className={compact ? 'border-b border-line/45 bg-bg-panel/35' : 'border-b border-line bg-bg-panel/60'}>
       {/* 对称网格（设计 1）：Goal 无手动隐藏，左右统一 12px 对称内边距，计时器贴齐 R-12。 */}
       <RailHeaderRow
+        compact={compact}
         icon={
           /* 计数 tip 按引擎口径：dsh 只给轮次（不给 token 计量），其余引擎给 tokens/预算。
               两者互斥——dsh 的 tokensUsed 恒 0，挂 token tip 会显示「已用 0 tokens」。 */

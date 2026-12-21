@@ -116,7 +116,7 @@ import { applySettingsChangedProjection, sanitizeIncrementalWirePatch, wireClear
 import { RpcHandler, REMOTE_TERMINAL_PREFIX, type RpcCtx } from './rpcHandler';
 import {
   buildRemoteSubagentsImpl,
-  claudeAliasLabelsImpl,
+  claudeRuntimeDisplayImpl,
   handleQueueConsumedImpl,
   handleQueuesSyncImpl,
   handleRelayControlImpl,
@@ -1270,16 +1270,20 @@ export class RemoteService {
         ? {}
         : (this.runtimeCache.get(meta.id) ?? {});
     const catalogScope = resolveRemoteCatalogScope(meta);
+    const claudeDisplay = usesClaudeModelLabels(meta.engine) ? claudeRuntimeDisplayImpl() : undefined;
     return selectRuntimeView(fold, {
       meta,
       snap: readRemoteRuntimeSnapshot(this.deps.sessions, meta.id),
       bgTasksSnap: this.deps.sessions.backgroundTasksSnapshot?.(meta.id) ?? undefined,
       fallbackModels: this.catalogFallbacks.getModels(meta.engine, catalogScope),
       hiddenSlugs: hiddenModelSlugs(this.deps.settings.get(), meta.engine),
-      claudeAliasLabels: usesClaudeModelLabels(meta.engine) ? this.claudeAliasLabels() : undefined,
+      claudeAliasLabels: claudeDisplay?.labels,
       catalogLabels: this.catalogFallbacks.getLabels(meta.engine, catalogScope),
       modelProviders: this.modelProviders[meta.engine],
       modelProviderNames: this.modelProviderNames[meta.engine],
+      modelProviderBaseUrls: this.modelProviderBaseUrls[meta.engine],
+      modelBaseUrls: this.modelBaseUrls[meta.engine],
+      endpointBaseUrl: claudeDisplay?.endpointBaseUrl,
       providerScope: this.catalogFallbacks.codexProviderScopeFor(meta),
       resolveThinkingFallback: (modelId) =>
         this.catalogFallbacks.getThinking(meta.engine, modelId, meta.modelId, catalogScope),
@@ -1320,11 +1324,6 @@ export class RemoteService {
     return current && thinking.available.includes(current) ? current : undefined;
   }
 
-  /** claude 别名槽位 → 配置展示名（同步读 env，不缓存：改配置即时生效）。 */
-  private claudeAliasLabels(): Record<string, string> {
-    return claudeAliasLabelsImpl();
-  }
-
   /** 引擎目录的模型展示名 / 暂定兜底 / 思考档表（Antigravity 按账号槽分桶隔离，防双槽冷会话互相污染）。 */
   private readonly catalogFallbacks = new RemoteCatalogFallbacks();
 
@@ -1342,11 +1341,41 @@ export class RemoteService {
     applyModelProvidersPatch(this.modelProviders, engine, providers, fillOnly);
   }
 
+  private setEngineRecord(
+    target: PartialEngineMap<Record<string, string>>,
+    engine: EngineId,
+    values: Record<string, string>,
+  ): void {
+    if (Object.keys(values).length === 0) delete target[engine];
+    else target[engine] = values;
+  }
+
   private readonly modelProviderNames: PartialEngineMap<Record<string, string>> = {};
 
   setModelProviderNames(engine: EngineId, names: Record<string, string>): void {
-    if (Object.keys(names).length === 0) delete this.modelProviderNames[engine];
-    else this.modelProviderNames[engine] = names;
+    this.setEngineRecord(this.modelProviderNames, engine, names);
+  }
+
+  private readonly modelProviderBaseUrls: PartialEngineMap<Record<string, string>> = {};
+
+  setModelProviderBaseUrls(engine: EngineId, urls: Record<string, string>): void {
+    this.setEngineRecord(this.modelProviderBaseUrls, engine, urls);
+  }
+
+  private readonly modelBaseUrls: PartialEngineMap<Record<string, string>> = {};
+
+  setModelBaseUrls(engine: EngineId, urls: Record<string, string>): void {
+    this.setEngineRecord(this.modelBaseUrls, engine, urls);
+  }
+
+  private readonly modelBaseUrlRev: PartialEngineMap<number> = {};
+
+  markModelBaseUrlsHydrated(engine: EngineId, configRevision: number): void {
+    this.modelBaseUrlRev[engine] = configRevision;
+  }
+
+  needsModelBaseUrlRefresh(engine: EngineId, currentRevision: number): boolean {
+    return this.modelBaseUrlRev[engine] !== undefined && this.modelBaseUrlRev[engine] !== currentRevision;
   }
 
   setModelFallback(engine: EngineId, models: string[], slot?: RemoteCatalogScope): void {

@@ -16,8 +16,10 @@ import {
   resolveComposerBarLayout,
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerActionId,
   type ComposerBarLayoutResult,
   type ComposerLayout,
@@ -54,6 +56,7 @@ export interface SessionComposerLayoutInput {
   xagentActive: boolean;
   sessionLinkCapable?: boolean;
   sessionLinkActive?: boolean;
+  promptsSupported?: boolean;
   sttEnabled: boolean;
   sttActive: boolean;
   isOverThreeLines: boolean;
@@ -129,12 +132,17 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
   const { runtime, isPlan } = input;
   const engine = normalizeEngineId(input.engine);
   const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
+  const modelProviderMode = resolveComposerModelProviderMode(layout, 'mobile');
+  const showProviderHost = resolveComposerShowProviderHost(layout, 'mobile');
   const modelPresentation = resolveMobileSessionModelPresentation({
     runtime,
     engine,
     locale,
     langAutoLabel: t('langAuto'),
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
   });
   const modelLabel = modelPresentation.activeShortParts.model;
   const modelProviderLabel = widthMeasured ? modelPresentation.providerLabelForLayout : '';
@@ -171,6 +179,7 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
 
   const supported = {
     plan: input.planCapable || isPlan,
+    prompts: input.promptsSupported !== false,
     permission: permissionCapable,
     swarm: swarmCapable,
     tower: input.towerCapable,
@@ -184,6 +193,7 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
   };
   const active: Partial<Record<ComposerActionId, boolean>> = {
     plan: isPlan,
+    prompts: false,
     permission:
       settingsLoaded && isComposerPermissionActive(engine, permissionCurrent, defaultPermissionMode),
     swarm: swarmActive,

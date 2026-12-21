@@ -9,9 +9,10 @@ import {
 } from '@shared/sessionActivity';
 import { mergeSessionListTitles } from '@shared/remote';
 import { sessionRootsOf } from '@shared/sessionRoots';
-import type { DiffComment } from '@shared/types';
+import type { SessionActivitySnapshot } from '@shared/sessionActivity';
+import type { DiffComment, SessionMeta } from '@shared/types';
 
-import { translate } from '../i18n';
+import { translate, type MsgKey } from '../i18n';
 import { rlog } from '../log/logger';
 import {
   CHANGES_DISMISS_KEY,
@@ -97,6 +98,24 @@ export type ChatManageActions = Pick<
   | 'actCronRail'
 >;
 
+/** 单会话归档/删除禁用原因 i18n key（与 `archiveBlocked` 同口径，供侧栏右键菜单与会话顶栏 ⋯ 菜单共用）。 */
+export function sessionActionBlockedKey(
+  meta: Pick<SessionMeta, 'locked' | 'status'> | undefined,
+  activity: Pick<SessionActivitySnapshot, 'raceActive' | 'sidechatActive' | 'inFlight'>,
+  kind: 'archive' | 'delete',
+): MsgKey | undefined {
+  const isDelete = kind === 'delete';
+  if (meta?.locked) return isDelete ? 'deleteBlockedLocked' : 'archiveBlockedLocked';
+  if (activity.raceActive) return isDelete ? 'deleteBlockedRace' : 'archiveBlockedRace';
+  if (activity.sidechatActive) return isDelete ? 'deleteBlockedSidechat' : 'archiveBlockedSidechat';
+  if (meta?.status === 'awaiting') return isDelete ? 'deleteBlockedAwaiting' : 'archiveBlockedAwaiting';
+  if (meta?.status === 'starting' || (activity.inFlight && meta?.status !== 'running')) {
+    return isDelete ? 'deleteBlockedStarting' : 'archiveBlockedStarting';
+  }
+  if (meta?.status === 'running') return isDelete ? 'deleteBlockedRunning' : 'archiveBlockedRunning';
+  return undefined;
+}
+
 /** 单会话交互归档/还原包装：保留 `archiveSession` 对批量归档的静默兜底与异常计数口径，
  *  同时为单条 UI 入口捕获主进程拒绝（如侧支正在压缩/竞态活跃）并给出 Toast 提示。 */
 export function runSingleSessionArchive(
@@ -106,6 +125,20 @@ export function runSingleSessionArchive(
 ): void {
   void archiveFn(id, archived).catch((err) => {
     const detail = stripIpcError(err) || translate(archived ? 'archiveBlockedBusy' : 'unarchiveChat');
+    showToast({ message: `⚠ ${detail}`, kind: 'warn' });
+  });
+}
+
+/** 单会话交互删除包装：走 worktree 预检的 `requestDeleteSession`；脏 worktree 竞态兜底
+ *  已由 `deleteSession` 打开确认弹窗，其余异常弹 warn Toast 避免静默无反馈。 */
+export function runSingleSessionDelete(
+  requestDeleteFn: (id: string) => Promise<void>,
+  id: string,
+): void {
+  void requestDeleteFn(id).catch((err) => {
+    const msg = String(err instanceof Error ? err.message : err);
+    if (msg.includes('WORKTREE_CONFIRM_REQUIRED')) return;
+    const detail = stripIpcError(err) || translate('deleteBlockedBusy');
     showToast({ message: `⚠ ${detail}`, kind: 'warn' });
   });
 }

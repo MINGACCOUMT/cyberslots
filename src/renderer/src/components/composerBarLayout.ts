@@ -21,7 +21,9 @@ import {
   isComposerPermissionActive,
   resolveComposerBarLayout as resolveSharedComposerBarLayout,
   resolveComposerMenuActions,
+  resolveComposerModelProviderMode,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerActionId,
   type ComposerBarLayoutResult as SharedComposerBarLayoutResult,
   type ComposerLayout,
@@ -124,6 +126,8 @@ export interface ComposerBarLayoutResult {
   barExpand: boolean;
   hideSessionLink: boolean;
   barSessionLink: boolean;
+  hidePrompts: boolean;
+  barPrompts: boolean;
   hideVoice: boolean;
   barVoice: boolean;
   voiceMenuVisible: boolean;
@@ -139,6 +143,7 @@ function supportedFromPresent(
   supported.files = extra?.files ?? true;
   supported.expand = extra?.expand ?? true;
   supported.sessionLink = extra?.sessionLink ?? true;
+  supported.prompts = extra?.prompts ?? true;
   return supported;
 }
 
@@ -158,6 +163,7 @@ function toSharedPrev(prev: ComposerBarLayoutResult | null | undefined): SharedC
   return {
     hide: {
       plan: prev.hidePlan,
+      prompts: prev.hidePrompts ?? false,
       permission: prev.hidePermission,
       swarm: prev.hideSwarm,
       tower: prev.hideTower,
@@ -253,6 +259,8 @@ export function resolveComposerBarLayout(input: ComposerBarLayoutInput): Compose
     barExpand: supported.expand === true && !hide.expand,
     hideSessionLink: hide.sessionLink,
     barSessionLink: supported.sessionLink === true && !hide.sessionLink,
+    hidePrompts: hide.prompts,
+    barPrompts: supported.prompts === true && !hide.prompts,
     hideVoice: shared.hideVoice ?? !hasVoice,
     barVoice: hasVoice && !(shared.hideVoice ?? false),
     voiceMenuVisible: hasVoice && (shared.hideVoice ?? false),
@@ -282,6 +290,7 @@ export interface AddMenuCollapsedState {
   raceCollapsedVisible: boolean;
   xagentCollapsedVisible: boolean;
   sessionLinkCollapsedVisible: boolean;
+  promptsCollapsedVisible: boolean;
   goalCollapsedVisible: boolean;
   filesMenuVisible: boolean;
   expandMenuVisible: boolean;
@@ -305,6 +314,7 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
   const raceCollapsedVisible = inMenu.has('race');
   const xagentCollapsedVisible = inMenu.has('xagent');
   const sessionLinkCollapsedVisible = inMenu.has('sessionLink');
+  const promptsCollapsedVisible = inMenu.has('prompts');
   const goalCollapsedVisible = inMenu.has('goal');
   const voiceMenuVisible = input.voiceMenuVisible === true;
 
@@ -316,6 +326,7 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
     raceCollapsedVisible ||
     xagentCollapsedVisible ||
     sessionLinkCollapsedVisible ||
+    promptsCollapsedVisible ||
     goalCollapsedVisible ||
     voiceMenuVisible;
 
@@ -338,6 +349,7 @@ export function resolveAddMenuCollapsedState(input: AddMenuCollapsedInput): AddM
     raceCollapsedVisible,
     xagentCollapsedVisible,
     sessionLinkCollapsedVisible,
+    promptsCollapsedVisible,
     goalCollapsedVisible,
     filesMenuVisible: inMenu.has('files'),
     expandMenuVisible: inMenu.has('expand'),
@@ -481,6 +493,8 @@ export function useComposerBarLayout(
   });
   const activeModelId = current || fallbackActive || available[0] || '';
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const modelProviderMode = resolveComposerModelProviderMode(settings?.composerLayout, 'desktop');
+  const showProviderHost = resolveComposerShowProviderHost(settings?.composerLayout, 'desktop');
   const codexProviderScope = engineSupportsSessionProviderSwitch(meta?.engine)
     ? buildCodexSessionProviderScope({
         snapshot: engineSnap?.codex,
@@ -515,6 +529,10 @@ export function useComposerBarLayout(
     providerScope: codexProviderScope,
     activeId: activeModelId,
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    claudeCustomBaseUrl: engineSnap?.claude.customBaseUrl,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
     labelFor: (slug) => labelFor(slug),
     shortLabelFor: (slug) => labelFor(slug, true),
   });

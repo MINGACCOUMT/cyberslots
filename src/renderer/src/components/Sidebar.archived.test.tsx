@@ -100,4 +100,36 @@ describe('Sidebar 归档栏目入口展示契约', () => {
     expect(badge).not.toBeNull();
     expect(badge!.textContent).toBe('2');
   });
+
+  it('底部三行入口（自动任务 / 已归档 / 品牌）统一使用 15px SidebarLeadSlot 与 gap-2 对齐纵轴', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<Sidebar />);
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const cronBtn = buttons.find((b) => b.textContent?.includes('自动任务'));
+    const archiveBtn = buttons.find((b) => b.textContent?.includes('已归档'));
+    const brandSpan = Array.from(container.querySelectorAll('span')).find(
+      (el) => el.textContent?.trim() === '赛博老虎机' && el.querySelector('svg'),
+    );
+
+    expect(cronBtn).toBeDefined();
+    expect(archiveBtn).toBeDefined();
+    expect(brandSpan).toBeDefined();
+
+    for (const row of [cronBtn!, archiveBtn!, brandSpan!]) {
+      expect(row.classList.contains('gap-2')).toBe(true);
+      expect(row.classList.contains('gap-2.5')).toBe(false);
+      const slot = row.firstElementChild;
+      expect(slot?.classList.contains('w-[15px]')).toBe(true);
+      expect(slot?.classList.contains('h-[18px]')).toBe(true);
+      const svg = slot?.querySelector('svg');
+      expect(svg?.classList.contains('shrink-0')).toBe(true);
+    }
+
+    const brandSvg = brandSpan!.firstElementChild!.querySelector('svg')!;
+    expect(brandSvg.getAttribute('width')).toBe('24');
+    expect(brandSvg.classList.contains('-ml-1')).toBe(false);
+  });
 });

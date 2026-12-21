@@ -158,14 +158,39 @@ export function registerSystemIpc({
   // 存储占用：分类统计带缓存；清理/压缩后失效缓存，前端重扫拿新值。
   handle(IPC.storageUsageGet, (_e, force?: boolean) => scanStorageUsage(!!force));
   handle(IPC.storageShadowClean, async () => {
-    const r = await sessions.shadowMaintenance('clean');
-    invalidateStorageUsage();
-    return r.clean;
+    try {
+      const r = await sessions.shadowMaintenance('clean');
+      return r.clean;
+    } finally {
+      invalidateStorageUsage();
+    }
   });
   handle(IPC.storageShadowGc, async () => {
-    const r = await sessions.shadowMaintenance('gc');
-    invalidateStorageUsage();
-    return r.gc;
+    try {
+      const r = await sessions.shadowMaintenance('gc');
+      return r.gc;
+    } finally {
+      invalidateStorageUsage();
+    }
+  });
+  handle(IPC.storageShadowPruneArchived, async () => {
+    try {
+      const r = await sessions.shadowMaintenance('prune-archived');
+      return r.gc;
+    } finally {
+      invalidateStorageUsage();
+    }
+  });
+  handle(IPC.storageShadowRepos, () => sessions.listShadowRepos());
+  handle(IPC.storageShadowDestroyRepo, async (_e, name: string) => {
+    if (typeof name !== 'string' || !/^[0-9a-f]{40}$/i.test(name)) {
+      throw new Error('Invalid shadow repository name');
+    }
+    try {
+      return await sessions.destroyShadowRepo(name);
+    } finally {
+      invalidateStorageUsage();
+    }
   });
   // AI 生成会话标题 — key 只在主进程使用；失败返回 null 由渲染层回退。
   handle(IPC.titleGenerate, (_e, text: string) => generateTitle(settings.get().titleGen, text, directUsage));

@@ -8,12 +8,15 @@ import { log } from '../log/logger';
 import { pathKeyOf } from '../util/pathFlavor';
 import { reclaimAbsentConfirmedCreated, reclaimPathConfirmedCreated } from './changeTrackerAttribution';
 import {
+  buildFilteredUndoSafety,
   countActiveSessionIds,
   deleteByPathKey,
+  findCurrentlyShadowSkipped,
   findKeyByPathKey,
   hasByPathKey,
   hasByRelKey,
   isBlockedForeignRevertTarget,
+  isFrozenShadowBlobMismatch,
   lastTurnStatForRoot,
   lookupByPathKey,
   lookupByRelKey,
@@ -78,6 +81,18 @@ export interface UndoHost {
   bumpLifecycleGen?(sessionId: string): void;
   isSessionArchived?: (sessionId: string) => boolean;
   changeFamilyRootFor?: (sessionId: string) => string | undefined;
+  /** 保护刚拍完、尚未写入 lastUndoSafety 的安全快照 hash，防并发 GC 误回收（契约 615）。 */
+  pinSnapshotHash?(root: string, hash: string | null): () => void;
+  /** 登记工作区级活跃快照/回退操作租约（同步生效、finally 释放），消除 snapshot 微任务跳与多文件恢复窗口内的删仓抢跑。 */
+  beginActiveOp?(root: string): () => void;
+}
+
+function acquireActiveOp(host: UndoHost, root: string): () => void {
+  return host.beginActiveOp ? host.beginActiveOp(root) : () => undefined;
+}
+
+function acquireSnapshotPin(host: UndoHost, root: string, hash: string | null): () => void {
+  return host.pinSnapshotHash ? host.pinSnapshotHash(root, hash) : () => undefined;
 }
 
 function reclaimConfirmedCreatedKey(s: SessionState, abs: string, root: string): boolean {
@@ -242,17 +257,21 @@ async function findProtectedBaselineMissing(
   if (needCheck.length === 0) return { protectedReasons, verifiedDeleteIds };
 
   const needRels = needCheck.map((x) => x.rel);
-  const [curCheck, treeCheck] = await Promise.all([
+  const [curCheck, treeCheck, skippedCheck] = await Promise.all([
     typeof host.shadow.checkIgnored === 'function' ? host.shadow.checkIgnored(root, needRels) : Promise.resolve(null),
     typeof host.shadow.checkIgnoredAtTree === 'function'
       ? host.shadow.checkIgnoredAtTree(root, targetHash, needRels)
+      : Promise.resolve(null),
+    typeof host.shadow.checkShadowSkipped === 'function'
+      ? host.shadow.checkShadowSkipped(root, needRels)
       : Promise.resolve(null),
   ]);
   let hashProtectedDirty = false;
   for (const { abs, rel, abaMismatch } of needCheck) {
     if (
       (curCheck && lookupByRelKey(curCheck.states, root, rel) !== 'not-ignored') ||
-      (treeCheck && lookupByRelKey(treeCheck.states, root, rel) !== 'not-ignored')
+      (treeCheck && lookupByRelKey(treeCheck.states, root, rel) !== 'not-ignored') ||
+      (skippedCheck && (!skippedCheck.ok || hasByRelKey(skippedCheck.skipped, root, rel)))
     ) {
       protectedReasons.set(rel, 'git-invisible');
       continue;
@@ -340,6 +359,10 @@ export async function runRevert(
   excludePaths?: ReadonlySet<string>,
   postRevertStates?: Map<string, CreatedFileIdentity | null | undefined>,
 ): Promise<SessionRevertResult> {
+  // 同步入口即持活跃操作租约，覆盖 awaitRebind / findCurrentlyShadowSkipped / snapshot 全程，彻底阻断并发 destroyShadowRepo 穿透。
+  const releaseActiveOp = acquireActiveOp(host, root);
+  let releaseSafetyPin: () => void = () => undefined;
+  try {
   host.bumpLifecycleGen?.(sessionId);
   await host.awaitRebind(sessionId);
   host.clearDiffCaches();
@@ -378,7 +401,21 @@ export async function runRevert(
   for (const abs of targets) {
     if (!host.isGitInvisible(root, abs)) initialPreOpStates.set(abs, capturePreOpState(abs, root));
   }
+  const revertCandidates: Array<{ abs: string; rel: string }> = [];
+  for (const abs of targets) {
+    if (host.isGitInvisible(root, abs)) continue;
+    revertCandidates.push({ abs, rel: host.relOf(root, abs) });
+  }
+  // 回退改盘前采集当前被大文件/媒体过滤冻结的路径：
+  // 1) lastWriteHash 校验绝不信任冻结索引中的陈旧 newHash；
+  // 2) safety 树中不含这些路径的真实盘面字节，写入 lastUndoSafety 时必须排除，防止撤销回退截断大文件。
+  const preRevertCurrentlySkipped = await findCurrentlyShadowSkipped(
+    host.shadow,
+    root,
+    revertCandidates.map((c) => c.rel),
+  );
   const safety = await host.shadow.snapshot(root, { sessionId, caller: 'runRevert' });
+  releaseSafetyPin = acquireSnapshotPin(host, root, safety);
   const safetyTs = Date.now();
   const revertIndex = host.pathIndexFor(root);
   const touchedIndex = revertIndex.touched;
@@ -386,11 +423,6 @@ export async function runRevert(
   for (const [rel, list] of revertIndex.turns) {
     const mine = list.filter((t) => t.sid === sessionId).map((t) => t.turn);
     if (mine.length) ownerTurns.set(rel, mine);
-  }
-  const revertCandidates: Array<{ abs: string; rel: string }> = [];
-  for (const abs of targets) {
-    if (host.isGitInvisible(root, abs)) continue;
-    revertCandidates.push({ abs, rel: host.relOf(root, abs) });
   }
   const { protectedReasons, verifiedDeleteIds } = await findProtectedBaselineMissing(
     host,
@@ -514,6 +546,16 @@ export async function runRevert(
       if (!force && hasByPathKey(s.lastWriteHash, abs, root)) {
         const recorded = lookupByPathKey(s.lastWriteHash, abs, root);
         const nrel = normRel(root, abs);
+        if (
+          recorded !== undefined &&
+          hasByRelKey(preRevertCurrentlySkipped, root, nrel) &&
+          (await isFrozenShadowBlobMismatch(host.shadow, abs, recorded))
+        ) {
+          log.info('changes', 'revert blocked: shadow-skipped file changed after ledger claim', { sessionId, path: abs });
+          result.conflicts.push(abs);
+          blocked[abs] = 'external-after-claim';
+          continue;
+        }
         const current = await host.shadow.diffStatDetailed(root, s.baselineHash, [nrel], {
           sessionId,
           caller: 'runRevert',
@@ -556,19 +598,29 @@ export async function runRevert(
     host.dropTurnFiles(s, rel, root);
   }
   reclaimAbsentConfirmedCreated(s, host.activeConfirmedNewFiles?.(sessionId));
-  if (safety && result.reverted.length > 0) {
-    s.lastUndoSafety = {
-      hash: safety,
-      ts: safetyTs,
-      files: [...result.reverted],
-      ...(revertedConfirmedCreated.length > 0 ? { confirmedCreated: revertedConfirmedCreated } : {}),
-      ...(revertedDeletedFiles.length > 0 ? { deletedFiles: revertedDeletedFiles } : {}),
-    };
+  if (result.reverted.length > 0) {
+    // 一旦发生真实改盘回退，单槽 lastUndoSafety 必须同步覆写（全被滤空或 safety 失败时清空旧槽，绝不残留更早无关文件的反悔快照）。
+    s.lastUndoSafety = safety
+      ? buildFilteredUndoSafety({
+          hash: safety,
+          ts: safetyTs,
+          root,
+          revertedAbs: result.reverted,
+          confirmedCreated: revertedConfirmedCreated,
+          deletedFiles: revertedDeletedFiles,
+          currentlySkipped: preRevertCurrentlySkipped,
+          relOf: (r, p) => host.relOf(r, p),
+        })
+      : undefined;
   }
   if (Object.keys(blocked).length > 0) result.blocked = blocked;
   log.info('changes', 'revert applied', { sessionId, force, scoped: !force, reverted: result.reverted.length, conflicts: result.conflicts.length, blocked: Object.keys(blocked).length });
   host.persist(sessionId);
   return result;
+  } finally {
+    releaseSafetyPin();
+    releaseActiveOp();
+  }
 }
 
 async function computeUndoSet(
@@ -649,6 +701,11 @@ async function computeUndoSet(
       const abs = host.canonicalAbs(root, rel);
       const recorded = lookupByPathKey(s.lastWriteHash, abs, root);
       if (recorded !== undefined) {
+        const currentlySkipped = await findCurrentlyShadowSkipped(host.shadow, root, [rel]);
+        if (hasByRelKey(currentlySkipped, root, rel) && (await isFrozenShadowBlobMismatch(host.shadow, abs, recorded))) {
+          skipped.set(rel, 'external-after-claim');
+          continue;
+        }
         const current = await host.shadow.diffStatDetailed(root, mark.hash, [rel], undoCtx);
         const entry = lookupByRelKey(current, root, rel);
         if (entry && !sameBlobHash(entry.newHash, recorded)) {
@@ -687,13 +744,16 @@ async function computeUndoSet(
       unstatEligible.push({ rel, abs });
     }
   }
-  if (unstatEligible.length > 0 && typeof host.shadow.checkIgnored === 'function') {
-    const check = await host.shadow.checkIgnored(
-      root,
-      unstatEligible.map((x) => x.rel),
-    );
+  if (unstatEligible.length > 0) {
+    const rels = unstatEligible.map((x) => x.rel);
+    const [check, skipCheck] = await Promise.all([
+      typeof host.shadow.checkIgnored === 'function' ? host.shadow.checkIgnored(root, rels) : Promise.resolve(null),
+      typeof host.shadow.checkShadowSkipped === 'function' ? host.shadow.checkShadowSkipped(root, rels) : Promise.resolve(null),
+    ]);
     for (const { rel } of unstatEligible) {
-      if (lookupByRelKey(check.states, root, rel) !== 'not-ignored') skipped.set(rel, 'git-invisible');
+      const ignored = check ? lookupByRelKey(check.states, root, rel) !== 'not-ignored' : false;
+      const shadowSkipped = skipCheck !== null && (!skipCheck.ok || hasByRelKey(skipCheck.skipped, root, rel));
+      if (ignored || shadowSkipped) skipped.set(rel, 'git-invisible');
     }
   }
   if (opts?.detectConflicts && targets.size > 0 && targets.size <= 20) {
@@ -771,10 +831,12 @@ export async function runUndoPreview(
     for (const rel of attributed) unknown.push(host.canonicalAbs(root, rel));
   } else if (attributed.length > 0) {
     const scope = host.diffScopeFor(root, attributed.map((rel) => host.canonicalAbs(root, rel)));
-    const checked =
+    const [checked, currentlySkipped] = await Promise.all([
       scope !== undefined && scope.length === 0
-        ? { ok: false, changes: new Map<string, DetailedDiffEntry>() }
-        : await host.shadow.diffStatDetailedChecked(root, mark.hash, scope, { sessionId, caller: 'runUndoPreview' });
+        ? Promise.resolve({ ok: false, changes: new Map<string, DetailedDiffEntry>() })
+        : host.shadow.diffStatDetailedChecked(root, mark.hash, scope, { sessionId, caller: 'runUndoPreview' }),
+      findCurrentlyShadowSkipped(host.shadow, root, attributed),
+    ]);
     for (const rel of attributed) {
       const abs = host.canonicalAbs(root, rel);
       if (!checked.ok) {
@@ -784,6 +846,12 @@ export async function runUndoPreview(
       const st = lastTurnStatForRoot(s, rel, mark, root);
       if (!st || st.afterHashKnown === false || (st.afterHashKnown !== true && st.afterHash === null)) {
         unknown.push(abs);
+        continue;
+      }
+      if (hasByRelKey(currentlySkipped, root, rel)) {
+        if (st.afterHash === null || (await isFrozenShadowBlobMismatch(host.shadow, abs, st.afterHash))) {
+          stale.push(abs);
+        }
         continue;
       }
       const current = lookupByRelKey(checked.changes, root, rel);
@@ -815,6 +883,10 @@ export async function runUndoRevert(
   root: string,
   messageId: string,
 ): Promise<SessionRevertResult> {
+  // 同步入口即持活跃操作租约，覆盖 awaitRebind / computeUndoSet / findCurrentlyShadowSkipped / snapshot 全程。
+  const releaseActiveOp = acquireActiveOp(host, root);
+  let releaseSafetyPin: () => void = () => undefined;
+  try {
   host.bumpLifecycleGen?.(sessionId);
   await host.awaitRebind(sessionId);
   host.clearDiffCaches();
@@ -836,7 +908,9 @@ export async function runUndoRevert(
     if (!initialPreOpStates.has(abs)) initialPreOpStates.set(abs, capturePreOpState(abs, root));
   }
   log.info('changes', 'undo set planned', { sessionId, targets: targets.size, skipReasons: skipped.size });
+  const preUndoCurrentlySkipped = await findCurrentlyShadowSkipped(host.shadow, root, [...targets.keys()]);
   const safety = await host.shadow.snapshot(root, { sessionId, caller: 'runUndoRevert' });
+  releaseSafetyPin = acquireSnapshotPin(host, root, safety);
   const safetyTs = Date.now();
   if (safety) log.info('changes', 'undo safety snapshot', { sessionId, hash: safety.slice(0, 12) });
   const reverted = new Set<string>();
@@ -958,14 +1032,20 @@ export async function runUndoRevert(
     syncConfirmedCreatedAfterRevert();
   }
   reclaimAbsentConfirmedCreated(s, host.activeConfirmedNewFiles?.(sessionId));
-  if (safety && reverted.size > 0) {
-    s.lastUndoSafety = {
-      hash: safety,
-      ts: safetyTs,
-      files: [...reverted].map((rel) => host.canonicalAbs(root, rel)),
-      ...(revertedConfirmedCreated.length > 0 ? { confirmedCreated: revertedConfirmedCreated } : {}),
-      ...(revertedDeletedFiles.length > 0 ? { deletedFiles: revertedDeletedFiles } : {}),
-    };
+  if (reverted.size > 0) {
+    // 只要发生真实回退，同步覆写单槽 lastUndoSafety（全被滤空或 safety 失败时清空旧槽，防撤销上次回退误覆更早无关文件）。
+    s.lastUndoSafety = safety
+      ? buildFilteredUndoSafety({
+          hash: safety,
+          ts: safetyTs,
+          root,
+          revertedAbs: [...reverted].map((rel) => host.canonicalAbs(root, rel)),
+          confirmedCreated: revertedConfirmedCreated,
+          deletedFiles: revertedDeletedFiles,
+          currentlySkipped: preUndoCurrentlySkipped,
+          relOf: (r, p) => host.relOf(r, p),
+        })
+      : undefined;
   }
   for (const abs of [...s.accepted.keys()]) {
     if (hasByRelKey(reverted, root, normRel(root, abs))) s.accepted.delete(abs);
@@ -995,9 +1075,17 @@ export async function runUndoRevert(
   const result: SessionRevertResult = { reverted: [...reverted].map((rel) => host.canonicalAbs(root, rel)), conflicts };
   if (Object.keys(blocked).length > 0) result.blocked = blocked;
   return result;
+  } finally {
+    releaseSafetyPin();
+    releaseActiveOp();
+  }
 }
 
 export async function runUndoLastRevert(host: UndoHost, sessionId: string, root: string): Promise<string[]> {
+  // 同步入口即持活跃操作租约，覆盖 awaitRebind 交接窗与跨多文件逐个 revertFile 恢复循环。
+  const releaseActiveOp = acquireActiveOp(host, root);
+  let releaseSafetyPin: () => void = () => undefined;
+  try {
   host.bumpLifecycleGen?.(sessionId);
   await host.awaitRebind(sessionId);
   host.clearDiffCaches();
@@ -1006,6 +1094,7 @@ export async function runUndoLastRevert(host: UndoHost, sessionId: string, root:
   const s = host.state(sessionId);
   const safety = s.lastUndoSafety;
   if (!safety?.files?.length) return [];
+  releaseSafetyPin = acquireSnapshotPin(host, root, safety.hash);
   const safetyConfirmed = new Set(safety.confirmedCreated ?? []);
   const safetyDeleted = new Set([...(safety.deletedFiles ?? []), ...safetyConfirmed]);
   // 入口级一次性采集全部目标文件初始现盘状态（含父目录链无 symlink 校验）：防止多文件顺序还原期间，
@@ -1067,6 +1156,10 @@ export async function runUndoLastRevert(host: UndoHost, sessionId: string, root:
   log.info('changes', 'undo-last-revert applied', { sessionId, restored: restored.length, remaining: remainingFiles.length });
   host.persist(sessionId);
   return restored;
+  } finally {
+    releaseSafetyPin();
+    releaseActiveOp();
+  }
 }
 
 /** 同步汇总多任执行者会话的未接受变更摘要（零 git spawn；用于换执行者 UI 判定回退可用性）。 */
@@ -1179,6 +1272,7 @@ async function rollbackRevertedFiles(
   root: string,
   safetyHash: string,
   revertedSet: ReadonlySet<string>,
+  revertedDeletedSet: ReadonlySet<string>,
   postRevertStates: ReadonlyMap<string, CreatedFileIdentity | null | undefined>,
   ctx: ShadowOpContext,
 ): Promise<Set<string>> {
@@ -1205,11 +1299,14 @@ async function rollbackRevertedFiles(
       });
     }
     if (!restored) {
-      // 文件在磁盘与 safetyHash 中都不存在时，磁盘已与安全快照一致，不算未恢复（用 matchesPreOpState 排除悬空/父目录符号链接）。
-      const inSafety = matchesPreOpState(abs, null, root)
-        ? await host.shadow.showChecked(root, safetyHash, abs, ctx).catch(() => null)
-        : null;
-      if (inSafety?.status !== 'missing') {
+      // 被本次回退删盘的文件绝不可因 safetyHash 中缺失（如被大文件/媒体过滤跳过）误判已恢复；
+      // 仅对原本就不在盘上且在 safetyHash 中亦缺失的路径才视作与安全快照一致。
+      const wasDeletedByRevert = revertedDeletedSet.has(abs);
+      const inSafety =
+        !wasDeletedByRevert && matchesPreOpState(abs, null, root)
+          ? await host.shadow.showChecked(root, safetyHash, abs, ctx).catch(() => null)
+          : null;
+      if (wasDeletedByRevert || inSafety?.status !== 'missing') {
         unrestoredAbs.add(abs);
         log.warn('changes', 'baseline rollback restore failed for file after conflict', {
           root,
@@ -1231,6 +1328,10 @@ export async function runRevertSessionsToBaseline(
 ): Promise<RaceBuilderRevertResult> {
   const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
   if (uniqueIds.length === 0 || !root) return { reverted: true, revertedFiles: [] };
+  // 同步入口即持活跃操作租约，覆盖 awaitRebind / findCurrentlyShadowSkipped / snapshot 与多任回退全程。
+  const releaseActiveOp = acquireActiveOp(host, root);
+  let releaseSafetyPin: () => void = () => undefined;
+  try {
   for (const sid of uniqueIds) host.bumpLifecycleGen?.(sid);
   const touchedSids: string[] = [];
   for (const sid of uniqueIds) {
@@ -1245,10 +1346,27 @@ export async function runRevertSessionsToBaseline(
     return { reverted: false, reason: 'no-baseline' };
   }
 
+  // 若目标文件集合含当前被大文件/媒体过滤跳过的路径，safetyHash 无法承载其真实字节，无法保证冲突时原子回滚 → 动手前直接拒动。
+  const allTouchedRels: string[] = [];
+  for (const sid of touchedSids) {
+    for (const abs of host.state(sid).touched.keys()) {
+      if (!host.isGitInvisible(root, abs)) allTouchedRels.push(host.relOf(root, abs));
+    }
+  }
+  const preBaselineSkipped = await findCurrentlyShadowSkipped(host.shadow, root, allTouchedRels);
+  if (preBaselineSkipped.size > 0) {
+    log.warn('changes', 'baseline revert refused: target includes shadow-skipped file (cannot snapshot safely)', {
+      root,
+      skippedCount: preBaselineSkipped.size,
+    });
+    return { reverted: false, reason: 'conflict', revertedFiles: [] };
+  }
+
   const safetyHash = await host.shadow.snapshot(root, {
     sessionId: hostSessionId ?? touchedSids[touchedSids.length - 1],
     caller: 'runRevertSessionsToBaseline',
   });
+  releaseSafetyPin = acquireSnapshotPin(host, root, safetyHash);
   const safetyTs = Date.now();
   if (!safetyHash) {
     return { reverted: false, reason: 'snapshot-failed' };
@@ -1305,7 +1423,7 @@ export async function runRevertSessionsToBaseline(
   if (conflicts.length > 0 || loopError !== undefined) {
     const unrestoredAbs =
       revertedSet.size > 0
-        ? await rollbackRevertedFiles(host, root, safetyHash, revertedSet, postRevertStates, {
+        ? await rollbackRevertedFiles(host, root, safetyHash, revertedSet, revertedDeletedSet, postRevertStates, {
             sessionId: hostSessionId ?? touchedSids[touchedSids.length - 1],
             caller: 'runRevertSessionsToBaseline:rollback',
           })
@@ -1366,4 +1484,8 @@ export async function runRevertSessionsToBaseline(
     host.persist(hostSessionId);
   }
   return { reverted: true, revertedFiles };
+  } finally {
+    releaseSafetyPin();
+    releaseActiveOp();
+  }
 }

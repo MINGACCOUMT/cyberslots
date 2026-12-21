@@ -338,6 +338,7 @@ export function piModelViews(cliIdentity?: string): PiConfigModelView[] {
     provider: m.provider,
     modelID: m.modelID,
     displayName: m.displayName,
+    ...(m.baseUrl ? { baseUrl: m.baseUrl } : {}),
     contextWindow: m.contextWindow,
     reasoning: m.reasoning,
     efforts: m.thinkingLevels,

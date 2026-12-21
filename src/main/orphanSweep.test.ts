@@ -50,6 +50,12 @@ describe('PS_SCRIPT — 关键写法必须被锚住（删掉就静默回归）',
   it('击杀计数用真实退出码（$LASTEXITCODE），不无条件记为已杀', () => {
     expect(PS_SCRIPT).toContain('$LASTEXITCODE');
   });
+
+  it('覆盖 omp 原生与 npm+bun RPC 宿主模式，且绝不盲杀全用户共享 __omp_worker_daemon', () => {
+    expect(PS_SCRIPT).toContain('*omp*--mode rpc-ui*');
+    expect(PS_SCRIPT).toContain('*@oh-my-pi*pi-coding-agent*--mode rpc-ui*');
+    expect(PS_SCRIPT).not.toContain('__omp_worker_daemon');
+  });
 });
 
 describe('parseSweepOutcome — 失败形态必须判为未可信执行（ran:false）', () => {

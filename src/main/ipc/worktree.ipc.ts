@@ -21,7 +21,8 @@ import type {
 import { IPC } from '@shared/ipc';
 import { redactAppSettingsForRenderer } from '@shared/stt';
 import { DialogDirKey, rememberDirFrom, withRememberedDir } from '../dialogDir';
-import { inlineImageDataUrl } from '../engine/attachments';
+import { inlineImageDataUrlAsync } from '../engine/attachments';
+import { projectMetaForBroadcast } from '../engine/session/sessionTypes';
 import { clearWatcher, initFileWatcher, setWatchedFiles } from '../fs/fileWatcher';
 import { replaceWorkspaceText } from '../fs/fsReplace';
 import { copyEntry, createEntry, deleteEntry, detectOpeners, gitBaseContent, gitStatusWithIgnored, importPaths, isDirectory, listTree, moveEntry, openIn, pathExists, readFilePreview, renameEntry, resolveSessionWorkspaceFile, saveTempAttachment, searchWorkspaceText, writeFileChecked } from '../fs/fsService';
@@ -40,12 +41,19 @@ export function registerWorktreeIpc({ sessions, settings, apps }: IpcRegisterCon
   handle(IPC.worktreeMergeDispatch, (_e, req: WorktreeMergeDispatchRequest) => apps.worktree.mergeDispatch(req));
   handle(IPC.worktreePendingSummary, () => apps.worktree.pendingSummary());
   handle(IPC.worktreeQuickCommit, (_e, req: { sessionId: string; title: string }) => apps.worktree.quickCommit(req));
-  handle(IPC.worktreeMigrate, (_e, req: WorktreeMigrateRequest) => apps.worktree.migrate(req));
+  handle(IPC.worktreeMigrate, async (_e, req: WorktreeMigrateRequest) => {
+    const res = await apps.worktree.migrate(req);
+    return { ...res, meta: projectMetaForBroadcast(res.meta) };
+  });
   handle(IPC.worktreeIsolatePrecheck, (_e, req: WorktreeIsolatePrecheckRequest) => apps.worktree.isolatePrecheck(req));
-  handle(IPC.worktreeBranchToWorktree, (_e, req: WorktreeBranchToWorktreeRequest) => apps.worktree.branchToWorktree(req));
-  handle(IPC.worktreeImplementPlanInWorktree, (_e, req: WorktreeImplementPlanRequest) =>
-    apps.worktree.implementPlanInWorktree(req),
-  );
+  handle(IPC.worktreeBranchToWorktree, async (_e, req: WorktreeBranchToWorktreeRequest) => {
+    const res = await apps.worktree.branchToWorktree(req);
+    return { ...res, meta: projectMetaForBroadcast(res.meta) };
+  });
+  handle(IPC.worktreeImplementPlanInWorktree, async (_e, req: WorktreeImplementPlanRequest) => {
+    const res = await apps.worktree.implementPlanInWorktree(req);
+    return { ...res, meta: projectMetaForBroadcast(res.meta) };
+  });
   // 隔离工作区管理界面（契约 370）：编排（含会话台账反查）收口在 WorktreeAppService。
   handle(IPC.worktreeManageList, () => apps.worktree.manageList());
   handle(IPC.worktreeManageRemoveCheckout, (_e, req: { path: string; force?: boolean }) =>
@@ -70,7 +78,11 @@ export function registerWorktreeIpc({ sessions, settings, apps }: IpcRegisterCon
   );
   handle(IPC.sessionWorkspaceUpdate, async (_e, req: SessionWorkspaceUpdateRequest) => {
     const res = await apps.workspaceCatalog.sessionWorkspaceUpdate(req);
-    return { ...res, settings: redactAppSettingsForRenderer(res.settings) };
+    return {
+      ...res,
+      meta: projectMetaForBroadcast(res.meta),
+      settings: redactAppSettingsForRenderer(res.settings),
+    };
   });
 
   handle(IPC.dialogPickFolder, async (e) => {
@@ -149,5 +161,10 @@ export function registerWorktreeIpc({ sessions, settings, apps }: IpcRegisterCon
   handle(IPC.openIn, (_e, target: OpenTarget, path: string) => openIn(target, path));
   handle(IPC.openersDetect, (_e, force?: boolean) => detectOpeners(force));
   handle(IPC.attachmentSaveTemp, (_e, bytes: Uint8Array, ext: string) => saveTempAttachment(bytes, ext));
-  handle(IPC.attachmentDataUrl, (_e, path: string) => inlineImageDataUrl(path) ?? null);
+  handle(IPC.attachmentDataUrl, async (_e, path: string) =>
+    (await inlineImageDataUrlAsync(path, DESKTOP_IMAGE_INLINE_MAX_BYTES)) ?? null,
+  );
 }
+
+/** 桌面端内联图片预览原始字节上限（防数十 MB 图片经 IPC base64 撑爆内存）。 */
+const DESKTOP_IMAGE_INLINE_MAX_BYTES = 10 * 1024 * 1024;

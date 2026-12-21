@@ -28,17 +28,38 @@ import {
 
 /**
  * ChangesFlightCoordinator — 会话变更清单并发请求单飞去重器（脱离纯内存持久化中心，避免 store 持有 Promise）。
- * 会话销毁或 tombstoned 时拒绝新请求并立即清理在途登记表。
+ * 硬约束：每会话同一时刻最多 1 个在途 IPC。
+ * - 同 key 并发复用同一在途 Promise；
+ * - 不同 key（如刷新代次递增）不再穿透并发发请求，而是合并为单条 trailing 补拉，
+ *   待在途落地后执行一次，既保新鲜度又杜绝慢请求期间 IPC 堆积。
  */
+interface SessionFlightState {
+  activeKey: string;
+  activePromise: Promise<SessionChangeEntry[]>;
+  pending?: {
+    key: string;
+    fetcher: () => Promise<SessionChangeEntry[]>;
+    promise: Promise<SessionChangeEntry[]>;
+    resolve: (entries: SessionChangeEntry[]) => void;
+    reject: (err: unknown) => void;
+  };
+}
+
 class ChangesFlightCoordinator {
-  private readonly flightsBySession = new Map<string, Map<string, Promise<SessionChangeEntry[]>>>();
+  private readonly flightsBySession = new Map<string, SessionFlightState>();
 
   clearSession(sessionId: string): void {
+    const cur = this.flightsBySession.get(sessionId);
     this.flightsBySession.delete(sessionId);
+    if (cur?.pending) cur.pending.resolve([]);
   }
 
   clearAll(): void {
+    const all = [...this.flightsBySession.values()];
     this.flightsBySession.clear();
+    for (const cur of all) {
+      if (cur.pending) cur.pending.resolve([]);
+    }
   }
 
   fetchDeduped(
@@ -49,22 +70,55 @@ class ChangesFlightCoordinator {
     if (isSessionMemoryDeleted(sessionId)) {
       return Promise.resolve([]);
     }
-    let bucket = this.flightsBySession.get(sessionId);
-    const existing = bucket?.get(inflightKey);
-    if (existing) return existing;
-    if (!bucket) {
-      bucket = new Map();
-      this.flightsBySession.set(sessionId, bucket);
-    }
-    const promise = fetcher().finally(() => {
-      const cur = this.flightsBySession.get(sessionId);
-      if (cur?.get(inflightKey) === promise) {
-        cur.delete(inflightKey);
-        if (cur.size === 0) this.flightsBySession.delete(sessionId);
+    const existing = this.flightsBySession.get(sessionId);
+    if (existing) {
+      if (existing.activeKey === inflightKey) return existing.activePromise;
+      if (existing.pending) {
+        existing.pending.key = inflightKey;
+        existing.pending.fetcher = fetcher;
+        return existing.pending.promise;
       }
-    });
-    bucket.set(inflightKey, promise);
-    return promise;
+      const { promise, resolve, reject } = Promise.withResolvers<SessionChangeEntry[]>();
+      existing.pending = { key: inflightKey, fetcher, promise, resolve, reject };
+      return promise;
+    }
+
+    let state!: SessionFlightState;
+    const run = (key: string, fn: () => Promise<SessionChangeEntry[]>): Promise<SessionChangeEntry[]> => {
+      let raw: Promise<SessionChangeEntry[]>;
+      try {
+        raw = Promise.resolve(fn());
+      } catch (err) {
+        raw = Promise.reject(err);
+      }
+      const active = raw.finally(() => {
+        if (this.flightsBySession.get(sessionId) !== state) return;
+        const next = state.pending;
+        if (next) {
+          state.pending = undefined;
+          if (isSessionMemoryDeleted(sessionId)) {
+            this.flightsBySession.delete(sessionId);
+            next.resolve([]);
+            return;
+          }
+          state.activeKey = next.key;
+          const nextPromise = run(next.key, next.fetcher);
+          state.activePromise = nextPromise;
+          nextPromise.then(next.resolve, next.reject);
+          return;
+        }
+        this.flightsBySession.delete(sessionId);
+      });
+      return active;
+    };
+
+    state = {
+      activeKey: inflightKey,
+      activePromise: Promise.resolve([]),
+    };
+    this.flightsBySession.set(sessionId, state);
+    state.activePromise = run(inflightKey, fetcher);
+    return state.activePromise;
   }
 }
 

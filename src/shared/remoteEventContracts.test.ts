@@ -264,15 +264,21 @@ const EXPECTED: Record<string, ExpectedContract> = {
     replayKind: 'global-idempotent',
     sync: { lane: 'sessionLinks', keyFields: [], authoritative: true },
   },
+  'prompts.changed': {
+    delivery: 'broadcast',
+    payloadKind: 'invalidation',
+    consumer: 'store',
+    replayKind: 'global-idempotent',
+  },
 };
 
 const ALL_METHODS = Object.keys(EXPECTED);
 
 describe('REMOTE_EVENT_CONTRACTS · 全量契约表', () => {
-  it('恰好 35 条事件，方法与期望表一一对应且列表冻结', () => {
-    expect(REMOTE_EVENT_METHODS).toHaveLength(35);
-    expect(ALL_METHODS).toHaveLength(35);
-    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(35);
+  it('恰好 36 条事件，方法与期望表一一对应且列表冻结', () => {
+    expect(REMOTE_EVENT_METHODS).toHaveLength(36);
+    expect(ALL_METHODS).toHaveLength(36);
+    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(36);
     expect(Object.isFrozen(REMOTE_EVENT_METHODS)).toBe(true);
     expect([...REMOTE_EVENT_METHODS].sort()).toEqual([...ALL_METHODS].sort());
     expect(Object.keys(REMOTE_EVENT_CONTRACTS).sort()).toEqual([...ALL_METHODS].sort());

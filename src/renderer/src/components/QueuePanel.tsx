@@ -129,9 +129,16 @@ export function QueuePanel({
   if (queue.length === 0) return null;
 
   return (
-    <div className={`queue-rail-shell border-b border-line bg-bg-panel/60${compact ? ' flex min-h-0 shrink flex-col' : ''}`}>
+    <div
+      className={
+        compact
+          ? 'queue-rail-shell flex min-h-0 shrink flex-col border-b border-line/45 bg-bg-panel/35'
+          : 'queue-rail-shell border-b border-line bg-bg-panel/60'
+      }
+    >
       {/* 行条网格（设计 1）：行首 16px 类别图标 → 标题 36px → 内联箭头，左右对称 12px。 */}
       <RailHeaderRow
+        compact={compact}
         icon={<Clock size={13} strokeWidth={2} />}
         iconTone="text-ink-soft"
         title={
@@ -156,7 +163,7 @@ export function QueuePanel({
             followQueueTailRef.current =
               el.scrollHeight > el.clientHeight + 1 && el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
           }}
-          className={`overflow-x-hidden overflow-y-auto overscroll-contain scroll-quiet pb-1 [scrollbar-gutter:stable]${compact ? ' h-full min-h-0' : ''}`}
+          className={`overflow-x-hidden overflow-y-auto overscroll-contain scroll-quiet ${compact ? 'pb-0.5' : 'pb-1'} [scrollbar-gutter:stable]${compact ? ' h-full min-h-0' : ''}`}
           style={{
             maxHeight: compact ? QUEUE_COMPACT_LIST_MAX_HEIGHT : QUEUE_LIST_MAX_HEIGHT,
             scrollbarGutter: 'stable',
@@ -174,7 +181,11 @@ export function QueuePanel({
                 if (dragFrom.current !== null && dragFrom.current !== i) moveQueued(sessionId, dragFrom.current, i);
                 dragFrom.current = null;
               }}
-              className={railRowClass('queue-row-in group py-1', { scrollGutter: true })}
+              className={
+                compact
+                  ? 'queue-row-in group flex w-full items-center gap-2 py-0.5 pl-[11px] pr-1.5 text-left transition hover:bg-bg-hover/50'
+                  : railRowClass('queue-row-in group py-1', { scrollGutter: true })
+              }
             >
               <RailLeadIcon>
                 <GripVertical size={13} className="cursor-grab text-ink-faint/60 group-hover:text-ink-faint" />

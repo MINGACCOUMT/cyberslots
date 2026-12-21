@@ -295,6 +295,9 @@ export interface SessionRuntimeView {
     labels?: Record<string, string>;
     providers?: Record<string, string>;
     providerNames?: Record<string, string>;
+    providerBaseUrls?: Record<string, string>;
+    modelBaseUrls?: Record<string, string>;
+    endpointBaseUrl?: string;
     /** 三态权威判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪或旧宿主。 */
     multiProvider?: boolean;
     pending?: boolean;

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -550,4 +551,327 @@ describe('ShadowGit Checked API & 深层连通性核验', () => {
       expect(readFileSync(outsideDelete, 'utf8')).toBe('OUTSIDE_KEEP_DELETE\n');
     },
   );
+});
+
+describe('ShadowGit 空间治理：纯 --git-dir GC、空索引回收、大文件与媒体前置过滤', () => {
+  const spaceWork = join(userData, 'space-governance');
+
+  beforeAll(() => {
+    mkdirSync(spaceWork, { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(spaceWork, { recursive: true, force: true });
+  });
+
+  it('工作区目录已物理删除时 gc 仍纯 --git-dir 成功完成；kept=0 清空僵尸 index 释放大对象且保留仓库目录', async () => {
+    const root = join(spaceWork, 'deleted-root-gc');
+    mkdirSync(root, { recursive: true });
+    const git = new ShadowGit();
+    git.limits = { maxFiles: 1000, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 10 * 1024 * 1024, allowDriveRoot: true };
+
+    // 写入 256KB 随机不可压缩字节，拍快照进入 index 与 pack
+    const payload = randomBytes(256 * 1024);
+    writeFileSync(join(root, 'data.bin'), payload);
+    const snap = await git.snapshot(root);
+    expect(snap).toMatch(/^[0-9a-f]{40}$/);
+
+    // 模拟已删 worktree：物理删除 root 目录
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+
+    // 1. 若 canClearEmptyIndex 返回 false（在途回合保护），kept=0 不得清空 index
+    const held = await git.gc(root, [], { canClearEmptyIndex: () => false });
+    expect(held).not.toBeNull();
+    expect(held!.afterBytes).toBeGreaterThan(200 * 1024);
+
+    // 2. 允许清空僵尸 index 时，kept=0 清空 index + gc --prune=now 释放大对象且不删目录（契约 501）
+    const freed = await git.gc(root, [], { canClearEmptyIndex: () => true });
+    expect(freed).not.toBeNull();
+    expect(freed!.afterBytes).toBeLessThan(64 * 1024);
+    expect(existsSync(join(userData, 'shadow-git', ShadowGit.repoNameFor(root), 'HEAD'))).toBe(true);
+  });
+
+  it('skipIfUnchanged=true 在 refs 无变化且已单包无松散对象时跳过重打；repo-too-large 压回后自动触发 onRecovered', async () => {
+    const root = join(spaceWork, 'gc-unchanged-recover');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'a.txt'), 'v1\n');
+    const git = new ShadowGit();
+    git.limits = { maxFiles: 1000, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 10 * 1024 * 1024, allowDriveRoot: true };
+    const snap = await git.snapshot(root);
+    expect(snap).toBeTruthy();
+
+    const first = await git.gc(root, [snap!]);
+    expect(first?.skippedUnchanged).toBeUndefined();
+
+    const second = await git.gc(root, [snap!], { skipIfUnchanged: true });
+    expect(second?.skippedUnchanged).toBe(true);
+
+    // 模拟 repo-too-large 拒绝态后，放宽 maxRepoBytes 并执行 gc → 自动恢复触发 onRecovered
+    const recovered: string[] = [];
+    git.onRecovered = (r) => recovered.push(r);
+    git.limits = { ...git.limits, maxRepoBytes: 1 };
+    const refuse = Reflect.get(git, 'refuse') as (r: string, ref: { reason: string; bytes?: number }) => Promise<void>;
+    await refuse.call(git, root, { reason: 'repo-too-large', bytes: 999_999 });
+    expect(git.refusalReason(root)?.reason).toBe('repo-too-large');
+
+    git.limits = { ...git.limits, maxRepoBytes: 10 * 1024 * 1024 };
+    await git.gc(root, [snap!]);
+    expect(git.refusalReason(root)).toBeNull();
+    expect(recovered).toEqual([root]);
+  });
+
+  it('maxFileBytes 与窄媒体过滤同时覆盖 snapshot、stageForDiff 与 assessVisibleSet；已跟踪涨超原地冻结零假 D；不污染 info/exclude 与 checkIgnored', async () => {
+    const root = join(spaceWork, 'max-file-bytes');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'small.ts'), 'export const x = 1;\n');
+    writeFileSync(join(root, 'huge-bin'), Buffer.alloc(8192, 0x41));
+    writeFileSync(join(root, 'clip.mp4'), Buffer.alloc(128, 0x42));
+    writeFileSync(join(root, 'app.log'), 'line1\n');
+
+    const git = new ShadowGit();
+    // maxBytes=4096 小于 huge-bin(8192)：验证 assessVisibleSet 与快照同源跳过超限大文件，不误判 too-large 毁仓
+    git.limits = { maxFiles: 100, maxBytes: 4096, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 4096, allowDriveRoot: true };
+
+    const snap1 = await git.snapshot(root);
+    expect(snap1).toMatch(/^[0-9a-f]{40}$/);
+    expect(git.refusalReason(root)).toBeNull();
+
+    // huge-bin 与 clip.mp4 未进入快照树
+    const inTree = await git.pathsInTree(root, snap1!, ['small.ts', 'huge-bin', 'clip.mp4', 'app.log']);
+    expect(inTree.ok).toBe(true);
+    expect([...inTree.present].sort()).toEqual(['app.log', 'small.ts']);
+
+    // 无路径限定 diffStatChecked（stageForDiff）同样不得把 huge-bin / clip.mp4 吸回库
+    const stat1 = await git.diffStatChecked(root, snap1!);
+    expect(stat1.ok).toBe(true);
+    expect(stat1.changes.size).toBe(0);
+
+    // checkIgnored 保持干净（不把 huge-bin/clip.mp4 伪造成 .gitignore 忽略，契约 737）
+    const ign = await git.checkIgnored(root, ['huge-bin', 'clip.mp4']);
+    expect(ign.ok).toBe(true);
+    expect(ign.states.get('huge-bin')).toBe('not-ignored');
+    expect(ign.states.get('clip.mp4')).toBe('not-ignored');
+
+    // 已跟踪的 app.log 涨超 maxFileBytes：原地冻结在 index 旧版本，零假 D，不写新大 blob
+    writeFileSync(join(root, 'app.log'), Buffer.alloc(8192, 0x43));
+    const statGrown = await git.diffStatChecked(root, snap1!);
+    expect(statGrown.ok).toBe(true);
+    expect(statGrown.changes.has('app.log')).toBe(false);
+
+    // 真删 app.log 后仍正常报告 deleted
+    rmSync(join(root, 'app.log'));
+    const statDel = await git.diffStatChecked(root, snap1!);
+    expect(statDel.ok).toBe(true);
+    expect(statDel.changes.get('app.log')?.status).toBe('deleted');
+
+    // 预存的 huge-bin 后来缩回阈值以内，checkShadowSkipped 仍命中 skipped-paths 持久化台账（契约 738）
+    writeFileSync(join(root, 'huge-bin'), 'shrunk\n');
+    const skipCheck = await git.checkShadowSkipped(root, ['huge-bin', 'small.ts']);
+    expect(skipCheck.ok).toBe(true);
+    expect(skipCheck.skipped.has('huge-bin')).toBe(true);
+    expect(skipCheck.skipped.has('small.ts')).toBe(false);
+  });
+
+  it('ensure 对已有老仓前置快扫 objects/pack 拦截 repo-too-large（保库不销毁）', async () => {
+    const root = join(spaceWork, 'ensure-pack-precheck');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'a.bin'), Buffer.alloc(128 * 1024, 0x55));
+    const warm = new ShadowGit();
+    warm.limits = { maxFiles: 100, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 1024 ** 2, allowDriveRoot: true };
+    const snap = await warm.snapshot(root);
+    expect(snap).toBeTruthy();
+    await warm.gc(root, [snap!]); // 打出 .pack 文件
+
+    const cold = new ShadowGit();
+    cold.limits = { maxFiles: 100, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 10, maxFileBytes: 1024 ** 2, allowDriveRoot: true };
+    await expect(cold.snapshot(root)).resolves.toBeNull();
+    expect(cold.refusalReason(root)?.reason).toBe('repo-too-large');
+    // 保库不销毁
+    expect(existsSync(join(userData, 'shadow-git', ShadowGit.repoNameFor(root), 'HEAD'))).toBe(true);
+  });
+
+  it('destroyRepo 支持大写 hex、彻底重置内存状态并触发 onRecovered；删除后可无痛重建，不存在目录返回 0', async () => {
+    const root = join(spaceWork, 'destroy-repo-reset');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'a.txt'), 'hello\n');
+    const git = new ShadowGit();
+    git.limits = { maxFiles: 100, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 1024 ** 2, allowDriveRoot: true };
+    const snap1 = await git.snapshot(root);
+    expect(snap1).toMatch(/^[0-9a-f]{40}$/);
+
+    // 注入 snapshot-failed 态后以大写 hex 调 destroyRepo
+    const recovered: string[] = [];
+    git.onRecovered = (r) => recovered.push(r);
+    const recordAddFailure = Reflect.get(git, 'recordAddFailure') as (
+      r: string,
+      o: { scoped: boolean; lockBlocked: boolean; stderr: string },
+    ) => void;
+    recordAddFailure.call(git, root, { scoped: false, lockBlocked: true, stderr: 'locked' });
+    expect(git.refusalReason(root)?.reason).toBe('snapshot-failed');
+    expect(git.hadRecentDiffFailure(root)).toBe(true);
+
+    const upperName = ShadowGit.repoNameFor(root).toUpperCase();
+    const freed = await git.destroyRepo(upperName);
+    expect(freed).toBeGreaterThan(0);
+    expect(existsSync(join(userData, 'shadow-git', ShadowGit.repoNameFor(root)))).toBe(false);
+    expect(git.refusalReason(root)).toBeNull();
+    expect(git.hadRecentDiffFailure(root)).toBe(false);
+    expect(recovered).toEqual([root]);
+
+    // 再次删除已不存在的目录返回 0
+    expect(await git.destroyRepo(upperName)).toBe(0);
+
+    // 后续 snapshot 无痛重建新仓
+    writeFileSync(join(root, 'b.txt'), 'rebuilt\n');
+    const snap2 = await git.snapshot(root);
+    expect(snap2).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('已跟踪媒体文件真删盘可正常出栈并报 deleted；scoped 目录路径可展开子文件；gitEnv 固定 LC_ALL=C', async () => {
+    const root = join(spaceWork, 'tracked-media-and-scoped-dir');
+    mkdirSync(join(root, 'sub'), { recursive: true });
+    writeFileSync(join(root, 'sub', 'x.ts'), 'export const x = 1;\n');
+    writeFileSync(join(root, 'legacy.mp4'), Buffer.alloc(64, 0x11));
+
+    const git = new ShadowGit();
+    git.limits = { maxFiles: 100, maxBytes: 1024 ** 3, minFreeBytes: 0, maxRepoBytes: 0, maxFileBytes: 1024 ** 2, allowDriveRoot: true };
+
+    // 验证 gitEnv 固定 LC_ALL=C / LANGUAGE=C
+    const gitEnv = (Reflect.get(git, 'gitEnv') as () => NodeJS.ProcessEnv).call(git);
+    expect(gitEnv.LC_ALL).toBe('C');
+    expect(gitEnv.LANGUAGE).toBe('C');
+
+    const baseSnap = await git.snapshot(root);
+    expect(baseSnap).toBeTruthy();
+
+    // 模拟升级前老仓 index 中已跟踪的 legacy.mp4
+    const gitdir = join(userData, 'shadow-git', ShadowGit.repoNameFor(root));
+    execFileSync('git', ['--git-dir', gitdir, '--work-tree', root, 'add', '-f', '--', 'legacy.mp4'], { cwd: root });
+    const withMedia = execFileSync('git', ['--git-dir', gitdir, 'write-tree'], { cwd: gitdir, encoding: 'utf8' }).trim();
+
+    // 真删盘后 diffStat 必须正常报告 deleted 且从索引移除
+    rmSync(join(root, 'legacy.mp4'));
+    const statAfterDel = await git.diffStatChecked(root, withMedia);
+    expect(statAfterDel.ok).toBe(true);
+    expect(statAfterDel.changes.get('legacy.mp4')?.status).toBe('deleted');
+
+    // scoped 传目录路径 ['sub'] 必须展开暂存目录内的新增/修改文件
+    writeFileSync(join(root, 'sub', 'x.ts'), 'export const x = 2;\n');
+    writeFileSync(join(root, 'sub', 'y.ts'), 'export const y = 3;\n');
+    const scopedStat = await git.diffStatChecked(root, baseSnap!, ['sub']);
+    expect(scopedStat.ok).toBe(true);
+    expect(scopedStat.changes.get('sub/x.ts')?.status).toBe('modified');
+    expect(scopedStat.changes.get('sub/y.ts')?.status).toBe('added');
+  });
+
+  it('gc 低磁盘预检跳过 kept>0 但按 64MiB 地板放行 kept=0；prune 失败保留既有 tmp_pack 与 skipped-paths', async () => {
+    const root = join(spaceWork, 'gc-low-disk-and-prune-fail');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'small.txt'), 'ok\n');
+    writeFileSync(join(root, 'huge.bin'), randomBytes(8192));
+
+    const git = new ShadowGit();
+    git.limits = { maxFiles: 100, maxBytes: 1024 ** 3, minFreeBytes: 512 * 1024 * 1024, maxRepoBytes: 0, maxFileBytes: 4096, allowDriveRoot: true };
+    const snap = await git.snapshot(root);
+    expect(snap).toBeTruthy();
+
+    // 模拟仅剩 100MiB（< 512MiB minFreeBytes，但 > 64MiB GC_EMPTY_MIN_FREE_BYTES）
+    const origFreeDiskBytes = Reflect.get(git, 'freeDiskBytes') as (fresh?: boolean) => number;
+    let fakeFreeBytes = 100 * 1024 * 1024;
+    Reflect.set(git, 'freeDiskBytes', () => fakeFreeBytes);
+    try {
+      const lowDisk = await git.gc(root, [snap!]);
+      expect(lowDisk?.skippedLowDisk).toBe(true);
+      // 低磁盘跳过时绝不得提前修改 refs/shadow/*（防止后续 skipIfUnchanged 误判 refsUnchanged 跳过大包）
+      const gitdir = join(userData, 'shadow-git', ShadowGit.repoNameFor(root));
+      const refsAfterLowDisk = execFileSync('git', ['--git-dir', gitdir, 'for-each-ref', 'refs/shadow/'], {
+        cwd: gitdir,
+        encoding: 'utf8',
+      }).trim();
+      expect(refsAfterLowDisk).toBe('');
+
+      // 低于 64MiB 地板时，即便 kept === 0 也必须触发 skippedLowDisk
+      fakeFreeBytes = 16 * 1024 * 1024;
+      const emptyLowDisk = await git.gc(root, [], { canClearEmptyIndex: () => true });
+      expect(emptyLowDisk?.skippedLowDisk).toBe(true);
+      fakeFreeBytes = 100 * 1024 * 1024;
+
+      // prune 失败场景：既有 tmp_pack_old、info/skipped-paths 与 info/gc-pending 必须保留，本轮新产 tmp_pack_new 必须被清除
+      const packDir = join(gitdir, 'objects', 'pack');
+      mkdirSync(packDir, { recursive: true });
+      const oldTmp = join(packDir, 'tmp_pack_old');
+      const newTmp = join(packDir, 'tmp_pack_new');
+      writeFileSync(oldTmp, 'old');
+
+      const origGit = Reflect.get(git, 'git') as (
+        gd: string,
+        r: string,
+        args: string[],
+        opts?: { timeoutMs?: number; workTree?: boolean },
+      ) => Promise<GitResult>;
+      Reflect.set(git, 'git', async (gd: string, r: string, args: string[], opts?: { timeoutMs?: number; workTree?: boolean }) => {
+        if (args[0] === 'gc') {
+          writeFileSync(newTmp, 'new');
+          return { code: 1, stdout: '', stderr: 'simulated gc fail', timedOut: false };
+        }
+        return origGit.call(git, gd, r, args, opts);
+      });
+      try {
+        await expect(git.gc(root, [], { canClearEmptyIndex: () => true })).rejects.toThrow(/prune failed/);
+      } finally {
+        Reflect.set(git, 'git', origGit);
+      }
+      expect(existsSync(oldTmp)).toBe(true);
+      expect(existsSync(newTmp)).toBe(false);
+      // gc-pending 脏标留存，防下次 skipIfUnchanged 跳过大包回收；成功后清除
+      expect(existsSync(join(gitdir, 'info', 'gc-pending'))).toBe(true);
+      // 契约 738：GC 失败时 info/skipped-paths 仍完好
+      expect(existsSync(join(gitdir, 'info', 'skipped-paths'))).toBe(true);
+      const skipRes = await git.checkShadowSkipped(root, ['huge.bin']);
+      expect(skipRes.ok).toBe(true);
+      expect(skipRes.skipped.has('huge.bin')).toBe(true);
+
+      // 恢复磁盘并拍 snap2 / snap3（让 snap2 不再留在 .git/index cache-tree 中，成为真正可裁剪的中间树）
+      fakeFreeBytes = 4 * 1024 * 1024 * 1024;
+      writeFileSync(join(root, 'small.txt'), 'ok-v2\n');
+      const snap2 = await git.snapshot(root);
+      writeFileSync(join(root, 'small.txt'), 'ok-v3\n');
+      const snap3 = await git.snapshot(root);
+      expect(snap2).toBeTruthy();
+      expect(snap3).toBeTruthy();
+      expect(snap2).not.toBe(snap);
+      expect(snap3).not.toBe(snap2);
+
+      // 首次成功 GC：单包紧凑态（refs=[snap, snap2, snap3]，loose=0, packs=1）
+      const compacted = await git.gc(root, [snap!, snap2!, snap3!]);
+      expect(compacted?.skippedUnchanged).toBeUndefined();
+      expect(existsSync(join(gitdir, 'info', 'gc-pending'))).toBe(false);
+      // 验证基线：无变更时 skipIfUnchanged 确实短路返回 skippedUnchanged: true
+      const alreadyCompact = await git.gc(root, [snap!, snap2!, snap3!], { skipIfUnchanged: true });
+      expect(alreadyCompact?.skippedUnchanged).toBe(true);
+
+      // 再次缩减保活集至 [snap, snap3] 且让 git gc 失败：此时 update-ref 已同步 refs 且落盘 gc-pending，单包仍处于 isAlreadyCompact=true
+      Reflect.set(git, 'git', async (gd: string, r: string, args: string[], opts?: { timeoutMs?: number; workTree?: boolean }) => {
+        if (args[0] === 'gc') {
+          return { code: 1, stdout: '', stderr: 'simulated gc fail 2', timedOut: false };
+        }
+        return origGit.call(git, gd, r, args, opts);
+      });
+      try {
+        await expect(git.gc(root, [snap!, snap3!])).rejects.toThrow(/prune failed/);
+      } finally {
+        Reflect.set(git, 'git', origGit);
+      }
+      expect(existsSync(join(gitdir, 'info', 'gc-pending'))).toBe(true);
+
+      // 此时 refsUnchanged===true 且 isAlreadyCompact===true，唯一能阻断 skipIfUnchanged 的就是 gc-pending！
+      const recovered = await git.gc(root, [snap!, snap3!], { skipIfUnchanged: true });
+      expect(recovered?.skippedUnchanged).toBeUndefined();
+      expect(existsSync(join(gitdir, 'info', 'gc-pending'))).toBe(false);
+      expect(await git.hasSnapshot(root, snap2!)).toBe(false);
+    } finally {
+      Reflect.set(git, 'freeDiskBytes', origFreeDiskBytes);
+    }
+  });
 });

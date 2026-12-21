@@ -182,6 +182,11 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
   useEffect(() => {
     if (settingsTreeMiniWidth !== undefined) setTreePreviewWidth(clampPane(settingsTreeMiniWidth, TREE_MINI_MIN, TREE_MINI_MAX));
   }, [settingsTreeMiniWidth]);
+  // 懒挂载 FileTree：直开「变更」Tab 不提前拉树；首次进入「文件」Tab 后常驻保持滚动/展开态。
+  const [filesEverShown, setFilesEverShown] = useState(tab === 'files');
+  useEffect(() => {
+    if (tab === 'files') setFilesEverShown(true);
+  }, [tab]);
 
   // workspace 非持久核心态（revertConflicts / fsProbeNonce / narrowShowList / externalDiffGate）
   // 统一存 rightPanelMemoryStore Tier A，并经 workspaceSignalRev 在跨异步/切换时即时刷新。
@@ -734,63 +739,66 @@ export default function WorkspacePanel({ sessionId, roots, activeRoot, tab, tree
         }${listWidthTransition ? ` ${listWidthTransition}` : ''}`}
         style={{ width: listPaneHidden ? 0 : effectiveTreeWidth }}
       >
-        {/* 文件↔变更切换：keyed wrapper 保证每次切换重播 panel-in 滑入动画
-            （FileTree/ChangesList 本就随三元切换卸载重挂，动画不引入额外状态损失） */}
+        {/* 文件↔变更切换：FileTree 常驻挂载并以 hidden 切显隐，避免切 Tab 反复卸载重挂重拉 fs:git-status */}
         <div
-          key={tab}
           data-workspace-list-inner=""
-          className={`panel-in flex h-full min-h-0 shrink-0 flex-col${
+          className={`flex h-full min-h-0 shrink-0 flex-col${
             hasPreview && mode !== 'single' ? ' border-r border-line/45' : ''
           }`}
           style={hasPreview && expandedListWidth > 0 ? { width: expandedListWidth } : undefined}
         >
-          {tab === 'files' ? (
-            <FileTree
-              roots={roots}
-              activeRoot={activeRoot ?? roots[0] ?? ''}
-              activePath={activePath}
-              dirtyPaths={dirtyPaths}
-              revealRequest={revealRequest}
-              hidden={hidden || tab !== 'files' || listPaneHidden}
-              onOpenFile={(p) => {
-                setNarrowShowList(false);
-                const curView = useChatStore.getState().workspaceViews[sessionId];
-                setWorkspaceView(
-                  sessionId,
-                  openFileTab(curView, { path: p }, { root: findOwnerRoot(p, roots, sessionId), sessionId }),
-                );
-              }}
-              sessionId={sessionId}
-              onAddTerminal={onAddTerminal}
-              canCollapseList={hasPreview && mode !== 'single'}
-              onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'files')}
-              showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
-              onBackToPreview={() => setNarrowShowList(false)}
-            />
-          ) : (
-            <ChangesList
-              changes={changes}
-              loading={changesLoading}
-              sessionId={sessionId}
-              roots={roots}
-              activePath={openDiff?.path ?? null}
-              conflicts={revertConflicts}
-              hidden={hidden || tab !== 'changes' || listPaneHidden}
-              onRevert={(path) => doRevert(path)}
-              onDismissConflicts={() => writeRevertConflictsMemory(sessionId, [])}
-              onOpen={(p, accepted) => {
-                setNarrowShowList(false);
-                setWorkspaceView(sessionId, { diff: { path: p, external: false, accepted } });
-              }}
-              onRefresh={onRefreshChanges}
-              detailOpen={hasPreview}
-              panelWidth={effectiveTreeWidth}
-              readOnly={archived}
-              canCollapseList={hasPreview && mode !== 'single'}
-              onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'changes')}
-              showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
-              onBackToPreview={() => setNarrowShowList(false)}
-            />
+          {filesEverShown && (
+            <div className={tab === 'files' ? 'panel-in flex h-full min-h-0 flex-col' : 'hidden'}>
+              <FileTree
+                roots={roots}
+                activeRoot={activeRoot ?? roots[0] ?? ''}
+                activePath={activePath}
+                dirtyPaths={dirtyPaths}
+                revealRequest={revealRequest}
+                hidden={hidden || tab !== 'files' || listPaneHidden}
+                onOpenFile={(p) => {
+                  setNarrowShowList(false);
+                  const curView = useChatStore.getState().workspaceViews[sessionId];
+                  setWorkspaceView(
+                    sessionId,
+                    openFileTab(curView, { path: p }, { root: findOwnerRoot(p, roots, sessionId), sessionId }),
+                  );
+                }}
+                sessionId={sessionId}
+                onAddTerminal={onAddTerminal}
+                canCollapseList={hasPreview && mode !== 'single'}
+                onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'files')}
+                showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
+                onBackToPreview={() => setNarrowShowList(false)}
+              />
+            </div>
+          )}
+          {tab !== 'files' && (
+            <div key={tab} className="panel-in flex h-full min-h-0 flex-col">
+              <ChangesList
+                changes={changes}
+                loading={changesLoading}
+                sessionId={sessionId}
+                roots={roots}
+                activePath={openDiff?.path ?? null}
+                conflicts={revertConflicts}
+                hidden={hidden || tab !== 'changes' || listPaneHidden}
+                onRevert={(path) => doRevert(path)}
+                onDismissConflicts={() => writeRevertConflictsMemory(sessionId, [])}
+                onOpen={(p, accepted) => {
+                  setNarrowShowList(false);
+                  setWorkspaceView(sessionId, { diff: { path: p, external: false, accepted } });
+                }}
+                onRefresh={onRefreshChanges}
+                detailOpen={hasPreview}
+                panelWidth={effectiveTreeWidth}
+                readOnly={archived}
+                canCollapseList={hasPreview && mode !== 'single'}
+                onCollapseList={() => toggleWorkspaceListCollapsed(sessionId, 'changes')}
+                showPreviewToggle={hasPreview && mode === 'single' && narrowShowList}
+                onBackToPreview={() => setNarrowShowList(false)}
+              />
+            </div>
           )}
         </div>
       </aside>

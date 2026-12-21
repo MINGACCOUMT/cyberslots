@@ -916,4 +916,100 @@ describe('ModelPicker opencode 默认模型解析与目录入口（C1）', () =>
     root.unmount();
     container.remove();
   });
+
+  it('★ 方案 Y：默认关闭 Host 时零域名露出（悬停 Tip 可见），开启 showProviderHost 后仪表盘副行展示脱敏 host', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'pi', modelId: 'relay/deepseek-flash' }],
+      ui: {
+        [SID]: {
+          ...uiWithModels(),
+          models: {
+            current: 'relay/deepseek-flash',
+            available: ['relay/deepseek-flash'],
+          },
+        },
+      },
+      settings: { language: 'zh', composerLayout: { desktop: { showSingleProvider: true } } } as never,
+      piModels: [
+        {
+          slug: 'relay/deepseek-flash',
+          provider: 'relay',
+          modelID: 'deepseek-flash',
+          displayName: 'DeepSeek Flash',
+          baseUrl: 'https://relay-a.example.com/v1',
+          efforts: ['low', 'high'],
+        },
+      ] as never,
+      ompCatalog: null,
+      opencodeCatalog: null,
+      codexCatalog: [],
+      kimiModels: [],
+      claudeModelLabels: {},
+      efforts: {},
+    });
+
+    const { container, root } = mountPicker();
+    await act(async () => {
+      root.render(<ModelPicker sessionId={SID} />);
+    });
+    const trigger = container.querySelector('button')!;
+    // always 模式下单 Provider 也显示 provider 前缀
+    expect(trigger.querySelector('[data-model-pill-provider]')?.textContent).toBe('relay');
+    expect(trigger.querySelector('[data-model-pill-name]')?.textContent).toBe('DeepSeek Flash');
+
+    // 打开仪表盘：默认 showProviderHost=false → 无常驻 host 副行
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-model-dashboard-host]')).toBeNull();
+
+    // 悬停胶囊无需溢出即可在 Tip 中看到脱敏 origin（不含 /v1 路径）
+    const pillSpan = trigger.querySelector('[data-model-pill-name]')!;
+    act(() => {
+      pillSpan.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const tipText = document.body.querySelector('[role="tooltip"]')?.textContent ?? '';
+    expect(tipText).toContain('https://relay-a.example.com');
+    expect(tipText).not.toContain('/v1');
+
+    // 开启 showProviderHost=true → 仪表盘标题下方显示脱敏 host
+    await act(async () => {
+      useChatStore.setState({
+        settings: {
+          language: 'zh',
+          composerLayout: { desktop: { showSingleProvider: true, showProviderHost: true } },
+        } as never,
+      });
+    });
+    expect(document.querySelector('[data-model-dashboard-host]')?.textContent).toBe('relay-a.example.com');
+
+    // 切到 never 模式后悬停胶囊：Tip 首行仅显示模型短名，绝不拼出 provider 前缀
+    act(() => {
+      pillSpan.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    });
+    await act(async () => {
+      useChatStore.setState({
+        settings: {
+          language: 'zh',
+          composerLayout: { desktop: { showModelProvider: false } },
+        } as never,
+      });
+    });
+    act(() => {
+      pillSpan.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const neverTipText = document.body.querySelector('[role="tooltip"]')?.textContent ?? '';
+    expect(neverTipText).toContain('DeepSeek Flash');
+    expect(neverTipText).not.toContain('relay/DeepSeek Flash');
+    expect(neverTipText).toContain('https://relay-a.example.com');
+
+    root.unmount();
+    container.remove();
+  });
 });

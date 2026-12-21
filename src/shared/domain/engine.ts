@@ -375,6 +375,8 @@ export interface KimiConfigModel {
   alias: string;
   model: string;
   maxContextSize?: number;
+  /** 模型级脱敏公开端点 origin（按上游 `model.base_url ?? provider.base_url ?? 子表 endpoint` 优先级解析，仅保留 origin）。 */
+  baseUrl?: string;
   /** 思考深度面板值域（config.toml support_efforts 合成，对齐 kimi CLI
    *  buildThinkingOption：always_thinking 模型无 off 行；无档位声明或仅
    *  单值 = 无可选 → 缺省，控件隐藏）。 */
@@ -561,6 +563,8 @@ export interface OpencodeModelEntry {
   providerName: string;
   modelID: string;
   displayName?: string;
+  /** 脱敏公开端点 origin（白名单提取 `settings.baseURL` 或 `opencode.json` `provider.*.options.baseURL`，仅保留 origin，绝不透传凭据或路径）。 */
+  baseUrl?: string;
   contextWindow?: number;
   inputModalities?: string[];
   outputModalities?: string[];
@@ -702,6 +706,8 @@ export interface PiConfigModelView {
   displayName?: string;
   contextWindow?: number;
   reasoning?: boolean;
+  /** 该模型所属 provider 的脱敏公开 baseUrl（源自 `get_available_models`，已剥凭据与查询串）。 */
+  baseUrl?: string;
   /** 该模型支持的思考档（已按 thinkingLevelMap 过滤）。 */
   efforts: string[];
   /** 本端默认档（用户口径「默认 max」，不可用时向下收敛）。 */
@@ -730,6 +736,8 @@ export interface OmpModelEntry {
   providerName?: string;
   modelID: string;
   displayName?: string;
+  /** 脱敏公开端点 origin（源自 `omp models --json` 或 `~/.omp/agent/models.yml`，仅保留 origin，绝不含凭据或路径）。 */
+  baseUrl?: string;
   contextWindow?: number;
   /** 思考能力标记（reasoning 模型 → effort 选项给 off/auto）。 */
   reasoning?: boolean;
@@ -779,6 +787,8 @@ export interface ClaudeConfigSnapshot {
    *  （下发模型 id，NAME 仅作展示名优先）
    *  推导）：别名（default/sonnet/opus/haiku/fable/custom）→ 自定义模型显示名。 */
   modelLabels?: Record<string, string>;
+  /** 非官方 `ANTHROPIC_BASE_URL` 脱敏地址（已剥 userinfo / query / fragment；官方 `api.anthropic.com` 或未配则省略）。 */
+  customBaseUrl?: string;
   error?: string;
 }
 

@@ -215,6 +215,11 @@ export function attachRemoteProjectionSubscriber(
         alerts: filtered.alerts,
       });
     }),
+    bus.on('prompts.changed', ({ items }) => {
+      const remote = deps.getRemote();
+      if (!remote) return;
+      remote.push('prompts.changed', { count: items.length, updatedAt: Date.now() });
+    }),
     bus.on('notification.updated', ({ items }) => {
       deps.getRemote()?.handleNotificationsChanged(items);
     }),

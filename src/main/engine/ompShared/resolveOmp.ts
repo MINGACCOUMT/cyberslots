@@ -9,7 +9,7 @@
  * Resolution order: explicit settings path → installer default → PATH.
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 import { createCliVersionProbe, parseCliSemverToken } from '../cliVersionProbe';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -17,9 +17,12 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 
 import { optBool as bool, optNum as num, optStr as str } from '@shared/jsonNarrow';
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import type { OmpCatalog, OmpConfigSnapshot, OmpModelEntry } from '@shared/types';
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
+import { readOmpProviderBaseUrls } from '../../usage/engineConfigCredentials';
+import { ompSessionStorage } from './ompHome';
 import {
   hasCustomShimEnvironment,
   isJsEntry,
@@ -255,40 +258,118 @@ export function findOmpBinary(explicitPath?: string, opts?: CliResolveOptions): 
   return ompCliPathFromSpec(resolveOmpCli([], explicitPath, opts));
 }
 
-/**
- * Windows 下读取 User 级环境变量（注册表 HKCU\Environment）。桌面应用
- * （Electron）从 explorer 继承启动快照，登录后写入注册表的变量（如
- * codebuddy 的 CODEBUDDY_AUTH_TOKEN）不会自动进入已运行进程 → spawn 的
- * omp → codebuddy CLI 整条链都拿不到 token，报 "Authentication required"。
- * spawn 前经 PowerShell 补读注册表（reg.exe 直调在部分环境有参数解析兼容
- * 问题，PowerShell 的 GetEnvironmentVariable(name,'User') 语义更稳）。
- */
-function readUserEnvironmentVariable(name: string): string | undefined {
-  if (process.platform !== 'win32') return undefined;
-  try {
-    const res = spawnSync(
-      'powershell.exe',
-      ['-NoProfile', '-Command', `[Environment]::GetEnvironmentVariable('${name}','User')`],
-      { windowsHide: true, encoding: 'utf8', timeout: 5_000 },
-    );
-    if (res.status !== 0) return undefined;
-    const v = (res.stdout ?? '').trim();
-    return v || undefined;
-  } catch {
-    return undefined;
-  }
+const OMP_USER_ENV_KEYS = ['CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_INTERNET_ENVIRONMENT'] as const;
+const OMP_USER_ENV_CACHE_TTL_MS = 30_000;
+const OMP_USER_ENV_FAIL_TTL_MS = 15_000;
+const OMP_USER_ENV_TIMEOUT_MS = 5_000;
+const OMP_USER_ENV_PS_SCRIPT =
+  "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$h=@{};foreach($k in @('CODEBUDDY_AUTH_TOKEN','CODEBUDDY_INTERNET_ENVIRONMENT')){$h[$k]=[Environment]::GetEnvironmentVariable($k,'User')};$h|ConvertTo-Json -Compress";
+
+let ompUserEnvCache: { at: number; ok: boolean; values: Record<string, string> } | undefined;
+let ompUserEnvInflight: Promise<Record<string, string>> | undefined;
+let ompUserEnvGen = 0;
+
+/** 仅测试：重置 Windows 用户级环境变量异步缓存。 */
+export function resetOmpUserEnvCacheForTest(): void {
+  ompUserEnvGen += 1;
+  ompUserEnvCache = undefined;
+  ompUserEnvInflight = undefined;
 }
 
-/** spawn omp 的 env：透传 process.env，但 codebuddy 登录变量以注册表
- * （用户级环境变量）为最新值 —— 进程继承快照可能早于登录/换号，
- * 注册表里的当前账号才是要用的，避免应用不重启就一直拿旧 token。 */
+function overlayOmpUserEnv(cached: Record<string, string> | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (cached) {
+    for (const name of OMP_USER_ENV_KEYS) {
+      const v = cached[name];
+      if (v) env[name] = v;
+    }
+  }
+  return env;
+}
+
+/**
+ * Windows 下异步单次批量读取 User 级环境变量（注册表 HKCU\Environment）。
+ * 桌面应用（Electron）从 explorer 继承启动快照，登录后写入注册表的变量
+ * （如 codebuddy 的 CODEBUDDY_AUTH_TOKEN）不会自动进入已运行进程。
+ * 改为单次异步 PowerShell JSON 导出 + TTL 缓存 + 单飞，消除原来两次同步
+ * spawnSync('powershell.exe', timeout: 5s) 冻结主进程事件循环的问题。
+ */
+function fetchOmpUserEnvWin32(gen: number): Promise<Record<string, string>> {
+  const { promise, resolve } = Promise.withResolvers<Record<string, string>>();
+  let settled = false;
+  let out = '';
+  let timer: NodeJS.Timeout | undefined;
+  const finish = (ok: boolean, values: Record<string, string>): void => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    const merged = ok ? values : (gen === ompUserEnvGen ? (ompUserEnvCache?.values ?? {}) : {});
+    if (gen === ompUserEnvGen) {
+      ompUserEnvCache = { at: Date.now(), ok, values: merged };
+    }
+    resolve(merged);
+  };
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', OMP_USER_ENV_PS_SCRIPT], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    finish(false, {});
+    return promise;
+  }
+  timer = setTimeout(() => {
+    try { child.kill(); } catch { /* ignore */ }
+    finish(false, {});
+  }, OMP_USER_ENV_TIMEOUT_MS);
+  timer.unref?.();
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    if (out.length < 64 * 1024) out += chunk;
+  });
+  child.on('error', () => finish(false, {}));
+  child.on('close', (code) => {
+    if (code !== 0) {
+      finish(false, {});
+      return;
+    }
+    try {
+      const parsed = JSON.parse(out.trim()) as Record<string, unknown>;
+      const values: Record<string, string> = {};
+      for (const name of OMP_USER_ENV_KEYS) {
+        const raw = parsed?.[name];
+        if (typeof raw === 'string' && raw.trim()) values[name] = raw.trim();
+      }
+      finish(true, values);
+    } catch {
+      finish(false, {});
+    }
+  });
+  return promise;
+}
+
+/** 异步取得 spawn omp 的最新 env（Win32 走缓存 + 单次异步 PowerShell 批量读，非 Win32 零开销直返）。 */
+export async function ompSpawnEnvAsync(): Promise<NodeJS.ProcessEnv> {
+  if (process.platform !== 'win32') return { ...process.env };
+  if (ompUserEnvCache) {
+    const ttl = ompUserEnvCache.ok ? OMP_USER_ENV_CACHE_TTL_MS : OMP_USER_ENV_FAIL_TTL_MS;
+    if (Date.now() - ompUserEnvCache.at < ttl) return overlayOmpUserEnv(ompUserEnvCache.values);
+  }
+  if (!ompUserEnvInflight) {
+    const gen = ompUserEnvGen;
+    let tracked!: Promise<Record<string, string>>;
+    tracked = fetchOmpUserEnvWin32(gen).finally(() => {
+      if (ompUserEnvInflight === tracked) ompUserEnvInflight = undefined;
+    });
+    ompUserEnvInflight = tracked;
+  }
+  return overlayOmpUserEnv(await ompUserEnvInflight);
+}
+
+/** 同步读取已缓存的 omp env（绝不执行阻塞式 spawnSync；调用方在异步路径应优先使用 `ompSpawnEnvAsync`）。 */
 export function ompSpawnEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env };
-	for (const name of ['CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_INTERNET_ENVIRONMENT']) {
-		const v = readUserEnvironmentVariable(name);
-		if (v) env[name] = v;
-	}
-	return env;
+  return overlayOmpUserEnv(process.platform === 'win32' ? ompUserEnvCache?.values : undefined);
 }
 
 // 版本探测（缓存 / 失败 TTL / 入参变化作废 / 同步异步同源）收在共享件
@@ -379,13 +460,14 @@ export function extractOmpErrorLine(stderr: string): string {
  *  兼容多种输出形态（数组 / {models} / {providers:{models}}），字段宽松解析。
  *
  *  直接走 --no-extensions，跳过 codebuddy 扩展发现（冷启动可达 ~60s×2）。 */
-export function fetchOmpCatalog(explicitPath?: string): Promise<OmpCatalog> {
+export async function fetchOmpCatalog(explicitPath?: string): Promise<OmpCatalog> {
+	const env = await ompSpawnEnvAsync();
 	const { promise, resolve } = Promise.withResolvers<OmpCatalog>();
 	const spec = resolveOmpCli(['models', '--json', '--no-extensions'], explicitPath);
 	const child = spawn(spec.command, spec.args, {
 		shell: spec.shell ?? false,
 		windowsHide: true,
-		env: ompSpawnEnv(),
+		env,
 		stdio: ['ignore', 'pipe', 'pipe'],
 	});
 	let out = '';
@@ -411,7 +493,8 @@ export function fetchOmpCatalog(explicitPath?: string): Promise<OmpCatalog> {
 	});
 	child.on('close', () => {
 		try {
-			done({ models: normalizeCatalog(JSON.parse(out)) });
+			const providerBaseUrls = readOmpProviderBaseUrls(ompSessionStorage().agentDir);
+			done({ models: normalizeCatalog(JSON.parse(out), providerBaseUrls) });
 		} catch {
 			done({ error: extractOmpErrorLine(err) || L('模型目录解析失败（可能未登录/无凭据）', 'Failed to parse the model catalog (possibly not logged in / no credentials)') });
 		}
@@ -462,6 +545,8 @@ export function fetchOmpCatalogCached(force = false): Promise<OmpCatalog> {
         ompCatalogCache = { at: Date.now(), data: catalog };
         ompCatalogFailCache = undefined;
       } else {
+        // 最新一次刷新失败/空目录时清除旧成功缓存，避免后续非 force 读取复活陈旧目录与旧 Host
+        ompCatalogCache = undefined;
         ompCatalogFailCache = { at: Date.now(), data: catalog };
       }
     }
@@ -483,9 +568,12 @@ export function isBlockedOmpProvider(provider: string | undefined, slug?: string
   return Boolean(slug && slug.trim().toLowerCase().startsWith('google-antigravity/'));
 }
 
-function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
+export function normalizeCatalog(
+  parsed: unknown,
+  providerBaseUrls?: Readonly<Record<string, string>>,
+): OmpModelEntry[] {
   const out: OmpModelEntry[] = [];
-  const push = (m: Json, providerHint?: string): void => {
+  const push = (m: Json, providerHint?: string, providerBaseUrlHint?: string): void => {
     // 实测字段（17.1.8）：provider/id/selector/name/contextWindow/reasoning/
     // thinking[]/cost{input,output}；selector 即 spawn --model 参数值。
     const selector = str(m.selector);
@@ -498,12 +586,19 @@ function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
     if (isBlockedOmpProvider(provider, slug)) return;
     const cost = m.cost as Json | undefined;
     const thinking = Array.isArray(m.thinking) ? (m.thinking as unknown[]).map(String).filter(Boolean) : undefined;
+    const rawBaseUrl =
+      str(m.baseUrl) ??
+      str(m.base_url) ??
+      providerBaseUrlHint ??
+      (provider ? providerBaseUrls?.[provider] : undefined);
+    const baseUrl = sanitizePublicEndpointUrl(rawBaseUrl) || undefined;
     out.push({
       slug,
       provider,
       providerName: str(m.providerName) ?? str(m.providerLabel),
       modelID: bareId,
       displayName: str(m.name) ?? str(m.displayName),
+      ...(baseUrl ? { baseUrl } : {}),
       contextWindow: num(m.contextWindow) ?? num(m.context_window),
       reasoning: bool(m.reasoning),
       efforts: thinking?.length ? thinking : undefined,
@@ -520,11 +615,12 @@ function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
       for (const m of doc.models as Json[]) push(m);
     } else if (doc.providers && typeof doc.providers === 'object') {
       for (const [pid, p] of Object.entries(doc.providers as Record<string, Json>)) {
+        const providerBaseUrl = str(p.baseUrl) ?? str(p.base_url);
         const models = (p.models ?? {}) as Record<string, Json> | Json[];
         if (Array.isArray(models)) {
-          for (const m of models) push(m, pid);
+          for (const m of models) push(m, pid, providerBaseUrl);
         } else {
-          for (const [mid, m] of Object.entries(models)) push({ id: mid, ...m }, pid);
+          for (const [mid, m] of Object.entries(models)) push({ id: mid, ...m }, pid, providerBaseUrl);
         }
       }
     }

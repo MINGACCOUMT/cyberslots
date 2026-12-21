@@ -17,7 +17,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => mkdtempSync(join(tmpdir(), 'cs-fsgit-electron-')) },
 }));
 
-import { gitStatusWithIgnored } from './fsService';
+import { gitStatusWithIgnored, invalidateGitStatusCache, resetGitStatusCacheForTest } from './fsService';
 const execAsync = promisify(exec);
 let dir: string;
 
@@ -111,6 +111,24 @@ describe('gitStatusWithIgnored', () => {
       expect(status[join(inner, 'inner.txt')]).toBe('U');
     } finally {
       rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  it('并发调用共享单飞与短 TTL 缓存，invalidate 后无需 fresh 也会重扫', async () => {
+    resetGitStatusCacheForTest();
+    const [a, b] = await Promise.all([gitStatusWithIgnored(dir), gitStatusWithIgnored(dir)]);
+    expect(a).toEqual(b);
+    const cached = await gitStatusWithIgnored(dir);
+    expect(cached).toEqual(a);
+    const extraFile = join(dir, 'cache-inval-check.txt');
+    writeFileSync(extraFile, 'new');
+    try {
+      invalidateGitStatusCache(dir);
+      const refreshed = await gitStatusWithIgnored(dir);
+      expect(refreshed.status[extraFile]).toBe('U');
+    } finally {
+      rmSync(extraFile, { force: true });
+      invalidateGitStatusCache(dir);
     }
   });
 });

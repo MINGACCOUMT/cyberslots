@@ -14,6 +14,7 @@ import { sanitizeSessionLinkDraftItems, type SessionLinkDraftItem } from '@share
 import { sanitizeWebDebugCard } from '@shared/webDebugCard';
 import { sanitizeXAgentDispatch, type XAgentDispatchSpec } from '@shared/xagentDispatch';
 import { handleSessionLinkPushEvent, reconcileMobileSessionLinkSettings } from './sessionLinkEvents';
+import { useMobilePromptsStore } from './promptsStore';
 
 import { approvalPushTag, dismissPushNotifications, reconcileActivePushNotifications } from '../pushDismiss';
 import { RpcError } from '../rpc/client';
@@ -635,6 +636,10 @@ export function applyRemoteStoreEvent(
     }
     case 'sessionLink.changed': {
       handleSessionLinkPushEvent(p, sync);
+      break;
+    }
+    case 'prompts.changed': {
+      useMobilePromptsStore.getState().markStaleAndMaybeRefresh();
       break;
     }
     default:

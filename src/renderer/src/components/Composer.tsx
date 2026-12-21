@@ -22,6 +22,10 @@ import {
 } from 'lucide-react';
 
 import {
+  formatPromptInsertion,
+  type PromptItem,
+} from '@shared/prompts';
+import {
   MAX_SESSION_LINK_READ_TARGETS,
   deriveSessionLinkExecutionPlan,
   type SessionLinkDraftItem,
@@ -77,6 +81,8 @@ import { ComposerDropZones, resolveComposerDropZone, type ComposerSessionDropZon
 import { SessionLinkPopover } from './sessionLink/SessionLinkPopover';
 import { openLinkedSessionTarget } from './sessionLink/sessionLinkJump';
 import { SessionLinkPickerPopover, SessionLinkTriggerButton } from './sessionLink/SessionLinkPickerPopover';
+import { PromptPickerPopover, PromptTriggerButton } from './composer/PromptPickerPopover';
+import { PromptEditorDialog } from './composer/PromptEditorDialog';
 import { SessionLinkLoopRail, useSessionLinkLoopRailVisible } from './sessionLink/SessionLinkLoopRail';
 import {
   clearActiveSessionDrag,
@@ -131,7 +137,11 @@ import {
   TowerBasePickerBody,
   triggerControlMenuAction,
 } from './composer/ComposerBars';
-import { ComposerEmbeddedShell } from './composer/ComposerEmbeddedShell';
+import {
+  ComposerCollapseButton,
+  ComposerEmbeddedShell,
+  resolveTopRailsContainer,
+} from './composer/ComposerEmbeddedShell';
 import { DesktopVoiceButton } from './composer/DesktopVoiceControls';
 import { VoiceInputOverlay } from './composer/VoiceInputOverlay';
 import { resolveComposerHostPolicy, type ComposerHostMode } from './composer/composerHostPolicy';
@@ -321,6 +331,13 @@ function Composer({
   const [activeLinkId, setActiveLinkId] = useState<string | null>(null);
   const [sessionLinkPickerOpen, setSessionLinkPickerOpen] = useState(false);
   const sessionLinkTriggerRef = useRef<HTMLButtonElement>(null);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
+  const promptTriggerRef = useRef<HTMLButtonElement>(null);
+  const [promptEditorState, setPromptEditorState] = useState<{
+    open: boolean;
+    editing: PromptItem | null;
+    initialTitle?: string;
+  }>({ open: false, editing: null });
   const activeSessionLink = activeLinkId ? draftSessionLinks.find((l) => l.id === activeLinkId) ?? null : null;
   const [dragZone, setDragZone] = useState<ComposerSessionDropZone | null>(null);
   const [dragArchivedSource, setDragArchivedSource] = useState(false);
@@ -328,6 +345,7 @@ function Composer({
   useEffect(() => {
     setActiveLinkId(null);
     setSessionLinkPickerOpen(false);
+    setPromptPickerOpen(false);
     dragDepthRef.current = 0;
     setDragZone(null);
   }, [sessionId]);
@@ -596,6 +614,28 @@ function Composer({
   }, []);
   const xagentAnchorRef = barLayout.hideXAgent ? xagentPlusRef : xagentTriggerRef;
   const sessionLinkAnchorRef = barLayout.hideSessionLink ? xagentPlusRef : sessionLinkTriggerRef;
+  useEffect(() => {
+    if (hostRaceLocked) setPromptPickerOpen(false);
+  }, [hostRaceLocked]);
+  const promptAnchorRef = barLayout.hidePrompts ? xagentPlusRef : promptTriggerRef;
+  const insertPromptAtCaret = useCallback(
+    (item: PromptItem): boolean => {
+      if (archived || hostRaceLocked) return false;
+      const chip = chipRef.current;
+      if (!chip) return false;
+      const range = chip.selectionTextRange();
+      const start = range ? range.start : (chip.caretTextOffset() ?? text.length);
+      const end = range ? range.end : start;
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const inserted = formatPromptInsertion(before, after, item.content);
+      const ok = chip.insertTextAtCaret(inserted);
+      if (!ok) return false;
+      showToast({ message: t('promptsInserted'), kind: 'success', duration: 1200 });
+      return true;
+    },
+    [archived, hostRaceLocked, text, t],
+  );
   const toggleGoalMode = (): void => {
     if (archived) return;
     if (!goalCapable) return; // 兜底：控件本不渲染，仅防能力快照竞态
@@ -678,6 +718,7 @@ function Composer({
     <TopRails
       sessionId={sessionId}
       filter={hostPolicy.topRailsFilter}
+      embedded={hostMode === 'mission-card'}
       radiusClass={columnLayout.topRailsRadiusClass}
       mxClass={columnLayout.topRailsMx}
       onEditGoal={(goalText) => {
@@ -991,6 +1032,7 @@ function Composer({
               sessionLinkActive={draftSessionLinks.length > 0}
               sessionLinkCount={draftSessionLinks.length}
               onOpenSessionLink={() => setSessionLinkPickerOpen(true)}
+              onOpenPrompts={() => setPromptPickerOpen(true)}
               isPlan={isPlan}
               onTogglePlan={cycleMode}
               planSupported={planSupported}
@@ -1050,6 +1092,16 @@ function Composer({
                       isPlan={isPlan}
                       onToggle={cycleMode}
                       planSupported={planSupported}
+                    />
+                  </AnimatedBarItem>
+                ),
+                prompts: (
+                  <AnimatedBarItem key="prompts" visible={barLayout.barPrompts}>
+                    <PromptTriggerButton
+                      buttonRef={promptTriggerRef}
+                      open={promptPickerOpen}
+                      disabled={archived || hostRaceLocked}
+                      onClick={() => setPromptPickerOpen((v) => !v)}
                     />
                   </AnimatedBarItem>
                 ),
@@ -1144,6 +1196,7 @@ function Composer({
                 onToggle={voice.toggleVoiceInput}
               />
             </AnimatedBarItem>
+            <ComposerCollapseButton visible={hostPolicy.showCollapseAction} onCollapse={onCollapse} />
             <ComposerSendButton
               inFlight={inFlight}
               hasDraft={hasDraft}
@@ -1193,7 +1246,6 @@ function Composer({
           onDragOver={dragOverHandler}
           onDragEnter={dragEnterHandler}
           onDragLeave={dragLeaveHandler}
-          onCollapse={onCollapse}
         >
           {composerCardBody}
         </ComposerEmbeddedShell>
@@ -1253,6 +1305,27 @@ function Composer({
           useSessionLinkStore.getState().clearDraftLinks(sessionId);
         }}
       />
+      <PromptPickerPopover
+        open={promptPickerOpen && !archived && !hostRaceLocked}
+        onOpenChange={setPromptPickerOpen}
+        anchorRef={promptAnchorRef}
+        onInsert={insertPromptAtCaret}
+        onCreateNew={(initialTitle) => {
+          setPromptEditorState({ open: true, editing: null, initialTitle });
+        }}
+        onEdit={(item) => {
+          setPromptEditorState({ open: true, editing: item });
+        }}
+        onManage={() => {
+          useChatStore.getState().openSettings({ category: 'tool-prompts' });
+        }}
+      />
+      <PromptEditorDialog
+        open={promptEditorState.open}
+        editing={promptEditorState.editing}
+        initialTitle={promptEditorState.initialTitle}
+        onClose={() => setPromptEditorState({ open: false, editing: null })}
+      />
 
       {ctxFullOpen && (
         <CtxFullDialog
@@ -1302,6 +1375,7 @@ export default memo(Composer);
 export function TopRails({
   sessionId,
   filter = 'all',
+  embedded = false,
   radiusClass = 'rounded-t-xl',
   mxClass = COMPOSER_TOP_RAILS_MX,
   onEditGoal,
@@ -1310,6 +1384,7 @@ export function TopRails({
 }: {
   sessionId: string;
   filter?: 'all' | 'card-compact';
+  embedded?: boolean;
   radiusClass?: string;
   mxClass?: string;
   onEditGoal: (initial: string) => void;
@@ -1373,16 +1448,13 @@ export function TopRails({
     shadow: !compact && shadowRefusal && <ShadowGitRail sessionId={sessionId} refusal={shadowRefusal} />,
     ctx: !compact && ctxOverflow && <ContextOverflowRail sessionId={sessionId} used={ctxOverflow.used} size={ctxOverflow.size} />,
     changes: !compact && visibleChanges && <ChangesBar sessionId={sessionId} entries={visibleChanges} dismissKey={changesRail.dismissKey} />,
-    goal: hasGoal && <GoalBar sessionId={sessionId} onEdit={onEditGoal} />,
+    goal: hasGoal && <GoalBar sessionId={sessionId} onEdit={onEditGoal} compact={compact} />,
   });
   // 空壳守卫（契约 492 ②）：可见槽位为空时整卡不渲染，杜绝零子节点的带边框空壳。
   if (!anyRailSlotActive(railSlots)) return null;
+  const container = resolveTopRailsContainer({ embedded, compact, mxClass, radiusClass });
   return (
-    <div
-      className={`${mxClass} -mb-px overflow-hidden empty:hidden ${radiusClass} border border-b-0 border-line bg-bg${
-        compact ? ' flex min-h-0 shrink flex-col' : ''
-      }`}
-    >
+    <div data-top-rails={container.mode} className={container.className}>
       <RailStack slots={railSlots} />
     </div>
   );
@@ -1932,7 +2004,10 @@ export function ModelPicker({
     activeHeadingParts,
     activeShortParts,
     multiProvider,
-    showModelProvider,
+    pillShouldShowProvider,
+    activeEndpointHost,
+    activeEndpointBaseUrl,
+    showProviderHost,
     codexProviderScope,
     browsingProviderId,
     setBrowsingProviderId,
@@ -1977,10 +2052,19 @@ export function ModelPicker({
     return null;
   }
 
-  const showProviderInPill =
-    showModelProvider && multiProvider === true && !hideModelProvider && Boolean(activeShortParts.provider);
-  const providerHiddenByWidth =
-    showModelProvider && multiProvider === true && hideModelProvider && Boolean(activeShortParts.provider);
+  const showProviderInPill = pillShouldShowProvider && !hideModelProvider;
+  const providerHiddenByWidth = pillShouldShowProvider && hideModelProvider;
+  const pillTipLabel = pillShouldShowProvider ? activeShortParts.combined : activeShortParts.model;
+  const pillTipContent = activeEndpointHost ? (
+    <span className="block">
+      <span>{pillTipLabel}</span>
+      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">
+        {activeEndpointBaseUrl || activeEndpointHost}
+      </span>
+    </span>
+  ) : (
+    pillTipLabel
+  );
 
   return (
     <div className={`relative flex min-w-0 ${showProviderInPill ? 'max-w-[min(360px,56vw)]' : 'max-w-[min(280px,44vw)]'}`}>
@@ -1994,8 +2078,8 @@ export function ModelPicker({
         className="group flex h-8 w-full min-w-0 max-w-full cursor-pointer select-none items-center gap-2 overflow-hidden rounded-full px-3 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
       >
         <Tip
-          content={activeShortParts.combined}
-          onlyOverflow={!providerHiddenByWidth}
+          content={pillTipContent}
+          onlyOverflow={!providerHiddenByWidth && !activeEndpointHost}
           overflowScope="children"
         >
           <span className="min-w-0 flex-1">
@@ -2026,6 +2110,9 @@ export function ModelPicker({
             {cardView === 'dashboard' && (
               <ModelPickerDashboard
                 activeParts={activeHeadingParts}
+                endpointHost={activeEndpointHost}
+                endpointBaseUrl={activeEndpointBaseUrl}
+                showProviderHost={showProviderHost}
                 resolved={resolved ?? null}
                 effortDisplay={effortDisplay}
                 effortItemLabel={effortItemLabel}
@@ -2045,6 +2132,7 @@ export function ModelPicker({
               <ModelCatalogView
                 choices={modelChoices()}
                 showGroups={multiProvider === true && !codexProviderScope?.effectiveMultiProvider}
+                showProviderHost={showProviderHost}
                 modelQuery={modelQuery}
                 activeId={activeId}
                 codexProvider={
@@ -2345,6 +2433,7 @@ export function AddMenu({
   sessionLinkActive = false,
   sessionLinkCount = 0,
   onOpenSessionLink,
+  onOpenPrompts,
   onOpenXAgent,
   xagentAnchorRef,
   isPlan = false,
@@ -2376,6 +2465,7 @@ export function AddMenu({
   sessionLinkActive?: boolean;
   sessionLinkCount?: number;
   onOpenSessionLink?: () => void;
+  onOpenPrompts?: () => void;
   onOpenXAgent?: () => void;
   xagentAnchorRef?: React.RefObject<HTMLButtonElement>;
   isPlan?: boolean;
@@ -2557,6 +2647,7 @@ export function AddMenu({
               sessionLinkOn={sessionLinkActive}
               sessionLinkCount={sessionLinkCount}
               onOpenSessionLink={onOpenSessionLink}
+              onOpenPrompts={onOpenPrompts}
               onOpenXAgent={onOpenXAgent}
               towerItem={
                 <TowerToggle

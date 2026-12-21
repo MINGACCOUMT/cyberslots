@@ -13,7 +13,7 @@ import {
 describe('channelPerfPolicy', () => {
   it('保留旧 IPC 默认与长通道预算', () => {
     expect(ipcBudgetFor('session:list').budgetMs).toBe(150);
-    for (const channel of ['session:create', 'worktree:merge', 'engine-cli:update', 'session:export-logs', 'remote:export-lan-cert']) {
+    for (const channel of ['session:create', 'session:prompt', 'session:warm-up', 'worktree:merge', 'engine-cli:update', 'session:export-logs', 'remote:export-lan-cert']) {
       expect(ipcBudgetFor(channel).budgetMs).toBe(2000);
     }
   });
@@ -23,6 +23,10 @@ describe('channelPerfPolicy', () => {
     expect(channelPerfPolicyFor('rpc', 'worktree.pendingSummary').warnMs).toBe(1000);
     expect(channelPerfPolicyFor('rpc', 'session.messageBody').profile).toBe('bulk-transfer');
     expect(channelPerfPolicyFor('rpc', 'session.messageBody').responseWarnBytes).toBe(Number.POSITIVE_INFINITY);
+    expect(channelPerfPolicyFor('ipc', 'attachment:data-url').profile).toBe('bulk-transfer');
+    expect(channelPerfPolicyFor('ipc', 'attachment:data-url').responseWarnBytes).toBe(Number.POSITIVE_INFINITY);
+    expect(channelPerfPolicyFor('ipc', 'prompts:list').profile).toBe('bulk-transfer');
+    expect(channelPerfPolicyFor('rpc', 'prompts.list').profile).toBe('bulk-transfer');
   });
 
   it('标量直接读取长度，普通对象采样有深度与节点上限', () => {

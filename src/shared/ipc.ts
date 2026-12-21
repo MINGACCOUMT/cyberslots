@@ -9,6 +9,13 @@ import type { ChangeGitState } from './changesVisibility';
 import type { AppUpdateState } from './appUpdate';
 import type { XAgentDispatchSpec } from './xagentDispatch';
 import type {
+  PromptChangedNotice,
+  PromptImportMode,
+  PromptImportResult,
+  PromptItem,
+  PromptSaveInput,
+} from './prompts';
+import type {
   SessionLinkCandidate,
   SessionLinkDispatchAck,
   SessionLinkDraftItem,
@@ -276,6 +283,9 @@ export const IPC = {
   storageUsageGet: 'storage:usage-get',
   storageShadowClean: 'storage:shadow-clean',
   storageShadowGc: 'storage:shadow-gc',
+  storageShadowPruneArchived: 'storage:shadow-prune-archived',
+  storageShadowRepos: 'storage:shadow-repos',
+  storageShadowDestroyRepo: 'storage:shadow-destroy-repo',
   titleGenerate: 'title:generate',
   scriptExplain: 'script:explain',
   usageStats: 'usage:stats',
@@ -678,6 +688,21 @@ export const IPC = {
   sessionLinkCancel: 'session-link:cancel',
   sessionLinkDismissAlerts: 'session-link:dismiss-alerts',
   sessionLinkChanged: 'session-link:changed',
+  // --- 自定义提示词（全局快捷插入） ---
+  promptsList: 'prompts:list',
+  promptsSave: 'prompts:save',
+  promptsDelete: 'prompts:delete',
+  promptsTogglePin: 'prompts:toggle-pin',
+  promptsReorderPinned: 'prompts:reorder-pinned',
+  promptsDuplicate: 'prompts:duplicate',
+  promptsRecordUse: 'prompts:record-use',
+  promptsImport: 'prompts:import',
+  promptsImportStarters: 'prompts:import-starters',
+  promptsImportFile: 'prompts:import-file',
+  promptsExportFile: 'prompts:export-file',
+  promptsInfo: 'prompts:info',
+  promptsRevealFile: 'prompts:reveal-file',
+  promptsChanged: 'prompts:changed',
   // --- 语音输入（STT）桌面凭据签发 ---
   sttGetTencentSignedUrl: 'stt:get-tencent-signed-url',
   sttGetVertexToken: 'stt:get-vertex-token',
@@ -1264,6 +1289,26 @@ export interface ShadowGcResult {
   repos: number;
   beforeBytes: number;
   afterBytes: number;
+  /** 本轮失败跳过的仓库数（仅 > 0 时附加）。 */
+  failedRepos?: number;
+  /** 因剩余磁盘空间不足而跳过的仓库数（仅 > 0 时附加）。 */
+  skippedLowDiskRepos?: number;
+}
+
+/** 单个影子仓库占用明细（供设置页「存储占用」按仓查看与手动清理）。 */
+export interface ShadowRepoInfo {
+  /** 仓库目录名（sha1(root)）。 */
+  name: string;
+  /** 对应工作区路径（孤儿仓库为 null）。 */
+  root: string | null;
+  /** 当前磁盘占用（字节）。 */
+  bytes: number;
+  /** 关联的未归档活跃会话数。 */
+  activeSessions: number;
+  /** 关联的已归档会话数。 */
+  archivedSessions: number;
+  /** 归属分类：活跃 / 仅归档 / 目录已删的死托管 worktree / 孤儿。 */
+  status: 'active' | 'archived' | 'dead-worktree' | 'orphan';
 }
 
 /** shadow-git 维护汇总（SessionManager.shadowMaintenance 返回）。 */
@@ -2257,6 +2302,12 @@ export interface CyberSlotsApi {
   storageShadowClean(): Promise<ShadowCleanResult>;
   /** 压缩影子快照库（安全 gc：台账 hash 落成 refs 后 gc --prune=now）。 */
   storageShadowGc(): Promise<ShadowGcResult | null>;
+  /** 立即清理全部已归档会话的影子快照（不删会话与消息，释放归档历史回退基线）。 */
+  storageShadowPruneArchived(): Promise<ShadowGcResult | null>;
+  /** 列出各影子仓库体积与归属明细（按体积降序）。 */
+  storageShadowRepos(): Promise<ShadowRepoInfo[]>;
+  /** 按目录名手动删除指定影子仓库（释放该工作区全部历史快照，不影响真实工作区文件）。 */
+  storageShadowDestroyRepo(name: string): Promise<{ freedBytes: number }>;
   /** AI 生成会话标题（主进程调用设置里的 OpenAI 兼容接口）；
    *  未配置/失败返回 null，渲染层回退截取式标题。 */
   titleGenerate(text: string): Promise<string | null>;
@@ -2877,6 +2928,21 @@ export interface CyberSlotsApi {
   sessionLinkCancel(linkId: string): Promise<boolean>;
   sessionLinkDismissAlerts(sessionId?: string): Promise<void>;
   onSessionLinkChanged(listener: (snapshot: SessionLinkUiStateSnapshot) => void): () => void;
+  // --- 自定义提示词（全局快捷插入） ---
+  promptsList(): Promise<PromptItem[]>;
+  promptsSave(input: PromptSaveInput): Promise<PromptItem>;
+  promptsDelete(id: string): Promise<boolean>;
+  promptsTogglePin(id: string): Promise<PromptItem | null>;
+  promptsReorderPinned(ids: string[]): Promise<PromptItem[]>;
+  promptsDuplicate(id: string): Promise<PromptItem | null>;
+  promptsRecordUse(id: string): Promise<void>;
+  promptsImport(raw: unknown, mode: PromptImportMode): Promise<PromptImportResult>;
+  promptsImportStarters(locale: 'zh' | 'en'): Promise<PromptImportResult>;
+  promptsImportFile(mode: PromptImportMode): Promise<{ canceled: boolean; result?: PromptImportResult; error?: string }>;
+  promptsExportFile(): Promise<{ canceled: boolean; count?: number; path?: string; error?: string }>;
+  promptsInfo(): Promise<{ filePath: string }>;
+  promptsRevealFile(): Promise<boolean>;
+  onPromptsChanged(listener: (notice: PromptChangedNotice) => void): () => void;
   // --- 语音输入（STT）桌面凭据签发（私钥/密钥永不出主进程） ---
   sttGetTencentSignedUrl(): Promise<{ wsUrl: string; voiceId: string }>;
   sttGetVertexToken(): Promise<{ accessToken: string; expiresInSec: number; projectId: string; location: string; model: string }>;

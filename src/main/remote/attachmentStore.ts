@@ -16,8 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
@@ -43,7 +42,7 @@ import {
   RACE_IMAGE_LIMIT,
 } from '@shared/mobileImagePolicy';
 import type { RemoteUserAttachment } from '@shared/remote';
-import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
+import { inlineImageDataUrlAsync, inlineImageMime } from '../engine/attachments';
 import { RemoteError } from './deviceRegistry';
 import { log } from '../log/logger';
 
@@ -198,7 +197,7 @@ export interface UndoAttachmentPayload {
   documents?: RemoteUserAttachment[];
 }
 
-export function collectUndoAttachments(paths: readonly string[] | undefined): UndoAttachmentPayload {
+export async function collectUndoAttachments(paths: readonly string[] | undefined): Promise<UndoAttachmentPayload> {
   const images: string[] = [];
   const documents: RemoteUserAttachment[] = [];
   let documentBase64 = 0;
@@ -206,8 +205,8 @@ export function collectUndoAttachments(paths: readonly string[] | undefined): Un
     if (inlineImageMime(p)) {
       // undoToMessage 只截断消息不删附件文件，转 data URL 安全；文件被移动/删除时跳过该图。
       try {
-        if (statSync(p).size > USER_IMAGE_RETURN_MAX_BYTES) continue;
-        const url = inlineImageDataUrl(p);
+        if ((await stat(p)).size > USER_IMAGE_RETURN_MAX_BYTES) continue;
+        const url = await inlineImageDataUrlAsync(p, USER_IMAGE_RETURN_MAX_BYTES);
         if (url) images.push(url);
       } catch {
         // 保留其它图。
@@ -224,9 +223,9 @@ export function collectUndoAttachments(paths: readonly string[] | undefined): Un
       // 这类文件回填后会被 documentDraftIssue 判 type 并永久阻断发送 —— 宁可不回填。
       if (attachmentKindFor(mime, name) !== 'document') continue;
       // base64 ≈ 4/3 原始字节：先按体积预判，避免把超大文件整份读进内存。
-      const projected = Math.ceil(statSync(p).size / 3) * 4;
+      const projected = Math.ceil((await stat(p)).size / 3) * 4;
       if (documentBase64 + projected > MOBILE_DOCUMENT_BASE64_MAX) continue;
-      const dataBase64 = readFileSync(p).toString('base64');
+      const dataBase64 = (await readFile(p)).toString('base64');
       if (!dataBase64) continue;
       documents.push({ name, mime, dataBase64 });
       documentBase64 += dataBase64.length;

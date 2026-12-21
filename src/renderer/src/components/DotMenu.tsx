@@ -23,6 +23,9 @@ export interface DotMenuItem {
   divider?: boolean;
   /** 需二次确认：首次点击变确认态（图标换勾 + 换文案），再点才执行。 */
   confirmLabel?: string;
+  /** 确认态再点执行后是否自动关闭菜单（默认 false，保留归档后再点其他项的体验；
+   *  删除对话等终结性操作传 true，防止弹出确认框时菜单悬在背景）。 */
+  closeOnConfirm?: boolean;
   onClick: () => void;
 }
 export default function DotMenu({
@@ -89,7 +92,7 @@ export default function DotMenu({
         className="max-h-[min(70vh,var(--popover-avail-h,70vh))] w-max min-w-44 max-w-[min(18rem,calc(100vw-16px))] overflow-y-auto overscroll-contain scroll-quiet rounded-[18px] border border-line/70 bg-bg-input p-1.5 shadow-xl"
       >
         {items.map((item, idx) => {
-          const inConfirm = item.confirmLabel != null && confirming === item.label;
+          const inConfirm = item.confirmLabel != null && !item.disabled && confirming === item.label;
           return (
             <div key={item.label}>
               {item.divider && idx > 0 && <div className="mx-1 my-1 border-t border-line/50" />}
@@ -103,9 +106,13 @@ export default function DotMenu({
                       return;
                     }
                     if (inConfirm) {
-                      // 确认态再点执行：不关菜单，仅复位确认态 —— 用户可能
-                      // 还要点菜单的其他项（如归档后再用「用外部程序打开」）。
-                      setConfirming(null);
+                      if (item.closeOnConfirm) {
+                        close();
+                      } else {
+                        // 确认态再点执行：不关菜单，仅复位确认态 —— 用户可能
+                        // 还要点菜单的其他项（如归档后再用「用外部程序打开」）。
+                        setConfirming(null);
+                      }
                     } else {
                       close();
                     }
