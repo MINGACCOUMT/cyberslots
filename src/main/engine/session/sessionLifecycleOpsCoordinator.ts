@@ -135,6 +135,7 @@ export interface LifecycleOpsHost {
     linkDerivedSession(sessionId: string): boolean;
     autoLinkAll(): number;
     absorbDerivedBeforeDelete(sessionId: string): Promise<void>;
+    onChangesVisible?(sessionId: string): void;
   };
   getTarget: () => RenderTarget | undefined;
   require: (sessionId: string) => LiveSession;
@@ -237,14 +238,26 @@ export interface LifecycleOpsHost {
 /** 会话创建、状态开关、关闭/删除、变更账本与回退协调器。 */
 export class SessionLifecycleOpsCoordinator {
   /** 空闲会话首次历史补账单飞表：防并发 changesList 重入同一会话恢复。 */
-  private readonly recoveringChangeSessions = new Map<string, Promise<void>>();
+  private readonly recoveringChangeSessions = new Map<string, Promise<boolean>>();
+  /** 在途期间新到来的补账请求（旧任务退场后串行补跑一轮，杜绝旧代挂起时丢弃新代恢复）。 */
+  private readonly pendingChangeRecovery = new Set<string>();
+  /** 宿主级后台补账调度单飞表与待续跑标记（保 host → child 串行序，防并发打散）。 */
+  private readonly scheduledRecoveryHosts = new Set<string>();
+  private readonly pendingHostRecovery = new Set<string>();
   /** 历史补账代次：close / delete / undoToMessage 递增，阻断在途异步任务越界落盘。 */
   private readonly changeRecoveryEpoch = new Map<string, number>();
+  /** 中止冷却：绑定 (epoch, trackerGen, rootKey)，避免 rebindRoot / close / undo 等合法切换被误拦。 */
+  private readonly changeRecoveryAbortState = new Map<
+    string,
+    { epoch: number; trackerGen: number; rootKey: string; until: number }
+  >();
+  private static readonly CHANGE_RECOVERY_ABORT_COOLDOWN_MS = 10_000;
 
   constructor(private readonly host: LifecycleOpsHost) {}
 
   private bumpChangeRecoveryEpoch(sessionId: string): void {
     this.changeRecoveryEpoch.set(sessionId, (this.changeRecoveryEpoch.get(sessionId) ?? 0) + 1);
+    this.changeRecoveryAbortState.delete(sessionId);
   }
 
   async create(req: SessionCreateRequest): Promise<SessionMeta> {
@@ -571,38 +584,38 @@ export class SessionLifecycleOpsCoordinator {
     return roots.some((root) => isPathWithin(path, root));
   }
 
-  private async recoverHistoricalChanges(sessionId: string, root: string): Promise<void> {
-    if (this.host.recoveredChangeSessions.has(sessionId)) return;
-    for (;;) {
-      const inFlight = this.recoveringChangeSessions.get(sessionId);
-      if (!inFlight) break;
-      await inFlight;
-      if (this.host.recoveredChangeSessions.has(sessionId)) return;
-      const liveAfterWait = this.host.sessions.get(sessionId);
-      if (
-        !liveAfterWait ||
-        this.host.closingSessions.has(sessionId) ||
-        this.host.undoingSessions.has(sessionId) ||
-        liveAfterWait.meta.status !== 'idle' ||
-        pathKeyOf(liveAfterWait.meta.cwd) !== pathKeyOf(root)
-      ) {
-        return;
-      }
+  private idleChangeSession(sessionId: string): LiveSession | undefined {
+    const blocked = this.host.closingSessions.has(sessionId) || this.host.undoingSessions.has(sessionId);
+    if (blocked) return undefined;
+    const live = this.host.sessions.get(sessionId);
+    return live?.meta.status === 'idle' ? live : undefined;
+  }
+
+  private isAbortCooldownActive(sessionId: string, epoch: number, trackerGen: number, rootKey: string): boolean {
+    const cd = this.changeRecoveryAbortState.get(sessionId);
+    if (!cd) return false;
+    const same = `${cd.epoch}|${cd.trackerGen}|${cd.rootKey}` === `${epoch}|${trackerGen}|${rootKey}`;
+    return same && cd.until > Date.now();
+  }
+
+  private async recoverHistoricalChanges(sessionId: string, root: string): Promise<boolean> {
+    if (this.host.recoveredChangeSessions.has(sessionId)) return false;
+    if (this.recoveringChangeSessions.has(sessionId)) {
+      this.pendingChangeRecovery.add(sessionId);
+      return false;
     }
     const startEpoch = this.changeRecoveryEpoch.get(sessionId) ?? 0;
     const startTrackerGen = this.host.changes.lifecycleGeneration?.(sessionId) ?? 0;
     const rootKey = pathKeyOf(root);
-    let task!: Promise<void>;
+    if (this.isAbortCooldownActive(sessionId, startEpoch, startTrackerGen, rootKey)) return false;
+    let task!: Promise<boolean>;
     const isCurrent = (): boolean => {
-      if (this.recoveringChangeSessions.get(sessionId) !== task) return false;
-      if ((this.changeRecoveryEpoch.get(sessionId) ?? 0) !== startEpoch) return false;
-      if ((this.host.changes.lifecycleGeneration?.(sessionId) ?? 0) !== startTrackerGen) return false;
-      if (this.host.closingSessions.has(sessionId) || this.host.undoingSessions.has(sessionId)) return false;
-      const live = this.host.sessions.get(sessionId);
-      if (!live || live.meta.status !== 'idle') return false;
-      return pathKeyOf(live.meta.cwd) === rootKey;
+      const live = this.idleChangeSession(sessionId);
+      if (!live || this.recoveringChangeSessions.get(sessionId) !== task) return false;
+      const curState = `${this.changeRecoveryEpoch.get(sessionId) ?? 0}|${this.host.changes.lifecycleGeneration?.(sessionId) ?? 0}|${pathKeyOf(live.meta.cwd)}`;
+      return curState === `${startEpoch}|${startTrackerGen}|${rootKey}`;
     };
-    task = (async (): Promise<void> => {
+    task = (async (): Promise<boolean> => {
       const startedAt = Date.now();
       const msgs =
         typeof this.host.messageStore?.getHydratedAsync === 'function'
@@ -610,7 +623,7 @@ export class SessionLifecycleOpsCoordinator {
           : typeof this.host.messageStore?.getHydratedSync === 'function'
             ? this.host.messageStore.getHydratedSync(sessionId)
             : this.host.getMessages(sessionId);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       log.info('changes', 'historical recovery started', {
         sessionId,
         root,
@@ -633,28 +646,78 @@ export class SessionLifecycleOpsCoordinator {
         ms: Date.now() - startedAt,
         ...(summary.aborted ? { aborted: true } : {}),
       });
-      if (!summary.aborted && isCurrent()) {
-        this.host.recoveredChangeSessions.add(sessionId);
+      if (summary.aborted) {
+        this.changeRecoveryAbortState.set(sessionId, {
+          epoch: startEpoch,
+          trackerGen: startTrackerGen,
+          rootKey,
+          until: Date.now() + SessionLifecycleOpsCoordinator.CHANGE_RECOVERY_ABORT_COOLDOWN_MS,
+        });
+        return false;
       }
+      if (isCurrent()) {
+        this.changeRecoveryAbortState.delete(sessionId);
+        this.host.recoveredChangeSessions.add(sessionId);
+        if (summary.added > 0) {
+          this.host.changeRollup?.onChangesVisible?.(sessionId);
+          return true;
+        }
+      }
+      return false;
     })().finally(() => {
       if (this.recoveringChangeSessions.get(sessionId) === task) {
         this.recoveringChangeSessions.delete(sessionId);
+        const live = this.pendingChangeRecovery.delete(sessionId) ? this.idleChangeSession(sessionId) : undefined;
+        if (live && !this.host.recoveredChangeSessions.has(sessionId)) {
+          void this.recoverHistoricalChanges(sessionId, live.meta.cwd).catch(() => undefined);
+        }
       }
     });
     this.recoveringChangeSessions.set(sessionId, task);
-    await task;
+    return task;
+  }
+
+  private scheduleHistoricalRecovery(sessionId: string, meta: SessionMeta): void {
+    if (this.scheduledRecoveryHosts.has(sessionId)) {
+      this.pendingHostRecovery.add(sessionId);
+      return;
+    }
+    this.scheduledRecoveryHosts.add(sessionId);
+    void (async () => {
+      await this.recoverHistoricalChanges(sessionId, meta.cwd);
+      await this.recoverLinkedDerivedChanges(sessionId, meta);
+    })()
+      .catch((err) => {
+        log.warn(
+          'changes',
+          'background historical recovery failed',
+          { sessionId },
+          err instanceof Error ? err : undefined,
+        );
+      })
+      .finally(() => {
+        this.scheduledRecoveryHosts.delete(sessionId);
+        const live = this.pendingHostRecovery.delete(sessionId) ? this.idleChangeSession(sessionId) : undefined;
+        if (live) this.scheduleHistoricalRecovery(sessionId, live.meta);
+      });
   }
 
   private async recoverLinkedDerivedChanges(hostSessionId: string, hostMeta: SessionMeta): Promise<void> {
     const linkedIds = this.host.changes.linkedSessionIds?.(hostSessionId) ?? [];
     if (linkedIds.length === 0) return;
     const hostRoots = this.host.effectiveWorkspaceRoots(hostMeta);
+    let anyChildAdded = false;
     for (const childId of linkedIds) {
-      if (this.host.recoveredChangeSessions.has(childId)) continue;
-      const child = this.host.sessions.get(childId);
-      if (!child || child.meta.status !== 'idle') continue;
+      const child = this.idleChangeSession(childId);
+      if (!child || this.host.recoveredChangeSessions.has(childId)) continue;
       if (!child.meta.cwd || !hostRoots.some((r) => isSameWorkspacePath(r, child.meta.cwd))) continue;
-      await this.recoverHistoricalChanges(childId, child.meta.cwd);
+      if (await this.recoverHistoricalChanges(childId, child.meta.cwd)) {
+        anyChildAdded = true;
+      }
+    }
+    // 非 parentId 挂接或未开上卷的子会话补账新增时，兜底通知宿主刷新视图。
+    if (anyChildAdded) {
+      this.host.changeRollup?.onChangesVisible?.(hostSessionId);
     }
   }
 
@@ -663,8 +726,8 @@ export class SessionLifecycleOpsCoordinator {
     if (!s) return [];
     this.host.changeRollup?.autoLinkAll();
     if (s.meta.status === 'idle') {
-      await this.recoverHistoricalChanges(sessionId, s.meta.cwd);
-      await this.recoverLinkedDerivedChanges(sessionId, s.meta);
+      // 历史补账改为后台异步推进，绝不阻塞 changesList 首次返回（补账落账后经 onChangesVisible 通知刷新）。
+      this.scheduleHistoricalRecovery(sessionId, s.meta);
     }
     const includeSuspects =
       s.meta.worktree?.entries.some((entry) => entry.managed && entry.path === s.meta.cwd) === true;

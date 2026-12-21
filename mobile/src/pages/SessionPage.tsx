@@ -1143,38 +1143,121 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     [changes, changesDismissed, messages],
   );
   const showChangesPill = changesVisible && !effectiveArchivedView;
+  const changesMountGenRef = useRef(0);
+  const changesActiveSessionRef = useRef(sessionId);
+  const changesArchivedRef = useRef(effectiveArchivedView);
+  const changesMountedRef = useRef(true);
+  changesActiveSessionRef.current = sessionId;
+  changesArchivedRef.current = effectiveArchivedView;
+  useEffect(() => {
+    changesMountedRef.current = true;
+    return () => {
+      changesMountedRef.current = false;
+      changesMountGenRef.current += 1;
+    };
+  }, []);
   const changesReqSeqRef = useRef(0);
+  const changesFlightRef = useRef<{
+    sessionId: string;
+    mountGen: number;
+    promise: Promise<{ entries: RemoteSessionChangeEntry[]; applied: boolean }>;
+    pendingRefresh: boolean;
+    pendingWaiters: Array<{
+      throwOnError: boolean;
+      resolve: (v: { entries: RemoteSessionChangeEntry[]; applied: boolean }) => void;
+      reject: (err: unknown) => void;
+    }>;
+  } | null>(null);
   const fetchSessionChangesNow = useCallback(
     async (throwOnError = false): Promise<{ entries: RemoteSessionChangeEntry[]; applied: boolean }> => {
-      const req = ++changesReqSeqRef.current;
       const sid = sessionId;
-      try {
-        const entries = await client.call<RemoteSessionChangeEntry[]>('session.changesList', { sessionId: sid }, 30_000);
-        if (req !== changesReqSeqRef.current) return { entries: [], applied: false };
-        const safe = Array.isArray(entries) ? entries : [];
-        if (Array.isArray(entries)) {
-          setChangesState({ sessionId: sid, entries: safe, loaded: true });
-        }
-        return { entries: safe, applied: true };
-      } catch (err) {
-        if (throwOnError && req === changesReqSeqRef.current) throw err;
-        return { entries: [], applied: false };
+      const mountGen = changesMountGenRef.current;
+      const inFlight = changesFlightRef.current;
+      if (inFlight && inFlight.sessionId === sid && inFlight.mountGen === mountGen) {
+        inFlight.pendingRefresh = true;
+        if (!throwOnError) return inFlight.promise;
+        return new Promise<{ entries: RemoteSessionChangeEntry[]; applied: boolean }>((resolve, reject) => {
+          inFlight.pendingWaiters.push({ throwOnError: true, resolve, reject });
+        });
       }
+      const req = ++changesReqSeqRef.current;
+      const flight = {
+        sessionId: sid,
+        mountGen,
+        pendingRefresh: false,
+        pendingWaiters: [] as Array<{
+          throwOnError: boolean;
+          resolve: (v: { entries: RemoteSessionChangeEntry[]; applied: boolean }) => void;
+          reject: (err: unknown) => void;
+        }>,
+        promise: Promise.resolve({ entries: [] as RemoteSessionChangeEntry[], applied: false }),
+      };
+      flight.promise = (async () => {
+        try {
+          const entries = await client.call<RemoteSessionChangeEntry[]>('session.changesList', { sessionId: sid }, 30_000);
+          if (mountGen !== changesMountGenRef.current || req !== changesReqSeqRef.current) {
+            return { entries: [], applied: false };
+          }
+          const safe = Array.isArray(entries) ? entries : [];
+          if (Array.isArray(entries)) {
+            setChangesState({ sessionId: sid, entries: safe, loaded: true });
+          }
+          return { entries: safe, applied: true };
+        } catch (err) {
+          if (throwOnError && mountGen === changesMountGenRef.current && req === changesReqSeqRef.current) throw err;
+          return { entries: [], applied: false };
+        } finally {
+          if (changesFlightRef.current === flight) {
+            const rerun = flight.pendingRefresh;
+            const waiters = flight.pendingWaiters;
+            flight.pendingWaiters = [];
+            changesFlightRef.current = null;
+            const stillValid =
+              changesMountedRef.current &&
+              !changesArchivedRef.current &&
+              changesActiveSessionRef.current === sid &&
+              changesMountGenRef.current === mountGen;
+            if (rerun && stillValid) {
+              const needThrow = waiters.some((w) => w.throwOnError);
+              const nextP = fetchSessionChangesNow(needThrow);
+              nextP.then(
+                (res) => {
+                  for (const w of waiters) w.resolve(res);
+                },
+                (err) => {
+                  for (const w of waiters) {
+                    if (w.throwOnError) w.reject(err);
+                    else w.resolve({ entries: [], applied: false });
+                  }
+                },
+              );
+            } else {
+              for (const w of waiters) w.resolve({ entries: [], applied: false });
+            }
+          }
+        }
+      })();
+      changesFlightRef.current = flight;
+      return flight.promise;
     },
     [sessionId],
   );
   const requestChangesRefresh = useCallback(() => fetchSessionChangesNow(true), [fetchSessionChangesNow]);
   useEffect(() => {
+    changesMountGenRef.current += 1;
+    changesFlightRef.current = null;
     if (effectiveArchivedView) {
       changesReqSeqRef.current += 1;
       setChangesState({ sessionId, entries: [], loaded: true });
-      return;
     }
+  }, [sessionId, effectiveArchivedView]);
+  useEffect(() => {
+    if (effectiveArchivedView) return;
     const timers: ReturnType<typeof setTimeout>[] = [];
     void fetchSessionChangesNow(false);
     CHANGES_SETTLE_DELAYS_MS.forEach((delay) => timers.push(setTimeout(() => void fetchSessionChangesNow(false), delay)));
     return () => {
-      changesReqSeqRef.current += 1;
+      // 同会话 workspaceRefreshKey 变更只清理 settle timers，绝不递增失效代次（否则会杀死在途 trailing 补拉）。
       timers.forEach(clearTimeout);
     };
   }, [sessionId, workspaceRefreshKey, effectiveArchivedView, fetchSessionChangesNow]);

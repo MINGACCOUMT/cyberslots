@@ -16,6 +16,7 @@ import { app, BrowserWindow, dialog, shell } from 'electron';
 
 import type { FileContent, FsCreateKind, FsNode, FsSearchFileHits, FsSearchHit, FsSearchRequest, FsSearchResult, GitBaseContent, OpenerAvailability, OpenerId, OpenTarget } from '@shared/ipc';
 import type { FsGuardRule, SessionMeta } from '@shared/types';
+import { BoundedLruCache } from '@shared/boundedCache';
 import { extractEngineArtifactRoot, isBrowserDocumentPath } from '@shared/localLinks';
 import { rootAffinityOf, sessionRootsOf } from '@shared/sessionRoots';
 import { L } from '../i18n';
@@ -511,6 +512,7 @@ export async function writeFileChecked(path: string, text: string, root: string,
     }
   }
   await writeFile(path, text, 'utf8');
+  invalidateGitStatusCache(root);
 }
 
 /** Create a new file or folder inside `parentDir` (FileTree 的内联新建行，
@@ -565,6 +567,7 @@ export async function createEntry(
     throw err;
   }
   log.info('fs', 'created', { path: target, kind });
+  invalidateGitStatusCache(root);
   return target;
 }
 
@@ -576,16 +579,69 @@ export async function createEntry(
  *  目录（如 src/sentry-upload/）点亮、再让子文件挂上 U 徽标，IDE 体验的「不
  *  展开也能看到目录下还有未跟踪文件」就是靠这个；仓库 root 一次性扫，由
  *  .gitignore 把 build/node_modules 之类大目录挡掉，不必担心性能。 */
+/** git status 超时上限（防高 I/O 压力或损坏仓库下无限 hanging）。 */
+const GIT_STATUS_TIMEOUT_MS = 15_000;
+/** git status 短 TTL 缓存：吸收切 Tab、多根重入、窗口焦点连发导致的重复全树扫描。 */
+const GIT_STATUS_CACHE_TTL_MS = 2_500;
+/** 嵌套仓库并发扫描上限，避免 16 个子仓同时起 32 个 git 进程打爆 I/O。 */
+const NESTED_REPO_CONCURRENCY = 4;
+
+const GIT_STATUS_CACHE_MAX_ENTRIES = 64;
+const GIT_STATUS_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const gitStatusCache = new BoundedLruCache<string, { at: number; data: GitStatusWithIgnored }>({
+  maxEntries: GIT_STATUS_CACHE_MAX_ENTRIES,
+  maxBytes: GIT_STATUS_CACHE_MAX_BYTES,
+  sizeOf: (key, entry) =>
+    key.length * 2 +
+    (Object.keys(entry.data.status).length + entry.data.ignored.length) * 128 +
+    64,
+});
+interface GitStatusInFlightEntry {
+  promise: Promise<GitStatusWithIgnored>;
+  stale: boolean;
+}
+const gitStatusInFlight = new Map<string, GitStatusInFlightEntry>();
+
+function gitStatusCacheKey(root: string): string {
+  const normalized = resolve(root);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+/** 写操作后主动失效对应工作区根的 git status 短缓存与在途旧请求（不传 root 则清空全表）。 */
+export function invalidateGitStatusCache(root?: string): void {
+  if (!root) {
+    gitStatusCache.clear();
+    for (const entry of gitStatusInFlight.values()) entry.stale = true;
+    gitStatusInFlight.clear();
+    return;
+  }
+  const key = gitStatusCacheKey(root);
+  gitStatusCache.delete(key);
+  const cur = gitStatusInFlight.get(key);
+  if (cur) {
+    cur.stale = true;
+    gitStatusInFlight.delete(key);
+  }
+}
+
+/** 仅测试：重置 git status 短缓存与在途单飞表。 */
+export function resetGitStatusCacheForTest(): void {
+  gitStatusCache.clear();
+  for (const entry of gitStatusInFlight.values()) entry.stale = true;
+  gitStatusInFlight.clear();
+}
+
 export async function gitStatus(root: string): Promise<Record<string, string>> {
   try {
     const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-z', '-uall'], {
       cwd: root,
       windowsHide: true,
       maxBuffer: 4 * 1024 * 1024,
+      timeout: GIT_STATUS_TIMEOUT_MS,
     });
     return parsePorcelainStatus(root, stdout);
   } catch {
-    return {}; // not a git repo / git missing — silent
+    return {}; // not a git repo / git missing / timeout — silent
   }
 }
 
@@ -631,44 +687,74 @@ export async function findNestedRepos(root: string): Promise<string[]> {
   return out;
 }
 
-/** 单仓库版 status + ignored：cwd 落在仓库内（git 向上发现 toplevel），
- *  只跑两条 porcelain，不做嵌套发现。非仓库/单仓库失败均静默降级为空。 */
+/** 单仓库版 status + ignored：并行跑两条 porcelain（减半串行等待），不做嵌套发现。 */
 async function gitStatusInRepo(root: string): Promise<GitStatusWithIgnored> {
-  const status = await gitStatus(root);
-  let ignored: string[] = [];
-  try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-z', '--ignored=matching'], {
+  const [status, ignored] = await Promise.all([
+    gitStatus(root),
+    execFileAsync('git', ['status', '--porcelain', '-z', '--ignored=matching'], {
       cwd: root,
       windowsHide: true,
       maxBuffer: 4 * 1024 * 1024,
-    });
-    ignored = parsePorcelainIgnored(root, stdout);
-  } catch {
-    /* git 缺失时 status 已是空 map，ignored 保持 [] — 同 gitStatus 静默降级 */
-  }
+      timeout: GIT_STATUS_TIMEOUT_MS,
+    })
+      .then(({ stdout }) => parsePorcelainIgnored(root, stdout))
+      .catch(() => [] as string[]),
+  ]);
   return { status, ignored };
 }
 
-/** git status + 被忽略清单（文件树把 ignore 的文件/目录置灰）。
- *  状态仍走原 porcelain（`!!` 混入会把 U 徽标挤掉）；ignored 单独跑
- *  `status --ignored=matching -z`：目录整条折叠（如 `node_modules/`），叶子
- *  文件逐条 — 前缀匹配两端语义同构，解析后单靠字符串前缀即覆盖。
- *  —— 嵌套仓库：git 只从 cwd 向上发现、从不向下，工作区根不是仓库（或根
- *  仓库里再嵌子仓库）时根的一次扫描看不到子仓库内容；这里做有界向下发现，
- *  每个嵌套仓库各跑一遍合并（键都是绝对路径，天然不冲突）。父仓库会把嵌套
- *  仓库整目录报成 `?? sub/`（U），与嵌套仓库自身状态双重语义 — 合并前删掉。 */
-export async function gitStatusWithIgnored(root: string): Promise<GitStatusWithIgnored> {
+async function runGitStatusWithIgnoredUncached(root: string): Promise<GitStatusWithIgnored> {
   const [self, nested] = await Promise.all([gitStatusInRepo(root), findNestedRepos(root)]);
   if (nested.length === 0) return self;
   const status = { ...self.status };
   const ignored = [...self.ignored];
   for (const repoDir of nested) delete status[repoDir];
-  const subs = await Promise.all(nested.map((repoDir) => gitStatusInRepo(repoDir)));
+  const subs: GitStatusWithIgnored[] = new Array(nested.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(NESTED_REPO_CONCURRENCY, nested.length) }, async () => {
+    while (cursor < nested.length) {
+      const idx = cursor++;
+      subs[idx] = await gitStatusInRepo(nested[idx]!);
+    }
+  });
+  await Promise.all(workers);
   for (const r of subs) {
     Object.assign(status, r.status);
     ignored.push(...r.ignored);
   }
   return { status, ignored };
+}
+
+/** git status + 被忽略清单（含每 root 单飞 + 短 TTL 缓存 + 代次防写后/fresh 乱序回写 + 15s 超时 + 嵌套仓并发封顶）。 */
+export async function gitStatusWithIgnored(root: string, opts?: { fresh?: boolean }): Promise<GitStatusWithIgnored> {
+  const key = gitStatusCacheKey(root);
+  if (!opts?.fresh) {
+    const cached = gitStatusCache.get(key);
+    if (cached && Date.now() - cached.at < GIT_STATUS_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const inflight = gitStatusInFlight.get(key);
+    if (inflight && !inflight.stale) return inflight.promise;
+  } else {
+    const prev = gitStatusInFlight.get(key);
+    if (prev) prev.stale = true;
+  }
+  const entry: GitStatusInFlightEntry = {
+    stale: false,
+    promise: Promise.resolve({ status: {}, ignored: [] }),
+  };
+  entry.promise = runGitStatusWithIgnoredUncached(root)
+    .then((data) => {
+      if (!entry.stale && gitStatusInFlight.get(key) === entry) {
+        gitStatusCache.set(key, { at: Date.now(), data });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (gitStatusInFlight.get(key) === entry) gitStatusInFlight.delete(key);
+    });
+  gitStatusInFlight.set(key, entry);
+  return entry.promise;
 }
 
 /** Porcelain `-z` 字节流（状态部分）→ { 绝对路径: 单字母码 }。非 git 仓库 /
@@ -837,6 +923,7 @@ export async function importPaths(root: string, srcPaths: string[]): Promise<num
       log.error('fs', 'import failed', { src }, err);
     }
   }
+  if (ok > 0) invalidateGitStatusCache(root);
   return ok;
 }
 
@@ -1038,6 +1125,7 @@ export async function renameEntry(root: string, oldPath: string, newName: string
     throw err;
   }
   log.info('fs', 'renamed', { from: resolvedOld, to: newPath });
+  invalidateGitStatusCache(root);
   return newPath;
 }
 
@@ -1115,6 +1203,7 @@ export async function moveEntry(root: string, oldPath: string, destDir: string):
   const { resolvedSource, target } = await targetPathFor(root, oldPath, destDir);
   await rename(resolvedSource, target);
   log.info('fs', 'moved', { from: resolvedSource, to: target });
+  invalidateGitStatusCache(root);
   return target;
 }
 
@@ -1125,6 +1214,7 @@ export async function copyEntry(root: string, oldPath: string, destDir: string):
   const { resolvedSource, target } = await copyTargetFor(root, oldPath, destDir);
   await cp(resolvedSource, target, { recursive: true, force: false, errorOnExist: true });
   log.info('fs', 'copied', { from: resolvedSource, to: target });
+  invalidateGitStatusCache(root);
   return target;
 }
 
@@ -1151,5 +1241,6 @@ export async function deleteEntry(root: string, path: string): Promise<boolean> 
     throw err;
   }
   log.info('fs', 'deleted', { path: resolved });
+  invalidateGitStatusCache(root);
   return true;
 }

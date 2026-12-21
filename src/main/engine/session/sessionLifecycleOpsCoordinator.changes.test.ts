@@ -1383,12 +1383,28 @@ describe('SessionLifecycleOpsCoordinator 变更提交态与批量接受/回退�
     ]);
     host.getMessages = (id) => messagesBySession.get(id) ?? [];
 
-    const coord = new SessionLifecycleOpsCoordinator(host);
-    // 并发两次 changesList：子会话补账走既有单飞表，不重复入账
+    const notified: string[] = [];
+    const hostWithRollup: LifecycleOpsHost = {
+      ...host,
+      changeRollup: {
+        linkDerivedSession: () => false,
+        autoLinkAll: () => 0,
+        absorbDerivedBeforeDelete: async () => undefined,
+        onChangesVisible: (id: string) => {
+          notified.push(id);
+        },
+      },
+    };
+    const coord = new SessionLifecycleOpsCoordinator(hostWithRollup);
+    // 并发两次 changesList：首屏不阻塞等待补账；后台子会话补账走既有单飞表且完成后通知刷新，不重复入账。
+    await Promise.all([coord.changesList(hostSid), coord.changesList(hostSid)]);
+    await vi.waitFor(() => {
+      expect(host.recoveredChangeSessions.has(childSid)).toBe(true);
+    }, { timeout: 10_000 });
     const [a, b] = await Promise.all([coord.changesList(hostSid), coord.changesList(hostSid)]);
     expect(a.map((e) => e.path)).toContain(childFile);
     expect(b.map((e) => e.path)).toContain(childFile);
-    expect(host.recoveredChangeSessions.has(childSid)).toBe(true);
+    expect(notified).toContain(childSid);
     const ledger = changeTrackerSeam(tracker).sessions.get(childSid)!;
     expect(ledger.touched.has(childFile)).toBe(true);
     expect(ledger.touched.size).toBe(1);

@@ -164,6 +164,8 @@ export interface WorktreeHost {
 }
 
 /** 工作区实体、多根计算、隔离 worktree 合流/迁移与启动扫描协调器。 */
+const WORKTREE_PENDING_SUMMARY_CONCURRENCY = 4;
+
 export class SessionWorktreeCoordinator {
   constructor(private readonly host: WorktreeHost) {}
 
@@ -669,15 +671,19 @@ export class SessionWorktreeCoordinator {
   async worktreePendingSummary(): Promise<WorktreePendingSummary> {
     const out: WorktreePendingSummary = {};
     const targets = [...this.host.sessions.values()].filter((s) => s.meta.worktree && !s.meta.archived);
-    await Promise.all(
-      targets.map(async (s) => {
+    const concurrency = Math.min(WORKTREE_PENDING_SUMMARY_CONCURRENCY, targets.length);
+    let nextIdx = 0;
+    const worker = async (): Promise<void> => {
+      while (nextIdx < targets.length) {
+        const s = targets[nextIdx++]!;
         try {
           out[s.meta.id] = await this.host.worktree.pendingSummary(s.meta.worktree!);
         } catch {
           /* 单会话探测失败视为无数据 */
         }
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     return out;
   }
 

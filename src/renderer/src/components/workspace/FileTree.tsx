@@ -429,7 +429,24 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
     [sessionId, rootsKey],
   );
 
+  const refreshInFlightRef = useRef<{ sessionId: string; rootsKey: string; pending: boolean } | null>(null);
+  const rootsKeyRef = useRef(rootsKey);
+  rootsKeyRef.current = rootsKey;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const staleWhileHiddenRef = useRef(false);
+  const loadedOwnerRef = useRef('');
+
   const refresh = useCallback(async (): Promise<void> => {
+    const inFlight = refreshInFlightRef.current;
+    if (inFlight && inFlight.sessionId === sessionId && inFlight.rootsKey === rootsKey) {
+      inFlight.pending = true;
+      return;
+    }
+    const token = { sessionId, rootsKey, pending: false };
+    refreshInFlightRef.current = token;
+    loadedOwnerRef.current = `${sessionId}|${rootsKey}`;
+    staleWhileHiddenRef.current = false;
     const seq = ++refreshSeq.current;
     const coord = ensureSessionCoordination(sessionId);
     const refGen = coord ? ++coord.fileTree.refreshGen : seq;
@@ -441,6 +458,7 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
       const curCoord = peekSessionCoordination(sessionId);
       if (
         activeSessionRef.current !== sessionId ||
+        rootsKeyRef.current !== rootsKey ||
         isSessionMemoryDeleted(sessionId) ||
         curCoord?.fileTree.refreshGen !== refGen
       ) {
@@ -455,15 +473,52 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (seq === refreshSeq.current && activeSessionRef.current === sessionId) setRefreshing(false);
+      if (refreshInFlightRef.current === token) {
+        const rerun = token.pending;
+        refreshInFlightRef.current = null;
+        if (seq === refreshSeq.current && activeSessionRef.current === sessionId) setRefreshing(false);
+        if (
+          rerun &&
+          activeSessionRef.current === sessionId &&
+          rootsKeyRef.current === rootsKey &&
+          !isSessionMemoryDeleted(sessionId)
+        ) {
+          void refresh();
+        }
+      } else if (seq === refreshSeq.current && activeSessionRef.current === sessionId) {
+        setRefreshing(false);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, rootsKey, loadDir]);
 
   useEffect(() => {
+    const owner = `${sessionId}|${rootsKey}`;
+    if (hiddenRef.current) {
+      if (loadedOwnerRef.current !== owner) staleWhileHiddenRef.current = true;
+      return;
+    }
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, rootsKey]);
+
+  // 隐藏态收口 Portal 浮层与内联编辑态，避免切 Tab 后菜单/弹窗跨视图泄漏；切回可见且有过期标记时补刷一次。
+  useEffect(() => {
+    if (hidden) {
+      setMenuShown(false);
+      setMenu(null);
+      setDeleteTarget(null);
+      setEditingPath(null);
+      setCreating(null);
+      setDragOver(false);
+      return;
+    }
+    const owner = `${sessionId}|${rootsKey}`;
+    if (staleWhileHiddenRef.current || loadedOwnerRef.current !== owner) {
+      staleWhileHiddenRef.current = false;
+      void refresh();
+    }
+  }, [hidden, sessionId, rootsKey, refresh]);
 
   // 脉冲高亮自动清除（独立 effect，不受父组件 roots 重渲染影响）。
   useEffect(() => {
@@ -604,6 +659,10 @@ export default function FileTree({ roots, activeRoot, activePath = null, dirtyPa
   const lastRefreshAt = useRef(0);
   useEffect(() => {
     const throttledRefresh = (): void => {
+      if (hiddenRef.current) {
+        staleWhileHiddenRef.current = true;
+        return;
+      }
       const now = Date.now();
       if (now - lastRefreshAt.current < 2000) return;
       lastRefreshAt.current = now;
