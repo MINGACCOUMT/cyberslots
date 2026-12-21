@@ -187,7 +187,7 @@ export function findProfileCapabilityViolations(
 
 export function validateConcentricGeometry(geom: ConcentricGeometry, label: string): string[] {
   const issues: string[] = [];
-  if (geom.hostRadiusPx !== null && geom.hostRadiusPx - geom.outerGutterPx !== geom.cardRadiusPx) {
+  if (!geom.matchChatCardRadius && geom.hostRadiusPx !== null && geom.hostRadiusPx - geom.outerGutterPx !== geom.cardRadiusPx) {
     issues.push(
       `${label}: concentric mismatch ${geom.hostRadiusPx} - ${geom.outerGutterPx} !== ${geom.cardRadiusPx}`,
     );

@@ -2,7 +2,8 @@
 /**
  * 总控台详情弹窗（MissionControlQuickZoom）横向几何同轴对齐与普通对话能力复用契约：
  *
- * 弹窗内嵌输入盒在 `rounded-modal` 外框内留 `px-3`（12px）对称外距与 `rounded-xl`（12px）同心圆角，
+ * 弹窗内嵌输入盒回归 chat 同款 `rounded-modal`（24px）配 `rounded-t-xl`（12px）TopRails 与 32px 同心圆钮，
+ * 在 `rounded-modal` 外框内留 `px-3`（12px）对称外距（保住 TurnRail 28px 悬停槽位），
  * 上部直线切点统一落在 `[cardLeft + 16, cardRight - 16]`（即距弹窗内壁 `12 + 16 = 28px`）：
  *  ① 对话正文区（`SessionStreamBody` `contentRef`）左右边界 === `TopRails` 左右边界 === `[cardLeft + 16, cardRight - 16]`；
  *  ② `QuestionPin`（吸顶提问胶囊）右边界 === 对话正文区右边界 === `TopRails` 右边界；
@@ -197,7 +198,7 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     // ① 输入框卡片与 16px 切点基准（outerStraight = TopRails/正文/PermissionSheet/QuestionPin；innerStraight = ChipInput/底栏首图标）
     const composerCard = dialog.querySelector<HTMLElement>('[data-composer-card]')!;
     const cardGeom = resolveElementBoxes(dialog, composerCard, colWidth, hasOverflow, scroller);
-    expect(cardGeom.radius).toBe(12);
+    expect(cardGeom.radius).toBe(24);
     const outerStraight: HBox = {
       left: cardGeom.borderBox.left + COMPOSER_VISUAL_TANGENT_PX,
       right: cardGeom.borderBox.right - COMPOSER_VISUAL_TANGENT_PX,
@@ -208,10 +209,10 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     };
     expect(innerStraight.left - outerStraight.left).toBe(1);
 
-    // ② TopRails 外框左右边界 === outerStraight，顶圆角联动收至 rounded-t-lg(8px)
+    // ② TopRails 外框左右边界 === outerStraight，顶圆角回归 chat 同款 rounded-t-xl(12px)
     const topRails = composerCard.previousElementSibling as HTMLElement;
     expect(topRails).not.toBeNull();
-    expect(topRails.className.split(/\s+/)).toContain('rounded-t-lg');
+    expect(topRails.className.split(/\s+/)).toContain('rounded-t-xl');
     const railsGeom = resolveElementBoxes(dialog, topRails, colWidth, hasOverflow, scroller);
     expect(railsGeom.borderBox).toEqual(outerStraight);
 
@@ -236,10 +237,10 @@ describe('MissionControlQuickZoom 横向对齐与普通对话正文区能力复�
     expect(engineIcon.getAttribute('width')).toBe('14');
     const engineIconLeft = barGeom.contentBox.left + (28 - 14) / 2;
     expect(engineIconLeft).toBe(innerStraight.left);
-    expect(bottomBar.className.split(/\s+/)).toEqual(expect.arrayContaining(['pr-1.5', 'pb-1.5']));
+    expect(bottomBar.className.split(/\s+/)).toEqual(expect.arrayContaining(['pr-2', 'pb-2']));
     const actionBtns = bottomBar.querySelectorAll<HTMLButtonElement>('button');
     expect(actionBtns[actionBtns.length - 1]!.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(['h-7', 'w-7']),
+      expect.arrayContaining(['h-8', 'w-8']),
     );
 
     // ⑥ 吸顶提问胶囊（QuestionPin）右边界 === 对话正文区右边界 === TopRails 右边界

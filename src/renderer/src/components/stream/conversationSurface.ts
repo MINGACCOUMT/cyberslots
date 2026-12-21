@@ -38,8 +38,10 @@ export interface ConcentricGeometry {
   readonly hostRadiusPx: number | null;
   readonly outerGutterPx: number;
   readonly cardRadiusPx: number;
-  /** 16px 切点是否适用：null 表示 400px 紧凑网格卡采用自身紧凑边距（px-3.5 / px-1.5），不套用 16px 直线切点。 */
+  /** 16px 切点是否适用：null 表示 400px 紧凑网格卡采用自身紧凑边距（px-[18px] / px-1.5），不套用 16px 直线切点。 */
   readonly tangentInsetPx: number | null;
+  /** 为 true 时表示大窗显式复用 chat 同款输入盒圆角（rounded-modal 24px），不强求 hostRadius - outerGutter === cardRadius。 */
+  readonly matchChatCardRadius?: true;
 }
 
 export interface ConversationSurfaceProfile {
@@ -134,6 +136,7 @@ export const SURFACE_PROFILES: Record<UnifiedConversationSurface, ConversationSu
       outerGutterPx: MISSION_ZOOM_OUTER_GUTTER_PX,
       cardRadiusPx: MISSION_ZOOM_CARD_RADIUS_PX,
       tangentInsetPx: COMPOSER_VISUAL_TANGENT_PX,
+      matchChatCardRadius: true,
     },
   },
   'mission-card': {

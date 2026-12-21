@@ -131,7 +131,11 @@ import {
   TowerBasePickerBody,
   triggerControlMenuAction,
 } from './composer/ComposerBars';
-import { ComposerEmbeddedShell } from './composer/ComposerEmbeddedShell';
+import {
+  ComposerCollapseButton,
+  ComposerEmbeddedShell,
+  resolveTopRailsContainer,
+} from './composer/ComposerEmbeddedShell';
 import { DesktopVoiceButton } from './composer/DesktopVoiceControls';
 import { VoiceInputOverlay } from './composer/VoiceInputOverlay';
 import { resolveComposerHostPolicy, type ComposerHostMode } from './composer/composerHostPolicy';
@@ -678,6 +682,7 @@ function Composer({
     <TopRails
       sessionId={sessionId}
       filter={hostPolicy.topRailsFilter}
+      embedded={hostMode === 'mission-card'}
       radiusClass={columnLayout.topRailsRadiusClass}
       mxClass={columnLayout.topRailsMx}
       onEditGoal={(goalText) => {
@@ -1144,6 +1149,7 @@ function Composer({
                 onToggle={voice.toggleVoiceInput}
               />
             </AnimatedBarItem>
+            <ComposerCollapseButton visible={hostPolicy.showCollapseAction} onCollapse={onCollapse} />
             <ComposerSendButton
               inFlight={inFlight}
               hasDraft={hasDraft}
@@ -1193,7 +1199,6 @@ function Composer({
           onDragOver={dragOverHandler}
           onDragEnter={dragEnterHandler}
           onDragLeave={dragLeaveHandler}
-          onCollapse={onCollapse}
         >
           {composerCardBody}
         </ComposerEmbeddedShell>
@@ -1302,6 +1307,7 @@ export default memo(Composer);
 export function TopRails({
   sessionId,
   filter = 'all',
+  embedded = false,
   radiusClass = 'rounded-t-xl',
   mxClass = COMPOSER_TOP_RAILS_MX,
   onEditGoal,
@@ -1310,6 +1316,7 @@ export function TopRails({
 }: {
   sessionId: string;
   filter?: 'all' | 'card-compact';
+  embedded?: boolean;
   radiusClass?: string;
   mxClass?: string;
   onEditGoal: (initial: string) => void;
@@ -1373,16 +1380,13 @@ export function TopRails({
     shadow: !compact && shadowRefusal && <ShadowGitRail sessionId={sessionId} refusal={shadowRefusal} />,
     ctx: !compact && ctxOverflow && <ContextOverflowRail sessionId={sessionId} used={ctxOverflow.used} size={ctxOverflow.size} />,
     changes: !compact && visibleChanges && <ChangesBar sessionId={sessionId} entries={visibleChanges} dismissKey={changesRail.dismissKey} />,
-    goal: hasGoal && <GoalBar sessionId={sessionId} onEdit={onEditGoal} />,
+    goal: hasGoal && <GoalBar sessionId={sessionId} onEdit={onEditGoal} compact={compact} />,
   });
   // 空壳守卫（契约 492 ②）：可见槽位为空时整卡不渲染，杜绝零子节点的带边框空壳。
   if (!anyRailSlotActive(railSlots)) return null;
+  const container = resolveTopRailsContainer({ embedded, compact, mxClass, radiusClass });
   return (
-    <div
-      className={`${mxClass} -mb-px overflow-hidden empty:hidden ${radiusClass} border border-b-0 border-line bg-bg${
-        compact ? ' flex min-h-0 shrink flex-col' : ''
-      }`}
-    >
+    <div data-top-rails={container.mode} className={container.className}>
       <RailStack slots={railSlots} />
     </div>
   );
