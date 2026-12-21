@@ -13,6 +13,7 @@ import {
   MOBILE_COMPOSER_BAR_METRICS,
   MOBILE_PREVIEW_CARD_WIDTH,
   applySwarmSlashPrefix,
+  buildComposerModelProviderModePatch,
   buildComposerWysiwygDropPatch,
   buildComposerZoneTogglePatch,
   composerPlacementOptions,
@@ -31,8 +32,10 @@ import {
   resolveComposerBarLayout,
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   resolveComposerWysiwygDropIndex,
   resolveComposerWysiwygZones,
   sanitizeComposerLayout,
@@ -832,6 +835,54 @@ describe('showModelProvider 设置与两阶段单调宽度退避', () => {
     const resetNull = mergeComposerLayout(off, { mobile: { showModelProvider: null } });
     expect(resolveComposerShowModelProvider(resetNull, 'mobile')).toBe(true);
     expect(resetNull.mobile).toBeUndefined();
+  });
+
+  it('三态 modelProviderMode（multi/always/never）与正交 showProviderHost 往返且落盘稀疏', () => {
+    expect(resolveComposerModelProviderMode(undefined, 'desktop')).toBe('multi');
+    expect(resolveComposerShowProviderHost(undefined, 'desktop')).toBe(false);
+
+    // always：仅落盘 showSingleProvider: true
+    const always = mergeComposerLayout(undefined, buildComposerModelProviderModePatch('desktop', 'always'));
+    expect(always).toEqual({ desktop: { showSingleProvider: true } });
+    expect(resolveComposerModelProviderMode(always, 'desktop')).toBe('always');
+    expect(resolveComposerShowModelProvider(always, 'desktop')).toBe(true);
+
+    // always → never：仅落盘 showModelProvider: false（清除 showSingleProvider）
+    const never = mergeComposerLayout(always, buildComposerModelProviderModePatch('desktop', 'never'));
+    expect(never).toEqual({ desktop: { showModelProvider: false } });
+    expect(resolveComposerModelProviderMode(never, 'desktop')).toBe('never');
+    expect(resolveComposerShowModelProvider(never, 'desktop')).toBe(false);
+
+    // never → multi：稀疏剥除回空对象
+    const multi = mergeComposerLayout(never, buildComposerModelProviderModePatch('desktop', 'multi'));
+    expect(multi).toEqual({});
+    expect(resolveComposerModelProviderMode(multi, 'desktop')).toBe('multi');
+
+    // 正交 showProviderHost：开启仅落盘 showProviderHost: true，关闭稀疏清回空，且不影响 mode
+    const withHost = mergeComposerLayout(never, { desktop: { showProviderHost: true } });
+    expect(withHost).toEqual({ desktop: { showModelProvider: false, showProviderHost: true } });
+    expect(resolveComposerModelProviderMode(withHost, 'desktop')).toBe('never');
+    expect(resolveComposerShowProviderHost(withHost, 'desktop')).toBe(true);
+    expect(sanitizeComposerLayout({ desktop: { showProviderHost: false } }, true)).toEqual({
+      desktop: { showProviderHost: false },
+    });
+    expect(sanitizeComposerLayout({ desktop: { showProviderHost: false } })).toEqual({});
+    expect(migrateLegacyComposerLayout({ desktop: { showSingleProvider: true, showProviderHost: true } })).toEqual({
+      desktop: { showSingleProvider: true, showProviderHost: true },
+    });
+
+    // 旧版 PWA 仅发送布尔 showModelProvider（不携带 showSingleProvider）：always → 旧 false → 旧 true 须回到默认 multi
+    const mobileAlways = mergeComposerLayout(undefined, buildComposerModelProviderModePatch('mobile', 'always'));
+    expect(resolveComposerModelProviderMode(mobileAlways, 'mobile')).toBe('always');
+    const legacyOff = mergeComposerLayout(mobileAlways, { mobile: { showModelProvider: false } });
+    expect(resolveComposerModelProviderMode(legacyOff, 'mobile')).toBe('never');
+    expect(legacyOff).toEqual({ mobile: { showModelProvider: false } });
+    const legacyOn = mergeComposerLayout(legacyOff, { mobile: { showModelProvider: true } });
+    expect(resolveComposerModelProviderMode(legacyOn, 'mobile')).toBe('multi');
+    expect(legacyOn).toEqual({});
+    const legacyDirectOn = mergeComposerLayout(mobileAlways, { mobile: { showModelProvider: true } });
+    expect(resolveComposerModelProviderMode(legacyDirectOn, 'mobile')).toBe('multi');
+    expect(legacyDirectOn).toEqual({});
   });
 
   it('两阶段单调矩阵（桌面 320..680px 步长 1px）：无锯齿、非空收、语音先于 Provider、激活态优先于 Provider', () => {

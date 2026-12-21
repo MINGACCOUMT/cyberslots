@@ -31,7 +31,7 @@ import {
   type SessionRuntimeView,
 } from '@shared/remote';
 import type { RemotePushFn } from '@shared/remoteEventContracts';
-import { readClaudeAliasModelMap } from '../engine/claude/resolveClaude';
+import * as resolveClaudeMod from '../engine/claude/resolveClaude';
 import type { SessionManager } from '../engine/SessionManager';
 import type { NotificationCenter } from '../notify/NotificationCenter';
 import type { TerminalService } from '../terminal/TerminalService';
@@ -498,10 +498,32 @@ export function buildRemoteSubagentsImpl(
 /** claude 别名槽位 → 配置展示名（同步读 env，不缓存：改配置即时生效）。 */
 export function claudeAliasLabelsImpl(): Record<string, string> {
   const labels: Record<string, string> = {};
-  for (const [alias, mapping] of Object.entries(readClaudeAliasModelMap())) {
+  for (const [alias, mapping] of Object.entries(resolveClaudeMod.readClaudeAliasModelMap())) {
     if (mapping.label) labels[alias] = mapping.label;
   }
   return labels;
+}
+
+/** 单次 env 读取同时投影 Claude 别名展示名与非官方自定义端点 origin（兼容局部 mock 夹具，不触发 Vitest 未导出访问异常）。 */
+export function claudeRuntimeDisplayImpl(): {
+  labels: Record<string, string>;
+  endpointBaseUrl?: string;
+} {
+  const exported = Object.keys(resolveClaudeMod);
+  if (exported.includes('readClaudeRuntimeDisplay') && typeof resolveClaudeMod.readClaudeRuntimeDisplay === 'function') {
+    const { aliasMap, customBaseUrl } = resolveClaudeMod.readClaudeRuntimeDisplay();
+    const labels: Record<string, string> = {};
+    for (const [alias, mapping] of Object.entries(aliasMap)) {
+      if (mapping.label) labels[alias] = mapping.label;
+    }
+    return { labels, ...(customBaseUrl ? { endpointBaseUrl: customBaseUrl } : {}) };
+  }
+  const labels = claudeAliasLabelsImpl();
+  const endpointBaseUrl =
+    exported.includes('readClaudeCustomBaseUrl') && typeof resolveClaudeMod.readClaudeCustomBaseUrl === 'function'
+      ? resolveClaudeMod.readClaudeCustomBaseUrl()
+      : undefined;
+  return { labels, ...(endpointBaseUrl ? { endpointBaseUrl } : {}) };
 }
 
 export interface RemoteQueueSyncHost {

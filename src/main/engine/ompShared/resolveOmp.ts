@@ -17,9 +17,12 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 
 import { optBool as bool, optNum as num, optStr as str } from '@shared/jsonNarrow';
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import type { OmpCatalog, OmpConfigSnapshot, OmpModelEntry } from '@shared/types';
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
+import { readOmpProviderBaseUrls } from '../../usage/engineConfigCredentials';
+import { ompSessionStorage } from './ompHome';
 import {
   hasCustomShimEnvironment,
   isJsEntry,
@@ -408,7 +411,8 @@ export function fetchOmpCatalog(explicitPath?: string): Promise<OmpCatalog> {
 	});
 	child.on('close', () => {
 		try {
-			done({ models: normalizeCatalog(JSON.parse(out)) });
+			const providerBaseUrls = readOmpProviderBaseUrls(ompSessionStorage().agentDir);
+			done({ models: normalizeCatalog(JSON.parse(out), providerBaseUrls) });
 		} catch {
 			done({ error: extractOmpErrorLine(err) || L('模型目录解析失败（可能未登录/无凭据）', 'Failed to parse the model catalog (possibly not logged in / no credentials)') });
 		}
@@ -459,6 +463,8 @@ export function fetchOmpCatalogCached(force = false): Promise<OmpCatalog> {
         ompCatalogCache = { at: Date.now(), data: catalog };
         ompCatalogFailCache = undefined;
       } else {
+        // 最新一次刷新失败/空目录时清除旧成功缓存，避免后续非 force 读取复活陈旧目录与旧 Host
+        ompCatalogCache = undefined;
         ompCatalogFailCache = { at: Date.now(), data: catalog };
       }
     }
@@ -480,9 +486,12 @@ export function isBlockedOmpProvider(provider: string | undefined, slug?: string
   return Boolean(slug && slug.trim().toLowerCase().startsWith('google-antigravity/'));
 }
 
-function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
+export function normalizeCatalog(
+  parsed: unknown,
+  providerBaseUrls?: Readonly<Record<string, string>>,
+): OmpModelEntry[] {
   const out: OmpModelEntry[] = [];
-  const push = (m: Json, providerHint?: string): void => {
+  const push = (m: Json, providerHint?: string, providerBaseUrlHint?: string): void => {
     // 实测字段（17.1.8）：provider/id/selector/name/contextWindow/reasoning/
     // thinking[]/cost{input,output}；selector 即 spawn --model 参数值。
     const selector = str(m.selector);
@@ -495,12 +504,19 @@ function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
     if (isBlockedOmpProvider(provider, slug)) return;
     const cost = m.cost as Json | undefined;
     const thinking = Array.isArray(m.thinking) ? (m.thinking as unknown[]).map(String).filter(Boolean) : undefined;
+    const rawBaseUrl =
+      str(m.baseUrl) ??
+      str(m.base_url) ??
+      providerBaseUrlHint ??
+      (provider ? providerBaseUrls?.[provider] : undefined);
+    const baseUrl = sanitizePublicEndpointUrl(rawBaseUrl) || undefined;
     out.push({
       slug,
       provider,
       providerName: str(m.providerName) ?? str(m.providerLabel),
       modelID: bareId,
       displayName: str(m.name) ?? str(m.displayName),
+      ...(baseUrl ? { baseUrl } : {}),
       contextWindow: num(m.contextWindow) ?? num(m.context_window),
       reasoning: bool(m.reasoning),
       efforts: thinking?.length ? thinking : undefined,
@@ -517,11 +533,12 @@ function normalizeCatalog(parsed: unknown): OmpModelEntry[] {
       for (const m of doc.models as Json[]) push(m);
     } else if (doc.providers && typeof doc.providers === 'object') {
       for (const [pid, p] of Object.entries(doc.providers as Record<string, Json>)) {
+        const providerBaseUrl = str(p.baseUrl) ?? str(p.base_url);
         const models = (p.models ?? {}) as Record<string, Json> | Json[];
         if (Array.isArray(models)) {
-          for (const m of models) push(m, pid);
+          for (const m of models) push(m, pid, providerBaseUrl);
         } else {
-          for (const [mid, m] of Object.entries(models)) push({ id: mid, ...m }, pid);
+          for (const [mid, m] of Object.entries(models)) push({ id: mid, ...m }, pid, providerBaseUrl);
         }
       }
     }

@@ -312,35 +312,64 @@ describe('SettingsComposer · 所见即所得菜单与输入栏', () => {
     expect(container.textContent).not.toContain('常用尺寸可完整放下当前输入框内联按钮');
   });
 
-  it('★ 输入框显示 Provider 名开关：默认开且实时预览更新；按设备独立写入 false / true', () => {
+  it('★ 输入框显示 Provider 名三态下拉 + 自定义站点地址（Host）正交副开关：默认 multi + host 关，按设备独立写回', () => {
     const commit = vi.fn();
     const container = mount(makeSettings(), commit);
-    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
-    expect(toggle.className).toContain('bg-accent');
+    const selectBtn = container.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    expect(selectBtn.textContent).toContain('仅多 Provider（默认）');
     expect(container.textContent).toContain('Trae/Sonnet');
 
-    act(() => toggle.click());
-    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { desktop: { showModelProvider: false } } });
+    // 选「不显示」→ 写回 showModelProvider: false, showSingleProvider: false
+    act(() => selectBtn.click());
+    const neverOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (b) => b.textContent?.includes('不显示'),
+    )!;
+    act(() => neverOpt.click());
+    expect(commit).toHaveBeenLastCalledWith({
+      composerLayout: { desktop: { showModelProvider: false, showSingleProvider: false } },
+    });
 
+    // 关闭态渲染：预览隐藏 Provider，选「一律显示」→ showModelProvider: true, showSingleProvider: true
     const offContainer = mount(makeSettings({ composerLayout: { desktop: { showModelProvider: false } } }), commit);
-    const offToggle = offContainer.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
-    expect(offToggle.className).toContain('bg-bg-active');
+    const offSelectBtn = offContainer.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
+    expect(offSelectBtn.textContent).toContain('不显示');
     expect(offContainer.textContent).not.toContain('Trae/Sonnet');
     expect(offContainer.textContent).toContain('Sonnet');
 
-    act(() => offToggle.click());
-    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { desktop: { showModelProvider: true } } });
+    act(() => offSelectBtn.click());
+    const alwaysOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (b) => b.textContent?.includes('一律显示'),
+    )!;
+    act(() => alwaysOpt.click());
+    expect(commit).toHaveBeenLastCalledWith({
+      composerLayout: { desktop: { showModelProvider: true, showSingleProvider: true } },
+    });
+
+    // 正交副开关：显示自定义站点地址（Host），默认关闭，点击写入 desktop.showProviderHost: true
+    expect(container.querySelector('[data-composer-preview-host]')).toBeNull();
+    const hostToggle = container.querySelector<HTMLButtonElement>('button[aria-label="显示自定义站点地址（Host）"]')!;
+    expect(hostToggle.className).toContain('bg-bg-active');
+    act(() => hostToggle.click());
+    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { desktop: { showProviderHost: true } } });
+
+    // always + showProviderHost=true 预览联动区分单 Provider 样例与 Host 预览行
+    const alwaysHostContainer = mount(
+      makeSettings({ composerLayout: { desktop: { showSingleProvider: true, showProviderHost: true } } }),
+      commit,
+    );
+    expect(alwaysHostContainer.textContent).toContain('Anthropic/Sonnet');
+    expect(alwaysHostContainer.querySelector('[data-composer-preview-host]')?.textContent).toContain('relay.example.com');
 
     // 窄宽预览提示必须挂载在 SettingRow 内部（不得作为 SettingGroup 的兄弟节点产生多余分割线）
     const group = container.querySelector('[data-settings-group]')!;
     expect(Array.from(group.children).every((el) => el.tagName !== 'P')).toBe(true);
 
-    // 切到手机端页签：独立写入 mobile.showModelProvider
+    // 切到手机端页签：独立写入 mobile.showProviderHost
     commit.mockClear();
     clickTextButton(container, '手机端');
-    const mobileToggle = container.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
-    act(() => mobileToggle.click());
-    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { mobile: { showModelProvider: false } } });
+    const mobileHostToggle = container.querySelector<HTMLButtonElement>('button[aria-label="显示自定义站点地址（Host）"]')!;
+    act(() => mobileHostToggle.click());
+    expect(commit).toHaveBeenLastCalledWith({ composerLayout: { mobile: { showProviderHost: true } } });
   });
 
   it('桌面端预览语音按钮仅随 enabled && desktopEnabled 显隐', () => {

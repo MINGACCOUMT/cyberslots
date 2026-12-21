@@ -24,6 +24,7 @@ import type {
 } from '@shared/types';
 import { clearObservedEngineVersion, recordObservedEngineVersion } from '../engine/cliUpdateState';
 import { codexActiveCustomProvider } from '@shared/engines/codex.manifest';
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import { readOpencodeSnapshotAsync } from '../engine/opencode/resolveOpencode';
 import { L } from '../i18n';
 import { log } from '../log/logger';
@@ -37,6 +38,7 @@ import { claudeConfigDir, claudeStateFile } from '../engine/claude/claudeHome';
 import { codexHomeDir } from '../engine/codex/codexHome';
 import {
   invalidateCodexProviderCatalogCache,
+  sanitizePublicBaseUrl,
   parseCodexCatalogFile,
   parseCodexProvidersFromDoc,
   sanitizeTomlError,
@@ -381,10 +383,18 @@ function readKimiConfigCore(version: string | undefined): KimiConfigSnapshot {
       const oauth = isOauthRef(p.oauth);
       // 上游 declaredProviderCredential：api_key / api_key_env / oauth 三者互斥；env 子表键与 oauth 同设也判冲突。
       const declared = (inlineKey ? 1 : 0) + (envKeyName !== undefined ? 1 : 0) + (oauthDeclared ? 1 : 0);
+      const providerSubtableBaseUrl =
+        declaredType === 'bedrock'
+          ? nonEmptyStr(envTable.AWS_BEDROCK_BASE_URL)
+          : declaredType === 'google-genai'
+            ? (nonEmptyStr(envTable.GOOGLE_VERTEX_BASE_URL) ?? nonEmptyStr(envTable.GOOGLE_GEMINI_BASE_URL))
+            : undefined;
       const entry: KimiConfigProvider = {
         id,
         type: str(p.type) ?? 'kimi',
-        baseUrl: str(p.base_url) ?? '',
+        // 配置诊断卡（设置 → 引擎）保留路径并仅剥 userinfo/query/fragment（与 Codex 卡一致）；
+        // 聊天面 Tip / Host / 远端 wire 均再经 sanitizePublicEndpointUrl 收紧为仅 origin。
+        baseUrl: sanitizePublicBaseUrl(providerBaseUrl ?? providerSubtableBaseUrl ?? ''),
         hasKey: inlineKey,
         // 生效顺序（上游 resolveModelAuthMaterial）：api_key > api_key_env > env 子表键 > oauth > 云厂商环境凭据。
         hasEnvKey: envKeyName !== undefined && envHasValue(envKeyName),
@@ -395,11 +405,22 @@ function readKimiConfigCore(version: string | undefined): KimiConfigSnapshot {
         models: [],
       };
       for (const [alias, m] of modelEntries) {
-        if (str(m.provider) === id) {
+        if (modelProviderId(m, defaultProvider) === id) {
+          const modelProtocol = str(m.protocol) ?? declaredType;
+          const modelSubtableBaseUrl =
+            modelProtocol === 'bedrock'
+              ? nonEmptyStr(envTable.AWS_BEDROCK_BASE_URL)
+              : modelProtocol === 'google-genai'
+                ? (nonEmptyStr(envTable.GOOGLE_VERTEX_BASE_URL) ?? nonEmptyStr(envTable.GOOGLE_GEMINI_BASE_URL))
+                : undefined;
+          const modelOrigin = sanitizePublicEndpointUrl(
+            nonEmptyStr(m.base_url) ?? providerBaseUrl ?? modelSubtableBaseUrl,
+          );
           entry.models.push({
             alias,
             model: str(m.model) ?? alias,
             maxContextSize: num(m.max_context_size),
+            ...(modelOrigin ? { baseUrl: modelOrigin } : {}),
             ...kimiModelEfforts(m),
           });
         }

@@ -1631,6 +1631,12 @@ export interface SessionRuntimeView {
      *  Studio`）与 `providerID`（`google`）不同名，只靠 slug 前缀会在同一台手机上
      *  出现「设置页显示友好名、抽屉显示技术 id」两种组头。缺省 = 无友好名。 */
     providerNames?: Record<string, string>;
+    /** providerBaseUrls：`provider id → 脱敏公开 origin`（按可见 provider 键投影，仅 `scheme://host[:port]`，绝不含凭据或路径）。 */
+    providerBaseUrls?: Record<string, string>;
+    /** modelBaseUrls：`模型 slug → 脱敏公开 origin`（仅当模型级端点与所属 provider 不一致或同组混排时稀疏下发，按可见模型过滤）。 */
+    modelBaseUrls?: Record<string, string>;
+    /** 当前会话自定义端点脱敏 origin（如 Claude 非官方 `ANTHROPIC_BASE_URL`）。 */
+    endpointBaseUrl?: string;
     /** 三态权威判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据未就绪或旧宿主。 */
     multiProvider?: boolean;
     pending?: boolean;

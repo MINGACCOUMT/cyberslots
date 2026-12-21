@@ -34,6 +34,10 @@ export interface ModelOption {
   group?: string;
   /** 组头展示名（provider 友好名）；缺省回落 `group`。 */
   groupLabel?: string;
+  /** 可选脱敏供应商域名（仅 host / host:port，绝不含凭据或查询串）。 */
+  groupHost?: string;
+  /** 可选脱敏公开端点 origin（仅 `scheme://host[:port]`，已剥 userinfo / path / query / fragment，供悬停 Tip 展示）。 */
+  groupBaseUrl?: string;
   disabled?: boolean;
   /** 行尾元数据（桌面注入；手机 wire 无该字段 → 不注入）。 */
   meta?: { ctx?: string; image?: boolean };
@@ -43,7 +47,60 @@ export interface ModelOption {
 export interface ModelGroupOf<T extends ModelOption> {
   group: string;
   groupLabel: string;
+  groupHost?: string;
+  groupBaseUrl?: string;
   items: T[];
+}
+
+/** 官方端点主机名列表（单源共享，避免主进程/桌面/手机三处重复硬编码）。 */
+export const CLAUDE_OFFICIAL_HOSTS: readonly string[] = ['api.anthropic.com'];
+export const CODEX_OFFICIAL_HOSTS: readonly string[] = ['api.openai.com'];
+
+/** 归一化主机名：小写并剥除 DNS FQDN 合法尾随单点（如 `api.anthropic.com.` → `api.anthropic.com`）。 */
+function normalizeEndpointHostname(rawHost: string): string {
+  return rawHost.trim().toLowerCase().replace(/\.$/, '');
+}
+
+/**
+ * 脱敏公开端点 URL（仅保留 origin：`http(s)://host[:port]`）：
+ * 仅接受 `http:` / `https:`，彻底剥离 userinfo、pathname、query 与 fragment，
+ * 避免路径内嵌凭据（如 `/v1/sk-xxxx`）随悬停 Tip 或远端 wire 泄漏；
+ * 同时归一化主机名小写、剥离 DNS 尾随单点并去掉默认端口。
+ * 畸形或非 HTTP(S) URL 一律返回空串。
+ */
+export function sanitizePublicEndpointUrl(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    const hostname = normalizeEndpointHostname(u.hostname);
+    if (!hostname) return '';
+    const port = u.port ? `:${u.port}` : '';
+    return `${u.protocol}//${hostname}${port}`;
+  } catch {
+    return '';
+  }
+}
+
+/** 从 URL 提取脱敏后的展示域名（`host`：小写域名 + 非默认端口，省略 `https://` 与路径）。 */
+export function extractEndpointHost(
+  raw: string | undefined,
+  opts?: { excludeOfficialHosts?: readonly string[] },
+): string {
+  const clean = sanitizePublicEndpointUrl(raw);
+  if (!clean) return '';
+  try {
+    const u = new URL(clean);
+    const hostname = normalizeEndpointHostname(u.hostname);
+    if (!hostname) return '';
+    if (opts?.excludeOfficialHosts?.some((h) => normalizeEndpointHostname(h) === hostname)) {
+      return '';
+    }
+    return u.port ? `${hostname}:${u.port}` : hostname;
+  } catch {
+    return '';
+  }
 }
 
 /** 展示名解析的**可选数据源**（引擎无关：谁提供数据由调用方决定）。 */
@@ -320,11 +377,28 @@ export function groupModelOptions<T extends ModelOption>(options: readonly T[]):
     list.push(item);
     map.set(group, list);
   }
-  return Array.from(map.entries()).map(([group, items]) => ({
-    group,
-    groupLabel: items.find((it) => it.groupLabel && it.groupLabel !== group)?.groupLabel ?? items[0]?.groupLabel ?? group,
-    items,
-  }));
+  return Array.from(map.entries()).map(([group, items]) => {
+    // 仅当组内全部条目拥有完全一致的非空 groupHost 时才提升至组头；
+    // 混合端点组（例如同 provider 下不同模型配了不同 base_url）留空组头，由行尾逐项展示各自站点。
+    const uniqueHosts = new Set<string>();
+    let itemsWithHost = 0;
+    for (const it of items) {
+      if (it.groupHost) {
+        uniqueHosts.add(it.groupHost);
+        itemsWithHost += 1;
+      }
+    }
+    const uniformGroup = uniqueHosts.size === 1 && itemsWithHost === items.length;
+    const groupHost = uniformGroup ? items[0]?.groupHost : undefined;
+    const groupBaseUrl = uniformGroup ? items[0]?.groupBaseUrl : undefined;
+    return {
+      group,
+      groupLabel: items.find((it) => it.groupLabel && it.groupLabel !== group)?.groupLabel ?? items[0]?.groupLabel ?? group,
+      ...(groupHost ? { groupHost } : {}),
+      ...(groupBaseUrl ? { groupBaseUrl } : {}),
+      items,
+    };
+  });
 }
 
 /** 把分组结果拍平成**渲染序**。`ModelList` 的 `data-idx` 与桌面 `Select` 的 `active`
@@ -335,7 +409,7 @@ export function flattenModelGroups<T extends ModelOption>(groups: readonly Model
   return out;
 }
 
-/** 搜索匹配：`value` / `label` / `groupLabel` 三字段，大小写不敏感；空 query 全返回。 */
+/** 搜索匹配：`value` / `label` / `groupLabel` / `groupHost` 四字段，大小写不敏感；空 query 全返回。 */
 export function filterModelOptions<T extends ModelOption>(
   options: readonly T[],
   query: string,
@@ -346,7 +420,8 @@ export function filterModelOptions<T extends ModelOption>(
     (o) =>
       o.value.toLowerCase().includes(q) ||
       o.label.toLowerCase().includes(q) ||
-      (o.groupLabel ?? o.group ?? '').toLowerCase().includes(q),
+      (o.groupLabel ?? o.group ?? '').toLowerCase().includes(q) ||
+      (o.groupHost ?? '').toLowerCase().includes(q),
   );
 }
 

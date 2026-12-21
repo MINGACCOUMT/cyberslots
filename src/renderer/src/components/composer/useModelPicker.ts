@@ -8,7 +8,11 @@ import {
   type CodexProviderCatalog,
   type SessionProviderScope,
 } from '@shared/codexProvider';
-import { resolveComposerShowModelProvider } from '@shared/composerLayout';
+import {
+  resolveComposerModelProviderMode,
+  resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
+} from '@shared/composerLayout';
 import { fmtCtxWindow } from '@shared/format';
 import { createEngineModelGroupResolver, modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
 import { engineUsesOmpCatalog, engineUsesOpencodeCatalog } from '@shared/engines';
@@ -218,6 +222,10 @@ export function useModelPickerState(sessionId: string) {
     modelDisplayLabel(meta?.engine, id, { codexCatalog: sessionCodexCatalog.catalog, ompCatalog, opencodeCatalog: ocCatalog, dshCatalog, piModels, antigravityModels: antigravityLabelModels, kimiCatalog: uiModels?.catalog, kimiModels, claudeLabels, lang, short });
 
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const modelProviderMode = resolveComposerModelProviderMode(settings?.composerLayout, 'desktop');
+  const showProviderHost = resolveComposerShowProviderHost(settings?.composerLayout, 'desktop');
+  const claudeCustomBaseUrl = engineSnap?.claude.customBaseUrl;
+  const customFallbackLabel = t('composerSettingsProviderCustomFallback');
   const presentation = useMemo(
     () =>
       resolveSessionModelPresentation({
@@ -234,6 +242,10 @@ export function useModelPickerState(sessionId: string) {
         providerScope: codexProviderScope,
         activeId,
         showModelProvider,
+        modelProviderMode,
+        showProviderHost,
+        claudeCustomBaseUrl,
+        customFallbackLabel,
         labelFor: (slug) => labelFor(slug),
         shortLabelFor: (slug) => labelFor(slug, true),
       }),
@@ -251,6 +263,10 @@ export function useModelPickerState(sessionId: string) {
       codexProviderScope,
       activeId,
       showModelProvider,
+      modelProviderMode,
+      showProviderHost,
+      claudeCustomBaseUrl,
+      customFallbackLabel,
       kimiModels,
       claudeLabels,
       lang,
@@ -468,7 +484,11 @@ export function useModelPickerState(sessionId: string) {
     activeHeadingParts,
     activeShortParts: presentation.activeShortParts,
     multiProvider: presentation.multiProvider,
+    pillShouldShowProvider: presentation.pillShouldShowProvider,
+    activeEndpointHost: presentation.activeEndpointHost,
+    activeEndpointBaseUrl: presentation.activeEndpointBaseUrl,
     showModelProvider,
+    showProviderHost,
     codexProviderScope,
     browsingProviderId,
     setBrowsingProviderId: (pid: string) => {

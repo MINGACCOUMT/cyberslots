@@ -16,6 +16,7 @@ import { isAnnotationSelection } from '@shared/selectionChips';
 import { xagentDigestFields } from './xagentRpc';
 import { isRemoteVisible, type RemoteMessage, type RemoteMessageBody, type RemoteSelectionSnapshotResult, type RemoteStreamSnapshot, type SafeSessionMeta, type SessionDigest, type SessionSummary, type RemoteTurnOutlineResult } from '@shared/remote';
 import { buildSessionExportContent, exportFormatExtension, safeFileName } from '../engine/sessionExport';
+import * as engineCatalogFacade from '../engine/engineCatalogFacade';
 import { assertFsEditAllowed } from '../fs/guard';
 import { buildRemoteTurnOutline, sliceRemoteMessages, tailRemoteMessages } from './sessionMessageReads';
 import { log } from '../log/logger';
@@ -422,7 +423,23 @@ export async function sessionGetRuntime(host: RpcSessionReadHost, params: Record
     (!view.providerScope ||
       (typeof host.deps.service.hasCatalogFallback === 'function' &&
         !host.deps.service.hasCatalogFallback(meta.engine, resolveRemoteCatalogScope(meta))));
-  if (needsThinking || needsLabels || needsProviders || needsSlotFallback || needsCodexProviderScope) {
+  const configRev =
+    Object.keys(engineCatalogFacade).includes('engineConfigsRevision') &&
+    typeof engineCatalogFacade.engineConfigsRevision === 'function'
+      ? engineCatalogFacade.engineConfigsRevision()
+      : 0;
+  const needsBaseUrlRefresh =
+    (engineHasModelProvider(meta.engine) || engineSupportsSessionProviderSwitch(meta.engine)) &&
+    host.deps.service.needsModelBaseUrlRefresh?.(meta.engine, configRev) === true &&
+    canRetryProviderHydrate(host.deps.service, `baseUrl:${meta.engine}:${configRev}`, Date.now());
+  if (
+    needsThinking ||
+    needsLabels ||
+    needsProviders ||
+    needsSlotFallback ||
+    needsCodexProviderScope ||
+    needsBaseUrlRefresh
+  ) {
     await host.hydrateEngineCatalog(meta);
     view = host.deps.service.buildRuntimeView(meta);
   }

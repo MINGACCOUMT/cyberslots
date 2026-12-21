@@ -13,7 +13,9 @@ import {
   DESKTOP_SIDECHAT_BAR_METRICS,
   estimateBarTextWidthPx,
   resolveComposerBarLayout as resolveSharedComposerBarLayout,
+  resolveComposerModelProviderMode,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerBarLayoutResult as SharedComposerBarLayoutResult,
 } from '@shared/composerLayout';
 import { sessionPolicyFor } from '@shared/sessionPolicy';
@@ -265,6 +267,8 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
   });
   const activeModelId = curModel || fbActive || availModels[0] || '';
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const modelProviderMode = resolveComposerModelProviderMode(settings?.composerLayout, 'desktop');
+  const showProviderHost = resolveComposerShowProviderHost(settings?.composerLayout, 'desktop');
   const labelFor = (id: string, short?: boolean): string =>
     modelDisplayLabel(meta?.engine, id, {
       codexCatalog: sessionCodex.catalog,
@@ -293,6 +297,10 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
     providerScope: codexProviderScope,
     activeId: activeModelId,
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    claudeCustomBaseUrl: engineSnap?.claude.customBaseUrl,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
     labelFor: (slug) => labelFor(slug),
     shortLabelFor: (slug) => labelFor(slug, true),
   });

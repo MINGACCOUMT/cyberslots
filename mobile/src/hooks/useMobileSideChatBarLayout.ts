@@ -10,7 +10,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   MOBILE_SIDECHAT_BAR_METRICS,
   resolveComposerBarLayout,
+  resolveComposerModelProviderMode,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerBarLayoutResult,
 } from '@shared/composerLayout';
 import { effortLabel } from '@shared/format';
@@ -61,12 +63,17 @@ export function useMobileSideChatBarLayout(input: {
   }, [cardEl]);
 
   const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
+  const modelProviderMode = resolveComposerModelProviderMode(layout, 'mobile');
+  const showProviderHost = resolveComposerShowProviderHost(layout, 'mobile');
   const pres = resolveMobileSessionModelPresentation({
     runtime: input.runtime,
     engine: input.engine,
     locale,
     langAutoLabel: t('langAuto'),
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
   });
   const effortAvailable = input.runtime?.thinking?.available.filter(Boolean) ?? [];
   const currentEffort = input.runtime?.thinking?.current ?? '';

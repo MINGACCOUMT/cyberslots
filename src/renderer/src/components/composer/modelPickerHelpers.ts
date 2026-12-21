@@ -1,3 +1,5 @@
+import { usesClaudeModelLabels } from '@shared/claudeModelLabels';
+import type { ComposerModelProviderMode } from '@shared/composerLayout';
 import { fmtCtxWindow } from '@shared/format';
 import {
   resolveSessionProviderDisplayParts,
@@ -7,12 +9,17 @@ import {
   createEngineModelGroupResolver,
   engineHasModelProvider,
   engineModelProviderPrefixFallback,
+  engineUsesCatalogProvider,
   engineUsesDshCatalog,
 } from '@shared/engineModelCatalog';
 import { engineUsesOmpCatalog, engineUsesOpencodeCatalog } from '@shared/engines';
 import {
+  CLAUDE_OFFICIAL_HOSTS,
+  CODEX_OFFICIAL_HOSTS,
+  extractEndpointHost,
   formatModelHeadingWithProvider,
   resolveModelDisplayParts,
+  sanitizePublicEndpointUrl,
   summarizeModelProviders,
   type ModelDisplayParts,
   type ModelOption,
@@ -38,7 +45,7 @@ export interface BuildModelChoicesInput {
   dshCatalog: DshCatalog | null;
   piModels: PiConfigModelView[];
   kimiCatalog?: KimiCatalogModel[];
-  kimiProviders?: readonly { id: string; models: readonly KimiConfigModel[] }[] | null;
+  kimiProviders?: readonly { id: string; baseUrl?: string; models: readonly KimiConfigModel[] }[] | null;
   labelFor: (slug: string) => string;
 }
 
@@ -86,6 +93,7 @@ export function buildModelChoices(input: BuildModelChoicesInput): ModelOption[] 
   const usesOmpCatalog = engineUsesOmpCatalog(engine);
   const usesOpencodeCatalog = engineUsesOpencodeCatalog(engine);
   const usesDshCatalog = engineUsesDshCatalog(engine);
+  const usesKimiCatalog = engineUsesCatalogProvider(engine);
   const groupOf = createModelGroupResolver(input);
 
   return available.map((slug) => {
@@ -96,6 +104,24 @@ export function buildModelChoices(input: BuildModelChoicesInput): ModelOption[] 
     const pEntry = piCatalogEngine ? piModels.find((m) => m.slug === slug) : undefined;
 
     const { group, groupLabel } = groupOf(slug);
+    let rawBaseUrl: string | undefined;
+    if (usesOmpCatalog) {
+      rawBaseUrl = oEntry?.baseUrl;
+    } else if (usesOpencodeCatalog) {
+      rawBaseUrl = ocEntry?.baseUrl;
+    } else if (piCatalogEngine) {
+      rawBaseUrl = pEntry?.baseUrl;
+    } else if (usesKimiCatalog) {
+      const kimiProvider = group ? input.kimiProviders?.find((p) => p.id === group) : undefined;
+      const kimiModel =
+        kimiProvider?.models.find((m) => m.alias === slug || m.model === slug) ??
+        input.kimiProviders
+          ?.flatMap((p) => p.models)
+          .find((m) => m.alias === slug || m.model === slug);
+      rawBaseUrl = kimiModel?.baseUrl || kimiProvider?.baseUrl;
+    }
+    const groupBaseUrl = sanitizePublicEndpointUrl(rawBaseUrl);
+    const groupHost = extractEndpointHost(groupBaseUrl);
 
     const ctxWindow =
       entry?.contextWindow ??
@@ -115,6 +141,8 @@ export function buildModelChoices(input: BuildModelChoicesInput): ModelOption[] 
       value: slug,
       label: labelFor(slug),
       ...(group ? { group, groupLabel: groupLabel || group } : {}),
+      ...(groupHost ? { groupHost } : {}),
+      ...(groupBaseUrl ? { groupBaseUrl } : {}),
       ...(metaInfo ? { meta: metaInfo } : {}),
     };
   });
@@ -127,8 +155,14 @@ export interface SessionModelPresentation {
   readonly activeShortParts: ModelDisplayParts;
   /** 三态判据：true = 实际多 provider；false = 实际单 provider；undefined = 元数据尚未就绪。 */
   readonly multiProvider?: boolean;
-  /** 喂给宽度退避求解器的 provider 文案（仅设置开启 && multiProvider === true 时非空）。 */
+  /** 按当前「输入框显示 Provider 名」三态模式（multi / always / never）推导的胶囊是否应展示前缀（不含宽度退避）。 */
+  readonly pillShouldShowProvider: boolean;
+  /** 喂给宽度退避求解器的 provider 文案（仅 `pillShouldShowProvider` 为 true 时非空）。 */
   readonly providerLabelForLayout: string;
+  /** 当前会话生效的脱敏自定义站点域名（仅非官方自定义端点存在，如 Claude ANTHROPIC_BASE_URL / Codex 自定义表 / Kimi / Pi）。 */
+  readonly activeEndpointHost?: string;
+  /** 当前会话生效的脱敏完整端点 URL（已剥 userinfo / query / fragment，供悬停 Tip 展示）。 */
+  readonly activeEndpointBaseUrl?: string;
 }
 
 export function resolveSessionModelPresentation(
@@ -136,27 +170,63 @@ export function resolveSessionModelPresentation(
     activeId: string;
     shortLabelFor: (slug: string) => string;
     showModelProvider: boolean;
+    /** 三态模式：multi（默认）/ always（含单 Provider）/ never（关闭）。缺省按 `showModelProvider` 推导。 */
+    modelProviderMode?: ComposerModelProviderMode;
+    /** 副开关：是否显示自定义站点地址（Host）。 */
+    showProviderHost?: boolean;
+    /** Claude 非官方 `ANTHROPIC_BASE_URL` 脱敏地址（仅自定义端点存在）。 */
+    claudeCustomBaseUrl?: string;
+    /** Claude 配有非官方端点且未开 Host 开关时的 1B 兜底来源名（如「自定义」/ Custom）。 */
+    customFallbackLabel?: string;
     /** 会话级 Provider 作用域（Codex 多 `[model_providers.*]`，与模型级 `engineHasModelProvider` 正交）。 */
     providerScope?: SessionProviderScope;
     /** 当前会话可用列表是否尚未就绪（启动期单条暂定态）。 */
     catalogPending?: boolean;
   },
 ): SessionModelPresentation {
-  const { activeId, shortLabelFor, showModelProvider, providerScope, catalogPending = false } = input;
+  const {
+    activeId,
+    shortLabelFor,
+    showModelProvider,
+    showProviderHost = false,
+    claudeCustomBaseUrl,
+    customFallbackLabel = 'Custom',
+    providerScope,
+    catalogPending = false,
+  } = input;
+  const mode: ComposerModelProviderMode = input.modelProviderMode ?? (showModelProvider ? 'multi' : 'never');
   const options = buildModelChoices(input);
   const groupOf = createModelGroupResolver(input);
   const activeLabel = activeId ? input.labelFor(activeId) : '';
   const activeShortLabel = activeId ? shortLabelFor(activeId) : '';
 
-  if (providerScope?.effectiveMultiProvider) {
-    const activeParts = resolveSessionProviderDisplayParts(activeLabel, providerScope);
-    const activeShortParts = resolveSessionProviderDisplayParts(activeShortLabel, providerScope);
+  if (providerScope) {
+    const endpointHost =
+      extractEndpointHost(providerScope.currentBaseUrl, { excludeOfficialHosts: CODEX_OFFICIAL_HOSTS }) || undefined;
+    const endpointBaseUrl = endpointHost ? sanitizePublicEndpointUrl(providerScope.currentBaseUrl) || undefined : undefined;
+    const isMulti = providerScope.effectiveMultiProvider;
+    const showInPill = mode === 'always' || (mode === 'multi' && isMulti);
+    const showInDashboard = mode === 'always' || isMulti;
+    const activeParts = showInDashboard
+      ? resolveSessionProviderDisplayParts(activeLabel, providerScope, {
+          allowSingleProvider: mode === 'always',
+        })
+      : { model: activeLabel, combined: activeLabel, alreadyPrefixed: false };
+    const activeShortParts = showInPill
+      ? resolveSessionProviderDisplayParts(activeShortLabel, providerScope, {
+          allowSingleProvider: mode === 'always',
+        })
+      : { model: activeShortLabel, combined: activeShortLabel, alreadyPrefixed: false };
+    const pillShouldShowProvider = showInPill && Boolean(activeShortParts.provider);
     return {
       options,
       activeParts,
       activeShortParts,
-      multiProvider: true,
-      providerLabelForLayout: showModelProvider ? (activeShortParts.provider ?? '') : '',
+      multiProvider: isMulti,
+      pillShouldShowProvider,
+      providerLabelForLayout: pillShouldShowProvider ? (activeShortParts.provider ?? '') : '',
+      ...(endpointHost ? { activeEndpointHost: endpointHost } : {}),
+      ...(endpointBaseUrl ? { activeEndpointBaseUrl: endpointBaseUrl } : {}),
     };
   }
 
@@ -179,22 +249,62 @@ export function resolveSessionModelPresentation(
   }
 
   const activeGroup = activeId ? groupOf(activeId) : { group: '', groupLabel: '' };
-  const allowPrefix = multiProvider === true;
-  const activeParts = resolveModelDisplayParts(activeLabel, activeGroup.group, activeGroup.groupLabel, allowPrefix);
-  const activeShortParts = resolveModelDisplayParts(
-    activeShortLabel,
-    activeGroup.group,
-    activeGroup.groupLabel,
-    allowPrefix,
-  );
-  const providerLabelForLayout =
-    showModelProvider && allowPrefix ? (activeShortParts.provider ?? '') : '';
+  const allowDashboardPrefix = multiProvider === true;
+  const activeOpt = activeId ? options.find((o) => o.value === activeId) : undefined;
+  const rawClaudeBaseUrl = usesClaudeModelLabels(input.engine)
+    ? sanitizePublicEndpointUrl(claudeCustomBaseUrl) || undefined
+    : undefined;
+  const claudeHost = rawClaudeBaseUrl
+    ? extractEndpointHost(rawClaudeBaseUrl, { excludeOfficialHosts: CLAUDE_OFFICIAL_HOSTS }) || undefined
+    : undefined;
+  const claudeBaseUrl = claudeHost ? rawClaudeBaseUrl : undefined;
+  const activeEndpointBaseUrl = activeOpt?.groupBaseUrl || claudeBaseUrl;
+  const activeEndpointHost = activeOpt?.groupHost || claudeHost;
+
+  const resolveSingleProviderParts = (label: string): ModelDisplayParts => {
+    if (activeGroup.group) {
+      return resolveModelDisplayParts(label, activeGroup.group, activeGroup.groupLabel, true);
+    }
+    if (usesClaudeModelLabels(input.engine)) {
+      const claudeProviderLabel = claudeHost
+        ? (showProviderHost ? claudeHost : customFallbackLabel)
+        : 'Anthropic';
+      return resolveModelDisplayParts(label, claudeProviderLabel, claudeProviderLabel, true);
+    }
+    return resolveModelDisplayParts(label, '', '', false);
+  };
+
+  // 仪表盘标题：multi / never 下维持多 Provider 消歧；always 下同步放开单 Provider，与输入框胶囊同口径。
+  const activeParts =
+    mode === 'always' && !allowDashboardPrefix
+      ? resolveSingleProviderParts(activeLabel)
+      : resolveModelDisplayParts(activeLabel, activeGroup.group, activeGroup.groupLabel, allowDashboardPrefix);
+
+  // 胶囊前缀按三态模式派生：never 恒去前缀（含悬停 Tip）；multi 保持原口径；always 放开单 Provider（1B 原样名）。
+  const activeShortParts =
+    mode === 'never'
+      ? resolveModelDisplayParts(activeShortLabel, '', '', false)
+      : mode === 'always' && !allowDashboardPrefix
+        ? resolveSingleProviderParts(activeShortLabel)
+        : resolveModelDisplayParts(
+            activeShortLabel,
+            activeGroup.group,
+            activeGroup.groupLabel,
+            allowDashboardPrefix,
+          );
+
+  const pillShouldShowProvider =
+    mode !== 'never' && (mode === 'always' || allowDashboardPrefix) && Boolean(activeShortParts.provider);
+  const providerLabelForLayout = pillShouldShowProvider ? (activeShortParts.provider ?? '') : '';
 
   return {
     options,
     activeParts,
     activeShortParts,
     multiProvider,
+    pillShouldShowProvider,
     providerLabelForLayout,
+    ...(activeEndpointHost ? { activeEndpointHost } : {}),
+    ...(activeEndpointBaseUrl ? { activeEndpointBaseUrl } : {}),
   };
 }

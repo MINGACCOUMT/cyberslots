@@ -74,6 +74,9 @@ export function OpenCodeDetailCard({
 
 export function ModelPickerDashboard({
   activeParts,
+  endpointHost,
+  endpointBaseUrl,
+  showProviderHost = false,
   resolved,
   effortDisplay,
   effortItemLabel,
@@ -87,6 +90,9 @@ export function ModelPickerDashboard({
   onOpenSubagents,
 }: {
   activeParts: ModelDisplayParts;
+  endpointHost?: string;
+  endpointBaseUrl?: string;
+  showProviderHost?: boolean;
   resolved: { index: number; options: string[]; value: string; explicit?: boolean } | null;
   effortDisplay: string;
   effortItemLabel: (e: string) => string;
@@ -109,27 +115,47 @@ export function ModelPickerDashboard({
     resolved && previewIdx !== null && resolved.options[previewIdx]
       ? resolved.options[previewIdx]
       : resolved?.value;
+  const headingTip = endpointHost ? (
+    <span className="block">
+      <span>{activeParts.combined}</span>
+      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">{endpointBaseUrl || endpointHost}</span>
+    </span>
+  ) : (
+    activeParts.combined
+  );
   return (
     <div className="space-y-3 p-3">
-      <button
-        type="button"
-        onClick={onOpenModels}
-        className="group flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-center transition hover:bg-bg-hover active:scale-[0.99]"
-      >
-        <span className="shrink-0 text-accent text-[12px]">✦</span>
-        {/* 长 `provider/模型名` 在 320px 浮层里复用输入框同款 ModelPillLabel：优先保模型名，Provider 柔和上限截断；溢出时 Tip 展示完整组合。 */}
-        <Tip content={activeParts.combined} onlyOverflow overflowScope="children">
-          <span className="min-w-0 text-[13.5px]">
-            <ModelPillLabel
-              parts={activeParts}
-              showProvider={Boolean(activeParts.provider)}
-              modelClassName="font-semibold text-ink transition-colors group-hover:text-accent"
-              providerClassName="font-normal text-ink-faint"
-            />
-          </span>
-        </Tip>
-        <ChevronRight size={13} className="shrink-0 text-ink-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-      </button>
+      <div>
+        <button
+          type="button"
+          onClick={onOpenModels}
+          className="group flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-center transition hover:bg-bg-hover active:scale-[0.99]"
+        >
+          <span className="shrink-0 text-accent text-[12px]">✦</span>
+          {/* 长 `provider/模型名` 在 320px 浮层里复用输入框同款 ModelPillLabel：优先保模型名，Provider 柔和上限截断；溢出或有自定义端点时 Tip 展示完整组合与脱敏地址。 */}
+          <Tip content={headingTip} onlyOverflow={!endpointHost} overflowScope="children">
+            <span className="min-w-0 text-[13.5px]">
+              <ModelPillLabel
+                parts={activeParts}
+                showProvider={Boolean(activeParts.provider)}
+                modelClassName="font-semibold text-ink transition-colors group-hover:text-accent"
+                providerClassName="font-normal text-ink-faint"
+              />
+            </span>
+          </Tip>
+          <ChevronRight size={13} className="shrink-0 text-ink-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+        </button>
+        {showProviderHost && endpointHost && (
+          <Tip content={endpointBaseUrl || endpointHost} onlyOverflow>
+            <div
+              data-model-dashboard-host=""
+              className="mt-0.5 truncate px-4 text-center font-mono text-[10.5px] text-ink-faint/80"
+            >
+              {endpointHost}
+            </div>
+          </Tip>
+        )}
+      </div>
 
       <HeightMorph open={!!resolved} duration={180}>
         {resolved ? (
@@ -199,6 +225,7 @@ export interface ModelCatalogCodexProviderProps {
 export function ModelCatalogView({
   choices,
   showGroups,
+  showProviderHost = false,
   modelQuery,
   activeId,
   onBack,
@@ -210,6 +237,7 @@ export function ModelCatalogView({
 }: {
   choices: ModelOption[];
   showGroups?: boolean;
+  showProviderHost?: boolean;
   modelQuery: string;
   activeId: string;
   onBack: () => void;
@@ -278,6 +306,7 @@ export function ModelCatalogView({
         <CodexProviderSwitcher
           scope={codexProvider.scope}
           browsingProviderId={codexProvider.browsingProviderId}
+          showProviderHost={showProviderHost}
           loading={codexProvider.loading}
           switching={codexProvider.switching}
           onSelectProvider={codexProvider.onSelectProvider}
@@ -305,6 +334,8 @@ export function ModelCatalogView({
             <ModelList
               items={browsingBlocked ? shown.map((item) => ({ ...item, disabled: true })) : shown}
               showGroups={effectiveShowGroups}
+              showGroupHost={showProviderHost}
+              showRowHost={showProviderHost && !effectiveShowGroups && Boolean(trimmedQuery)}
               current={listActiveId}
               onPick={onPick}
               onHover={onHover}

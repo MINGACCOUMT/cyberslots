@@ -21,7 +21,9 @@ import {
   isComposerPermissionActive,
   resolveComposerBarLayout as resolveSharedComposerBarLayout,
   resolveComposerMenuActions,
+  resolveComposerModelProviderMode,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerActionId,
   type ComposerBarLayoutResult as SharedComposerBarLayoutResult,
   type ComposerLayout,
@@ -481,6 +483,8 @@ export function useComposerBarLayout(
   });
   const activeModelId = current || fallbackActive || available[0] || '';
   const showModelProvider = resolveComposerShowModelProvider(settings?.composerLayout, 'desktop');
+  const modelProviderMode = resolveComposerModelProviderMode(settings?.composerLayout, 'desktop');
+  const showProviderHost = resolveComposerShowProviderHost(settings?.composerLayout, 'desktop');
   const codexProviderScope = engineSupportsSessionProviderSwitch(meta?.engine)
     ? buildCodexSessionProviderScope({
         snapshot: engineSnap?.codex,
@@ -515,6 +519,10 @@ export function useComposerBarLayout(
     providerScope: codexProviderScope,
     activeId: activeModelId,
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    claudeCustomBaseUrl: engineSnap?.claude.customBaseUrl,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
     labelFor: (slug) => labelFor(slug),
     shortLabelFor: (slug) => labelFor(slug, true),
   });

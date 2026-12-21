@@ -123,7 +123,7 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
     'composerSettingsExpandAuto', 'composerSettingsExpandMenuOnly', 'composerSettingsExpandModeTip',
     'composerSettingsVoiceStatusOn', 'composerSettingsVoiceStatusOff', 'composerSettingsMobileOptionBNote',
     'composerSettingsMobileShortcuts', 'composerSettingsMobileShortcutsHint',
-    'composerSettingsShowModelProvider', 'composerSettingsShowModelProviderHint', 'composerSettingsPreviewProviderHidden',
+    'composerSettingsShowModelProvider', 'composerSettingsShowModelProviderHint', 'composerSettingsShowModelProviderModeMulti', 'composerSettingsShowModelProviderModeAlways', 'composerSettingsShowModelProviderModeNever', 'composerSettingsShowProviderHost', 'composerSettingsShowProviderHostHint', 'composerSettingsPreviewProviderHidden',
     'composerSettingsActionSwarm', 'composerSettingsActionTower', 'composerSettingsActionFiles',
     'composerSettingsActionPhotos', 'composerSettingsActionExpand', 'composerSettingsActionSessionLink',
     'modePlan', 'permission', 'goal', 'settingsRace', 'xagentTitle', 'browserControl', 'computerControl',

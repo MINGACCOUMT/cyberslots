@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CliResolveFileSystem, CliResolveOptions } from '../../platform/cliExecutable';
 import { anchorCandidates, locateNpmAnchor } from '../cliUpdateDiscovery';
-import { extractOmpErrorLine, findOmpBinary, isBlockedOmpProvider, resolveOmpCli } from './resolveOmp';
+import { extractOmpErrorLine, findOmpBinary, isBlockedOmpProvider, normalizeCatalog, resolveOmpCli } from './resolveOmp';
+import { parseOmpProviderBaseUrls } from '../../usage/engineConfigCredentials';
 
 describe('resolveOmpCli — 安装形态（升级定位用）', () => {
   const original = {
@@ -375,5 +376,37 @@ describe('isBlockedOmpProvider — 切断 google-antigravity 旁路', () => {
     expect(isBlockedOmpProvider(undefined, 'google-antigravity/gemini-4-argon')).toBe(true);
     expect(isBlockedOmpProvider('openrouter', 'openrouter/anthropic/claude-sonnet-4')).toBe(false);
     expect(isBlockedOmpProvider('wb', 'wb/kimi-k3.1-pro')).toBe(false);
+  });
+});
+
+describe('normalizeCatalog — OMP 自定义 Provider baseUrl 提取与 origin 脱敏', () => {
+  it('合并 models.yml 与条目 baseUrl 并严格脱敏为 origin（剥离凭据与路径）', () => {
+    const providerUrls = parseOmpProviderBaseUrls(
+      [
+        'providers:',
+        '  relay-a:',
+        '    baseUrl: https://u:pass@Relay-A.Example.COM:8443/v1/sk-secret?k=1#frag',
+        '  no-key-relay:',
+        '    baseUrl: https://relay-b.example.org/openai/v1',
+      ].join('\n'),
+    );
+    expect(providerUrls).toEqual({
+      'relay-a': 'https://relay-a.example.com:8443',
+      'no-key-relay': 'https://relay-b.example.org',
+    });
+
+    const models = normalizeCatalog(
+      [
+        { provider: 'relay-a', id: 'm1', name: 'Model 1' },
+        { provider: 'no-key-relay', id: 'm2', name: 'Model 2' },
+        { provider: 'inline-p', id: 'm3', name: 'Model 3', baseUrl: 'https://inline.example.net/v1/token' },
+      ],
+      providerUrls,
+    );
+    expect(models.map((m) => [m.slug, m.baseUrl])).toEqual([
+      ['relay-a/m1', 'https://relay-a.example.com:8443'],
+      ['no-key-relay/m2', 'https://relay-b.example.org'],
+      ['inline-p/m3', 'https://inline.example.net'],
+    ]);
   });
 });

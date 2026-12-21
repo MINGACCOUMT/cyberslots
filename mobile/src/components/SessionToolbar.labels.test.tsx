@@ -13,6 +13,7 @@ import React from 'react';
 
 import { ModelEffortPicker } from './SessionToolbar';
 import { useI18nStore } from '../i18n';
+import { useRemoteStore } from '../store/remoteStore';
 import type { SessionRuntimeView } from '../rpc/protocol';
 
 declare global {
@@ -481,5 +482,69 @@ describe('Claude 模型展示名（labels 投影消费）', () => {
     });
     expect(document.querySelector('[data-codex-provider-switcher]')).toBeTruthy();
     expect(document.querySelector('[data-codex-provider-tab="deepseek"]')?.textContent).toContain('DeepSeek');
+  });
+
+  it('★ 方案 Y：modelBaseUrls 模型级覆盖、always 仪表盘同步单 Provider、Claude 尾随点官方排除与 Host 显隐', () => {
+    useRemoteStore.setState({
+      settings: {
+        composerLayout: {
+          mobile: { showSingleProvider: true, showProviderHost: true },
+        },
+      } as never,
+    });
+    try {
+      // 1) Pi 混合模型级 modelBaseUrls：仪表盘与胶囊同显单 Provider，且显示当前模型自身 host
+      act(() => {
+        root.render(
+          React.createElement(ModelEffortPicker, {
+            sessionId: 's-pi-mix',
+            runtime: baseRuntime({
+              models: {
+                current: 'mix/m2',
+                available: ['mix/m1', 'mix/m2'],
+                labels: { 'mix/m1': 'M1', 'mix/m2': 'M2' },
+                providers: { 'mix/m1': 'mix', 'mix/m2': 'mix' },
+                modelBaseUrls: {
+                  'mix/m1': 'https://a.example.com',
+                  'mix/m2': 'https://b.example.com',
+                },
+                multiProvider: false,
+              },
+            }),
+            engine: 'pi',
+            onToast: () => undefined,
+          }),
+        );
+      });
+      const piTrigger = host.querySelector('button')!;
+      expect(piTrigger.textContent).toBe('mix/M2');
+      act(() => {
+        piTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-dashboard-row]')?.textContent).toContain('mix/M2');
+      expect(document.querySelector('[data-model-dashboard-host]')?.textContent).toBe('b.example.com');
+
+      // 2) Claude 官方域名带尾随点 → 判为官方 Anthropic，不出现 dashboard host
+      act(() => {
+        root.render(
+          React.createElement(ModelEffortPicker, {
+            sessionId: 's-claude-dot',
+            runtime: baseRuntime({
+              models: {
+                current: 'sonnet',
+                available: ['sonnet'],
+                endpointBaseUrl: 'https://api.anthropic.com./v1',
+              },
+            }),
+            engine: 'claude',
+            onToast: () => undefined,
+          }),
+        );
+      });
+      expect(host.querySelector('button')!.textContent).toBe('Anthropic/Claude Sonnet');
+      expect(document.querySelector('[data-model-dashboard-host]')).toBeNull();
+    } finally {
+      useRemoteStore.setState({ settings: null as never });
+    }
   });
 });

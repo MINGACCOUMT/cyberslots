@@ -51,6 +51,7 @@ vi.mock('./resolveOpencode', () => ({
   resolveOpencodeCli: () => ({ command: 'opencode', args: ['serve'] }),
   probeOpencodeVersion: () => state.version,
   rejectNonV2: () => undefined,
+  resolveOpencodeConfigPath: () => ({ configPath: '', configExists: false }),
 }));
 // B 案（§2.2.4）要求 `/api/config` 的 body 不落日志；日志必须可捕获才能钉住。
 vi.mock('../../log/logger', () => ({
@@ -691,7 +692,7 @@ describe('OpencodeServerHost 模型目录（v2 冷启动 + force 语义）', () 
     state.spawn.mockImplementation(() => fakeChild(41261));
     const sensitive = {
       ...model('m1', 'p'),
-      settings: { apiKey: 'sk-SECRET-KEY', baseURL: 'https://example.invalid' },
+      settings: { apiKey: 'sk-SECRET-KEY', baseURL: 'https://user:SECRET-PASS@example.invalid/v1/SECRET-PATH?key=SECRET-QUERY' },
       headers: { Authorization: 'Bearer SECRET-TOKEN' },
     };
     stubEndpoints({ modelSeq: [[sensitive], [sensitive]], pluginSeq: [PLUGINS_ON, PLUGINS_ON] });
@@ -700,6 +701,8 @@ describe('OpencodeServerHost 模型目录（v2 冷启动 + force 语义）', () 
     const cat = await host.getCatalog();
 
     expect(cat.models.map((m) => m.slug)).toEqual(['p/m1']);
+    // 白名单提取脱敏后的 origin，严禁携带路径/凭据或透传 settings/headers。
+    expect(cat.models[0]?.baseUrl).toBe('https://example.invalid');
     // 整个返回体都不许出现密钥原文（防未来某天有人把条目 spread 进来）。
     expect(JSON.stringify(cat)).not.toContain('SECRET');
     expect(cat.models[0]).not.toHaveProperty('settings');

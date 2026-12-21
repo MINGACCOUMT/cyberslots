@@ -311,18 +311,47 @@ describe('SettingsPage · 通用内联 Option B WYSIWYG 功能区设置', () => 
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it('★ 输入框显示 Provider 名开关写回 mobile.showModelProvider，且 applyPublicSettingsPatch 正确处理 false→true 与 mobile:null', async () => {
+  it('★ 输入框显示 Provider 名三态下拉与显示自定义站点地址（Host）开关写回 mobile，且 applyPublicSettingsPatch 正确处理往返', async () => {
     const host = await renderPage(baseSettings({}));
-    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="输入框显示 Provider 名"]')!;
-    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    const modeTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('仅多 Provider（默认）'),
+    )!;
+    expect(modeTrigger).toBeTruthy();
 
     await act(async () => {
-      toggle.click();
+      modeTrigger.click();
+    });
+    await flush();
+    const alwaysOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === '一律显示',
+    )!;
+    await act(async () => {
+      alwaysOpt.click();
     });
     await flush();
 
     const updateSettings = useRemoteStore.getState().updateSettings as unknown as ReturnType<typeof vi.fn>;
-    expect(updateSettings).toHaveBeenLastCalledWith({ composerLayout: { mobile: { showModelProvider: false } } });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      composerLayout: { mobile: { showModelProvider: true, showSingleProvider: true } },
+    });
+
+    const hostToggle = host.querySelector<HTMLButtonElement>('button[aria-label="显示自定义站点地址（Host）"]')!;
+    expect(host.querySelector('[data-composer-preview-host]')).toBeNull();
+    expect(hostToggle.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => {
+      hostToggle.click();
+    });
+    await flush();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      composerLayout: { mobile: { showProviderHost: true } },
+    });
+
+    // always + showProviderHost=true 在手机端预览卡片同样联动展示
+    const alwaysHost = await renderPage(
+      baseSettings({ mobile: { showSingleProvider: true, showProviderHost: true } }),
+    );
+    expect(alwaysHost.querySelector('[data-composer-preview-composer="1"]')?.textContent).toContain('Anthropic/Sonnet');
+    expect(alwaysHost.querySelector('[data-composer-preview-host]')?.textContent).toContain('relay.example.com');
 
     const off = applyPublicSettingsPatch(baseSettings({}), {
       composerLayout: { mobile: { showModelProvider: false } },

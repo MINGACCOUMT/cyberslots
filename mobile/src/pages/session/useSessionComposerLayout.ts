@@ -16,8 +16,10 @@ import {
   resolveComposerBarLayout,
   resolveComposerMenuActions,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   type ComposerActionId,
   type ComposerBarLayoutResult,
   type ComposerLayout,
@@ -129,12 +131,17 @@ export function useSessionComposerLayout(input: SessionComposerLayoutInput): Ses
   const { runtime, isPlan } = input;
   const engine = normalizeEngineId(input.engine);
   const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
+  const modelProviderMode = resolveComposerModelProviderMode(layout, 'mobile');
+  const showProviderHost = resolveComposerShowProviderHost(layout, 'mobile');
   const modelPresentation = resolveMobileSessionModelPresentation({
     runtime,
     engine,
     locale,
     langAutoLabel: t('langAuto'),
     showModelProvider,
+    modelProviderMode,
+    showProviderHost,
+    customFallbackLabel: t('composerSettingsProviderCustomFallback'),
   });
   const modelLabel = modelPresentation.activeShortParts.model;
   const modelProviderLabel = widthMeasured ? modelPresentation.providerLabelForLayout : '';

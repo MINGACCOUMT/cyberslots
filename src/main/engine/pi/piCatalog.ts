@@ -14,6 +14,7 @@
  * 思考档值域的计算只调 `piProtocol.piThinkingLevels`（单一实现）。
  */
 
+import { sanitizePublicEndpointUrl } from '@shared/modelCatalog';
 import { piDefaultThinkingLevel, piModelSlug, piThinkingLevels, type PiModel } from './piProtocol';
 
 export interface PiCatalogModel {
@@ -22,6 +23,8 @@ export interface PiCatalogModel {
   provider: string;
   modelID: string;
   displayName?: string;
+  /** 脱敏公开端点 origin（仅 `scheme://host[:port]`，已剥 userinfo / path / query / fragment，源自上游 `PiModel.baseUrl`）。 */
+  baseUrl?: string;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
@@ -77,6 +80,7 @@ export function rememberPiCatalog(models: PiModel[], cliIdentity: string): PiCat
       provider: typeof m.provider === 'string' ? m.provider : '',
       modelID: typeof m.id === 'string' ? m.id : '',
       displayName: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : undefined,
+      baseUrl: sanitizePublicEndpointUrl(typeof m.baseUrl === 'string' ? m.baseUrl : undefined) || undefined,
       contextWindow: typeof m.contextWindow === 'number' && m.contextWindow > 0 ? m.contextWindow : undefined,
       maxTokens: typeof m.maxTokens === 'number' && m.maxTokens > 0 ? m.maxTokens : undefined,
       reasoning: m.reasoning === true,

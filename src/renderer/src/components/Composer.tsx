@@ -1936,7 +1936,10 @@ export function ModelPicker({
     activeHeadingParts,
     activeShortParts,
     multiProvider,
-    showModelProvider,
+    pillShouldShowProvider,
+    activeEndpointHost,
+    activeEndpointBaseUrl,
+    showProviderHost,
     codexProviderScope,
     browsingProviderId,
     setBrowsingProviderId,
@@ -1981,10 +1984,19 @@ export function ModelPicker({
     return null;
   }
 
-  const showProviderInPill =
-    showModelProvider && multiProvider === true && !hideModelProvider && Boolean(activeShortParts.provider);
-  const providerHiddenByWidth =
-    showModelProvider && multiProvider === true && hideModelProvider && Boolean(activeShortParts.provider);
+  const showProviderInPill = pillShouldShowProvider && !hideModelProvider;
+  const providerHiddenByWidth = pillShouldShowProvider && hideModelProvider;
+  const pillTipLabel = pillShouldShowProvider ? activeShortParts.combined : activeShortParts.model;
+  const pillTipContent = activeEndpointHost ? (
+    <span className="block">
+      <span>{pillTipLabel}</span>
+      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">
+        {activeEndpointBaseUrl || activeEndpointHost}
+      </span>
+    </span>
+  ) : (
+    pillTipLabel
+  );
 
   return (
     <div className={`relative flex min-w-0 ${showProviderInPill ? 'max-w-[min(360px,56vw)]' : 'max-w-[min(280px,44vw)]'}`}>
@@ -1998,8 +2010,8 @@ export function ModelPicker({
         className="group flex h-8 w-full min-w-0 max-w-full cursor-pointer select-none items-center gap-2 overflow-hidden rounded-full px-3 text-ui text-ink-soft transition hover:bg-bg-hover hover:text-ink"
       >
         <Tip
-          content={activeShortParts.combined}
-          onlyOverflow={!providerHiddenByWidth}
+          content={pillTipContent}
+          onlyOverflow={!providerHiddenByWidth && !activeEndpointHost}
           overflowScope="children"
         >
           <span className="min-w-0 flex-1">
@@ -2030,6 +2042,9 @@ export function ModelPicker({
             {cardView === 'dashboard' && (
               <ModelPickerDashboard
                 activeParts={activeHeadingParts}
+                endpointHost={activeEndpointHost}
+                endpointBaseUrl={activeEndpointBaseUrl}
+                showProviderHost={showProviderHost}
                 resolved={resolved ?? null}
                 effortDisplay={effortDisplay}
                 effortItemLabel={effortItemLabel}
@@ -2049,6 +2064,7 @@ export function ModelPicker({
               <ModelCatalogView
                 choices={modelChoices()}
                 showGroups={multiProvider === true && !codexProviderScope?.effectiveMultiProvider}
+                showProviderHost={showProviderHost}
                 modelQuery={modelQuery}
                 activeId={activeId}
                 codexProvider={

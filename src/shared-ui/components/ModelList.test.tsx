@@ -168,4 +168,42 @@ describe('ModelList', () => {
     expect(host.querySelectorAll('[data-model-group]')).toHaveLength(1);
     expect(host.querySelector('[data-model-group-header]')?.textContent).toBe('WB Studio1');
   });
+
+  it('★ showGroupHost / showRowHost 默认关闭零域名；开启后分别渲染组头 host 与行尾 host', () => {
+    const withHosts = [
+      { value: 'a/m1', label: 'DeepSeek', group: 'a', groupLabel: 'Station A', groupHost: 'relay-a.example.com' },
+      { value: 'b/m1', label: 'DeepSeek', group: 'b', groupLabel: 'Station B', groupHost: 'relay-b.example.org' },
+    ];
+    render(<ModelList items={withHosts} current="a/m1" onPick={() => undefined} />);
+    expect(host.querySelector('[data-model-group-host]')).toBeNull();
+    expect(host.querySelector('[data-model-row-host]')).toBeNull();
+
+    render(<ModelList items={withHosts} showGroupHost current="a/m1" onPick={() => undefined} />);
+    const groupHostEl = host.querySelector('[data-model-group-host="a"]')!;
+    expect(groupHostEl.textContent).toContain('relay-a.example.com');
+    // A7：组头左侧容器须为 flex-1 且标签可收缩，避免长 Provider 名溢出挤压计数
+    const leftContainer = groupHostEl.parentElement!;
+    expect(leftContainer.className).toContain('flex-1');
+    expect(leftContainer.firstElementChild?.className).not.toContain('shrink-0');
+    expect(host.querySelector('[data-model-group-host="b"]')?.textContent).toContain('relay-b.example.org');
+
+    render(<ModelList items={withHosts} showGroups={false} showRowHost current="a/m1" onPick={() => undefined} />);
+    const rowHosts = Array.from(host.querySelectorAll('[data-model-row-host]')).map((el) => el.textContent);
+    expect(rowHosts).toEqual(['relay-a.example.com', 'relay-b.example.org']);
+
+    // 混合端点组在分组态 + showGroupHost：组头不误标单站，改为行尾逐模型显示各自 host
+    const mixedItems = [
+      { value: 'mix/m1', label: 'M1', group: 'mix', groupLabel: 'Mix', groupHost: 'a.example.com' },
+      { value: 'mix/m2', label: 'M2', group: 'mix', groupLabel: 'Mix', groupHost: 'b.example.com' },
+      { value: 'uni/m3', label: 'M3', group: 'uni', groupLabel: 'Uni', groupHost: 'uni.example.com' },
+    ];
+    render(<ModelList items={mixedItems} showGroups showGroupHost current="mix/m1" onPick={() => undefined} />);
+    expect(host.querySelector('[data-model-group-host="mix"]')).toBeNull();
+    expect(host.querySelector('[data-model-group-host="uni"]')?.textContent).toContain('uni.example.com');
+    const mixedRowHosts = Array.from(
+      host.querySelectorAll('[data-model-group="mix"] [data-model-row-host]'),
+    ).map((el) => el.textContent);
+    expect(mixedRowHosts).toEqual(['a.example.com', 'b.example.com']);
+    expect(host.querySelector('[data-model-group="uni"] [data-model-row-host]')).toBeNull();
+  });
 });

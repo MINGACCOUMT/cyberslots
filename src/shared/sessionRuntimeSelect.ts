@@ -63,6 +63,12 @@ export interface SelectRuntimeViewCtx {
   modelProviders?: Record<string, string>;
   /** Engine catalog provider -> display name map (e.g. opencode). */
   modelProviderNames?: Record<string, string>;
+  /** Engine catalog provider -> sanitized public origin map (e.g. kimi / pi / omp / opencode). */
+  modelProviderBaseUrls?: Record<string, string>;
+  /** Engine catalog model slug -> sanitized public origin map (sparse per-model overrides, filtered to visibleIds). */
+  modelBaseUrls?: Record<string, string>;
+  /** Sanitized custom endpoint origin for engines without a model-level provider map (e.g. Claude ANTHROPIC_BASE_URL). */
+  endpointBaseUrl?: string;
   /** Pre-projected session-scoped provider scope (e.g. Codex multi `[model_providers.*]`). */
   providerScope?: import('./codexProvider').SessionProviderScope;
   /** Resolve catalog thinking fallback for `(engine, modelId)`. */
@@ -249,6 +255,20 @@ export function selectRuntimeView(
 
   const providerNames = visibleProviderNames(visibleIds, mergedProviders, ctx.modelProviderNames);
   if (providerNames) models.providerNames = providerNames;
+
+  const providerBaseUrls = visibleProviderNames(visibleIds, mergedProviders, ctx.modelProviderBaseUrls);
+  if (providerBaseUrls) models.providerBaseUrls = providerBaseUrls;
+
+  if (ctx.modelBaseUrls) {
+    const visibleModelBaseUrls: Record<string, string> = {};
+    for (const id of visibleIds) {
+      const url = ctx.modelBaseUrls[id];
+      if (url) visibleModelBaseUrls[id] = url;
+    }
+    if (Object.keys(visibleModelBaseUrls).length) models.modelBaseUrls = visibleModelBaseUrls;
+  }
+
+  if (ctx.endpointBaseUrl) models.endpointBaseUrl = ctx.endpointBaseUrl;
 
   // 三态权威 multiProvider 判据（严格对齐实际下发的 visibleIds，绝不与列表分组自相矛盾）：
   //  - 非 provider 引擎：恒 false；

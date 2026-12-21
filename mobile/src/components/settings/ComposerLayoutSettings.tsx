@@ -30,17 +30,21 @@ import {
 import {
   MOBILE_ACTIVE_SHORTCUT_ACTIONS,
   MOBILE_PREVIEW_CARD_WIDTH,
+  buildComposerModelProviderModePatch,
   buildComposerWysiwygDropPatch,
   formatComposerActionEngineNote,
   resolveComposerActionEngineSupport,
   resolveComposerBarLayout,
   resolveComposerMobileActiveShortcuts,
+  resolveComposerModelProviderMode,
   resolveComposerPlacement,
   resolveComposerShowModelProvider,
+  resolveComposerShowProviderHost,
   resolveComposerWysiwygZones,
   type ComposerActionId,
   type ComposerLayout,
   type ComposerLayoutPatch,
+  type ComposerModelProviderMode,
 } from '@shared/composerLayout';
 
 import { useT, type MobileMsgKey } from '../../i18n';
@@ -50,6 +54,7 @@ import { haptics } from '../../services/haptics';
 import { ModelPillLabel } from '../ModelPillLabel';
 import { RaceHorse } from '../RaceHorse';
 import { Segmented } from '../Segmented';
+import { MobileSelect } from '../SelectSheet';
 import { SettingGroup, SettingRow, Toggle } from '../SettingRow';
 import { TowerGlyph } from '../TowerPill';
 
@@ -156,12 +161,15 @@ export function ComposerLayoutSettings({
   const zones = resolveComposerWysiwygZones(layout, 'mobile');
   const mobileShortcuts = resolveComposerMobileActiveShortcuts(layout);
   const showModelProvider = resolveComposerShowModelProvider(layout, 'mobile');
+  const modelProviderMode = resolveComposerModelProviderMode(layout, 'mobile');
+  const showProviderHost = resolveComposerShowProviderHost(layout, 'mobile');
   const voiceEnabled = !!settings.stt?.enabled;
   const expandPlacement = resolveComposerPlacement(layout, 'mobile', 'expand') ?? 'auto';
+  const sampleProvider = modelProviderMode === 'always' ? 'Anthropic' : 'Trae';
   const sampleProviderParts = {
-    provider: 'Trae',
+    provider: sampleProvider,
     model: 'Sonnet',
-    combined: 'Trae/Sonnet',
+    combined: `${sampleProvider}/Sonnet`,
     alreadyPrefixed: false,
   };
   const previewBar = resolveComposerBarLayout({
@@ -452,6 +460,14 @@ export function ComposerLayoutSettings({
                 <ArrowUp size={13} />
               </span>
             </div>
+            {showProviderHost && (
+              <div
+                data-composer-preview-host="1"
+                className="mt-1 flex justify-end pr-9 font-mono text-[10px] text-ink-faint/80"
+              >
+                relay.example.com
+              </div>
+            )}
           </div>
 
           <SettingRow
@@ -462,10 +478,27 @@ export function ComposerLayoutSettings({
                 : t('composerSettingsShowModelProviderHint')
             }
           >
+            <MobileSelect<ComposerModelProviderMode>
+              title={t('composerSettingsShowModelProvider')}
+              value={modelProviderMode}
+              options={[
+                { value: 'multi', label: t('composerSettingsShowModelProviderModeMulti') },
+                { value: 'always', label: t('composerSettingsShowModelProviderModeAlways') },
+                { value: 'never', label: t('composerSettingsShowModelProviderModeNever') },
+              ]}
+              onChange={(next) => writeLayout(buildComposerModelProviderModePatch('mobile', next))}
+              className="max-w-[168px]"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t('composerSettingsShowProviderHost')}
+            subtitle={t('composerSettingsShowProviderHostHint')}
+          >
             <Toggle
-              checked={showModelProvider}
-              onChange={(next) => writeLayout({ mobile: { showModelProvider: next } })}
-              ariaLabel={t('composerSettingsShowModelProvider')}
+              checked={showProviderHost}
+              onChange={(next) => writeLayout({ mobile: { showProviderHost: next } })}
+              ariaLabel={t('composerSettingsShowProviderHost')}
             />
           </SettingRow>
 

@@ -42,8 +42,30 @@ describe('codexProvider shared helpers', () => {
     });
     expect(scope).toBeDefined();
     expect(scope?.current).toBe('custom');
+    expect(scope?.currentBaseUrl).toBe('https://gateway.example');
     expect(scope?.effectiveMultiProvider).toBe(false);
     expect(scope?.providers.map((p) => p.id)).toEqual(['custom']);
+    expect(scope?.providers[0]?.baseUrl).toBe('https://gateway.example');
+
+    // 官方 api.openai.com（含尾随点）不视作自定义中转站，不暴露 baseUrl/currentBaseUrl
+    const officialScope = buildCodexSessionProviderScope({
+      snapshot: {
+        activeProvider: 'official-alias',
+        authMode: 'none',
+        providers: [
+          {
+            id: 'official-alias',
+            name: 'Official',
+            baseUrl: 'https://api.openai.com./v1/sk-secret',
+            wireApi: 'responses',
+            hasKey: true,
+            ready: true,
+          },
+        ],
+      },
+    });
+    expect(officialScope?.currentBaseUrl).toBeUndefined();
+    expect(officialScope?.providers[0]?.baseUrl).toBeUndefined();
   });
 
   it('activates effectiveMultiProvider when >= 2 [model_providers.*] exist and preserves ghost missing pin', () => {
