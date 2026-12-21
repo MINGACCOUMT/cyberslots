@@ -22,24 +22,32 @@ import {
   type LayerScope,
 } from './layerStore';
 
-// 两个原始值 Context 分离（严禁合并成对象字面量），保证 ChatView 流式更新时零额外重渲染，
+// 三个原始值 Context 分离（严禁合并成对象字面量），保证 ChatView 流式更新时零额外重渲染，
 // 且保持 `useLayerParentScope(): LayerScope | null` 公开签名完全向后兼容。
 const LayerScopeContext = createContext<LayerScope | null>(null);
 const LayerPriorityContext = createContext<number | null>(null);
+const LayerSeqContext = createContext<number | null>(null);
 
 export function LayerScopeProvider({
   scope,
   priority = null,
+  seq,
   children,
 }: {
   scope: LayerScope;
   /** 最近祖先浮层的解析优先级；裸作用域切换（如 ChatView/SideChatPanel）传 null 重置。 */
   priority?: number | null;
+  /** 所属 LayerSurface 的 seq；锚定浮层（PopoverSurface）省略时自动继承最近祖先 LayerSurface 的 seq。 */
+  seq?: number | null;
   children: ReactNode;
 }): JSX.Element {
+  const inheritedSeq = useContext(LayerSeqContext);
+  const resolvedSeq = seq === undefined ? inheritedSeq : seq;
   return (
     <LayerScopeContext.Provider value={scope}>
-      <LayerPriorityContext.Provider value={priority}>{children}</LayerPriorityContext.Provider>
+      <LayerPriorityContext.Provider value={priority}>
+        <LayerSeqContext.Provider value={resolvedSeq}>{children}</LayerSeqContext.Provider>
+      </LayerPriorityContext.Provider>
     </LayerScopeContext.Provider>
   );
 }
@@ -52,6 +60,11 @@ export function useLayerParentScope(): LayerScope | null {
 /** 最近祖先浮层的解析优先级；无父浮层或处于裸作用域时为 null。 */
 export function useLayerParentPriority(): number | null {
   return useContext(LayerPriorityContext);
+}
+
+/** 最近祖先 LayerSurface 的 seq（用于判定子浮层所有权，如 critical 内打开的 legacy Popover）。 */
+export function useLayerParentSeq(): number | null {
+  return useContext(LayerSeqContext);
 }
 
 /** root 登记表的外部 store 订阅；root 晚于 surface 挂载时能触发重算。 */

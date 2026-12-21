@@ -6,17 +6,22 @@
  * surface 排序（W > C、priority > seq）。
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   anyOverlayOpen,
   clearRoot,
   compareLayerOrder,
+  compareLayerRank,
   getRoot,
+  getTopmostCriticalWindowSurface,
+  hasActiveCriticalWindowLayer,
   nextLayerSeq,
   registerSurface,
   reset,
   resolveLayerPlacement,
+  resolveZPriority,
+  setLayerErrorReporter,
   setRoot,
   topmostSurface,
   unregisterSurface,
@@ -77,12 +82,62 @@ describe('resolveLayerPlacement', () => {
 });
 
 describe('zPriorityOf', () => {
-  it('解析 z-40 / z-50 / z-[60]，未知按 40', () => {
+  it('解析规范 z-40 / z-50 / z-[60]，缺省/空串按 40，非规范/越界/非法令牌 fail-loud 抛错', () => {
+    expect(zPriorityOf('z-0')).toBe(0);
     expect(zPriorityOf('z-40')).toBe(40);
     expect(zPriorityOf('z-50')).toBe(50);
     expect(zPriorityOf('z-[60]')).toBe(60);
+    expect(zPriorityOf('z-[10000]')).toBe(10_000);
     expect(zPriorityOf(undefined)).toBe(40);
-    expect(zPriorityOf('z-auto')).toBe(40);
+    expect(zPriorityOf('')).toBe(40);
+    expect(() => zPriorityOf('z-auto')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[60px]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[6O]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf(' z-50')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('\u00a0z-40')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-040')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[00060]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[1e2]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[-1]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[40.5]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf('z-[10001]')).toThrow(/invalid z priority token/);
+    expect(() => zPriorityOf(`z-[${'9'.repeat(309)}]`)).toThrow(/invalid z priority token/);
+  });
+
+  it('生产态非法令牌经 setLayerErrorReporter 记错并回退 40（不白屏）', () => {
+    const reporter = vi.fn();
+    setLayerErrorReporter(reporter);
+    try {
+      expect(resolveZPriority('z-[60px]', { prod: true })).toBe(40);
+      expect(reporter).toHaveBeenCalledTimes(1);
+      expect(reporter.mock.calls[0]?.[1]).toEqual({ token: 'z-[60px]' });
+    } finally {
+      setLayerErrorReporter(null);
+    }
+  });
+});
+
+describe('hasActiveCriticalWindowLayer & compareLayerRank', () => {
+  it('仅当 window 作用域存在 active 且 priority >= 60 的 surface 时返回 true，且 compareLayerRank 不按 id 决胜', () => {
+    expect(hasActiveCriticalWindowLayer()).toBe(false);
+    const colId = registerSurface({ scope: 'column', priority: 60, seq: 1, active: true, source: 'col' });
+    const win50Id = registerSurface({ scope: 'window', priority: 50, seq: 2, active: true, source: 'w50' });
+    expect(hasActiveCriticalWindowLayer()).toBe(false);
+    expect(getTopmostCriticalWindowSurface()).toBeNull();
+
+    const critId = registerSurface({ scope: 'window', priority: 60, seq: 3, active: true, source: 'crit' });
+    expect(hasActiveCriticalWindowLayer()).toBe(true);
+    expect(getTopmostCriticalWindowSurface()?.id).toBe(critId);
+
+    const a = entry({ id: 'layer-surface-1', scope: 'window', priority: 60, seq: 3 });
+    const b = entry({ id: 'layer-escape-9', scope: 'window', priority: 60, seq: 3 });
+    expect(compareLayerRank(a, b)).toBe(0);
+
+    updateSurface(critId, { active: false });
+    expect(hasActiveCriticalWindowLayer()).toBe(false);
+    unregisterSurface(colId);
+    unregisterSurface(win50Id);
+    unregisterSurface(critId);
   });
 });
 

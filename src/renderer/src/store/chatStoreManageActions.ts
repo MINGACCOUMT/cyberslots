@@ -12,6 +12,8 @@ import { sessionRootsOf } from '@shared/sessionRoots';
 import type { SessionActivitySnapshot } from '@shared/sessionActivity';
 import type { DiffComment, SessionMeta } from '@shared/types';
 
+let nextWorktreeDeleteRequestId = 0;
+
 import { translate, type MsgKey } from '../i18n';
 import { rlog } from '../log/logger';
 import {
@@ -430,7 +432,7 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
         // 重新预检并打开确认框（由确认动作带 force 重试）；原错误照常上抛。
         if (String(err instanceof Error ? err.message : err).includes('WORKTREE_CONFIRM_REQUIRED')) {
           const precheck = await window.cyberslots.worktreeDeletePrecheck(id).catch(() => null);
-          if (precheck) set({ worktreeDeleteConfirm: { sessionId: id, precheck } });
+          if (precheck) set({ worktreeDeleteConfirm: { sessionId: id, precheck, requestId: ++nextWorktreeDeleteRequestId } });
         }
         rlog.error('chat', 'sessionDelete ipc failed', { sessionId: id }, err);
         throw err;
@@ -483,7 +485,7 @@ export function createChatManageActions(set: ChatSetFn, get: ChatGetFn): ChatMan
         await get().deleteSession(id);
         return;
       }
-      set({ worktreeDeleteConfirm: { sessionId: id, precheck } });
+      set({ worktreeDeleteConfirm: { sessionId: id, precheck, requestId: ++nextWorktreeDeleteRequestId } });
     },
 
     async confirmWorktreeDelete() {

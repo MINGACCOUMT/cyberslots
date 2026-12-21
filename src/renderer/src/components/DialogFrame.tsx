@@ -23,6 +23,7 @@ import { useLayerTransition } from '../layers/useLayerTransition';
 import OverlaySurface, { type OverlaySurfaceMode } from './OverlaySurface';
 import { useOverlayHostStore } from '../store/overlayHostStore';
 import { useLayerParentScope } from '../layers/LayerScope';
+import type { LayerTier } from '../layers/zIndex';
 import {
   createDialogFocusScopeRegistry,
   DialogFocusScopeContext,
@@ -110,7 +111,10 @@ export default function DialogFrame({
   open,
   onClose,
   mode: explicitMode,
-  z = 'z-40',
+  tier,
+  z,
+  seqKey,
+  focusKey,
   className = '',
   backdropClassName = 'modal-backdrop',
   closeOnBackdrop = false,
@@ -124,7 +128,13 @@ export default function DialogFrame({
   onClose: () => void;
   /** 可选显式覆盖作用域（如右侧栏 FileTree/FilePreview 位于 ChatView column 内，需显式声明 'window'）。 */
   mode?: OverlaySurfaceMode;
+  /** 语义档位（dialog / confirm / critical）；与 `z` 互斥。 */
+  tier?: LayerTier;
   z?: string;
+  /** 单槽弹窗在保持 `open=true` 原地替换时，用于刷新 seq 的键。 */
+  seqKey?: string | number;
+  /** 单槽弹窗在保持 `open=true` 原地替换时，用于重新聚焦安全默认项（不覆盖原 opener 归还目标）的键。 */
+  focusKey?: string | number;
   className?: string;
   backdropClassName?: string;
   /** 点击遮罩关闭。编辑/输入类弹窗保持 false（项目红线）。 */
@@ -177,6 +187,12 @@ export default function DialogFrame({
   // 注意：若归还目标本身是「开关本弹窗」的按钮（如侧栏 SESSIONS 行的搜索按钮），
   // 归还后按 Enter/Space 会重新打开弹窗 —— 那是该按钮的正当语义（键盘用户需要
   // 它），刻意不在此处 blur。
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenForFocusRef = useRef(false);
+  const prevFocusKeyRef = useRef<string | number | undefined>(focusKey);
+
+  // 焦点归还锚点只在 open 周期起止时记录与恢复：单槽弹窗 via `focusKey` 替换内容时
+  // 必须保留最初的 opener，不能把上一个请求的取消键误记为归还目标。
   useEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;
@@ -187,22 +203,42 @@ export default function DialogFrame({
     const alreadyFocusedInside =
       activeEl instanceof HTMLElement &&
       ((!!dialog && dialog.contains(activeEl)) || ownedPortals.some((portal) => portal.contains(activeEl)));
-    const previous =
+    previousFocusRef.current =
       !alreadyFocusedInside && activeEl instanceof HTMLElement ? activeEl : null;
-    if (!alreadyFocusedInside) {
-      const target = dialog
-        ? Array.from(
-            dialog.querySelectorAll<HTMLElement>(
-              '[data-autofocus], [autofocus], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
-            ),
-          ).find((el) => !el.closest('[hidden], [inert]'))
-        : undefined;
-      (target ?? dialog)?.focus({ preventScroll: true });
-    }
     return () => {
+      const previous = previousFocusRef.current;
+      previousFocusRef.current = null;
+      wasOpenForFocusRef.current = false;
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [open]);
+
+  // 初始聚焦与 focusKey 原地替换重聚焦：首次打开若子元素已接管焦点则尊重之；
+  // `open` 持续为 true 且 `focusKey` 变更时，必须把焦点重置到新请求的默认安全项。
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const activeEl = document.activeElement;
+    const ownedPortals = focusScopeRegistry.getPortals();
+    const alreadyFocusedInside =
+      activeEl instanceof HTMLElement &&
+      ((!!dialog && dialog.contains(activeEl)) || ownedPortals.some((portal) => portal.contains(activeEl)));
+    const isKeyReplacement = wasOpenForFocusRef.current && prevFocusKeyRef.current !== focusKey;
+    wasOpenForFocusRef.current = true;
+    prevFocusKeyRef.current = focusKey;
+    if (!isKeyReplacement && alreadyFocusedInside) return;
+    const isReachable = (el: HTMLElement): boolean =>
+      !el.matches(':disabled') && !el.closest('[hidden], [inert]');
+    const target = dialog
+      ? Array.from(dialog.querySelectorAll<HTMLElement>('[data-autofocus], [autofocus]')).find(isReachable) ??
+        Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+          ),
+        ).find((el) => !el.closest('[hidden], [inert]'))
+      : undefined;
+    (target ?? dialog)?.focus({ preventScroll: true });
+  }, [open, focusKey]);
 
   if (!mounted) return null;
   const leaving = stage === 'leaving';
@@ -252,7 +288,9 @@ export default function DialogFrame({
   return (
     <OverlaySurface
       mode={mode}
+      tier={tier}
       z={z}
+      seqKey={seqKey}
       active={open}
       mounted={mounted}
       leaving={stage === 'leaving'}

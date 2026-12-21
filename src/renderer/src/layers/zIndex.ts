@@ -45,13 +45,39 @@ export const Z_CLASS = {
 
 /** LayerRoot 内部优先级档位：`zIndex = priority * LAYER_PRIORITY_STRIDE + seq`。 */
 export const LAYER_PRIORITY = {
-  /** 常规全窗视图 / 模态（ArchivedView / ScheduledView / GlobalSearch / RaceSetup 等） */
+  /** 常规全窗视图 / 模态（ArchivedView / ScheduledView / GlobalSearch / RaceSetup / PromptEditor 等） */
   dialog: 40,
-  /** 二级确认 / 高优先级模态（删除确认 / 权限确认 / Settings 子弹窗 / Race 弹窗等） */
+  /** 二级确认 / 高优先级模态（Settings 子弹窗 / Race 弹窗 / 局部确认等） */
   confirm: 50,
-  /** 预留给嵌套于 confirm 之上的关键弹层 */
+  /** 跨树全局打断确认（仅限封闭白名单宿主：ConfirmAction / Trust / WebPermission / WebSend / WorktreeDelete） */
   critical: 60,
 } as const;
+
+export type LayerTier = keyof typeof LAYER_PRIORITY;
+
+/** 语义档位与历史 Tailwind 优先级类名的单一映射（供 legacy 路径与 Z5 守卫对齐）。 */
+export const LAYER_PRIORITY_CLASS: Record<LayerTier, string> = {
+  dialog: 'z-40',
+  confirm: 'z-50',
+  critical: 'z-[60]',
+};
+
+/**
+ * 解析 LayerSurface / OverlaySurface / ColumnOverlay / DialogFrame 的有效优先级类名。
+ * 禁止 `tier` 与 `z` 同时传入，防止静态语义档与历史字符串出现静默覆盖。
+ */
+export function resolveLayerTierZ(tier?: LayerTier, z?: string): string | undefined {
+  if (tier !== undefined && z !== undefined) {
+    throw new Error(`[zIndex] 禁止同时传入 tier="${tier}" 与 z="${z}"`);
+  }
+  if (tier !== undefined) {
+    if (!Object.prototype.hasOwnProperty.call(LAYER_PRIORITY_CLASS, tier)) {
+      throw new Error(`[zIndex] 非法 tier="${String(tier)}"`);
+    }
+    return LAYER_PRIORITY_CLASS[tier];
+  }
+  return z;
+}
 
 export const LAYER_PRIORITY_STRIDE = 100_000;
 
@@ -64,8 +90,8 @@ export const ESCAPE_PRIORITY = {
   shellView: 20,
   /** 桌面展开输入框 Esc 收起（低于列内灯箱与下拉） */
   composerExpand: 30,
-  /** 局部时间/日期选择面板（高于宿主 ScheduledView/设置页） */
-  pickerPanel: 65,
+  /** 局部时间/日期选择面板（高于 dialog=40 / confirm=50，严格低于 critical=60） */
+  pickerPanel: 55,
 } as const;
 
 /**

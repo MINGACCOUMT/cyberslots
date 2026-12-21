@@ -27,7 +27,10 @@ export default function TrustDialog(): JSX.Element | null {
     <DialogFrame
       open={!!pending}
       onClose={cancelTrust}
-      z="z-50"
+      tier="critical"
+      source="trust.confirm"
+      seqKey={pending?.requestId}
+      focusKey={pending?.requestId}
       closeOnBackdrop
       ariaLabel={t('trustDialogTitle')}
       onEnter={() => void confirmTrust()}

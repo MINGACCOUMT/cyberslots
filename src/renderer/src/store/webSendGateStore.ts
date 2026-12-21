@@ -32,6 +32,8 @@ export function registerRemoteWebSendGatePresenter(presenter: RemoteWebSendGateP
 
 /** 待确认的外发请求（确认框数据源；resolve 由闸持有，答复后清掉）。 */
 export interface WebSendGateRequest {
+  /** 单调请求序号：单槽原地替换时保持 `open=true` 仍能驱动 seq 与初始焦点刷新。 */
+  requestId?: number;
   kind: WebSendKind;
   /** 主计数：批注条数 / console 条数 / network 条数 / storage key 数 / 报错 console 条数。 */
   n: number;
@@ -123,6 +125,8 @@ export function scanStorageSensitive(rows: [string, string][]): string[] {
   return [...hits];
 }
 
+let nextWebSendGateRequestId = 0;
+
 /**
  * 过闸入口：local 直通、设置关闭直通；否则挂确认框，答复兑现 Promise。
  * confirmEnabled 由调用方读 settings.browser.envAnnotateConfirm 传入
@@ -141,7 +145,7 @@ export function gateWebSend(req: {
   actionRequestId?: string;
 }): Promise<boolean> {
   if (req.ownership === 'local' || !req.confirmEnabled) return Promise.resolve(true);
-  const summary: Omit<WebSendGateRequest, 'resolve'> = {
+  const summary: Omit<WebSendGateRequest, 'requestId' | 'resolve'> = {
     kind: req.kind,
     n: req.n,
     n2: req.n2 ?? 0,
@@ -151,7 +155,7 @@ export function gateWebSend(req: {
     ...(req.actionRequestId ? { actionRequestId: req.actionRequestId } : {}),
   };
   if (req.sessionId && remoteGatePresenter) {
-    const remote = remoteGatePresenter(req.sessionId, summary);
+    const remote = remoteGatePresenter(req.sessionId, { ...summary, requestId: ++nextWebSendGateRequestId });
     if (remote) return remote;
   }
   // 已有待确认框时旧请求按取消兑现（用户注意力已被新动作抢走），新请求顶替。
@@ -160,6 +164,7 @@ export function gateWebSend(req: {
     useWebSendGateStore.setState({
       pending: {
         ...summary,
+        requestId: ++nextWebSendGateRequestId,
         resolve,
       },
     });

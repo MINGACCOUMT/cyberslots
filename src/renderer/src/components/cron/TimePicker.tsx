@@ -10,7 +10,7 @@ import { Check, Clock } from 'lucide-react';
 import { two } from '@shared/dates';
 import { useT } from '../../i18n';
 import { useLayerEscape } from '../../layers/useLayerEscape';
-import { useLayerParentScope } from '../../layers/LayerScope';
+import { useLayerParentPriority, useLayerParentScope } from '../../layers/LayerScope';
 import { ESCAPE_PRIORITY } from '../../layers/zIndex';
 
 function Column({ current, count, onSet }: { current: number; count: number; onSet: (n: number) => void }): JSX.Element {
@@ -71,9 +71,13 @@ export function TimePanel({
   });
   const okRef = useRef<HTMLButtonElement>(null);
   const parentScope = useLayerParentScope();
+  const parentPriority = useLayerParentPriority();
 
-  // Esc 走 layer 栈（pickerPanel 优先级），只关时间面板，不退出外层 ScheduledView/设置页。
-  useLayerEscape(true, onClose, { scope: parentScope ?? 'window', priority: ESCAPE_PRIORITY.pickerPanel });
+  // Esc 走 layer 栈：默认 pickerPanel(55) < 外部 critical(60)；位于 critical 内部时继承父优先级以同档更大 seq 先关闭自身。
+  useLayerEscape(true, onClose, {
+    scope: parentScope ?? 'window',
+    priority: Math.max(ESCAPE_PRIORITY.pickerPanel, parentPriority ?? 0),
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

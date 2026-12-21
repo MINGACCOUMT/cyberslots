@@ -173,10 +173,17 @@ function runSelftest() {
     'src/renderer/src/components/OverlaySurface.tsx',
     'src/renderer/src/components/ColumnOverlay.tsx',
     'src/renderer/src/components/PopoverSurface.tsx',
+    'src/renderer/src/components/ConfirmActionDialog.tsx',
+    'src/renderer/src/components/TrustDialog.tsx',
+    'src/renderer/src/components/WebPermissionDialog.tsx',
+    'src/renderer/src/components/WebSendConfirmDialog.tsx',
+    'src/renderer/src/components/WorktreeDeleteDialog.tsx',
+    'src/renderer/src/components/composer/PromptEditorDialog.tsx',
     'src/renderer/src/hooks/useEscClose.ts',
     'src/renderer/src/shortcuts.ts',
     'src/renderer/src/components/ArchivedView.tsx',
     'src/renderer/src/components/ScheduledView.tsx',
+    'scripts/z-layer-guard.mjs',
   ]) {
     const overlayPlan = planSeamExecution([trigger], config);
     if (!overlayPlan.matched.some((p) => p.id === 'overlay-z-layer')) {
@@ -185,7 +192,9 @@ function runSelftest() {
     for (const reqTest of [
       'src/renderer/src/layers/layerContract.test.ts',
       'src/renderer/src/layers/useEscClose.test.tsx',
+      'src/renderer/src/layers/crossTreeConfirm.test.tsx',
       'mobile/src/layers/overlayStack.test.tsx',
+      'scripts/z-layer-guard.test.ts',
     ]) {
       if (!overlayPlan.vitestTargets.includes(reqTest)) {
         throw new Error(`[check:seam --selftest] overlay-z-layer 缺少行为回归：${reqTest}`);

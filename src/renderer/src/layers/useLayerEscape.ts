@@ -17,11 +17,15 @@ import { useLayoutEffect, useRef } from 'react';
 
 import {
   compareLayerOrder,
+  compareLayerRank,
+  getTopmostCriticalWindowSurface,
   nextLayerSeq,
   type LayerScope,
   type LayerSurfaceEntry,
 } from './layerStore';
-import { latestLegacyEscapeOrder, nextEscapeOrder } from './escapeOrder';
+import { latestLegacyEscapeOrder, latestOwnedLegacyEscapeOrder, nextEscapeOrder } from './escapeOrder';
+import { useLayerParentSeq } from './LayerScope';
+import { LAYER_PRIORITY } from './zIndex';
 
 export interface LayerEscapeOptions {
   scope?: LayerScope;
@@ -46,6 +50,27 @@ function topmostEscapeEntry(): EscapeEntry | null {
   return active[active.length - 1] ?? null;
 }
 
+/** 返回当前 active layer Esc 栈顶条目元数据（不含回调），供 useEscClose 对称判定归属。 */
+export function getTopmostLayerEscapeMeta(): Pick<EscapeEntry, 'scope' | 'priority' | 'seq' | 'order'> | null {
+  const top = topmostEscapeEntry();
+  if (!top) return null;
+  return { scope: top.scope, priority: top.priority, seq: top.seq, order: top.order };
+}
+
+/** 当前视觉最顶部的 window 作用域 critical 层（合并 LayerSurface 与独立 useLayerEscape）。 */
+export function getEffectiveBlockingCriticalWindow(): Pick<LayerSurfaceEntry, 'scope' | 'priority' | 'seq'> | null {
+  const critSurface = getTopmostCriticalWindowSurface();
+  const topEscape = topmostEscapeEntry();
+  const critEscape =
+    topEscape && topEscape.scope === 'window' && topEscape.priority >= LAYER_PRIORITY.critical
+      ? topEscape
+      : null;
+  if (critSurface && critEscape) {
+    return compareLayerRank(critSurface, critEscape) >= 0 ? critSurface : critEscape;
+  }
+  return critSurface ?? critEscape;
+}
+
 function onWindowKeyDown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return;
   if (event.isComposing || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -53,12 +78,32 @@ function onWindowKeyDown(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.cancelBubble) return;
 
   const top = topmostEscapeEntry();
+  const critSurface = getTopmostCriticalWindowSurface();
+  // 若栈顶存在 active 的 window critical surface 且它自身未注册 onEscape（严格高于 top），
+  // 仅允许归属于该 critical 的子 legacy 浮层处理，其余情况必须吞掉 Esc，严禁穿透到背景低层。
+  if (critSurface && (!top || compareLayerRank(critSurface, top) > 0)) {
+    if (latestOwnedLegacyEscapeOrder(critSurface) !== null) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+
   if (!top) return;
 
-  // 叠在 layer 栈之上的 legacy 对话框（无 onEscape，走 useEscClose）优先：
-  // 它比当前栈顶更晚挂载时，本次 Esc 交给它，否则背景层会被误关（MF-3）。
-  const legacyTop = latestLegacyEscapeOrder();
-  if (legacyTop !== null && legacyTop > top.order) return;
+  const topIsCriticalWindow = top.scope === 'window' && top.priority >= LAYER_PRIORITY.critical;
+  if (topIsCriticalWindow) {
+    // 归属对象取栈顶 critical LayerSurface（若 top 是该 critical 内的局部 picker，则与 picker 挂载序比较）；
+    // 外部晚挂载 legacy 一律让位。
+    const ownerLayer = critSurface ?? top;
+    const ownedLegacyOrder = latestOwnedLegacyEscapeOrder(ownerLayer);
+    const topIsOwnerLayer = critSurface !== null && compareLayerRank(critSurface, top) === 0;
+    if (ownedLegacyOrder !== null && (topIsOwnerLayer || ownedLegacyOrder > top.order)) return;
+  } else {
+    // 叠在普通 layer 栈之上的 legacy 对话框（无 onEscape，走 useEscClose）优先：
+    // 它比当前栈顶更晚挂载时，本次 Esc 交给它，否则背景层会被误关（MF-3）。
+    const legacyTop = latestLegacyEscapeOrder();
+    if (legacyTop !== null && legacyTop > top.order) return;
+  }
 
   top.onClose();
   event.preventDefault();
@@ -84,6 +129,12 @@ export function hasActiveLayerEscape(): boolean {
   return false;
 }
 
+/** 当前 layer Esc 栈顶是否为 window 作用域 critical（>= LAYER_PRIORITY.critical）。 */
+export function hasActiveCriticalWindowEscape(): boolean {
+  const top = topmostEscapeEntry();
+  return top !== null && top.scope === 'window' && top.priority >= LAYER_PRIORITY.critical;
+}
+
 /**
  * 当前 active layer 栈顶 entry 的挂载序号；没有则 null。
  * 必须与 onWindowKeyDown 使用同一视觉栈顶判据（topmostEscapeEntry），
@@ -106,12 +157,25 @@ export function useLayerEscape(
   const scope = opts?.scope ?? 'window';
   const priority = opts?.priority ?? 40;
   const explicitSeq = opts?.seq;
+  const parentSeq = useLayerParentSeq();
+  const prevParentSeqRef = useRef<number | null>(parentSeq);
 
   useLayoutEffect(() => {
     if (!active) {
       fallbackSeqRef.current = null;
+      prevParentSeqRef.current = parentSeq;
       return;
     }
+    // 祖先 LayerSurface 尚未提交取号（seq === 0）时延后分配，避免子 picker 拿到更小 seq 被父层反压。
+    if (explicitSeq === undefined && parentSeq === 0) {
+      prevParentSeqRef.current = parentSeq;
+      return;
+    }
+    // 祖先 seq 从 N 升到 N+1 时清空旧 fallback seq，确保保持打开的子 picker 同步重排到父层之上。
+    if (explicitSeq === undefined && parentSeq !== null && prevParentSeqRef.current !== parentSeq) {
+      fallbackSeqRef.current = null;
+    }
+    prevParentSeqRef.current = parentSeq;
 
     const seq = explicitSeq ?? fallbackSeqRef.current ?? nextLayerSeq(scope);
     fallbackSeqRef.current = seq;
@@ -132,5 +196,5 @@ export function useLayerEscape(
       entries.delete(id);
       releaseListenerIfIdle();
     };
-  }, [active, explicitSeq, priority, scope]);
+  }, [active, explicitSeq, parentSeq, priority, scope]);
 }

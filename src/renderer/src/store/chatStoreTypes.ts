@@ -234,7 +234,7 @@ export interface ChatState {
   cronEditTask: CronTask | null;
   /** worktree 会话删除确认框（非空即显示）：precheck 命中脏工作区（丢弃确认 +
    *  force 重试）或分支有新增提交（保留提示）；删除完成后清空。 */
-  worktreeDeleteConfirm: { sessionId: string; precheck: WorktreeDeletePrecheck } | null;
+  worktreeDeleteConfirm: { sessionId: string; precheck: WorktreeDeletePrecheck; requestId?: number } | null;
   /** worktree 合流面板（非空即显示）：按 sessionId 打开，打开即 mergePrecheck
    *  拉取实时状态 —— git 是唯一状态机，面板不持有自己的持久状态。 */
   worktreeMergeSessionId: string | null;

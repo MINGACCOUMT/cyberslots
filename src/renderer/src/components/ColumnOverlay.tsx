@@ -17,10 +17,13 @@ import type { MouseEventHandler, ReactNode } from 'react';
 
 import type { AirspaceKind } from '../store/airspaceStore';
 import type { LayerScope } from '../layers/layerStore';
+import type { LayerTier } from '../layers/zIndex';
 import OverlaySurface from './OverlaySurface';
 
 export default function ColumnOverlay({
-  z = 'z-40',
+  tier,
+  z,
+  seqKey,
   className = '',
   onClick,
   onMouseDown,
@@ -33,7 +36,10 @@ export default function ColumnOverlay({
   source = 'column.overlay',
   children,
 }: {
+  /** 语义档位（dialog / confirm / critical）；与 `z` 互斥。 */
+  tier?: LayerTier;
   z?: string;
+  seqKey?: string | number;
   className?: string;
   onClick?: MouseEventHandler<HTMLDivElement>;
   onMouseDown?: MouseEventHandler<HTMLDivElement>;
@@ -50,7 +56,9 @@ export default function ColumnOverlay({
   return (
     <OverlaySurface
       mode="column"
+      tier={tier}
       z={z}
+      seqKey={seqKey}
       className={className}
       onClick={onClick}
       onMouseDown={onMouseDown}

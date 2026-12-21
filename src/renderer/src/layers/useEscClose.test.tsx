@@ -4,8 +4,8 @@
  *
  * 场景：
  * 1. 真实 legacy `useEscClose` 浮层与 `LayerSurface` 叠加时按挂载顺序单次消费 Esc；
- * 2. 高层 `WebPermissionDialog`（已迁入 `DialogFrame` onEscape，z-50）与低层 z-40
- *    `LayerSurface` 叠加时按 layer 视觉优先级（priority > seq）裁决；
+ * 2. 高层 `WebPermissionDialog`（已迁入 `DialogFrame` tier="critical"=60）与 z-50 / z-40
+ *    `LayerSurface` 叠加时均由 critical 全局打断层优先消费 Esc；
  * 3. 同 window 上 `stopPropagation()` 置位 `cancelBubble` 后 `useEscClose` 让位。
  */
 
@@ -157,8 +157,13 @@ describe('useEscClose × layer 栈', () => {
     expect(legacyClose).not.toHaveBeenCalled();
   });
 
-  it('同优先级 WebPermissionDialog(DialogFrame z-50) 与晚挂载 LayerSurface(z-50) 按 seq 裁决', async () => {
+  it('critical 档 WebPermissionDialog(60) 严格压过晚挂载的 LayerSurface(z-50) 与 legacy useEscClose', async () => {
     const layerClose = vi.fn();
+    const legacyClose = vi.fn();
+    function LegacyModal(): JSX.Element {
+      useEscClose(true, legacyClose);
+      return <div>legacy</div>;
+    }
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -179,9 +184,10 @@ describe('useEscClose × layer 栈', () => {
         <>
           <LayerRoot scope="window" />
           <WebPermissionDialog />
-          <LayerSurface mode="window" z="z-50" source="test.laterSamePriority" onEscape={layerClose}>
+          <LayerSurface mode="window" z="z-50" source="test.laterZ50" onEscape={layerClose}>
             <div>later</div>
           </LayerSurface>
+          <LegacyModal />
         </>,
       );
     });
@@ -189,8 +195,9 @@ describe('useEscClose × layer 栈', () => {
     await act(async () => {
       pressEscape();
     });
-    expect(layerClose).toHaveBeenCalledTimes(1);
-    expect(useWebPermissionStore.getState().pending).not.toBeNull();
+    expect(useWebPermissionStore.getState().pending).toBeNull();
+    expect(layerClose).not.toHaveBeenCalled();
+    expect(legacyClose).not.toHaveBeenCalled();
   });
 
   it('子元素监听调用 stopPropagation() 置位 cancelBubble 时，useEscClose 让位不误关', async () => {

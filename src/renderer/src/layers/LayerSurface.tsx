@@ -14,6 +14,7 @@
 import {
   useLayoutEffect,
   useRef,
+  useState,
   type MouseEventHandler,
   type ReactNode,
 } from 'react';
@@ -28,9 +29,11 @@ import {
   type AirspaceKind,
 } from '../store/airspaceStore';
 import { useOverlayHostStore } from '../store/overlayHostStore';
+import { rlog } from '../log/logger';
 import {
   nextLayerSeq,
   registerSurface,
+  setLayerErrorReporter,
   unregisterSurface,
   updateSurface,
   zPriorityOf,
@@ -41,18 +44,32 @@ import {
   LayerScopeProvider,
   useLayerParentPriority,
   useLayerParentScope,
+  useLayerParentSeq,
   useResolvedLayerScope,
 } from './LayerScope';
 import { useLayerEscape } from './useLayerEscape';
-import { LAYER_PRIORITY_STRIDE } from './zIndex';
+import {
+  LAYER_PRIORITY_CLASS,
+  LAYER_PRIORITY_STRIDE,
+  resolveLayerTierZ,
+  type LayerTier,
+} from './zIndex';
+
+if (typeof window !== 'undefined') {
+  setLayerErrorReporter((message, data) => rlog.error('layer', message, data));
+}
 
 export interface LayerSurfaceProps {
   /** 显式作用域；column surface 在 window 父层里会自动提升为 window。 */
   mode: LayerScope;
-  /** legacy z class（z-40 / z-50 / z-[60]）；只用于优先级，不直接决定 DOM 顺序。 */
+  /** 语义档位（dialog / confirm / critical）；与 `z` 互斥。 */
+  tier?: LayerTier;
+  /** legacy z class（z-40 / z-50 / z-[60]）；只用于优先级，不直接决定 DOM 顺序。与 `tier` 互斥。 */
   z?: string;
   /** 逻辑打开态；active 上升沿分配新 seq。 */
   active?: boolean;
+  /** 单槽弹窗在保持 `active=true` 原地替换内容时，传入新键以重新分配更高 seq。 */
+  seqKey?: string | number;
   /** DOM 存活态（open || leaving）；离场期间保持 reason/portal。 */
   mounted?: boolean;
   /**
@@ -75,8 +92,10 @@ export interface LayerSurfaceProps {
 
 export default function LayerSurface({
   mode,
+  tier,
   z,
   active = true,
+  seqKey,
   mounted = active,
   leaving,
   airspaceKind,
@@ -91,8 +110,10 @@ export default function LayerSurface({
   const placement = useResolvedLayerScope(mode, fallbackScope);
   const parentScope = useLayerParentScope();
   const parentPriority = useLayerParentPriority();
+  const parentSeq = useLayerParentSeq();
   const host = useOverlayHostStore((s) => s.el);
-  const ownPriority = zPriorityOf(z);
+  const effectiveZ = resolveLayerTierZ(tier, z) ?? LAYER_PRIORITY_CLASS.dialog;
+  const ownPriority = zPriorityOf(effectiveZ);
   const priority =
     parentScope === placement.scope && parentPriority !== null
       ? Math.max(ownPriority, parentPriority)
@@ -101,22 +122,75 @@ export default function LayerSurface({
   const dockPresent = useNativeDockPresent();
   const overlayActive = useAirspaceOverlayActive();
 
-  // seq 在首次进入 mounted 或 active 上升沿（false → true）以及切换 scope 时分配：
-  // React 先 render 父、再 render 子，父 seq < 子 seq；即便宿主未在 mounted=false 时卸载，
-  // 再次打开仍能拿到更高的 seq，不会永久沉底。
-  const seqRef = useRef<number>(0);
-  const prevActiveRef = useRef<boolean>(false);
-  const prevScopeRef = useRef<LayerScope>(placement.scope);
+  // seq 仅在挂载初始化或提交期 useLayoutEffect 分配（杜绝 Concurrent/Suspense 中止渲染污染 refs 与全局 seq）：
+  // parentSeq === 0 表示祖先 LayerSurface 正在首开等待取号，子层必须延后，防止 parent seq 反超 child seq。
   const effectiveActive = mounted && active;
-  if (
-    mounted &&
-    (seqRef.current === 0 || (effectiveActive && !prevActiveRef.current) || prevScopeRef.current !== placement.scope)
-  ) {
-    seqRef.current = nextLayerSeq(placement.scope);
-  }
-  prevActiveRef.current = effectiveActive;
-  prevScopeRef.current = placement.scope;
-  const seq = seqRef.current;
+  const parentSeqReady = parentSeq !== 0;
+  const [seqState, setSeqState] = useState<{
+    scope: LayerScope;
+    seq: number;
+    seqKey: string | number | undefined;
+    active: boolean;
+    parentSeq: number | null;
+  }>(() => ({
+    scope: placement.scope,
+    seq: mounted && parentSeqReady ? nextLayerSeq(placement.scope) : 0,
+    seqKey,
+    active: effectiveActive,
+    parentSeq,
+  }));
+
+  useLayoutEffect(() => {
+    if (!mounted) {
+      if (seqState.active || seqState.seq !== 0 || seqState.parentSeq !== parentSeq) {
+        setSeqState({ scope: placement.scope, seq: 0, seqKey, active: false, parentSeq });
+      }
+      return;
+    }
+    if (!parentSeqReady) return;
+    const parentSeqChanged = parentSeq !== null && seqState.parentSeq !== parentSeq;
+    const needsNewSeq =
+      seqState.seq === 0 ||
+      seqState.scope !== placement.scope ||
+      (effectiveActive && !seqState.active) ||
+      (effectiveActive && seqState.seqKey !== seqKey) ||
+      (effectiveActive && parentSeqChanged);
+    if (needsNewSeq) {
+      setSeqState({
+        scope: placement.scope,
+        seq: nextLayerSeq(placement.scope),
+        seqKey,
+        active: effectiveActive,
+        parentSeq,
+      });
+      return;
+    }
+    if (
+      seqState.active !== effectiveActive ||
+      seqState.seqKey !== seqKey ||
+      seqState.parentSeq !== parentSeq
+    ) {
+      setSeqState((prev) => ({
+        ...prev,
+        active: effectiveActive,
+        seqKey,
+        parentSeq,
+      }));
+    }
+  }, [
+    effectiveActive,
+    mounted,
+    parentSeq,
+    parentSeqReady,
+    placement.scope,
+    seqKey,
+    seqState.active,
+    seqState.parentSeq,
+    seqState.scope,
+    seqState.seq,
+    seqState.seqKey,
+  ]);
+  const seq = seqState.seq;
   const surfaceIdRef = useRef<string | null>(null);
 
   // 与旧 OverlaySurface 一致：ChatView 顶栏 pointer-events-none 依赖这个计数。
@@ -126,9 +200,9 @@ export default function LayerSurface({
     return () => useOverlayHostStore.getState().decrementOverlay();
   }, [mounted]);
 
-  // 层台账：mounted 期间只注册一次，active/seq 变化用 update，避免 id 抖动。
+  // 层台账：mounted 且拿到有效 seq 后注册一次，active/seq 变化用 update，避免 id 抖动与 seq=0 入账。
   useLayoutEffect(() => {
-    if (!mounted) return;
+    if (!mounted || seq === 0) return;
     const id = registerSurface({
       scope: placement.scope,
       priority,
@@ -141,11 +215,11 @@ export default function LayerSurface({
       unregisterSurface(id);
       surfaceIdRef.current = null;
     };
-  }, [mounted]);
+  }, [mounted, seq > 0]);
 
   useLayoutEffect(() => {
     const id = surfaceIdRef.current;
-    if (!id) return;
+    if (!id || seq === 0) return;
     updateSurface(id, { scope: placement.scope, priority, seq, active, source });
   }, [active, placement.scope, priority, seq, source]);
 
@@ -158,7 +232,7 @@ export default function LayerSurface({
     source,
   );
 
-  useLayerEscape(mounted && active && !!onEscape, onEscape ?? (() => {}), {
+  useLayerEscape(mounted && active && seq > 0 && !!onEscape, onEscape ?? (() => {}), {
     scope: placement.scope,
     priority,
     seq,
@@ -172,7 +246,7 @@ export default function LayerSurface({
   const inline = !rootPath && placement.scope === 'column' && !host;
 
   const positionClass = rootPath || legacyColumnHost ? 'absolute inset-0' : 'fixed inset-0';
-  const legacyZClass = rootPath ? '' : (z ?? '');
+  const legacyZClass = rootPath ? '' : (effectiveZ ?? '');
   const dataAttrs: Record<string, string> = {
     'data-layer-scope': placement.scope,
     'data-layer-seq': String(seq),
@@ -217,7 +291,7 @@ export default function LayerSurface({
       onMouseDown={onMouseDown}
       {...dataAttrs}
     >
-      <LayerScopeProvider scope={placement.scope} priority={priority}>
+      <LayerScopeProvider scope={placement.scope} priority={priority} seq={seq}>
         {children}
       </LayerScopeProvider>
       {legacyWindow && dockPresent && overlayActive && host ? (

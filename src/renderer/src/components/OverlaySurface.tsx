@@ -20,12 +20,15 @@ import type { MouseEventHandler, ReactNode } from 'react';
 import type { AirspaceKind } from '../store/airspaceStore';
 import LayerSurface from '../layers/LayerSurface';
 import type { LayerScope } from '../layers/layerStore';
+import type { LayerTier } from '../layers/zIndex';
 
 export type OverlaySurfaceMode = 'column' | 'window';
 
 export default function OverlaySurface({
   mode,
-  z = 'z-40',
+  tier,
+  z,
+  seqKey,
   className = '',
   onClick,
   onMouseDown,
@@ -40,7 +43,11 @@ export default function OverlaySurface({
 }: {
   /** 必填且显式；刻意没有 'auto'（见文件头）。 */
   mode: OverlaySurfaceMode;
+  /** 语义档位（dialog / confirm / critical）；与 `z` 互斥。 */
+  tier?: LayerTier;
   z?: string;
+  /** 单槽弹窗原地替换内容时用于刷新 seq 的键。 */
+  seqKey?: string | number;
   className?: string;
   onClick?: MouseEventHandler<HTMLDivElement>;
   onMouseDown?: MouseEventHandler<HTMLDivElement>;
@@ -61,8 +68,10 @@ export default function OverlaySurface({
   return (
     <LayerSurface
       mode={mode}
+      tier={tier}
       z={z}
       active={active}
+      seqKey={seqKey}
       mounted={mounted}
       leaving={leaving}
       airspaceKind={airspaceKind}

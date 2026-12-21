@@ -169,7 +169,7 @@ export function PromptEditorDialog({
       open={open}
       onClose={() => void requestClose()}
       mode="window"
-      z="z-40"
+      tier="dialog"
       closeOnBackdrop={false}
       source="prompts.editor"
       ariaLabel={t(editing ? 'promptsEditorEditTitle' : 'promptsEditorCreateTitle')}

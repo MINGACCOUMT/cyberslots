@@ -9,6 +9,7 @@ import OverlaySurface from './OverlaySurface';
 import PopoverSurface from './PopoverSurface';
 import { DialogFooter, DialogHeader } from './DialogFrame';
 import { useLayerEscape } from '../layers/useLayerEscape';
+import { useLayerParentPriority } from '../layers/LayerScope';
 import { ESCAPE_PRIORITY } from '../layers/zIndex';
 import { useLayerTransition } from '../layers/useLayerTransition';
 import { MODAL_DURATION } from '../hooks/useOverlayTransition';
@@ -77,9 +78,11 @@ export function FolderBrowserModal({
   const sortBtnRef = useRef<HTMLButtonElement>(null);
   const { menuOpen: sortMenuOpen, leaving: sortMenuLeaving } = useMenuAnimation(sortOpen);
 
-  // 排序菜单是局部浮层：注册进 layer Esc 栈的 65 优先级，Esc 只关菜单，
-  // 不会把整个文件夹选择器一起关掉。
-  useLayerEscape(sortOpen, () => setSortOpen(false), { priority: ESCAPE_PRIORITY.pickerPanel });
+  const parentPriority = useLayerParentPriority();
+  // 排序菜单是局部浮层：外部默认 pickerPanel(55) < critical(60)；位于更高层内部时继承父优先级，Esc 只关菜单。
+  useLayerEscape(sortOpen, () => setSortOpen(false), {
+    priority: Math.max(ESCAPE_PRIORITY.pickerPanel, parentPriority ?? 0),
+  });
 
   const sortedDirs = useMemo(() => {
     if (!listing?.dirs) return [];

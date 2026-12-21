@@ -535,10 +535,19 @@
         "src/renderer/src/components/ArchivedView.tsx",
         "src/renderer/src/components/ScheduledView.tsx",
         "src/renderer/src/components/DialogFrame.tsx",
+        "src/renderer/src/components/ConfirmActionDialog.tsx",
+        "src/renderer/src/components/TrustDialog.tsx",
+        "src/renderer/src/components/WebPermissionDialog.tsx",
         "src/renderer/src/components/UndoConfirmDialog.tsx",
         "src/renderer/src/components/WebSendConfirmDialog.tsx",
+        "src/renderer/src/components/WorktreeDeleteDialog.tsx",
+        "src/renderer/src/components/composer/PromptEditorDialog.tsx",
+        "src/renderer/src/store/confirmStore.ts",
+        "src/renderer/src/App.tsx",
         "mobile/src/components/ConfirmDialog.tsx",
-        "mobile/src/components/Sheet.tsx"
+        "mobile/src/components/Sheet.tsx",
+        "scripts/z-layer-guard.mjs",
+        "scripts/z-layer-guard.test.ts"
       ],
       "vitest": [
         "src/renderer/src/layers/layerContract.test.ts",
@@ -547,6 +556,7 @@
         "src/renderer/src/layers/useEscClose.test.tsx",
         "src/renderer/src/layers/useLayerEscape.test.tsx",
         "src/renderer/src/layers/zIndex.test.tsx",
+        "src/renderer/src/layers/crossTreeConfirm.test.tsx",
         "src/renderer/src/shortcuts.layerOverlay.test.tsx",
         "src/renderer/src/components/DialogFrame.test.tsx",
         "src/renderer/src/components/UndoConfirmDialog.test.tsx",
@@ -554,7 +564,8 @@
         "src/renderer/src/components/ScheduledView.layer.test.tsx",
         "mobile/src/layers/overlayStack.test.tsx",
         "mobile/src/layers/zIndex.test.ts",
-        "mobile/src/components/Sheet.layer.test.tsx"
+        "mobile/src/components/Sheet.layer.test.tsx",
+        "scripts/z-layer-guard.test.ts"
       ],
       "scripts": [
         "scripts/z-layer-guard.mjs"

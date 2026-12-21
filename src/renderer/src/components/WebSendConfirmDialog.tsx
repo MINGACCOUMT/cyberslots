@@ -27,8 +27,10 @@ export default function WebSendConfirmDialog(): JSX.Element | null {
       onClose={close}
       closeOnBackdrop
       mode="window"
-      z="z-50"
+      tier="critical"
       source="web.sendGate"
+      seqKey={pending?.requestId}
+      focusKey={pending?.requestId}
       ariaLabel={t('webGateTitle')}
     >
       <WebSendConfirmCard req={req} onAnswer={answer} />

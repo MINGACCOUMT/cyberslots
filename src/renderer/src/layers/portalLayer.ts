@@ -22,7 +22,12 @@ import {
 } from 'react';
 
 import { useSidebarOverlay } from '../components/sidebar/SidebarOverlayContext';
-import { useLayerParentPriority, useLayerParentScope, useLayerRoots } from './LayerScope';
+import {
+  useLayerParentPriority,
+  useLayerParentScope,
+  useLayerParentSeq,
+  useLayerRoots,
+} from './LayerScope';
 import { nextLayerSeq, zPriorityOf, type LayerScope } from './layerStore';
 import {
   elevateAboveOverlayHost,
@@ -146,6 +151,7 @@ export function useWindowPortalLayer({
 }: WindowPortalLayerOptions): WindowPortalLayerResult {
   const parentScope = useLayerParentScope();
   const parentPriority = useLayerParentPriority();
+  const parentSeq = useLayerParentSeq();
   const roots = useLayerRoots();
   const sidebarOverlay = useSidebarOverlay();
 
@@ -157,13 +163,17 @@ export function useWindowPortalLayer({
   const seqRef = useRef<{ backdrop: number; panel: number }>({ backdrop: 0, panel: 0 });
   const prevActiveRef = useRef<boolean>(false);
   const prevWindowRootRef = useRef<HTMLElement | null>(null);
+  const prevParentSeqRef = useRef<number | null>(parentSeq);
+  const parentSeqChanged = parentSeq !== null && prevParentSeqRef.current !== parentSeq;
   if (
     inWindowScope &&
     windowRoot &&
     open &&
+    parentSeq !== 0 &&
     (seqRef.current.panel === 0 ||
       (active && !prevActiveRef.current) ||
-      prevWindowRootRef.current !== windowRoot)
+      prevWindowRootRef.current !== windowRoot ||
+      (active && parentSeqChanged))
   ) {
     seqRef.current = {
       backdrop: nextLayerSeq('window'),
@@ -172,6 +182,7 @@ export function useWindowPortalLayer({
   }
   prevActiveRef.current = active;
   prevWindowRootRef.current = windowRoot;
+  prevParentSeqRef.current = parentSeq;
   useLayoutEffect(() => {
     if (!open || !inWindowScope || !windowRoot) {
       seqRef.current = { backdrop: 0, panel: 0 };

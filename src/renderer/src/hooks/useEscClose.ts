@@ -1,9 +1,22 @@
 import { useLayoutEffect, useRef } from 'react';
 
-import { latestLayerEscapeOrder } from '../layers/useLayerEscape';
+import {
+  useLayerParentPriority,
+  useLayerParentScope,
+  useLayerParentSeq,
+} from '../layers/LayerScope';
+import { compareLayerRank, getTopmostCriticalWindowSurface } from '../layers/layerStore';
+import {
+  getEffectiveBlockingCriticalWindow,
+  getTopmostLayerEscapeMeta,
+  latestLayerEscapeOrder,
+} from '../layers/useLayerEscape';
 import {
   isLatestLegacyEscape,
+  isLatestOwnedLegacyEscape,
+  isLegacyOwnedByLayer,
   registerLegacyEscapeEntry,
+  type LegacyEscapeOwner,
 } from '../layers/escapeOrder';
 
 /**
@@ -17,16 +30,25 @@ import {
  *   仍走本 hook。它们没有 onEscape，不在 layer entry 表里，
  *   旧实现「只要 layer 栈非空就无条件让位」会让叠在 W 层之上的对话框丢 Esc、
  *   背景层反被关闭。
- * - 现在按挂载序号比较：本浮层比整个 layer 栈更晚挂载 → 它在上层，消费 Esc；
- *   否则让位给 layer dispatcher。多个 legacy 同时打开时（无论有无 layer 栈）只有最上层消费。
+ * - 全局 critical window 打断确认期间，外部 legacy 浮层一律让位；但归属于该栈顶
+ *   critical 内部的子 legacy 浮层（同 scope + seq）仍优先关闭自身。
+ * - 普通层按挂载序号比较：本浮层比整个 layer 栈更晚挂载 → 它在上层，消费 Esc；
+ *   否则让位给 layer dispatcher。多个 legacy 同时打开时只有最上层消费。
  */
 export function useEscClose(open: boolean, onClose: () => void): void {
   const ref = useRef(onClose);
   ref.current = onClose;
+  const parentScope = useLayerParentScope();
+  const parentPriority = useLayerParentPriority();
+  const parentSeq = useLayerParentSeq();
   // 与 useLayerEscape 同样在 useLayoutEffect 注册，杜绝同 commit 挂载时父 legacy 拿到更高 order 反抢子浮层 Esc。
   useLayoutEffect(() => {
     if (!open) return;
-    const entry = registerLegacyEscapeEntry(() => ref.current());
+    const owner: LegacyEscapeOwner | null =
+      parentScope !== null && parentPriority !== null && parentSeq !== null
+        ? { scope: parentScope, priority: parentPriority, seq: parentSeq }
+        : null;
+    const entry = registerLegacyEscapeEntry(() => ref.current(), owner);
     const onKey = (e: KeyboardEvent): void => {
       if (
         e.key !== 'Escape' ||
@@ -38,6 +60,21 @@ export function useEscClose(open: boolean, onClose: () => void): void {
         e.defaultPrevented ||
         e.cancelBubble
       ) {
+        return;
+      }
+      const blockingCritical = getTopmostCriticalWindowSurface() ?? getEffectiveBlockingCriticalWindow();
+      if (blockingCritical) {
+        if (!isLegacyOwnedByLayer(owner, blockingCritical)) return;
+        if (!isLatestOwnedLegacyEscape(entry.order, blockingCritical)) return;
+        // 与 useLayerEscape 对称：仅当栈顶真正高于 blockingCritical 且更晚挂载时才让位，
+        // 避免无 onEscape critical + 归属子 legacy + 晚挂载低层背景层发生相互让位死锁。
+        const topEscape = getTopmostLayerEscapeMeta();
+        if (topEscape && compareLayerRank(topEscape, blockingCritical) > 0 && topEscape.order > entry.order) {
+          return;
+        }
+        ref.current();
+        e.preventDefault();
+        e.stopImmediatePropagation();
         return;
       }
       const layerTop = latestLayerEscapeOrder();
@@ -54,5 +91,5 @@ export function useEscClose(open: boolean, onClose: () => void): void {
       entry.unregister();
       window.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, parentPriority, parentScope, parentSeq]);
 }

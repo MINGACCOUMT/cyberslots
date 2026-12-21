@@ -15,16 +15,20 @@ import type { EngineId } from '@shared/types';
 import { rlog } from '../log/logger';
 
 export interface PendingTrust {
+  /** 单调请求序号：原地替换时保持 `open=true` 仍能驱动 seq 与初始焦点刷新。 */
+  requestId: number;
   engine: EngineId;
   cwd: string;
   /** 确认信任后要重试的动作（重新发起被拦截的 create/prompt/race）。 */
   resume: () => Promise<void> | void;
 }
 
+let nextTrustRequestId = 0;
+
 interface TrustStore {
   pendingTrust: PendingTrust | null;
   /** 设入待确认项（已有弹窗时覆盖 —— 用户上一次取消后新动作优先）。 */
-  requestTrust(p: PendingTrust): void;
+  requestTrust(p: Omit<PendingTrust, 'requestId'>): void;
   /** 确认：写信任记录 + 传播引擎 → 重试被拦动作。 */
   confirmTrust(): Promise<void>;
   cancelTrust(): void;
@@ -32,7 +36,7 @@ interface TrustStore {
 
 export const useTrustStore = create<TrustStore>((set, get) => ({
   pendingTrust: null,
-  requestTrust: (p) => set({ pendingTrust: p }),
+  requestTrust: (p) => set({ pendingTrust: { ...p, requestId: ++nextTrustRequestId } }),
   async confirmTrust() {
     const p = get().pendingTrust;
     if (!p) return;

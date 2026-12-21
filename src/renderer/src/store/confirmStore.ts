@@ -39,7 +39,13 @@ export interface ConfirmRequest {
   variant?: 'confirm' | 'alert';
 }
 
-type PendingConfirm = ConfirmRequest & { resolve: (answer: ConfirmAnswer) => void };
+type PendingConfirm = ConfirmRequest & {
+  /** 单调请求序号：单槽原地替换时保持 `open=true` 仍能驱动 seq 与初始焦点刷新。 */
+  requestId: number;
+  resolve: (answer: ConfirmAnswer) => void;
+};
+
+let nextConfirmRequestId = 0;
 
 interface ConfirmState {
   pending: PendingConfirm | null;
@@ -52,7 +58,7 @@ export const useConfirmStore = create<ConfirmState>((set, get) => ({
   request(req, resolve) {
     // 旧请求按取消兑现：绝不静默丢弃（否则调用方 await 永不 settle）。
     get().pending?.resolve('cancel');
-    set({ pending: { ...req, resolve } });
+    set({ pending: { ...req, requestId: ++nextConfirmRequestId, resolve } });
   },
   answer(answer) {
     const p = get().pending;

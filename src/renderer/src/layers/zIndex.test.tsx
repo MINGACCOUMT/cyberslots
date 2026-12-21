@@ -21,8 +21,11 @@ import {
   elevateAboveOverlayHost,
   ESCAPE_PRIORITY,
   LAYER_PRIORITY,
+  LAYER_PRIORITY_CLASS,
+  resolveLayerTierZ,
   Z_INDEX,
 } from './zIndex';
+import { zPriorityOf } from './layerStore';
 import DialogFrame from '../components/DialogFrame';
 import PopoverSurface from '../components/PopoverSurface';
 import { Select } from '../components/Select';
@@ -76,6 +79,14 @@ describe('Z_INDEX 单一真源与结构不变量', () => {
     expect(LAYER_PRIORITY.confirm).toBeLessThan(LAYER_PRIORITY.critical);
     expect(ESCAPE_PRIORITY.shellView).toBeLessThan(ESCAPE_PRIORITY.composerExpand);
     expect(ESCAPE_PRIORITY.composerExpand).toBeLessThan(ESCAPE_PRIORITY.pickerPanel);
+    expect(LAYER_PRIORITY.confirm).toBeLessThan(ESCAPE_PRIORITY.pickerPanel);
+    expect(ESCAPE_PRIORITY.pickerPanel).toBeLessThan(LAYER_PRIORITY.critical);
+    expect(zPriorityOf(LAYER_PRIORITY_CLASS.dialog)).toBe(LAYER_PRIORITY.dialog);
+    expect(zPriorityOf(LAYER_PRIORITY_CLASS.confirm)).toBe(LAYER_PRIORITY.confirm);
+    expect(zPriorityOf(LAYER_PRIORITY_CLASS.critical)).toBe(LAYER_PRIORITY.critical);
+    expect(() => resolveLayerTierZ('dialog', 'z-40')).toThrow(/禁止同时传入/);
+    expect(resolveLayerTierZ('critical', undefined)).toBe('z-[60]');
+    expect(resolveLayerTierZ(undefined, 'z-50')).toBe('z-50');
   });
 
   it('elevateAboveOverlayHost 始终将浮出侧栏内弹层约束在 (hostZ, windowRoot)（契约 801）', () => {

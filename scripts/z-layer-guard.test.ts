@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { runSelftest, runZLayerGuard } from './z-layer-guard.mjs';
 
 describe('scripts/z-layer-guard.mjs', () => {
-  it('passes against the live repository (Z1–Z4)', () => {
+  it('passes against the live repository (Z1–Z5)', () => {
     const res = runZLayerGuard();
     expect(res.violations).toEqual([]);
     expect(res.ok).toBe(true);
@@ -14,6 +14,7 @@ describe('scripts/z-layer-guard.mjs', () => {
     const res = runSelftest();
     expect(res.failures).toEqual([]);
     expect(res.ok).toBe(true);
-    expect(res.count).toBeGreaterThanOrEqual(17);
+    expect(res.count).toBeGreaterThanOrEqual(85);
+    expect(res.z5Count).toBeGreaterThanOrEqual(30);
   });
 });

@@ -12,6 +12,8 @@
  * 不依赖 React、不依赖 zustand，root 用 HTMLElement | null。
  */
 
+import { LAYER_PRIORITY } from './zIndex';
+
 export type LayerScope = 'column' | 'window';
 
 export interface LayerRoots {
@@ -54,6 +56,24 @@ const surfaces = new Map<string, LayerSurfaceEntry>();
 let activeWindowCount = 0;
 let activeAnyCount = 0;
 let bootOverlayActive = false;
+
+export type LayerErrorReporter = (message: string, data?: Record<string, unknown>) => void;
+let layerErrorReporter: LayerErrorReporter | null = null;
+
+/** 由渲染层（如 LayerSurface）注入日志通道，避免纯 TS 状态源在 Node 单测中强依赖 window。 */
+export function setLayerErrorReporter(reporter: LayerErrorReporter | null): void {
+  layerErrorReporter = reporter;
+}
+
+const MAX_LAYER_PRIORITY = 10_000;
+
+function isProductionRuntime(): boolean {
+  try {
+    return (import.meta as { env?: { PROD?: boolean } }).env?.PROD === true;
+  } catch {
+    return false;
+  }
+}
 
 /** 记录冷启动品牌蒙层是否仍在显示/离场（供 shortcuts.ts 统一守卫，避免蒙层期响应快捷键）。 */
 export function setBootOverlayActive(active: boolean): void {
@@ -184,13 +204,30 @@ export function resolveLayerPlacement(
   return { scope, root, legacy: root === null };
 }
 
-/** z-40 → 40、z-50 → 50、z-[60] → 60；未知/缺省按 40。 */
+/**
+ * z-40 → 40、z-50 → 50、z-[60] → 60；缺省/空串按 dialog(40)。
+ * 严格要求规范十进制整数（禁前导零如 `z-040`/`z-[00060]`、禁空白/NBSP/小数/科学计数/负数）
+ * 且不超过 MAX_LAYER_PRIORITY（保证 `priority * LAYER_PRIORITY_STRIDE + seq` 不溢出 32 位 CSS z-index）。
+ * 非法令牌在开发/测试态立即抛错（fail-loud），生产态通过注入的日志通道记错并回退 40。
+ */
+export function resolveZPriority(z: string | undefined, opts?: { prod?: boolean }): number {
+  if (z === undefined || z === '') return LAYER_PRIORITY.dialog;
+  const match = /^z-(?:\[(0|[1-9]\d*)\]|(0|[1-9]\d*))$/.exec(z);
+  if (match) {
+    const value = Number(match[1] ?? match[2]);
+    if (Number.isSafeInteger(value) && value >= 0 && value <= MAX_LAYER_PRIORITY) return value;
+  }
+  const message = `invalid z priority token: ${JSON.stringify(z)}`;
+  const isProd = opts?.prod ?? isProductionRuntime();
+  if (!isProd) {
+    throw new Error(`[layerStore] ${message}`);
+  }
+  layerErrorReporter?.(message, { token: z });
+  return LAYER_PRIORITY.dialog;
+}
+
 export function zPriorityOf(z: string | undefined): number {
-  if (!z) return 40;
-  const match = /^z-(?:\[(\d+)\]|(\d+))$/.exec(z.trim());
-  if (!match) return 40;
-  const value = Number(match[1] ?? match[2]);
-  return Number.isFinite(value) ? value : 40;
+  return resolveZPriority(z);
 }
 
 export function registerSurface(input: RegisterLayerSurfaceInput): string {
@@ -226,15 +263,18 @@ export function getSurfaces(): readonly LayerSurfaceEntry[] {
   return [...surfaces.values()];
 }
 
-/** W 优先于 C，其次 priority 高优先，最后 seq 大优先。 */
-export function compareLayerOrder(a: LayerSurfaceEntry, b: LayerSurfaceEntry): number {
+/** 仅比较视觉层级键（W > C → priority → seq），不含 id 决胜，供跨表（surface vs escape）比较。 */
+export function compareLayerRank(
+  a: Pick<LayerSurfaceEntry, 'scope' | 'priority' | 'seq'>,
+  b: Pick<LayerSurfaceEntry, 'scope' | 'priority' | 'seq'>,
+): number {
   const scopeRank = (scope: LayerScope): number => (scope === 'window' ? 2 : 1);
-  return (
-    scopeRank(a.scope) - scopeRank(b.scope) ||
-    a.priority - b.priority ||
-    a.seq - b.seq ||
-    a.id.localeCompare(b.id)
-  );
+  return scopeRank(a.scope) - scopeRank(b.scope) || a.priority - b.priority || a.seq - b.seq;
+}
+
+/** W 优先于 C，其次 priority 高优先，最后 seq 大优先（同键用 id 稳定排序）。 */
+export function compareLayerOrder(a: LayerSurfaceEntry, b: LayerSurfaceEntry): number {
+  return compareLayerRank(a, b) || a.id.localeCompare(b.id);
 }
 
 export function topmostSurface(): LayerSurfaceEntry | null {
@@ -250,6 +290,18 @@ export function anyOverlayOpen(): boolean {
     if (surface.active) return true;
   }
   return false;
+}
+
+/** 是否有 active 的 window 作用域 critical（>= LAYER_PRIORITY.critical）打断层。 */
+export function hasActiveCriticalWindowLayer(): boolean {
+  return getTopmostCriticalWindowSurface() !== null;
+}
+
+/** 返回栈顶 active 的 window 作用域 critical surface；无则 null。 */
+export function getTopmostCriticalWindowSurface(): LayerSurfaceEntry | null {
+  const top = topmostSurface();
+  if (!top || top.scope !== 'window' || top.priority < LAYER_PRIORITY.critical) return null;
+  return top;
 }
 
 /** 仅测试 / HMR 用。生产组件通过 effect cleanup 注销。 */

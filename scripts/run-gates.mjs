@@ -474,12 +474,12 @@ const GATES = {
     args: ['scripts/popup-airspace-guard.mjs', '--selftest'],
   },
   'z-layer': {
-    label: '桌面/弹出窗/移动端统一 Z-Index 与浮层层级静态守卫（Z1–Z4）',
+    label: '桌面/弹出窗/移动端统一 Z-Index 与浮层层级静态守卫（Z1–Z5）',
     cmd: process.execPath,
     args: ['scripts/z-layer-guard.mjs'],
   },
   'z-layer:selftest': {
-    label: '统一 Z-Index 静态守卫自检（Z1–Z4 正反例）',
+    label: '统一 Z-Index 静态守卫自检（Z1–Z5 正反例）',
     cmd: process.execPath,
     args: ['scripts/z-layer-guard.mjs', '--selftest'],
   },

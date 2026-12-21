@@ -57,8 +57,10 @@ export default function WebPermissionDialog(): JSX.Element | null {
       onClose={close}
       closeOnBackdrop
       mode="window"
-      z="z-50"
+      tier="critical"
       source="web.permission"
+      seqKey={pending?.requestId}
+      focusKey={pending?.requestId}
       ariaLabel={title}
       className="w-[440px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl"
     >

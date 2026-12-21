@@ -39,7 +39,10 @@ export default function ConfirmActionDialog(): JSX.Element | null {
     <DialogFrame
       open={open}
       onClose={close}
-      z="z-[60]"
+      tier="critical"
+      source="confirm.action"
+      seqKey={pending?.requestId}
+      focusKey={pending?.requestId}
       closeOnBackdrop
       onEnter={confirm}
       ariaLabel={view?.title ?? view?.message ?? t('confirmTitle')}

@@ -22,7 +22,11 @@ export default function WorktreeDeleteDialog(): JSX.Element | null {
   const data = useChatStore((s) => s.worktreeDeleteConfirm);
   const races = useRaceStore((s) => s.races);
   const lang = useChatStore((s) => s.settings?.language ?? 'zh');
-  const [busy, setBusy] = useState(false);
+  // 派生 busy 态：按请求对象引用绑定，原地替换新请求时首帧即 busy=false（零 passive reset 竞态），
+  // 确保 DialogFrame 焦点效果第一时间聚焦安全的取消键，避免容器上误按 Enter 确认新删除。
+  const [busyTarget, setBusyTarget] = useState<typeof data>(null);
+  const busy = data !== null && busyTarget === data;
+  const reqId = data?.requestId;
   const raceWarn = data ? summarizeDesktopSessionDeleteWarning(races, data.sessionId, t) : null;
 
   const close = (): void => {
@@ -30,14 +34,15 @@ export default function WorktreeDeleteDialog(): JSX.Element | null {
     useChatStore.getState().closeWorktreeDeleteConfirm();
   };
   const confirm = async (): Promise<void> => {
-    if (busy) return;
-    setBusy(true);
+    const submitted = data;
+    if (!submitted || busy) return;
+    setBusyTarget(submitted);
     try {
       await useChatStore.getState().confirmWorktreeDelete();
     } catch {
       // deleteSession 内已落 rlog；框已关，会话仍在列表里可重试。
     } finally {
-      setBusy(false);
+      setBusyTarget((prev) => (prev === submitted ? null : prev));
     }
   };
 
@@ -48,7 +53,10 @@ export default function WorktreeDeleteDialog(): JSX.Element | null {
     <DialogFrame
       open={!!data}
       onClose={close}
-      z="z-50"
+      tier="critical"
+      source="worktree.delete"
+      seqKey={reqId}
+      focusKey={reqId}
       closeOnBackdrop
       ariaLabel={t('worktreeDeleteTitle')}
       onEnter={() => void confirm()}
@@ -104,6 +112,7 @@ export default function WorktreeDeleteDialog(): JSX.Element | null {
           )}
           <div className="mt-5 flex justify-end gap-2">
             <button
+              data-autofocus
               onClick={close}
               disabled={busy}
               className="rounded-full border border-line px-4 py-1.5 text-ui text-ink-soft transition hover:bg-bg-hover disabled:opacity-50"
@@ -111,7 +120,6 @@ export default function WorktreeDeleteDialog(): JSX.Element | null {
               {t('cancel')}
             </button>
             <button
-              data-autofocus
               onClick={() => void confirm()}
               disabled={busy}
               className="flex items-center gap-1.5 rounded-full bg-err px-5 py-1.5 text-ui font-medium text-white transition hover:opacity-90 disabled:opacity-70"
