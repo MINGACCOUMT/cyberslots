@@ -7,10 +7,39 @@
  */
 
 import type { RemoteMessage, RemoteTurnOutlineResult } from '@shared/remote';
+import { sliceInheritedHistory } from '@shared/raceContext';
 import { collectTurnOutline } from '@shared/turnOutline';
-import type { UnifiedMessage } from '@shared/types';
+import type { SessionMeta, UnifiedMessage } from '@shared/types';
 import { RemoteError } from './deviceRegistry';
 import { toRemoteMessages } from './settingsProjection';
+
+/** 零分支外拆：`RemoteService.getActiveStreamSnapshots` 优先复用调用方预读消息，封死同步 `getMessages` 旁路。 */
+export function resolveStreamSnapshotMsgs(
+  sessions: { getMessages?: (sessionId: string) => UnifiedMessage[] },
+  sessionId: string,
+  meta: SessionMeta | undefined,
+  preloadedMsgs?: readonly UnifiedMessage[],
+): UnifiedMessage[] {
+  const raw = preloadedMsgs ?? sessions.getMessages?.(sessionId) ?? [];
+  return sliceInheritedHistory(raw as UnifiedMessage[], meta?.forkSeedCount);
+}
+
+/** 零分支外拆：`RemoteService.buildRuntimeView` 支持预读 `usageFallback`（始终保持 `lastUsageSnapshot` 优先，`null` 跳过同步读盘）。 */
+export function resolveRuntimeUsageFallback(
+  sessions: {
+    usageSnapshotFor: (sessionId: string) => { used: number; size: number } | undefined;
+    liveUsageSnapshotFor?: (sessionId: string) => { used: number; size: number } | undefined;
+  },
+  sessionId: string,
+  opts?: { preloadedUsageFallback?: { used: number; size: number } | null },
+): { used: number; size: number } | undefined {
+  if (opts && opts.preloadedUsageFallback !== undefined) {
+    const live = sessions.liveUsageSnapshotFor?.(sessionId);
+    if (live && live.size > 0) return live;
+    return opts.preloadedUsageFallback ?? undefined;
+  }
+  return sessions.usageSnapshotFor(sessionId);
+}
 
 /** session.getMessages：按 beforeId 锚点或 offset/limit 切片投影。
  *  提供 beforeId 时服务端直接定位锚点下标并切紧邻前页（连同锚点返回供校验），

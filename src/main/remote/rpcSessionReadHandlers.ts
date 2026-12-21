@@ -13,6 +13,7 @@ import { subagentTranscriptFileLayoutOf } from '@shared/engineCapabilities';
 import { engineHasModelProvider } from '@shared/engineModelCatalog';
 import { ENGINE_MANIFESTS } from '@shared/engines';
 import { isAnnotationSelection } from '@shared/selectionChips';
+import { isUsageSeedScanCandidate, usageSeedFromMessages } from '@shared/usageSeed';
 import { xagentDigestFields } from './xagentRpc';
 import { isRemoteVisible, type RemoteMessage, type RemoteMessageBody, type RemoteSelectionSnapshotResult, type RemoteStreamSnapshot, type SafeSessionMeta, type SessionDigest, type SessionSummary, type RemoteTurnOutlineResult } from '@shared/remote';
 import { buildSessionExportContent, exportFormatExtension, safeFileName } from '../engine/sessionExport';
@@ -29,9 +30,17 @@ import { SCOPE, requireRemoteSessionOrSidechat, requireRemoteSessionOrSidechatAl
 
 /** 运行时目录/思考档位补水合判定已统一收口到 EngineManifest（hydratesRemoteCatalog / hydratesThinkingFallback）。 */
 
+export interface SessionDigestCacheEntry {
+  stamp: string;
+  status: SessionMeta['status'];
+  interrupted: boolean;
+  digest: SessionDigest;
+  usedTokens: number | null;
+}
+
 export interface RpcSessionReadHost {
   readonly deps: RpcDeps;
-  readonly digestCache: Map<string, { stamp: string; digest: SessionDigest }>;
+  readonly digestCache: Map<string, SessionDigestCacheEntry>;
   readonly compactingSessions?: ReadonlySet<string>;
   hydrateEngineCatalog(meta: SessionMeta): Promise<void>;
 }
@@ -80,10 +89,121 @@ export async function sessionSearch(host: RpcSessionReadHost, params: Record<str
   });
 }
 
+/** `session.digests` 主机级共享并发度=4 信号量 + 按会话在飞去重（仅共享消息派生，绝不共享 ctx / stampSync）。 */
+const DIGEST_CONCURRENCY = 4;
+const digestInFlightByHost = new WeakMap<
+  RpcSessionReadHost['digestCache'],
+  Map<string, Promise<{ stamp: string; digest: SessionDigest; usedTokens: number | null; degraded: boolean }>>
+>();
+
+interface DigestSemaphore {
+  active: number;
+  waiters: Array<() => void>;
+}
+const digestSemaphoreByHost = new WeakMap<RpcSessionReadHost['digestCache'], DigestSemaphore>();
+
+async function withDigestConcurrency<T>(
+  cacheKey: RpcSessionReadHost['digestCache'],
+  fn: () => Promise<T>,
+): Promise<T> {
+  let sem = digestSemaphoreByHost.get(cacheKey);
+  if (!sem) {
+    sem = { active: 0, waiters: [] };
+    digestSemaphoreByHost.set(cacheKey, sem);
+  }
+  if (sem.active >= DIGEST_CONCURRENCY || sem.waiters.length > 0) {
+    await new Promise<void>((resolve) => sem!.waiters.push(resolve));
+  } else {
+    sem.active += 1;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = sem.waiters.shift();
+    if (next) next();
+    else sem.active -= 1;
+  }
+}
+
+/** 严格按 `settingsProjection.ts:digestActivity` 的 5 态语义判定尾部扫描是否已闭合。 */
+function isTailSatisfiedForDigest(
+  meta: SessionMeta,
+  reversed: readonly UnifiedMessage[],
+  sawUser: boolean,
+): boolean {
+  const hasPlan = reversed.some((m) => m.kind === 'plan');
+  if (!hasPlan) return false;
+  const hasUsage =
+    Boolean(meta.branchSeedTokens && meta.branchSeedTokens > 0) ||
+    reversed.some((m) => isUsageSeedScanCandidate(m, meta.contextWindow));
+  if (!hasUsage) return false;
+
+  if (meta.status === 'error') {
+    return sawUser || reversed.some((m) => m.kind === 'error');
+  }
+  if (meta.status === 'awaiting') {
+    return (
+      sawUser ||
+      reversed.some(
+        (m) =>
+          (m.kind === 'permission' && m.answeredOptionId === undefined) ||
+          (m.kind === 'ask_user' && m.answeredOptionId === undefined && !(m.multiSelect && m.answeredOptionIds?.length)),
+      )
+    );
+  }
+  if (meta.status === 'running' || meta.status === 'starting') {
+    return (
+      sawUser ||
+      reversed.some(
+        (m) =>
+          (m.kind === 'tool_call' && m.status !== 'canceled' && m.title.trim().length > 0) ||
+          (m.kind === 'text' && m.text.trim().length > 0),
+      )
+    );
+  }
+  if (meta.interrupted) {
+    // interrupted 分支不遇 user 停（settingsProjection.ts:862-871），须命中实际内容才算满足。
+    return reversed.some(
+      (m) =>
+        (m.kind === 'tool_call' && m.status !== 'canceled' && m.title.trim().length > 0) ||
+        (m.kind === 'text' && m.text.trim().length > 0) ||
+        (m.kind === 'user' && (m.text.trim().length > 0 || Boolean(m.sessionLinks?.length))),
+    );
+  }
+  // idle / closed（done）：必须命中非空 text 或遇到 user 边界，绝不被尾部的 tool_call 提前截断。
+  return sawUser || reversed.some((m) => m.kind === 'text' && m.text.trim().length > 0);
+}
+
+async function readMessagesForRemote(
+  sessions: RpcDeps['sessions'],
+  sessionId: string,
+): Promise<{ messages: UnifiedMessage[]; degraded: boolean }> {
+  if (typeof sessions.readMessagesColdAsync === 'function') {
+    const res = await sessions.readMessagesColdAsync(sessionId);
+    return { messages: res.messages, degraded: Boolean(res.degraded) };
+  }
+  return { messages: sessions.getMessages(sessionId), degraded: false };
+}
+
+async function readStampAsyncForRemote(sessions: RpcDeps['sessions'], meta: SessionMeta): Promise<string> {
+  if (typeof sessions.readMessagesStampAsync === 'function') {
+    return (await sessions.readMessagesStampAsync(meta.id)) ?? `${meta.updatedAt}`;
+  }
+  return readMessageStampForRemote(sessions, meta.id) ?? `${meta.updatedAt}`;
+}
+
+function usageFromTokens(usedTokens: number | null, contextWindow?: number): { used: number; size: number } | null {
+  if (usedTokens === null) return null;
+  return { used: usedTokens, size: contextWindow && contextWindow > 0 ? contextWindow : 0 };
+}
+
 /** session.digests — 手机首页卡片批量摘要（上下文占用/todo 进度/当前行）。
- *  只读投影：消息经 getMessages 尾扫、usage 取 RemoteService runtime 缓存；
- *  mtime 签名命中缓存时零磁盘读取。 */
-export function sessionDigests(host: RpcSessionReadHost, params: Record<string, unknown> = {}, ctx?: RpcCtx): SessionDigest[] {
+ *  异步非驻留冷读 + 主机级并发=4 信号量 + 单飞去重 + 有界重试 + 预读 usedTokens 复用（封死同步 getMessages 旁路）。 */
+export async function sessionDigests(
+  host: RpcSessionReadHost,
+  params: Record<string, unknown> = {},
+  ctx?: RpcCtx,
+): Promise<SessionDigest[]> {
   if (params.sessionIds !== undefined && !Array.isArray(params.sessionIds)) {
     throw new RemoteError(-32602, 'invalid_params: sessionIds');
   }
@@ -91,36 +211,137 @@ export function sessionDigests(host: RpcSessionReadHost, params: Record<string, 
     ? new Set(params.sessionIds.filter((x): x is string => typeof x === 'string' && !!x))
     : undefined;
   const scopeKey = sessionIds ? [...sessionIds].sort().join(',') || '(empty)' : '*';
-  ctx?.stampSync?.('digests', scopeKey, !sessionIds);
-  const out: SessionDigest[] = [];
-  for (const meta of host.deps.sessions.list()) {
-    if (!isRemoteVisible(meta) || (sessionIds && !sessionIds.has(meta.id))) continue;
-    const stamp = readMessageStampForRemote(host.deps.sessions, meta.id) ?? `${meta.updatedAt}`;
-    const hit = host.digestCache.get(meta.id);
-    // runtime 投影（usage / bg）与磁盘缓存解耦，两条路径都要用 → 统一现取一次。
-    const runtime = host.deps.service.buildRuntimeView(meta);
-    let digest = hit && hit.stamp === stamp ? hit.digest : undefined;
-    if (!digest) {
-      digest = toSessionDigest(meta, host.deps.sessions.getMessages(meta.id), runtime.usage);
-      host.digestCache.set(meta.id, { stamp, digest });
-      // 缓存上限兜底（会话删除后残留）：超 256 条按插入序淘汰最旧。
+  const targets = host.deps.sessions
+    .list()
+    .filter((meta) => isRemoteVisible(meta) && (!sessionIds || sessionIds.has(meta.id)));
+
+  let hostInFlight = digestInFlightByHost.get(host.digestCache);
+  if (!hostInFlight) {
+    hostInFlight = new Map();
+    digestInFlightByHost.set(host.digestCache, hostInFlight);
+  }
+
+  const results = new Array<SessionDigest | undefined>(targets.length);
+  let anyDegraded = false;
+  const processTarget = async (idx: number): Promise<void> => {
+    let meta = targets[idx]!;
+    let digest: SessionDigest | undefined;
+    let usedTokens: number | null = null;
+    let settled = false;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const latestMeta = host.deps.sessions.list().find((m) => m.id === meta.id);
+      if (latestMeta) meta = latestMeta;
+      const status = meta.status;
+      const interrupted = Boolean(meta.interrupted);
+      const stamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+      const hit = host.digestCache.get(meta.id);
+      if (hit && hit.stamp === stamp && hit.status === status && hit.interrupted === interrupted) {
+        const postHitMeta = host.deps.sessions.list().find((m) => m.id === meta.id) ?? meta;
+        const postHitStamp = await readStampAsyncForRemote(host.deps.sessions, postHitMeta);
+        const finalHitMeta = host.deps.sessions.list().find((m) => m.id === meta.id) ?? postHitMeta;
+        const hitConsistent =
+          postHitStamp === stamp &&
+          finalHitMeta.status === status &&
+          Boolean(finalHitMeta.interrupted) === interrupted;
+        if (hitConsistent) {
+          digest = hit.digest;
+          usedTokens = hit.usedTokens;
+          settled = true;
+          meta = finalHitMeta;
+          break;
+        }
+        if (attempt < 2) {
+          meta = finalHitMeta;
+          continue;
+        }
+        anyDegraded = true;
+        log.warn(SCOPE, 'session.digests unstable cache hit skipped', { sessionId: meta.id });
+        meta = finalHitMeta;
+        break;
+      }
+
+      const key = `${meta.id}\0${stamp}\0${status}\0${interrupted ? 1 : 0}`;
+      let p = hostInFlight!.get(key);
+      if (!p) {
+        const snapshotMeta = meta;
+        p = withDigestConcurrency(host.digestCache, async () => {
+          let msgs: UnifiedMessage[] | undefined;
+          let degraded = false;
+          if (typeof host.deps.sessions.scanColdDigestTailAsync === 'function') {
+            const tail = await host.deps.sessions.scanColdDigestTailAsync(snapshotMeta.id, (rev, sawUser) =>
+              isTailSatisfiedForDigest(snapshotMeta, rev, sawUser),
+            );
+            if (tail) msgs = tail.messages;
+          }
+          if (!msgs) {
+            const cold = await readMessagesForRemote(host.deps.sessions, snapshotMeta.id);
+            msgs = cold.messages;
+            degraded = cold.degraded;
+          }
+          const usageSeed = usageSeedFromMessages(msgs, snapshotMeta.contextWindow, snapshotMeta.branchSeedTokens);
+          const built = toSessionDigest(snapshotMeta, msgs, usageSeed ?? undefined);
+          return { stamp, digest: built, usedTokens: usageSeed ? usageSeed.used : null, degraded };
+        }).finally(() => {
+          if (hostInFlight!.get(key) === p) hostInFlight!.delete(key);
+        });
+        hostInFlight!.set(key, p);
+      }
+      const derived = await p;
+
+      const postMeta = host.deps.sessions.list().find((m) => m.id === meta.id) ?? meta;
+      const postStamp = await readStampAsyncForRemote(host.deps.sessions, postMeta);
+      const consistent =
+        postStamp === derived.stamp &&
+        postMeta.status === status &&
+        Boolean(postMeta.interrupted) === interrupted;
+      if ((!consistent || derived.degraded) && attempt < 2) {
+        meta = postMeta;
+        continue;
+      }
+      if (derived.degraded || !consistent) {
+        anyDegraded = true;
+        log.warn(
+          SCOPE,
+          derived.degraded ? 'session.digests degraded read skipped' : 'session.digests unstable read skipped',
+          { sessionId: meta.id },
+        );
+        meta = postMeta;
+        break;
+      }
+      digest = derived.digest;
+      usedTokens = derived.usedTokens;
+      settled = true;
+      host.digestCache.set(meta.id, {
+        stamp: derived.stamp,
+        status,
+        interrupted,
+        digest,
+        usedTokens,
+      });
       if (host.digestCache.size > 256) {
         const oldest = host.digestCache.keys().next().value;
         if (oldest) host.digestCache.delete(oldest);
       }
+      meta = postMeta;
+      break;
     }
-    // usage / bg 统一在 if/else **之后**覆盖（runtime 缓存不走磁盘，代价为零）：
-    // 二者都不进消息文件签名，缓存命中路径漏了它们就会滞留在旧值 —— bg 尤其
-    // 致命（「后台任务启动之后才连上手机的会话」将永远看不到徽标）。
-    digest = {
+
+    if (!settled || !digest) return;
+    const preloadedUsage = usageFromTokens(usedTokens, meta.contextWindow);
+    const runtime = host.deps.service.buildRuntimeView(meta, { preloadedUsageFallback: preloadedUsage });
+    results[idx] = {
       ...digest,
       usage: runtime.usage && runtime.usage.size > 0 ? { used: runtime.usage.used, size: runtime.usage.size } : undefined,
       bg: runtime.bg,
       ...xagentDigestFields(host.deps.xagent, meta.id, runtime.backgroundTasks, runtime.bg),
     };
-    out.push(digest);
-  }
-  return out;
+  };
+
+  await Promise.all(targets.map((_, idx) => processTarget(idx)));
+  // 严格因果签章红线：仅在最终同步段且无降级读时签章并立即返回，期间绝不再 await。
+  if (!anyDegraded) ctx?.stampSync?.('digests', scopeKey, !sessionIds);
+  return results.filter((d): d is SessionDigest => d !== undefined);
 }
 
 export function sessionGetMeta(host: RpcSessionReadHost, params: Record<string, unknown>): SafeSessionMeta {
@@ -143,33 +364,74 @@ export function sessionLocate(host: RpcSessionReadHost, params: Record<string, u
   return { found: true, reason: m.archived ? 'archived' : m.raceId ? 'race' : 'sidechat' };
 }
 
-export function sessionGetMessages(host: RpcSessionReadHost, params: Record<string, unknown>): { total: number; items: RemoteMessage[] } {
-  const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
-  return sliceRemoteMessages(host.deps.sessions.getMessages(meta.id), params, msgLang(host.deps));
-}
-
-/** 手机端渐进式首屏专用：一次 RPC 同时返回 total、尾部窗口与活跃流基线（中途进入/回前台无缝续流）。 */
-export function sessionGetMessagesTail(
+export async function sessionGetMessages(
   host: RpcSessionReadHost,
   params: Record<string, unknown>,
-): { total: number; items: RemoteMessage[]; stream?: RemoteStreamSnapshot; thinking?: RemoteStreamSnapshot } {
+): Promise<{ total: number; items: RemoteMessage[] }> {
   const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
-  const result = tailRemoteMessages(host.deps.sessions.getMessages(meta.id), params, msgLang(host.deps));
-  const live = host.deps.service?.getActiveStreamSnapshots?.(meta.id);
-  return {
-    ...result,
-    ...(live?.stream ? { stream: live.stream } : {}),
-    ...(live?.thinking ? { thinking: live.thinking } : {}),
-  };
+  let lastDegraded = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const preStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    const { messages: msgs, degraded } = await readMessagesForRemote(host.deps.sessions, meta.id);
+    const postStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    if (degraded || postStamp !== preStamp) {
+      lastDegraded = degraded;
+      if (attempt < 2) continue;
+      break;
+    }
+    return sliceRemoteMessages(msgs, params, msgLang(host.deps));
+  }
+  throw new RemoteError(5001, lastDegraded ? 'session_messages_degraded' : 'session_messages_unstable');
 }
 
-/** session.getTurnOutline：手机端「回合目录」抽屉读取全会话轻量问答大纲（放行已归档会话）。 */
-export function sessionGetTurnOutline(host: RpcSessionReadHost, params: Record<string, unknown>): RemoteTurnOutlineResult {
+/** 手机端渐进式首屏专用：一次 RPC 同时返回 total、尾部窗口与活跃流基线（有界重试防跨拍错位）。 */
+export async function sessionGetMessagesTail(
+  host: RpcSessionReadHost,
+  params: Record<string, unknown>,
+): Promise<{ total: number; items: RemoteMessage[]; stream?: RemoteStreamSnapshot; thinking?: RemoteStreamSnapshot }> {
   const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
-  // 仅 sidechat 临时分支隐藏 forkSeedCount 之前的父会话历史；普通 fork / worktree 派生 / 切引擎
-  // 在主消息流里完整渲染继承历史，回合目录必须与消息流一致保留全量轮次。
+  let lastDegraded = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const preStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    const { messages: msgs, degraded } = await readMessagesForRemote(host.deps.sessions, meta.id);
+    // 在读取 postStamp 之前同步捕获流基线：若期间消息推进则 postStamp !== preStamp 会触发重试。
+    const live = host.deps.service?.getActiveStreamSnapshots?.(meta.id, msgs);
+    const postStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    if (degraded || postStamp !== preStamp) {
+      lastDegraded = degraded;
+      if (attempt < 2) continue;
+      break;
+    }
+    const result = tailRemoteMessages(msgs, params, msgLang(host.deps));
+    return {
+      ...result,
+      ...(live?.stream ? { stream: live.stream } : {}),
+      ...(live?.thinking ? { thinking: live.thinking } : {}),
+    };
+  }
+  throw new RemoteError(5001, lastDegraded ? 'session_messages_degraded' : 'session_messages_unstable');
+}
+
+/** session.getTurnOutline：手机端「回合目录」抽屉读取全会话轻量问答大纲（放行已归档会话，带戳有界重试与损坏传播）。 */
+export async function sessionGetTurnOutline(
+  host: RpcSessionReadHost,
+  params: Record<string, unknown>,
+): Promise<RemoteTurnOutlineResult> {
+  const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
   const skipSeed = meta.sidechat ? meta.forkSeedCount : 0;
-  return buildRemoteTurnOutline(host.deps.sessions.getMessages(meta.id), skipSeed);
+  let lastDegraded = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const preStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    const { messages: msgs, degraded } = await readMessagesForRemote(host.deps.sessions, meta.id);
+    const postStamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+    if (degraded || postStamp !== preStamp) {
+      lastDegraded = degraded;
+      if (attempt < 2) continue;
+      break;
+    }
+    return buildRemoteTurnOutline(msgs, skipSeed);
+  }
+  throw new RemoteError(5001, lastDegraded ? 'session_messages_degraded' : 'session_messages_unstable');
 }
 
 /** session.messageBody：手机端展开工具卡时按需拉取**全文正文**。
@@ -392,17 +654,53 @@ function canRetryProviderHydrate(service: RpcSessionReadHost['deps']['service'],
  *  避免手机端 warmUp 与 getRuntime 竞态拿到空 thinking 后不再重试。
  *  模型展示名同理由此兜底：目录型引擎（codex/omp/opencode/dsh）缺 labels
  *  时补一次水合 —— 手机端不持有目录，缺投影就只能显示原始 slug。 */
+async function resolveRuntimePreloadedUsage(
+  host: RpcSessionReadHost,
+  meta: SessionMeta,
+): Promise<{ preloadedUsageFallback?: { used: number; size: number } | null } | undefined> {
+  const live = host.deps.sessions.liveUsageSnapshotFor?.(meta.id);
+  if (live) return { preloadedUsageFallback: live };
+  if (typeof host.deps.sessions.readMessagesColdAsync !== 'function') return undefined;
+  const stamp = await readStampAsyncForRemote(host.deps.sessions, meta);
+  const hit = host.digestCache.get(meta.id);
+  if (hit && hit.stamp === stamp) {
+    return { preloadedUsageFallback: usageFromTokens(hit.usedTokens, meta.contextWindow) };
+  }
+  let msgs: UnifiedMessage[] | undefined;
+  if (typeof host.deps.sessions.scanColdDigestTailAsync === 'function') {
+    const tail = await host.deps.sessions.scanColdDigestTailAsync(
+      meta.id,
+      (rev) =>
+        Boolean(meta.branchSeedTokens && meta.branchSeedTokens > 0) ||
+        rev.some((m) => isUsageSeedScanCandidate(m, meta.contextWindow)),
+    );
+    if (tail) msgs = tail.messages;
+  }
+  if (!msgs) {
+    const cold = await readMessagesForRemote(host.deps.sessions, meta.id);
+    if (cold.degraded) {
+      // 降级冷读必须显式返回 null 省略历史 usage，禁止落回 buildRuntimeView -> usageSnapshotFor 同步 getMessages。
+      log.warn(SCOPE, 'session.getRuntime degraded cold usage skipped', { sessionId: meta.id });
+      return { preloadedUsageFallback: null };
+    }
+    msgs = cold.messages;
+  }
+  const seed = usageSeedFromMessages(msgs, meta.contextWindow, meta.branchSeedTokens);
+  return { preloadedUsageFallback: seed ?? null };
+}
+
 export async function sessionGetRuntime(host: RpcSessionReadHost, params: Record<string, unknown>): Promise<unknown> {
   const meta = requireRemoteSessionOrSidechatAllowArchived(host.deps.sessions, params.sessionId);
   host.deps.service.noteRuntimeObserved?.(meta.id);
-  let view = host.deps.service.buildRuntimeView(meta);
+  const usageOpts = await resolveRuntimePreloadedUsage(host, meta);
+  let view = usageOpts ? host.deps.service.buildRuntimeView(meta, usageOpts) : host.deps.service.buildRuntimeView(meta);
   if (
     !view.swarmSnapshot &&
     subagentTranscriptFileLayoutOf(meta.engine) === 'antigravity-brain' &&
     host.deps.sessions.refreshSwarmSnapshot
   ) {
     await host.deps.sessions.refreshSwarmSnapshot(meta.id);
-    view = host.deps.service.buildRuntimeView(meta);
+    view = usageOpts ? host.deps.service.buildRuntimeView(meta, usageOpts) : host.deps.service.buildRuntimeView(meta);
   }
   const manifest = ENGINE_MANIFESTS[meta.engine];
   const needsThinking = !view.thinking && manifest.hydratesThinkingFallback;
@@ -424,7 +722,7 @@ export async function sessionGetRuntime(host: RpcSessionReadHost, params: Record
         !host.deps.service.hasCatalogFallback(meta.engine, resolveRemoteCatalogScope(meta))));
   if (needsThinking || needsLabels || needsProviders || needsSlotFallback || needsCodexProviderScope) {
     await host.hydrateEngineCatalog(meta);
-    view = host.deps.service.buildRuntimeView(meta);
+    view = usageOpts ? host.deps.service.buildRuntimeView(meta, usageOpts) : host.deps.service.buildRuntimeView(meta);
   }
   const cursor = host.deps.service.getRuntimeCursor?.(meta.id);
   return cursor ? { ...view, ...cursor } : view;

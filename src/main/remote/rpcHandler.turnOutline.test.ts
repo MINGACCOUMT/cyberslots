@@ -102,4 +102,86 @@ describe('RpcHandler · session.getTurnOutline', () => {
       handler.handle('session.getTurnOutline', { sessionId: 's-missing' }, { deviceId: 'd1', authed: true } as never),
     ).rejects.toMatchObject({ code: 4004 });
   });
+
+  it('★ 连续非 degraded 戳漂移时三个消息读取 RPC 必须拒绝返回失配数据，session.digests 必须跳过并禁止签章，getRuntime 遇 degraded 禁止回退同步 getMessages', async () => {
+    let stampTick = 0;
+    const stampSync = vi.fn();
+    const getMessagesSpy = vi.fn(() => SAMPLE_MSGS);
+    const usageSnapshotForSpy = vi.fn(() => ({ used: 999, size: 1000 }));
+    const deps = {
+      sessions: {
+        list: () => [
+          {
+            id: 's-open',
+            engine: 'codex',
+            modelId: 'gpt-5',
+            status: 'idle',
+            archived: false,
+            updatedAt: 100,
+          },
+        ],
+        getMessages: getMessagesSpy,
+        readMessagesStampAsync: async () => `s-${++stampTick}`,
+        readMessagesColdAsync: async () => ({
+          messages: SAMPLE_MSGS,
+          stamp: `c:s-${stampTick}|0`,
+          resident: false,
+          degraded: false,
+        }),
+        usageSnapshotFor: usageSnapshotForSpy,
+        liveUsageSnapshotFor: () => undefined,
+      },
+      service: {
+        buildRuntimeView: (_meta: unknown, opts?: { preloadedUsageFallback?: { used: number; size: number } | null }) => {
+          if (opts?.preloadedUsageFallback === undefined) {
+            usageSnapshotForSpy();
+          }
+          return {
+            models: { current: 'gpt-5', available: ['gpt-5'], labels: { 'gpt-5': 'GPT-5' }, multiProvider: false },
+            thinking: { current: 'high', available: ['high'] },
+            providerScope: { current: 'openai', effectiveMultiProvider: false, choices: [] },
+            usage: opts?.preloadedUsageFallback ?? undefined,
+          };
+        },
+        hasCatalogFallback: () => true,
+      },
+    } as unknown as ConstructorParameters<typeof RpcHandler>[0];
+    const handler = new RpcHandler(deps);
+
+    // 三个消息读取 RPC 在 3 次非 degraded 戳漂移后均须抛 5001
+    await expect(
+      handler.handle('session.getMessages', { sessionId: 's-open' }, { deviceId: 'd1', authed: true } as never),
+    ).rejects.toMatchObject({ code: 5001, message: 'session_messages_unstable' });
+    await expect(
+      handler.handle('session.getMessagesTail', { sessionId: 's-open' }, { deviceId: 'd1', authed: true } as never),
+    ).rejects.toMatchObject({ code: 5001, message: 'session_messages_unstable' });
+    await expect(
+      handler.handle('session.getTurnOutline', { sessionId: 's-open' }, { deviceId: 'd1', authed: true } as never),
+    ).rejects.toMatchObject({ code: 5001, message: 'session_messages_unstable' });
+
+    // session.digests 在 3 次戳漂移后须跳过该会话且禁止 stampSync
+    const digests = await handler.handle(
+      'session.digests',
+      {},
+      { deviceId: 'd1', authed: true, stampSync } as never,
+    );
+    expect(digests).toEqual([]);
+    expect(stampSync).not.toHaveBeenCalled();
+
+    // session.getRuntime 遇 degraded 冷读须显式省略 usage，绝不触发同步 getMessages / usageSnapshotFor
+    (deps.sessions as unknown as { readMessagesColdAsync: () => Promise<unknown> }).readMessagesColdAsync = async () => ({
+      messages: [],
+      stamp: '0',
+      resident: false,
+      degraded: true,
+    });
+    const rt = (await handler.handle(
+      'session.getRuntime',
+      { sessionId: 's-open' },
+      { deviceId: 'd1', authed: true } as never,
+    )) as { usage?: unknown };
+    expect(rt.usage).toBeUndefined();
+    expect(getMessagesSpy).not.toHaveBeenCalled();
+    expect(usageSnapshotForSpy).not.toHaveBeenCalled();
+  });
 });

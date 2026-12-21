@@ -23,7 +23,7 @@ import { app, BrowserWindow, powerMonitor } from 'electron';
 import type WebSocket from 'ws';
 
 import { channelPerfPolicyFor, PerfBudgetViolationError } from '@shared/channelPerfPolicy';
-import type { AppSettings, EngineEventEnvelope, EngineId, NotificationCenterItem, PartialEngineMap, SessionMeta } from '@shared/types';
+import type { AppSettings, EngineEventEnvelope, EngineId, NotificationCenterItem, PartialEngineMap, SessionMeta, UnifiedMessage } from '@shared/types';
 import { hiddenModelSlugs } from '@shared/modelCatalog';
 import { usesClaudeModelLabels } from '@shared/claudeModelLabels';
 import {
@@ -53,6 +53,7 @@ import { SUBAGENT_APPLY_EVENT, normalizeSubagentApplyStatus } from '@shared/suba
 import { sliceInheritedHistory } from '@shared/raceContext';
 import type { RemoteEventMap, RemoteEventMethod } from '@shared/remoteEventContracts';
 import type { RemoteSyncEnvelopeMeta } from '@shared/remoteSync';
+import { resolveRuntimeUsageFallback, resolveStreamSnapshotMsgs } from './sessionMessageReads';
 import { RemoteSyncVersionTracker } from './remoteSyncVersions';
 import { guardRemotePushFrequency, guardRpcResponsePayload } from './remotePerfGuard';
 export { resetRemotePerfGuardsForTest } from './remotePerfGuard';
@@ -1259,7 +1260,10 @@ export class RemoteService {
   }
 
   /** 完整视图：统一委托给 `@shared/sessionRuntimeSelect.selectRuntimeView`。 */
-  buildRuntimeView(meta: SessionMeta): SessionRuntimeView {
+  buildRuntimeView(
+    meta: SessionMeta,
+    opts?: { preloadedUsageFallback?: { used: number; size: number } | null },
+  ): SessionRuntimeView {
     const cachedEngine = this.runtimeCacheEngine.get(meta.id);
     const fold =
       cachedEngine !== undefined && cachedEngine !== meta.engine
@@ -1279,7 +1283,7 @@ export class RemoteService {
       providerScope: this.catalogFallbacks.codexProviderScopeFor(meta),
       resolveThinkingFallback: (modelId) =>
         this.catalogFallbacks.getThinking(meta.engine, modelId, meta.modelId, catalogScope),
-      usageFallback: this.deps.sessions.usageSnapshotFor(meta.id),
+      usageFallback: resolveRuntimeUsageFallback(this.deps.sessions, meta.id, opts),
       subagents: this.buildRemoteSubagents(meta),
       bgCountsFallback: readRemoteBackgroundCounts(this.deps.sessions, meta.id),
       shadowRefusalFallback: this.deps.sessions.shadowRefusalFor(meta.id) ?? undefined,
@@ -1543,12 +1547,15 @@ export class RemoteService {
   }
 
   /** 获取活跃会话当前回合的正文/思考累积基线（仅 running/awaiting 且已剥离 forkSeedCount 继承历史）。 */
-  getActiveStreamSnapshots(sessionId: string): { stream?: RemoteStreamSnapshot; thinking?: RemoteStreamSnapshot } {
+  getActiveStreamSnapshots(
+    sessionId: string,
+    preloadedMsgs?: readonly UnifiedMessage[],
+  ): { stream?: RemoteStreamSnapshot; thinking?: RemoteStreamSnapshot } {
     const meta = this.metaOf(sessionId);
     if (!this.isActiveStreamSession(meta)) return {};
     const sb = this.streamBuffers.get(sessionId);
     const tb = this.thinkingBuffers.get(sessionId);
-    const msgs = !sb || !tb ? this.scopedSessionMessages(sessionId, meta) : [];
+    const msgs = !sb || !tb ? resolveStreamSnapshotMsgs(this.deps.sessions, sessionId, meta, preloadedMsgs) : [];
     const stream = sb
       ? (!sb.overflowed && sb.accumulated ? { turnId: sb.turnId, text: sb.accumulated } : undefined)
       : (() => {
