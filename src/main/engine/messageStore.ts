@@ -1366,6 +1366,20 @@ export class MessageStore {
     this.evict(sessionId);
   }
 
+  /** 内存压力主动释放：按 LRU 同步淘汰干净且未受保护的驻留会话（severe 时全清，常规档清半数或至预算线内）。 */
+  reclaimMemory(severe = false, protectId?: string): { evictedSessions: number } {
+    let evictedSessions = 0;
+    const targetBytes = severe ? 0 : MessageStore.MAX_RESIDENT_BYTES * 0.6;
+    while (severe || this.residentBytes() > targetBytes || this.states.size > 4) {
+      const victim = this.pickVictim(protectId, { cleanOnly: true });
+      if (!victim) break;
+      this.evict(victim);
+      evictedSessions += 1;
+      if (!severe && evictedSessions >= 4 && this.residentBytes() <= targetBytes) break;
+    }
+    return { evictedSessions };
+  }
+
   /** 常驻体量（**按堆估算**，供预算判定与观测）：磁盘字节 × 放大系数。 */
   residentBytes(): number {
     let sum = 0;

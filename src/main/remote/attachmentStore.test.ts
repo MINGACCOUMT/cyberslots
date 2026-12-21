@@ -205,7 +205,7 @@ describe('collectUndoAttachments —— 回填草稿必须可重发', () => {
     const path = join(dir, `${UUID}-季度报告.pdf`);
     writeFileSync(path, 'PDFDOC');
 
-    const payload = collectUndoAttachments([path]);
+    const payload = await collectUndoAttachments([path]);
     expect(payload.documents).toHaveLength(1);
     const docs = payload.documents!;
     expect(docs[0]).toMatchObject({ name: '季度报告.pdf', mime: 'application/pdf' });
@@ -217,11 +217,11 @@ describe('collectUndoAttachments —— 回填草稿必须可重发', () => {
     expect(basename(resaved[0]!).replace(UUID_PREFIX, '')).toBe('季度报告.pdf');
   });
 
-  it('历史落盘的未知扩展名文件不回填（回填后会被判 type 永久阻断）', () => {
+  it('历史落盘的未知扩展名文件不回填（回填后会被判 type 永久阻断）', async () => {
     const dir = remoteUploadDir();
     const path = join(dir, `${UUID}-legacy.xyz`);
     writeFileSync(path, 'data');
-    expect(collectUndoAttachments([path]).documents).toBeUndefined();
+    expect((await collectUndoAttachments([path])).documents).toBeUndefined();
   });
 });
 

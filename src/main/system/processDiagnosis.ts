@@ -148,7 +148,11 @@ function toInt(v: unknown): number | null {
 export function attributeByTree(
   rows: RawProcRow[],
   rootPid: number,
+  extraOwnedPids?: ReadonlySet<number>,
 ): { ours: RawProcRow[]; others: RawProcRow[] } {
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  // rootPid 不在采样里时严格保持空归属，防止 extraOwnedPids 破坏不变量。
+  if (!byPid.has(rootPid)) return { ours: [], others: rows };
   const childrenOf = new Map<number, RawProcRow[]>();
   for (const r of rows) {
     const bucket = childrenOf.get(r.ppid);
@@ -157,13 +161,17 @@ export function attributeByTree(
   }
   const ours: RawProcRow[] = [];
   const oursPids = new Set<number>();
-  const queue: number[] = [rootPid];
-  // rootPid 自身也在采样里（它就是我们自己），先认领。
-  const byPid = new Map(rows.map((r) => [r.pid, r]));
-  const rootRow = byPid.get(rootPid);
-  if (rootRow) {
-    ours.push(rootRow);
-    oursPids.add(rootRow.pid);
+  const queue: number[] = [];
+  // rootPid 自身也在采样里（它就是我们自己），先认领；额外受管子进程 PID 同批作为根纳入。
+  const seedPids = extraOwnedPids && extraOwnedPids.size > 0 ? [rootPid, ...extraOwnedPids] : [rootPid];
+  for (const seed of seedPids) {
+    if (oursPids.has(seed)) continue;
+    const row = byPid.get(seed);
+    if (row) {
+      ours.push(row);
+      oursPids.add(row.pid);
+      queue.push(seed);
+    }
   }
   while (queue.length > 0) {
     const pid = queue.shift()!;
@@ -371,8 +379,12 @@ export interface TopologyProcessGroups {
   external: RawProcRow[];
 }
 
-export function buildTopologyProcessGroups(rows: RawProcRow[], rootPid: number): TopologyProcessGroups {
-  const { ours, others } = attributeByTree(rows, rootPid);
+export function buildTopologyProcessGroups(
+  rows: RawProcRow[],
+  rootPid: number,
+  extraOwnedPids?: ReadonlySet<number>,
+): TopologyProcessGroups {
+  const { ours, others } = attributeByTree(rows, rootPid, extraOwnedPids);
   return {
     root: ours.filter((row) => row.pid === rootPid),
     sameApplicationName: ours.filter((row) => row.pid !== rootPid && isAppRelatedProcess(row)),

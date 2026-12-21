@@ -17,7 +17,7 @@ import { log } from '../log/logger';
 import { blockersOf } from './cliUpdateBusyGate';
 import {
   invalidateSelfCheckCache,
-  npmRegistry,
+  npmRegistryAsync,
   resetNpmCacheDirCache,
   resetNpmGlobalPrefixCache,
   resetNpmRegistryCache,
@@ -393,7 +393,7 @@ async function runEngineCliRollbackCore(
           const detail = tail(run.res.stderr || run.res.stdout, FAILURE_TAIL_LINES);
           const registryHint = explainNpmFailure({
             stderr: combined,
-            registry: npmPlan.registry || npmRegistry(),
+            registry: npmPlan.registry || (await npmRegistryAsync()),
             packageName: npmPlan.package,
             target: target.version,
             prefix: npmPlan.prefix,

@@ -45,6 +45,7 @@ import {
 } from '../../platform/processOwnership';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { cutDetachedText, detachDisplayText } from '@shared/text';
 import type { CompatAuditKind } from '@shared/types';
 
 import { awaitEngineTreeExit, killEngineTree } from '../killTree';
@@ -381,12 +382,16 @@ class McpStdioClient implements McpClient {
 
   private onStdout(chunk: string): void {
     this.buffer += chunk;
-    let index = this.buffer.indexOf('\n');
+    let start = 0;
+    let index = this.buffer.indexOf('\n', start);
     while (index >= 0) {
-      const line = this.buffer.slice(0, index).trim();
-      this.buffer = this.buffer.slice(index + 1);
+      const line = this.buffer.slice(start, index).trim();
+      start = index + 1;
       if (line) this.handleLine(line);
-      index = this.buffer.indexOf('\n');
+      index = this.buffer.indexOf('\n', start);
+    }
+    if (start > 0) {
+      this.buffer = start < this.buffer.length ? detachDisplayText(this.buffer.slice(start)) : '';
     }
   }
 
@@ -394,7 +399,7 @@ class McpStdioClient implements McpClient {
     const parsed = parseMcpLineMessage(line);
     if (parsed === 'non-json') {
       // 非 JSON 行（server 的噪声输出）：留痕不吞（红线 1）。
-      this.audit('parse-error', 'host-mcp-non-json-line', { server: this.serverName, line: line.slice(0, 200) });
+      this.audit('parse-error', 'host-mcp-non-json-line', { server: this.serverName, line: cutDetachedText(line, 200) });
       return;
     }
     if (parsed === 'not-object') return;

@@ -3022,8 +3022,32 @@ export class BrowserService {
     );
   }
 
-  reclaimMemory(severe = false): { pagesTouched: number; reclaimedWsBytes: number; droppedResponses: number } {
-    return this.pwDebug.reclaimMemory(severe);
+  reclaimMemory(severe = false): {
+    pagesTouched: number;
+    reclaimedWsBytes: number;
+    droppedResponses: number;
+    clearedSnapshots: number;
+    clearedScreenshots: number;
+  } {
+    const pw = this.pwDebug.reclaimMemory(severe);
+    let clearedSnapshots = 0;
+    let clearedScreenshots = 0;
+    for (const [sid, ref] of this.pages.entries()) {
+      if ((severe || sid !== this.focusSessionId) && ref.lastSnapshotFullText !== undefined) {
+        if (ref.lastSnapshotText && ref.lastSnapshotFullText.length > ref.lastSnapshotText.length) {
+          ref.lastSnapshotFullTruncated = true;
+        }
+        ref.lastSnapshotFullText = undefined;
+        clearedSnapshots += 1;
+      }
+      if (severe && sid !== this.focusSessionId && (ref.screenshot !== undefined || ref.screenshotUrl !== undefined)) {
+        ref.screenshot = undefined;
+        ref.screenshotUrl = undefined;
+        ref.screenshotAt = 0;
+        clearedScreenshots += 1;
+      }
+    }
+    return { ...pw, clearedSnapshots, clearedScreenshots };
   }
 
   // ------------------------------------------------------------ 审计

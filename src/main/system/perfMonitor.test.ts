@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getAppMetrics: vi.fn(() => []) } }));
 
-import { MainPerfMonitor, type MainPerfSample } from './perfMonitor';
+import { MainPerfMonitor, type EventLoopReading, type MainPerfSample } from './perfMonitor';
 
 const sample = (overrides: Partial<MainPerfSample> = {}): MainPerfSample => ({
   heapUsedMb: 100,
@@ -15,7 +15,7 @@ const sample = (overrides: Partial<MainPerfSample> = {}): MainPerfSample => ({
   ...overrides,
 });
 
-const setup = (samples: MainPerfSample[], eventLoop = { p95Ms: 1, maxMs: 2, elu: 0.1 }) => {
+const setup = (samples: MainPerfSample[], eventLoop: EventLoopReading = { p95Ms: 1, maxMs: 2, elu: 0.1 }) => {
   const logger = { info: vi.fn(), warn: vi.fn() };
   const onPressure = vi.fn();
   let index = 0;
@@ -89,6 +89,23 @@ describe('MainPerfMonitor', () => {
     monitor.stop();
     expect(() => monitor.start()).not.toThrow();
     monitor.stop();
+  });
+
+  it('marks eluUnavailable without suppressing real event loop lag stalls', () => {
+    const { monitor, logger } = setup([sample()], { p95Ms: 120, maxMs: 260, elu: 0, eluUnavailable: true });
+    for (let at = 0; at < 300_000; at += 30_000) monitor.sampleOnce(at);
+    expect(logger.warn).toHaveBeenCalledWith('perf.main', 'event loop stall', {
+      maxLagMs: 260,
+      p95LagMs: 120,
+      elu: 0,
+      eluUnavailable: true,
+    });
+    monitor.sampleOnce(300_000);
+    expect(logger.info).toHaveBeenCalledWith(
+      'perf.main',
+      'window',
+      expect.objectContaining({ eventLoop: expect.objectContaining({ elu: 0, eluUnavailable: true }) }),
+    );
   });
 
   it('honors the global off switch without sampling or logging', () => {

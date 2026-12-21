@@ -3520,6 +3520,17 @@ export class SessionManager implements SessionPort {
     this.eventRouter.domainEvents.emitSessionDeleted(sessionId);
   }
 
+  /** 内存压力主动释放：清理可重建缓存并按 LRU 淘汰干净且未受保护的消息驻留。 */
+  reclaimMemory(severe = false): {
+    evictedSessions: number;
+    searchEntriesCleared: number;
+    transcriptsCleared: number;
+  } {
+    const caches = this.persistenceCoordinator.reclaimMemory(severe);
+    const msgs = this.messageStore.reclaimMemory(severe, this.desktopActiveSessionId);
+    return { ...caches, ...msgs };
+  }
+
   private clearBackgroundTimers(): void {
     clearManagerBackgroundTimers(this.lifecycleResetHost);
   }

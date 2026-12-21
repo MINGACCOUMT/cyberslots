@@ -39,7 +39,7 @@ import {
   invalidateSelfCheckCache,
   npmCacheDirForProbe,
   npmGlobalPrefixForProbe,
-  npmRegistry,
+  npmRegistryAsync,
   npmRegistryForProbe,
   packageFromShimText,
   resetLatestCache,
@@ -679,7 +679,7 @@ async function runEngineCliUpdateCore(
           method === 'npm'
             ? explainNpmFailure({
                 stderr: combined,
-                registry: plan!.registry || npmRegistry(),
+                registry: plan!.registry || (await npmRegistryAsync()),
                 packageName: plan!.package,
                 target: plan!.to,
                 prefix: plan!.prefix,

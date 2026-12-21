@@ -35,6 +35,8 @@ export interface EventLoopReading {
   p95Ms: number;
   maxMs: number;
   elu: number;
+  /** Electron 主进程以 UV_RUN_NOWAIT 嵌入 libuv 时 eventLoopUtilization() 恒返全 0（未采集有效值）。 */
+  eluUnavailable?: boolean;
 }
 
 export type PerfPressure = {
@@ -105,12 +107,16 @@ export class MainPerfMonitor {
       this.readEventLoop = () => {
         const histogram = this.histogram!;
         const current = eventLoopUtilization();
-        const elu = this.previousElu ? eventLoopUtilization(this.previousElu) : current;
+        const hadPrevious = this.previousElu !== undefined;
+        const elu = hadPrevious ? eventLoopUtilization(this.previousElu!) : current;
         this.previousElu = current;
-        const reading = {
+        // 首次同步采样尚无 poll 周期，普通 Node 也会返全 0；须跨过至少一轮间隔再判不可用。
+        const eluUnavailable = hadPrevious && current.idle === 0 && current.active === 0 && current.utilization === 0;
+        const reading: EventLoopReading = {
           p95Ms: Math.max(0, histogram.percentile(95) / 1e6),
           maxMs: Math.max(0, histogram.max / 1e6),
           elu: Math.max(0, Math.min(1, elu.utilization)),
+          ...(eluUnavailable ? { eluUnavailable: true } : {}),
         };
         histogram.reset();
         return reading;
@@ -155,7 +161,7 @@ export class MainPerfMonitor {
     if (!observationGap && (
       eventLoop.maxMs >= PERF_BUDGETS['main.eventLoopLag'].maxWarnMs ||
       eventLoop.p95Ms >= PERF_BUDGETS['main.eventLoopLag'].warnMs ||
-      eventLoop.elu >= PERF_BUDGETS['main.eventLoopLag'].eluWarn
+      (!eventLoop.eluUnavailable && eventLoop.elu >= PERF_BUDGETS['main.eventLoopLag'].eluWarn)
     )) {
       if (now - this.lastEventWarnAt >= PERF_THROTTLE_MS.mainEventLoop) {
         this.lastEventWarnAt = now;
@@ -163,6 +169,7 @@ export class MainPerfMonitor {
           maxLagMs: round(eventLoop.maxMs),
           p95LagMs: round(eventLoop.p95Ms),
           elu: round(eventLoop.elu),
+          ...(eventLoop.eluUnavailable ? { eluUnavailable: true } : {}),
         });
       }
     }
@@ -200,6 +207,7 @@ export class MainPerfMonitor {
           p95Ms: round(lag?.p95 ?? 0),
           maxMs: round(max?.max ?? 0),
           elu: round(eventLoop.elu),
+          ...(eventLoop.eluUnavailable ? { eluUnavailable: true } : {}),
         },
         ...sample,
         managed: managedRuntimeStats(),

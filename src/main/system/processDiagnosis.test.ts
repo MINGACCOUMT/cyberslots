@@ -110,6 +110,25 @@ describe('attributeByTree', () => {
     expect(ours).toEqual([]);
     expect(others.map((r) => r.pid)).toEqual([200]);
   });
+
+  it('rootPid 不在采样里时即使传 extraOwnedPids 也严格返回空归属', () => {
+    const rows = [row(200, 1, 'chrome.exe'), row(500, 1, 'omp.exe')];
+    const { ours, others } = attributeByTree(rows, 100, new Set([500]));
+    expect(ours).toEqual([]);
+    expect(others.map((r) => r.pid)).toEqual([200, 500]);
+  });
+
+  it('extraOwnedPids 认领重挂/脱离父进程的受管引擎子进程及其后代子树', () => {
+    const rows = [
+      row(100, 1, 'CyberSlots.exe'),
+      row(500, 1, 'omp.exe'),
+      row(501, 500, 'bun.exe'),
+      row(600, 1, 'unrelated.exe'),
+    ];
+    const { ours, others } = attributeByTree(rows, 100, new Set([500]));
+    expect(ours.map((r) => r.pid).sort((a, b) => a - b)).toEqual([100, 500, 501]);
+    expect(others.map((r) => r.pid)).toEqual([600]);
+  });
 });
 
 describe('diffUsage', () => {

@@ -140,6 +140,24 @@ export class SessionPersistenceCoordinator {
     this.contextSeedStore = new ContextSeedStore(host.userDataDir);
   }
 
+  /** 内存压力主动释放（契约 448 的运行期轻档）：清理纯只读搜索索引缓存与子代理转录缓存。 */
+  reclaimMemory(severe = false): { searchEntriesCleared: number; transcriptsCleared: number } {
+    let transcriptsCleared = 0;
+    if (severe) {
+      transcriptsCleared = this.subagentTranscriptCache.size;
+      this.subagentTranscriptCache.clear();
+    } else if (this.subagentTranscriptCache.size > 2) {
+      const drop = this.subagentTranscriptCache.size - 2;
+      for (const key of [...this.subagentTranscriptCache.keys()].slice(0, drop)) {
+        this.subagentTranscriptCache.delete(key);
+        transcriptsCleared += 1;
+      }
+    }
+    const searchEntriesCleared = severe ? this.searchIndexCache.stats().entries : 0;
+    if (severe) this.searchIndexCache.clear();
+    return { searchEntriesCleared, transcriptsCleared };
+  }
+
   /** 应用退出（disposeAll，契约 448）：清空子代理转录缓存、串行链、搜索索引及活跃片段订阅。 */
   clearAll(): void {
     this.subagentTranscriptCache.clear();

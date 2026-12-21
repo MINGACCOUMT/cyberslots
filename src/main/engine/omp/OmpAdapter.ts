@@ -66,7 +66,7 @@ import { TOOL_APPROVAL_APPROVE } from './approvalTitle';
 import { isReadOnlyToolName, readOnlyToolCategory } from '../readOnlyPolicy';
 import { OmpCompactCards } from './compactCard';
 import { extractOmpDataRecord } from './dialect/wireParse';
-import { ompAudit, ompSpawnEnv, resolveOmpCli } from './identity';
+import { ompAudit, ompSpawnEnvAsync, resolveOmpCli } from './identity';
 import type { HostToolCallOutcome, OmpHostToolsBridge } from './hostToolsBridge';
 import { prepareOmpPromptFrame, prepareOmpSteerFrame } from './outboundPayload';
 import { createOmpTransport, type OmpExit, type OmpFrame, type OmpTransportLike } from './rpcTransport';
@@ -486,13 +486,17 @@ export class OmpAdapter
     this.controlPlane.clearQuestions();
     const options = this.spawnOptions();
     const spec = resolveOmpCli(buildOmpArgs(options), this.opts.cliPath);
+    const env = await ompSpawnEnvAsync();
+    if (this.disposed) {
+      throw new Error('omp: adapter disposed before spawn');
+    }
     const transport = createOmpTransport(
       {
         command: spec.command,
         args: spec.args,
         shell: spec.shell,
         cwd: this.opts.cwd,
-        env: ompSpawnEnv(),
+        env,
         onFrame: (frame) => this.handleFrame(frame),
         onExit: (exit) => this.handleExit(exit),
       },
@@ -500,6 +504,10 @@ export class OmpAdapter
     );
     this.transport = transport;
     await transport.start();
+    if (this.disposed) {
+      await transport.dispose().catch(() => undefined);
+      throw new Error('omp: adapter disposed during start');
+    }
     void this.refreshContextUsage(undefined);
     return options.permissionMode;
   }

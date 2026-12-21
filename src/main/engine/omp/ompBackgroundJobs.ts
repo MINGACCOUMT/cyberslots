@@ -7,6 +7,7 @@
  *  - `<task-result>` 增量扫描去重与 `session_settled`/`dispose`/`exit` 的 lost 收口。
  */
 
+import { cutDetachedText } from '@shared/text';
 import type { SubagentTranscriptEntry, ToolCallStatus } from '@shared/types';
 import type { BackgroundTaskKind, BackgroundTaskView } from '@shared/backgroundTask';
 
@@ -222,7 +223,8 @@ export class OmpBackgroundJobs {
     const taskId = this.subagentTaskId(view);
     if (!this.bgTaskSigs.has(taskId)) return;
 
-    const progressText = engineProgressLine(progress)?.slice(0, SUBAGENT_LINE_MAX);
+    const rawProgress = engineProgressLine(progress);
+    const progressText = rawProgress ? cutDetachedText(rawProgress, SUBAGENT_LINE_MAX) : undefined;
     const outputTail = outputTailLines(progress.recentOutput);
     const lastEvent = outputTail && outputTail.length > 0 ? outputTail[outputTail.length - 1] : undefined;
     const eventCount = num(progress.toolCount);

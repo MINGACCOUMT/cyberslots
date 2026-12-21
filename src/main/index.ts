@@ -1551,6 +1551,8 @@ function startApp(): void {
       reclaimers: [
         { name: 'webBrowser', reclaim: (level) => webBrowser?.reclaimMemory(level === 'critical') },
         { name: 'browser', reclaim: (level) => browser?.reclaimMemory(level === 'critical') },
+        { name: 'computer', reclaim: (level) => computer?.reclaimMemory(level === 'critical') },
+        { name: 'sessions', reclaim: (level) => sessions?.reclaimMemory(level === 'critical') },
       ],
     });
     mainPerfMonitor = new MainPerfMonitor({

@@ -8,7 +8,7 @@ import type { EngineCliUpdatePhase, EngineCliUpdatePlan, EngineId } from '@share
 import { sanitizeEngineUpdateRegistry } from '@shared/engineDefaults';
 import { L } from '../i18n';
 import { log } from '../log/logger';
-import { newestNpmDebugLog, npmCacheDir, npmLaunch, npmRegistry, selfSpawnEnv, type NpmDebugLogDiag } from './cliUpdateDiscovery';
+import { newestNpmDebugLog, npmCacheDirAsync, npmLaunch, npmRegistryAsync, selfSpawnEnv, type NpmDebugLogDiag } from './cliUpdateDiscovery';
 import { isConfinedBackupPath, isSafeNativeBinaryTarget } from './cliUpdateHistory';
 import {
   cleanArboristPackageArtifacts,
@@ -533,12 +533,12 @@ function logNpmDebugLogIssue(
   });
 }
 
-export function spawnNpmInstall(
+export async function spawnNpmInstall(
   plan: NpmUpdatePlan,
   target = npmInstallTarget(enginePlugin(plan.engine)?.cliSpec, plan.to),
 ): Promise<NpmInstallRun> {
   const overrideRegistry = sanitizeEngineUpdateRegistry(plan.registry);
-  const registry = overrideRegistry || npmRegistry();
+  const registry = overrideRegistry || (await npmRegistryAsync());
   const isOfficialRegistry = registry === 'https://registry.npmjs.org';
   const spec = enginePlugin(plan.engine)?.cliSpec;
   const args = [
@@ -558,7 +558,7 @@ export function spawnNpmInstall(
       package: plan.package,
       prefix: plan.prefix,
     });
-    return Promise.resolve({
+    return {
       res: {
         status: null,
         stdout: '',
@@ -570,7 +570,7 @@ export function spawnNpmInstall(
         error: 'npm-cli-not-found',
       },
       executed: false,
-    });
+    };
   }
 
   // npm 安装：停滞超时（而不是 5 分钟墙钟）。opencode 等平台二进制包要下几百 MB，
@@ -580,7 +580,7 @@ export function spawnNpmInstall(
   let lastBytes = 0;
   let lastAt = Date.now();
   let bytesPerSec = 0;
-  let resolvedCacheDir: string | undefined;
+  const resolvedCacheDir = await npmCacheDirAsync(plan.prefix);
   let lastDiag: NpmDebugLogDiag | undefined;
   let lastLogPath: string | undefined;
   let warnedMissingDiag = false;
@@ -595,7 +595,6 @@ export function spawnNpmInstall(
       stallTimeoutMs: NPM_INSTALL_STALL_TIMEOUT_MS,
       onSpawn: (_child, kill) => aborters.set(plan.engine, kill),
       onTick: () => {
-        resolvedCacheDir ??= npmCacheDir(plan.prefix);
         const diag: NpmDebugLogDiag = { cacheDir: resolvedCacheDir, logsDir: '' };
         const logFile = newestNpmDebugLog(startedAt, resolvedCacheDir, diag);
         if (diag.logsDir) lastDiag = diag;

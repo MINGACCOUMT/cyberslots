@@ -48,6 +48,22 @@ let cachedSelfIdentity: { pid: number; value: string } | undefined;
 let writeQueue: Promise<void> = Promise.resolve();
 const activeRegistrations = new Set<number>();
 const pendingUnregisters = new Set<number>();
+const trackedAppChildPids = new Set<number>();
+
+/** 全平台内存态登记本进程派生的引擎子进程 PID，供 system.diag 归属断链/重挂进程。 */
+export function trackAppChildPid(pid: number): void {
+  if (Number.isInteger(pid) && pid > 1) trackedAppChildPids.add(pid);
+}
+
+/** 摘除已退出的引擎子进程 PID。 */
+export function untrackAppChildPid(pid: number): void {
+  trackedAppChildPids.delete(pid);
+}
+
+/** 返回当前主进程内存态登记的派生引擎子进程 PID 集合（跨平台；不盲读磁盘台账防 PID 复用误归因）。 */
+export function getKnownManagedChildPids(): number[] {
+  return [...trackedAppChildPids];
+}
 
 const REGISTRY_WATCHDOG_BACKOFF_MS = [1_000, 3_000, 10_000] as const;
 const REGISTRY_WATCHDOG_HEALTHY_MS = 30_000;

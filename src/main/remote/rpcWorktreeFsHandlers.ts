@@ -33,7 +33,7 @@ import { log } from '../log/logger';
 import { RemoteError } from './deviceRegistry';
 import { collectUndoAttachments } from './attachmentStore';
 import { assertInside, gitBaseContent, gitStatusWithIgnored, listTree, pathExists, readFilePreview, resolveWorkspaceFile, resolveWorkspaceFileInRoots, writeFileChecked } from '../fs/fsService';
-import { inlineImageDataUrl, inlineImageMime } from '../engine/attachments';
+import { inlineImageDataUrlAsync, inlineImageMime } from '../engine/attachments';
 import { DIFF_REMOTE_MAX_CHARS, FS_EDIT_MAX_BYTES, FS_TREE_MAX_ENTRIES, GIT_STATUS_MAX_ENTRIES, IMAGE_INLINE_MAX_BYTES, remoteFsError, resolveRemoteSessionPath, resolveSessionFs, sessionRootsOf } from './remoteFs';
 import { toRemoteWorkspaceEntry, toSafeMeta, toSessionSummary } from './settingsProjection';
 import { SCOPE, type RpcCtx, requireRemoteSession, requireRemoteSessionOrSidechat, assertNotUndoing, str, type RpcDeps, wrapAppRpc, wrapAppRpcSync } from './rpcShared';
@@ -283,7 +283,7 @@ export async function fsRead(host: RpcWorktreeFsHost, params: Record<string, unk
       if (!st.isFile()) throw new Error('not a file');
       const mime = inlineImageMime(target);
       if (mime) {
-        const imageUrl = st.size <= IMAGE_INLINE_MAX_BYTES ? inlineImageDataUrl(target) : undefined;
+        const imageUrl = st.size <= IMAGE_INLINE_MAX_BYTES ? await inlineImageDataUrlAsync(target, IMAGE_INLINE_MAX_BYTES) : undefined;
         return { path: target, text: '', truncated: false, ext: mime.split('/')[1] ?? '', size: st.size, binary: true, ...(imageUrl ? { imageUrl } : {}) };
       }
       if (full && st.size > FS_EDIT_MAX_BYTES) throw new RemoteError(-32602, 'file_too_large');
@@ -469,7 +469,7 @@ export async function sessionUndo(host: RpcWorktreeFsHost, params: Record<string
     host.deps.service.push('session.invalidate', { sessionId: meta.id, reason: 'undo' });
     // undoToMessage 只截断消息不删附件文件；图片转 data URL、remote-upload 内的
     // 非图片文档转 base64 供输入框草稿回填（判据与读取下沉到 attachmentStore）。
-    return { ...res, ...collectUndoAttachments(res.attachments) };
+    return { ...res, ...(await collectUndoAttachments(res.attachments)) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new RemoteError(4000, msg);
