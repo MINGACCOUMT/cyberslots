@@ -114,6 +114,19 @@ describe('StorageUsageCard — 影子快照清理与按仓管理', () => {
     expect(container.textContent).toContain('active-repo');
     expect(container.textContent).toContain('孤儿仓库');
 
+    const manageButton = findButton('收起明细');
+    const activeTitle = [...container.querySelectorAll('div')].find((el) => el.textContent === 'active-repo');
+    const messagesCategory = [...container.querySelectorAll('span')].find((el) => el.textContent === '会话消息');
+    expect(activeTitle).toBeTruthy();
+    expect(messagesCategory).toBeTruthy();
+    expect(manageButton.compareDocumentPosition(activeTitle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(activeTitle!.compareDocumentPosition(messagesCategory!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const repoSize = [...container.querySelectorAll('span')].find((el) => el.textContent === '50.0 MB');
+    expect(repoSize).toBeTruthy();
+    expect(repoSize!.parentElement?.className).toContain('items-baseline');
+    expect(repoSize!.className).toContain('leading-6');
+
     // 3. 点活跃仓「清除」进入二次确认：显示活跃风险提示与「取消」按钮
     const clearButtons = [...container.querySelectorAll('button')].filter((b) => b.textContent?.trim() === '清除');
     expect(clearButtons.length).toBe(2);

@@ -810,126 +810,130 @@ export function StorageUsageCard(): JSX.Element {
                   <span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint">{fmtBytes(c.bytes)}</span>
                 </div>
                 {c.id === 'shadow' && (
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
-                    <button
-                      type="button"
-                      onClick={() => void run('clean')}
-                      disabled={acting !== null || deletingRepo !== null}
-                      className={actionBtn}
-                    >
-                      {acting === 'clean' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowClean')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void run('prune-archived')}
-                      disabled={acting !== null || deletingRepo !== null}
-                      className={actionBtn}
-                    >
-                      {acting === 'prune-archived' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowPruneArchived')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void run('gc')}
-                      disabled={acting !== null || deletingRepo !== null}
-                      className={actionBtn}
-                    >
-                      {acting === 'gc' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowGc')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={toggleRepos}
-                      disabled={acting !== null || deletingRepo !== null}
-                      className={actionBtn}
-                    >
-                      {reposOpen ? t('storageShadowManageHide') : t('storageShadowManage')}
-                    </button>
-                  </div>
+                  <>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
+                      <button
+                        type="button"
+                        onClick={() => void run('clean')}
+                        disabled={acting !== null || deletingRepo !== null}
+                        className={actionBtn}
+                      >
+                        {acting === 'clean' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowClean')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void run('prune-archived')}
+                        disabled={acting !== null || deletingRepo !== null}
+                        className={actionBtn}
+                      >
+                        {acting === 'prune-archived' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowPruneArchived')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void run('gc')}
+                        disabled={acting !== null || deletingRepo !== null}
+                        className={actionBtn}
+                      >
+                        {acting === 'gc' ? <BrandSpinner size={11} color="var(--accent)" /> : t('storageShadowGc')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleRepos}
+                        disabled={acting !== null || deletingRepo !== null}
+                        className={actionBtn}
+                      >
+                        {reposOpen ? t('storageShadowManageHide') : t('storageShadowManage')}
+                      </button>
+                    </div>
+                    {reposOpen && (
+                      <div className="ml-4 mt-2 max-h-56 divide-y divide-line/40 overflow-y-auto overscroll-contain rounded-lg bg-bg-hover/40 px-2.5 py-1">
+                        {reposLoading && !repos && !reposErr && (
+                          <div className="flex items-center gap-2 py-2 text-[11px] text-ink-faint">
+                            <BrandSpinner size={11} color="var(--accent)" /> {t('storageScanning')}
+                          </div>
+                        )}
+                        {reposErr && (
+                          <div className="flex items-center gap-2 py-2 text-[11px] text-err">
+                            <Tip content={reposErr} onlyOverflow maxWidth={380}>
+                              <span className="min-w-0 flex-1 truncate">{reposErr}</span>
+                            </Tip>
+                            <button type="button" onClick={loadRepos} disabled={reposLoading} className={actionBtn}>
+                              {t('storageRetry')}
+                            </button>
+                          </div>
+                        )}
+                        {!reposErr && repos && repos.length === 0 && (
+                          <div className="py-2 text-[11px] text-ink-faint">{t('storageShadowReposEmpty')}</div>
+                        )}
+                        {!reposErr &&
+                          repos &&
+                          repos.map((repo) => {
+                            const confirming = confirmDelete === repo.name;
+                            const busy = deletingRepo === repo.name;
+                            const fullTarget = repo.root ?? repo.name;
+                            const title = repo.root ? pathBaseName(repo.root) : repo.name.slice(0, 12);
+                            const subtitle = `${describeRepo(repo)}${repo.root ? ` · ${repo.root}` : ''}`;
+                            return (
+                              <div key={repo.name} className="py-1.5 text-[11px]">
+                                <div className="flex items-center gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <Tip content={fullTarget} onlyOverflow={title === fullTarget} maxWidth={380}>
+                                      <div className="truncate font-medium text-ink">{title}</div>
+                                    </Tip>
+                                    <Tip content={subtitle} onlyOverflow maxWidth={380}>
+                                      <div className="truncate text-[10.5px] text-ink-faint">{subtitle}</div>
+                                    </Tip>
+                                  </div>
+                                  <div className="flex shrink-0 items-baseline gap-2">
+                                    <span className="shrink-0 whitespace-nowrap font-mono leading-6 tabular-nums text-ink-faint">
+                                      {fmtBytes(repo.bytes)}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void destroyOneRepo(repo)}
+                                        disabled={acting !== null || deletingRepo !== null}
+                                        className={`inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] transition disabled:opacity-50 ${
+                                          confirming
+                                            ? 'bg-err/15 text-err hover:bg-err/25'
+                                            : 'text-ink-soft hover:bg-bg-hover hover:text-err'
+                                        }`}
+                                      >
+                                        {busy ? (
+                                          <BrandSpinner size={10} color="var(--err)" />
+                                        ) : confirming ? (
+                                          t('storageShadowRepoDeleteConfirm')
+                                        ) : (
+                                          t('storageShadowRepoDelete')
+                                        )}
+                                      </button>
+                                      {confirming && !busy && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDelete(null)}
+                                          className="inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+                                        >
+                                          {t('storageShadowRepoDeleteCancel')}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                                {confirming && repo.status === 'active' && (
+                                  <div className="mt-1 text-[10.5px] leading-4 text-warn">
+                                    {t('storageShadowRepoDeleteActiveWarn', { n: repo.activeSessions })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             ))}
           </div>
-          {reposOpen && (
-            <div className="mt-2.5 max-h-56 overflow-y-auto overscroll-contain rounded-lg bg-bg-hover/40 px-2.5 py-1 divide-y divide-line/40">
-              {reposLoading && !repos && !reposErr && (
-                <div className="flex items-center gap-2 py-2 text-[11px] text-ink-faint">
-                  <BrandSpinner size={11} color="var(--accent)" /> {t('storageScanning')}
-                </div>
-              )}
-              {reposErr && (
-                <div className="flex items-center gap-2 py-2 text-[11px] text-err">
-                  <Tip content={reposErr} onlyOverflow maxWidth={380}>
-                    <span className="min-w-0 flex-1 truncate">{reposErr}</span>
-                  </Tip>
-                  <button type="button" onClick={loadRepos} disabled={reposLoading} className={actionBtn}>
-                    {t('storageRetry')}
-                  </button>
-                </div>
-              )}
-              {!reposErr && repos && repos.length === 0 && (
-                <div className="py-2 text-[11px] text-ink-faint">{t('storageShadowReposEmpty')}</div>
-              )}
-              {!reposErr &&
-                repos &&
-                repos.map((repo) => {
-                  const confirming = confirmDelete === repo.name;
-                  const busy = deletingRepo === repo.name;
-                  const fullTarget = repo.root ?? repo.name;
-                  const title = repo.root ? pathBaseName(repo.root) : repo.name.slice(0, 12);
-                  const subtitle = `${describeRepo(repo)}${repo.root ? ` · ${repo.root}` : ''}`;
-                  return (
-                    <div key={repo.name} className="py-1.5 text-[11px]">
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <Tip content={fullTarget} onlyOverflow={title === fullTarget} maxWidth={380}>
-                            <div className="truncate font-medium text-ink">{title}</div>
-                          </Tip>
-                          <Tip content={subtitle} onlyOverflow maxWidth={380}>
-                            <div className="truncate text-[10.5px] text-ink-faint">{subtitle}</div>
-                          </Tip>
-                        </div>
-                        <span className="shrink-0 whitespace-nowrap font-mono tabular-nums text-ink-faint">
-                          {fmtBytes(repo.bytes)}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => void destroyOneRepo(repo)}
-                            disabled={acting !== null || deletingRepo !== null}
-                            className={`inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] transition disabled:opacity-50 ${
-                              confirming
-                                ? 'bg-err/15 text-err hover:bg-err/25'
-                                : 'text-ink-soft hover:bg-bg-hover hover:text-err'
-                            }`}
-                          >
-                            {busy ? (
-                              <BrandSpinner size={10} color="var(--err)" />
-                            ) : confirming ? (
-                              t('storageShadowRepoDeleteConfirm')
-                            ) : (
-                              t('storageShadowRepoDelete')
-                            )}
-                          </button>
-                          {confirming && !busy && (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDelete(null)}
-                              className="inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] text-ink-faint transition hover:bg-bg-hover hover:text-ink"
-                            >
-                              {t('storageShadowRepoDeleteCancel')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {confirming && repo.status === 'active' && (
-                        <div className="mt-1 text-[10.5px] leading-4 text-warn">
-                          {t('storageShadowRepoDeleteActiveWarn', { n: repo.activeSessions })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
-          )}
         </>
       )}
       {scanErr && <div className="mt-2 text-[11px] leading-5 text-err">{scanErr}</div>}
