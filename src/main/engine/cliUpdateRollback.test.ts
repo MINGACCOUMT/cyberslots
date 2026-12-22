@@ -25,7 +25,10 @@ vi.mock('./cliUpdateDiscovery', async (orig) => {
   return {
     ...actual,
     npmGlobalPrefix: () => state.npmPrefix,
+    npmGlobalPrefixAsync: async () => state.npmPrefix,
     npmRegistry: () => 'https://registry.npmjs.org',
+    npmRegistryAsync: async () => 'https://registry.npmjs.org',
+    npmCacheDirAsync: async () => process.env.npm_config_cache?.trim() || `${state.npmPrefix}/.npm-cache`,
     latestFor: vi.fn(async () => ({ value: '9.9.9' })),
     locateNpmAnchor: (candidates: string[]) => {
       const hit = candidates.find((c) => c.includes('node_modules'));

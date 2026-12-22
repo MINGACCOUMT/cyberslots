@@ -19,7 +19,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EngineEvent } from '@shared/types';
 import { filterLocations } from '@shared/virtualPath';
@@ -56,6 +56,31 @@ interface FakeTransport extends OmpTransportLike {
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Windows 下 ompSpawnEnvAsync 会用 spawn 调 powershell 读用户级环境；给受控空应答避免误伤真实 spawn 断言。 */
+function makePowerShellEnvChild() {
+  const child = new EventEmitter() as EventEmitter & {
+    stdout: EventEmitter & { setEncoding: (enc?: string) => void };
+    kill: () => void;
+  };
+  child.stdout = Object.assign(new EventEmitter(), { setEncoding: () => undefined });
+  child.kill = () => undefined;
+  queueMicrotask(() => {
+    child.stdout.emit('data', '{}');
+    child.emit('close', 0);
+  });
+  return child;
+}
+
+beforeEach(() => {
+  ompSharedResolve.resetOmpUserEnvCacheForTest();
+  spawnState.spawn.mockReset();
+  spawnState.spawn.mockImplementation((command: unknown) =>
+    typeof command === 'string' && /powershell(?:\.exe)?$/i.test(command)
+      ? makePowerShellEnvChild()
+      : undefined,
+  );
+});
 
 const adapters: OmpAdapter[] = [];
 

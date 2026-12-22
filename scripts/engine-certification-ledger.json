@@ -3627,7 +3627,7 @@
         "steer",
         "subagent"
       ],
-      "evidenceSha256": "a38af969b898a90b3bead4a48a07033e765fb3e0950cec19577800845195a24a",
+      "evidenceSha256": "8e2518fa94c67ea571ad31129bc6901ac08b2c042aac9583611f194015de8339",
       "recordedAt": "2026-12-20T12:27:51.420Z",
       "engineVersionSource": "probe",
       "sanitizerPolicy": "wire-sanitize-v2",

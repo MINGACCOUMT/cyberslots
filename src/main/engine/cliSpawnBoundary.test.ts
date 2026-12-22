@@ -29,6 +29,12 @@ vi.mock('./npmGlobal', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./npmGlobal')>();
   return { ...actual, newestNpmPackage: () => undefined, npmNodeModulesRoots: () => [] };
 });
+// 本文件只验证 shell 选项透传；隔离 Windows 用户环境变量异步探测（powershell spawn），
+// 避免其额外 spawn 干扰 spawnMock 的调用次数/顺序断言。
+vi.mock('./omp/identity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./omp/identity')>();
+  return { ...actual, ompSpawnEnvAsync: async () => ({ ...process.env }) };
+});
 
 interface VirtualFile {
   text?: string;

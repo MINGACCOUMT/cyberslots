@@ -21,6 +21,11 @@ import {
   resetOmpCatalogCacheForTest,
 } from './resolveOmp';
 
+const isPowerShellSpawn = (command: unknown): boolean =>
+  typeof command === 'string' && /powershell(?:\.exe)?$/i.test(command);
+
+const ompSpawnCalls = () => spawnMock.mock.calls.filter(([command]) => !isPowerShellSpawn(command)).length;
+
 function makeFakeChild(result: { stdout?: string; stderr?: string; exitCode?: number }) {
   const child = new EventEmitter() as EventEmitter & {
     stdout: EventEmitter & { setEncoding: () => void };
@@ -52,52 +57,65 @@ describe('fetchOmpCatalogCached — 失败冷却与刷新绕过', () => {
   });
 
   it('无凭据失败后在 60s 冷却期内复用失败结果且不重复 spawn/warn，到期自动重探', async () => {
-    spawnMock.mockImplementation(() => makeFakeChild({ stderr: 'error: not logged in', exitCode: 1 }));
+    spawnMock.mockImplementation((command: unknown) =>
+      isPowerShellSpawn(command)
+        ? makeFakeChild({ stdout: '{}', exitCode: 0 })
+        : makeFakeChild({ stderr: 'error: not logged in', exitCode: 1 }),
+    );
 
     const first = await fetchOmpCatalogCached(false);
     expect(first.models).toEqual([]);
     expect(first.error).toContain('not logged in');
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(ompSpawnCalls()).toBe(1);
     expect(logWarnMock).toHaveBeenCalledTimes(1);
 
     // 冷却期内再次非 force 调用：直接返回缓存失败结果，不再 spawn / 不再 warn
     await vi.advanceTimersByTimeAsync(OMP_CATALOG_FAIL_TTL_MS - 1_000);
     const second = await fetchOmpCatalogCached(false);
     expect(second).toEqual(first);
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(ompSpawnCalls()).toBe(1);
     expect(logWarnMock).toHaveBeenCalledTimes(1);
 
     // 超过 60s 冷却窗后再次调用：重新探测
     await vi.advanceTimersByTimeAsync(1_500);
     await fetchOmpCatalogCached(false);
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(ompSpawnCalls()).toBe(2);
     expect(logWarnMock).toHaveBeenCalledTimes(2);
   });
 
   it('force=true 与 invalidateOmpCatalogFailureCache() 均绕过失败冷却，成功后清除失败态', async () => {
-    spawnMock.mockImplementationOnce(() => makeFakeChild({ stderr: 'error: no credentials', exitCode: 1 }));
+    const okPayload = JSON.stringify([{ selector: 'deepseek/deepseek-chat', provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }]);
+    const replies: Array<{ stdout?: string; stderr?: string; exitCode?: number }> = [
+      { stderr: 'error: no credentials', exitCode: 1 },
+      { stdout: okPayload, exitCode: 0 },
+      { stderr: 'error: temp fail', exitCode: 1 },
+      { stdout: okPayload, exitCode: 0 },
+    ];
+    spawnMock.mockImplementation((command: unknown) => {
+      if (isPowerShellSpawn(command)) return makeFakeChild({ stdout: '{}', exitCode: 0 });
+      const reply = replies.shift();
+      if (!reply) throw new Error('unexpected extra omp spawn');
+      return makeFakeChild(reply);
+    });
+
     const failed = await fetchOmpCatalogCached(false);
     expect(failed.error).toContain('no credentials');
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(ompSpawnCalls()).toBe(1);
 
     // force=true 立即绕过冷却；这次返回有效目录并清掉失败缓存
-    const okPayload = JSON.stringify([{ selector: 'deepseek/deepseek-chat', provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }]);
-    spawnMock.mockImplementationOnce(() => makeFakeChild({ stdout: okPayload, exitCode: 0 }));
     const forcedOk = await fetchOmpCatalogCached(true);
     expect(forcedOk.error).toBeUndefined();
     expect(forcedOk.models).toHaveLength(1);
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(ompSpawnCalls()).toBe(2);
 
     // 再次失败后，显式 invalidateOmpCatalogFailureCache 立即放行非 force 重探
     resetOmpCatalogCacheForTest();
-    spawnMock.mockImplementationOnce(() => makeFakeChild({ stderr: 'error: temp fail', exitCode: 1 }));
     await fetchOmpCatalogCached(false);
-    expect(spawnMock).toHaveBeenCalledTimes(3);
+    expect(ompSpawnCalls()).toBe(3);
 
     invalidateOmpCatalogFailureCache();
-    spawnMock.mockImplementationOnce(() => makeFakeChild({ stdout: okPayload, exitCode: 0 }));
     const recovered = await fetchOmpCatalogCached(false);
     expect(recovered.models).toHaveLength(1);
-    expect(spawnMock).toHaveBeenCalledTimes(4);
+    expect(ompSpawnCalls()).toBe(4);
   });
 });

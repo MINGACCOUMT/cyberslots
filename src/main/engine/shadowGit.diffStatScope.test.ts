@@ -157,13 +157,18 @@ describe('ShadowGit.diffStat 路径限定', () => {
     const hash = await git.snapshot(invalidRoot);
     expect(hash).toBeTruthy();
 
+    // 统一暂存入口会过滤越界路径（../outside.txt 不再由 git add 报错）；改为损坏影子
+    // index 触发真实 git add 失败，钉住 add 阶段失败仍判 ok=false 且错误正文保留 add 段。
+    const gitdir = join(userData, 'shadow-git', ShadowGit.repoNameFor(invalidRoot));
+    writeFileSync(join(gitdir, 'index'), 'not-a-valid-git-index');
+
     const errors: string[] = [];
     const onEvent = (event: ShadowGitAllEvent): void => {
       if (event.scope === 'diff' && event.status === 'error') errors.push(event.error ?? '');
     };
     shadowEventBus.on('shadow-git-event', onEvent);
     try {
-      const result = await git.diffStatChecked(invalidRoot, hash!, ['normal.txt', '../outside.txt']);
+      const result = await git.diffStatChecked(invalidRoot, hash!, ['normal.txt']);
       expect(result.ok).toBe(false);
     } finally {
       shadowEventBus.off('shadow-git-event', onEvent);

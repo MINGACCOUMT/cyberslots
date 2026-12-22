@@ -150,6 +150,13 @@ function QuestionPin({
         zeroRebuildCountRef.current = 0;
       }
     }
+    // 挂载首帧 / 隐藏容器 / jsdom 尚未注入布局时全部条目为 0×0：不能把「未测量」误判为
+    // 已滚出顶缘（offsetTop+offsetHeight=0 < scrollTop+8），否则会在顶部闪出幽灵提问胶囊。
+    if (table.length > 0 && table.every((e) => e.offsetTop === 0 && e.offsetHeight === 0)) {
+      setPinned(null);
+      setPush(0);
+      return;
+    }
     const line = scroller.scrollTop + 8;
     let lo = 0;
     let hi = table.length - 1;
@@ -157,7 +164,7 @@ function QuestionPin({
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const entry = table[mid]!;
-      if (entry.offsetTop + entry.offsetHeight < line) {
+      if ((entry.offsetTop !== 0 || entry.offsetHeight !== 0) && entry.offsetTop + entry.offsetHeight < line) {
         idx = mid;
         lo = mid + 1;
       } else {

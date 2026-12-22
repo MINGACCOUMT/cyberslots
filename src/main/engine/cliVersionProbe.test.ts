@@ -414,9 +414,10 @@ describe('cliVersionProbe 状态机', () => {
       cacheKey: (k) => k,
       resolve: (k) => ({
         command: process.execPath,
-        args: ['-e', k === 'ok' ? 'console.log("1.2.3")' : 'setTimeout(() => {}, 2000)'],
+        args: ['-e', k === 'ok' ? 'console.log("1.2.3")' : 'setTimeout(() => {}, 5000)'],
       }),
-      timeoutMs: 60,
+      // Windows CI 上 node 冷启动可能 >60ms；放宽超时让成功分支稳定完成，慢探测用 5s 脚本保证超时。
+      timeoutMs: 1500,
       parse: (out) => out.trim() || undefined,
     });
     const preAborted = new AbortController();
@@ -439,9 +440,10 @@ describe('cliVersionProbe 状态机', () => {
       cacheKey: (p) => p?.trim() ?? '',
       resolve: (p) => ({
         command: process.execPath,
-        args: ['-e', p ? 'setTimeout(() => {}, 2000)' : 'console.log("")'],
+        args: ['-e', p ? 'setTimeout(() => {}, 5000)' : 'console.log("")'],
       }),
-      timeoutMs: 60,
+      // 同上：给成功分支留足 Windows CI 的 node 启动时间，慢探测仍必超时。
+      timeoutMs: 1500,
       parse: (out) => out.trim() || undefined,
     });
     // 1. 自定义路径探测超时 → 仅 '/custom/cli' 记为 inconclusive，显式传 undefined 仍为 false

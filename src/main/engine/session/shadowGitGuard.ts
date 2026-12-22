@@ -11,6 +11,7 @@ import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import { writeJsonAtomicSync } from '../../util/atomicFile';
 import { isPathWithin, isSamePath, pathKeyOf } from '../../util/pathFlavor';
+import { canonicalPathOrAncestorOf } from '../../util/pathIdentity';
 import type { KeepHashMode } from '../changeTrackerHistorical';
 import type { ShadowGitAllEvent } from '../shadowGitObserver';
 import { shadowRepoNameFor } from '../shadowGitStaging';
@@ -131,9 +132,13 @@ export async function isDeadManagedWorktree(
   const realWtBase = await realpath(wtBase).catch(async () =>
     join(await realpath(userDataDir).catch(() => resolve(userDataDir)), 'worktrees'),
   );
+  // 目标 worktree 可能已不存在，realpath 需沿最近存在祖先解析（Windows 8.3 短路径如
+  // RUNNER~1 与 realWtBase 的长路径写法不同，纯词法比较会漏判）。
+  const canonicalRoot = canonicalPathOrAncestorOf(root);
   const underWt =
     (isPathWithin(root, wtBase) && !isSamePath(root, wtBase)) ||
-    (isPathWithin(root, realWtBase) && !isSamePath(root, realWtBase));
+    (isPathWithin(root, realWtBase) && !isSamePath(root, realWtBase)) ||
+    (isPathWithin(canonicalRoot, realWtBase) && !isSamePath(canonicalRoot, realWtBase));
   if (!underWt) return false;
   const resolvedRoot = resolve(root);
   try {
