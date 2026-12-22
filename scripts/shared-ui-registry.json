@@ -330,6 +330,20 @@
       "exports": ["ModelPillLabel"],
       "wrapperBudget": { "lines": 4, "statements": 1, "tokens": 30 },
       "copyRunTokens": 40
+    },
+    {
+      "name": "ModelLoadingRow",
+      "shared": "src/shared-ui/components/ModelLoadingRow.tsx",
+      "desktop": "src/renderer/src/components/ModelLoadingRow.tsx",
+      "mobile": "mobile/src/components/ModelLoadingRow.tsx",
+      "exports": ["ModelLoadingRow"],
+      "defaultExport": "ModelLoadingRow",
+      "adapter": {
+        "desktop": "memo 适配器：useT 注入默认 ocModelLoading（支持 label 覆盖）与桌面 BrandSpinner（./brand）",
+        "mobile": "memo 适配器：useT 注入默认 loading（支持 label 覆盖）与移动 BrandSpinner（./BrandSpinner），固定 list-compact 变体"
+      },
+      "wrapperBudget": { "lines": 40, "statements": 8, "tokens": 160 },
+      "copyRunTokens": 40
     }
   ]
 }

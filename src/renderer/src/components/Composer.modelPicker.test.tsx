@@ -21,7 +21,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionMeta } from '@shared/types';
 
 import { useChatStore, type SessionUiState } from '../store/chatStore';
+import { resetAntigravityCatalogLoaderForTest } from '../store/antigravityCatalogLoader';
+import {
+  resetDshCatalogLoaderForTest,
+  resetOmpCatalogLoaderForTest,
+  resetOpencodeCatalogLoaderForTest,
+} from '../store/chatStoreCatalogInit';
 import { resetEngineConfigsSnapshotForTest, setEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
+import { resetPiCatalogLoaderForTest } from '../store/piCatalogLoader';
 import { ModelPicker } from './Composer';
 
 const SID = 's1';
@@ -219,7 +226,7 @@ describe('ModelPicker claude 网关映射展示', () => {
       expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(false);
       expect(document.body.textContent).toContain('k3.1-pro（Opus）');
     } finally {
-      root.unmount();
+      act(() => root.unmount());
       container.remove();
     }
   });
@@ -297,17 +304,20 @@ describe('ModelPicker Codex 跨 Provider 启动加载态', () => {
         document.querySelector('[data-codex-provider-tab="other"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
       expect(document.querySelector('[data-model-option="other/model"]')?.hasAttribute('disabled')).toBe(false);
+      expect(document.querySelector('[data-model-loading]')).toBeNull();
 
       await act(async () => {
         document.querySelector('[data-codex-provider-tab="openai"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
       expect(document.querySelector('[data-model-option="gpt-current"]')?.hasAttribute('disabled')).toBe(true);
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
     } finally {
-      root.unmount();
+      act(() => root.unmount());
       container.remove();
       resetEngineConfigsSnapshotForTest();
     }
   });
+
 });
 
 describe('ModelPicker 触发胶囊不挂子代理角标', () => {
@@ -1203,5 +1213,501 @@ describe('ModelPicker opencode 默认模型解析与目录入口（C1）', () =>
 
     root.unmount();
     container.remove();
+  });
+});
+
+describe('ModelPicker 全引擎启动期与异步目录统一加载态', () => {
+  let originalCyberslots: unknown;
+  let originalMatchMedia: typeof window.matchMedia;
+  let deferredResolvers: Array<() => void> = [];
+
+  const createDeferred = <T,>(fallback: T): (() => Promise<T>) =>
+    vi.fn(
+      () =>
+        new Promise<T>((resolve) => {
+          deferredResolvers.push(() => resolve(fallback));
+        }),
+    );
+
+  beforeEach(() => {
+    originalCyberslots = (window as unknown as { cyberslots?: unknown }).cyberslots;
+    originalMatchMedia = window.matchMedia;
+    deferredResolvers = [];
+    resetPiCatalogLoaderForTest();
+    resetAntigravityCatalogLoaderForTest();
+    resetOmpCatalogLoaderForTest();
+    resetOpencodeCatalogLoaderForTest();
+    resetDshCatalogLoaderForTest();
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as never;
+    Object.assign(window, {
+      cyberslots: {
+        ompCatalogGet: createDeferred({ models: [] }),
+        opencodeCatalogGet: createDeferred({ models: [], defaults: {} }),
+        dshCatalogGet: createDeferred({ models: [], presets: [] }),
+        kimiCatalogGet: createDeferred([]),
+        piCatalogGet: createDeferred({ models: [] }),
+        antigravityCatalogGet: createDeferred({ models: [] }),
+      },
+    });
+  });
+
+  afterEach(async () => {
+    for (const resolve of deferredResolvers.splice(0)) resolve();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    resetPiCatalogLoaderForTest();
+    resetAntigravityCatalogLoaderForTest();
+    resetOmpCatalogLoaderForTest();
+    resetOpencodeCatalogLoaderForTest();
+    resetDshCatalogLoaderForTest();
+    resetEngineConfigsSnapshotForTest();
+    (window as unknown as { cyberslots?: unknown }).cyberslots = originalCyberslots;
+    window.matchMedia = originalMatchMedia;
+    document.body.innerHTML = '';
+    useChatStore.setState({
+      sessions: [],
+      ui: {},
+      ompCatalog: null,
+      ompCatalogLoading: false,
+      opencodeCatalog: null,
+      opencodeCatalogLoading: false,
+      dshCatalog: null,
+      dshCatalogLoading: false,
+      kimiCatalog: [],
+      kimiCatalogLoading: false,
+      piModels: [],
+      piCatalogLoading: false,
+      antigravitySlotModels: {},
+      antigravityActiveSlotModels: [],
+      antigravityCatalogLoading: {},
+      codexCatalog: [],
+      codexProviderCatalogs: {},
+      codexProviderCatalogLoading: {},
+      efforts: {},
+      activeSessionId: null,
+    });
+  });
+
+  it('全 8 引擎在 status=starting 且无 modelId/运行时候选时统一渲染可点击加载按钮，展开可见加载行', async () => {
+    const engines = ['claude', 'codex', 'kimi', 'opencode', 'omp', 'pi', 'dsh', 'antigravity'] as const;
+    for (const engine of engines) {
+      useChatStore.setState({
+        sessions: [{ ...meta(), engine, modelId: '', status: 'starting' }],
+        ui: { [SID]: emptyUi() },
+        ompCatalog: null,
+        ompCatalogLoading: false,
+        opencodeCatalog: null,
+        opencodeCatalogLoading: false,
+        dshCatalog: null,
+        dshCatalogLoading: false,
+        kimiCatalog: [],
+        kimiCatalogLoading: false,
+        codexCatalog: [],
+        piModels: [],
+        antigravityActiveSlotModels: [],
+        antigravitySlotModels: {},
+      });
+      const { container, root } = mountPicker();
+      try {
+        await act(async () => {
+          root.render(<ModelPicker sessionId={SID} />);
+        });
+        const loadingBtn = container.querySelector<HTMLButtonElement>('button[data-model-loading-trigger]');
+        expect(loadingBtn, `${engine} 启动期空模型应显示可点击加载按钮`).not.toBeNull();
+        expect(loadingBtn?.getAttribute('role')).toBeNull();
+        expect(loadingBtn?.getAttribute('aria-haspopup')).toBe('menu');
+        expect(loadingBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(loadingBtn?.querySelector('.brand-sparkle'), `${engine} 加载按钮应含 BrandSpinner`).not.toBeNull();
+        expect(document.querySelectorAll('[role="status"]')).toHaveLength(1);
+        await act(async () => {
+          loadingBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        });
+        expect(loadingBtn?.getAttribute('aria-expanded')).toBe('true');
+        const statusNodes = document.querySelectorAll('[role="status"]');
+        expect(statusNodes).toHaveLength(1);
+        const loadingRow = document.querySelector<HTMLElement>('div[data-model-loading][role="status"][aria-live="polite"]');
+        expect(loadingRow?.textContent, `${engine} 点击加载按钮应展开加载行`).toContain('模型加载中…');
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+        document.body.innerHTML = '';
+      }
+    }
+  });
+
+  it('无目录加载态时仅 starting+空 modelId 显示加载按钮，idle/closed/error 保持空白', async () => {
+    for (const status of ['starting', 'idle', 'closed', 'error'] as const) {
+      useChatStore.setState({
+        sessions: [{ ...meta(), engine: 'claude', modelId: '', status }],
+        ui: { [SID]: emptyUi() },
+      });
+      const { container, root } = mountPicker();
+      try {
+        await act(async () => {
+          root.render(<ModelPicker sessionId={SID} />);
+        });
+        if (status === 'starting') {
+          expect(container.querySelector('button[data-model-loading-trigger]')).not.toBeNull();
+        } else {
+          expect(container.textContent).toBe('');
+          expect(container.querySelector('button[data-model-loading-trigger]')).toBeNull();
+        }
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+        document.body.innerHTML = '';
+      }
+    }
+  });
+
+  it('Claude 在 starting 且 modelId 为空时展示加载按钮，models.update 到达后切换为可选列表', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'claude', modelId: '', status: 'starting' }],
+      ui: { [SID]: emptyUi() },
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      expect(container.querySelector('button[data-model-loading-trigger]')).not.toBeNull();
+      await act(async () => {
+        useChatStore.setState({
+          sessions: [{ ...meta(), engine: 'claude', modelId: 'sonnet', status: 'idle' }],
+          ui: { [SID]: { ...emptyUi(), models: { current: 'sonnet', available: ['sonnet', 'opus'] } } },
+        });
+      });
+      expect(container.querySelector('button[data-model-loading-trigger]')).toBeNull();
+      expect(container.textContent).toContain('Sonnet');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('DSH 异步目录加载（含空目录未拉取/强刷在途/已失败不加载）与仪表盘、子代理 footer 加载行均正确呈现', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'dsh', modelId: 'deepseek/chat', status: 'idle' }],
+      ui: { [SID]: emptyUi() },
+      dshCatalog: null,
+      dshCatalogLoading: true,
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      const trigger = container.querySelector('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      // dashboard 视图 footer 加载行
+      const dashFooter = document.querySelector<HTMLElement>('[data-model-loading]');
+      expect(dashFooter?.className).toContain('px-3 py-2 text-[11px]');
+
+      // 进入 models 视图：加载行可见且不与 ocNoMatch 并存
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+      expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(false);
+      expect(document.body.textContent).not.toContain('无匹配模型');
+
+      // 已有目录但强制刷新在途：仍展示非阻断加载行
+      await act(async () => {
+        useChatStore.setState({
+          dshCatalog: {
+            models: [{ slug: 'deepseek/chat', provider: 'deepseek', model: 'chat', displayName: 'DeepSeek Chat' }],
+            presets: [{ id: 'standard' }],
+          } as never,
+          dshCatalogLoading: true,
+        });
+      });
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+      expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(false);
+      expect(document.body.textContent).toContain('DeepSeek Chat');
+
+      // 完成后加载行消失
+      await act(async () => {
+        useChatStore.setState({ dshCatalogLoading: false });
+      });
+      expect(document.querySelector('[data-model-loading]')).toBeNull();
+
+      // 失败兜底结算（非 null + error）且未在加载：不永久转圈
+      await act(async () => {
+        useChatStore.setState({
+          dshCatalog: { models: [], presets: [{ id: 'standard' }, { id: 'minimal' }], error: 'boom' } as never,
+          dshCatalogLoading: false,
+        });
+      });
+      expect(document.querySelector('[data-model-loading]')).toBeNull();
+
+      // 尚未拉取（dshCatalog === null 且未设 loading）：treatUnloadedAsLoading=true 下仍呈加载态
+      await act(async () => {
+        useChatStore.setState({ dshCatalog: null, dshCatalogLoading: false });
+      });
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('子代理视图在加载中时同样渲染 footer 变体加载行', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'codex', modelId: 'gpt-5', status: 'starting' }],
+      ui: { [SID]: emptyUi() },
+      codexCatalog: [{ slug: 'gpt-5', displayName: 'GPT-5' }] as never,
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      await act(async () => {
+        container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const subagentRow = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent ?? '').includes('子代理模型'),
+      )!;
+      await act(async () => {
+        subagentRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const footer = document.querySelector<HTMLElement>('[data-model-loading]');
+      expect(footer).not.toBeNull();
+      expect(footer?.className).toContain('px-3 py-2 text-[11px]');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('DSH 在 starting 且已有静态目录/未到 models.update 时展示非阻断加载行', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'dsh', modelId: '', status: 'starting' }],
+      ui: { [SID]: emptyUi() },
+      dshCatalog: {
+        models: [
+          { slug: 'deepseek/chat', provider: 'deepseek', model: 'chat', displayName: 'DeepSeek Chat' },
+          { slug: 'deepseek/reasoner', provider: 'deepseek', model: 'reasoner', displayName: 'DeepSeek Reasoner' },
+        ],
+        presets: [{ id: 'standard' }],
+      } as never,
+      dshCatalogLoading: false,
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      const trigger = container.querySelector('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+      expect(document.querySelectorAll('[data-model-option]')).toHaveLength(2);
+      expect(
+        Array.from(document.querySelectorAll('[data-model-option]')).every((el) => !el.hasAttribute('disabled')),
+      ).toBe(true);
+
+      await act(async () => {
+        useChatStore.setState({
+          sessions: [{ ...meta(), engine: 'dsh', modelId: 'deepseek/chat', status: 'idle' }],
+          ui: {
+            [SID]: {
+              ...emptyUi(),
+              models: { current: 'deepseek/chat', available: ['deepseek/chat', 'deepseek/reasoner'] },
+            },
+          },
+        });
+      });
+      expect(document.querySelector('[data-model-loading]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('OMP 与 OpenCode 在 idle/closed/error 且目录已落盘但运行时候选为空时不永久转圈', async () => {
+    for (const status of ['idle', 'closed', 'error'] as const) {
+      for (const engine of ['omp', 'opencode'] as const) {
+        useChatStore.setState({
+          sessions: [{ ...meta(), engine, modelId: 'p/a', status }],
+          ui: { [SID]: emptyUi() },
+          ompCatalog: engine === 'omp' ? ({ models: [{ slug: 'p/a', provider: 'p', modelID: 'a' }] } as never) : null,
+          ompCatalogLoading: false,
+          opencodeCatalog: engine === 'opencode' ? ({ models: [{ slug: 'p/a', providerID: 'p', modelID: 'a' }], defaults: {} } as never) : null,
+          opencodeCatalogLoading: false,
+        });
+        const { container, root } = mountPicker();
+        try {
+          await act(async () => {
+            root.render(<ModelPicker sessionId={SID} />);
+          });
+          const trigger = container.querySelector('button')!;
+          await act(async () => {
+            trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          });
+          const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+          await act(async () => {
+            mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          });
+          expect(document.querySelector('[data-model-loading]'), `${engine}/${status} 已结算不应恒亮`).toBeNull();
+        } finally {
+          act(() => root.unmount());
+          container.remove();
+          document.body.innerHTML = '';
+        }
+      }
+    }
+  });
+
+  it('Codex 切换至加载中的空 Provider 时使用统一 ModelLoadingRow 且不重复展示 switcher 转圈或空文案', async () => {
+    setEngineConfigsSnapshot({
+      codex: {
+        installed: true,
+        home: '',
+        configPath: '',
+        exists: true,
+        activeProvider: 'openai',
+        authMode: 'apiKey',
+        requiresOpenaiAuth: false,
+        providers: [
+          { id: 'pending-p', name: 'PendingP', baseUrl: 'https://pending.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+        ],
+        catalogModels: [{ slug: 'gpt-5', displayName: 'GPT-5' }],
+      },
+      kimi: { providers: [] },
+      claude: {},
+    } as never);
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'codex', modelId: 'gpt-5', status: 'idle' }],
+      ui: { [SID]: emptyUi() },
+      codexCatalog: [{ slug: 'gpt-5', displayName: 'GPT-5' }] as never,
+      codexProviderCatalogs: {},
+      codexProviderCatalogLoading: { 'pending-p': true },
+      loadCodexProviderCatalog: vi.fn(async () => null),
+      maybeRefreshEngineConfigs: vi.fn(async () => undefined),
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      await act(async () => {
+        container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        document.querySelector('[data-codex-provider-tab="pending-p"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const rows = document.querySelectorAll('[data-model-loading]');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.textContent).toContain('正在获取该 Provider 模型列表…');
+      expect(document.querySelector('[data-codex-provider-switcher] .brand-sparkle')).toBeNull();
+      expect(document.body.textContent).not.toContain('无匹配模型');
+      // 空目录加载中仍允许输入并使用自定义模型 ID
+      const input = document.querySelector<HTMLInputElement>('input[type="text"]');
+      expect(input).toBeTruthy();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(input!, 'my-custom-pending');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(document.body.textContent).toContain('使用模型：my-custom-pending');
+      expect(document.querySelectorAll('[data-model-loading]')).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('Codex 切换至 authUnknown Provider 时点击模型会真实调用 switchSessionProvider（与移动端对齐）', async () => {
+    const switchSessionProvider = vi.fn(async () => true);
+    setEngineConfigsSnapshot({
+      codex: {
+        installed: true,
+        home: '',
+        configPath: '',
+        exists: true,
+        activeProvider: 'openai',
+        authMode: 'unknown',
+        authProbeState: 'unknown',
+        requiresOpenaiAuth: true,
+        providers: [
+          { id: 'custom-p', name: 'CustomP', baseUrl: 'https://custom.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+        ],
+        catalogModels: [{ slug: 'c-model-1', displayName: 'C Model 1' }],
+      },
+      kimi: { providers: [] },
+      claude: {},
+    } as never);
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'codex', modelId: 'c-model-1', codexProviderId: 'custom-p', status: 'idle' } as never],
+      ui: { [SID]: emptyUi() },
+      codexCatalog: [{ slug: 'c-model-1', displayName: 'C Model 1' }] as never,
+      codexProviderCatalogs: {
+        openai: {
+          providerId: 'openai',
+          providerLabel: 'OpenAI',
+          ready: true,
+          source: 'probe',
+          models: [{ slug: 'gpt-5', displayName: 'GPT-5' }],
+        },
+      } as never,
+      codexProviderCatalogLoading: {},
+      loadCodexProviderCatalog: vi.fn(async () => null),
+      switchSessionProvider: switchSessionProvider as never,
+      maybeRefreshEngineConfigs: vi.fn(async () => undefined),
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      await act(async () => {
+        container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        document.querySelector('[data-codex-provider-tab="openai"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const modelBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('GPT-5'));
+      expect(modelBtn).toBeTruthy();
+      await act(async () => {
+        modelBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(switchSessionProvider).toHaveBeenCalledWith({
+        sessionId: SID,
+        providerId: 'openai',
+        modelId: 'gpt-5',
+        confirmRebuild: true,
+      });
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 });

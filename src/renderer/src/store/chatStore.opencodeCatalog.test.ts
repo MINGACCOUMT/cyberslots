@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpencodeCatalog, OpencodeIntegrationsSnapshot } from '@shared/types';
 
 import { useChatStore } from './chatStore';
+import { resetOpencodeCatalogLoaderForTest } from './chatStoreCatalogInit';
 
 /** 残缺目录：只有内置 provider（用户自加模型缺席）。 */
 const PARTIAL: OpencodeCatalog = {
@@ -55,12 +56,18 @@ function stubIpc(result: OpencodeCatalog | (() => OpencodeCatalog)): void {
   };
 }
 
+let prevCyberslots: unknown;
+
 beforeEach(() => {
-  useChatStore.setState({ opencodeCatalog: null, opencodeIntegrations: null });
+  prevCyberslots = (window as unknown as { cyberslots?: unknown }).cyberslots;
+  resetOpencodeCatalogLoaderForTest();
+  useChatStore.setState({ opencodeCatalog: null, opencodeCatalogLoading: false, opencodeIntegrations: null });
 });
 
 afterEach(() => {
-  useChatStore.setState({ opencodeCatalog: null, opencodeIntegrations: null });
+  resetOpencodeCatalogLoaderForTest();
+  (window as unknown as { cyberslots?: unknown }).cyberslots = prevCyberslots;
+  useChatStore.setState({ opencodeCatalog: null, opencodeCatalogLoading: false, opencodeIntegrations: null });
   vi.restoreAllMocks();
 });
 
@@ -245,5 +252,102 @@ describe('loadOpencodeCatalog 就绪判据（契约 173）', () => {
     rejectStale(new Error('late stale failure'));
     await pStale;
     expect(useChatStore.getState().opencodeIntegrations).toEqual(initialSnap);
+  });
+
+  it('★ loadOpencodeCatalog 维护 opencodeCatalogLoading，支持在途去重、失败复位与并发 force 序号守卫', async () => {
+    let resolveFirst!: (c: OpencodeCatalog) => void;
+    let resolveSecond!: (c: OpencodeCatalog) => void;
+    const opencodeCatalogGet = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<OpencodeCatalog>((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise<OpencodeCatalog>((r) => { resolveSecond = r; }))
+      .mockRejectedValueOnce(new Error('oc down'));
+    Object.assign(window, { cyberslots: { opencodeCatalogGet } });
+
+    const p1 = useChatStore.getState().loadOpencodeCatalog(false);
+    const p1Dup = useChatStore.getState().loadOpencodeCatalog(false);
+    expect(opencodeCatalogGet).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(true);
+
+    const p2 = useChatStore.getState().loadOpencodeCatalog(true);
+    resolveFirst(PARTIAL);
+    await Promise.all([p1, p1Dup]);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(true);
+    expect(useChatStore.getState().opencodeCatalog).toBeNull();
+
+    resolveSecond(COMPLETE);
+    await p2;
+    expect(useChatStore.getState().opencodeCatalog).toEqual(COMPLETE);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+
+    await useChatStore.getState().loadOpencodeCatalog(true);
+    expect(useChatStore.getState().opencodeCatalog?.error).toContain('oc down');
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+  });
+
+  it('★ onOpencodeCatalogUpdated 在途忽略残缺/错误/settled:false 推送，有效推送立即收口并作废旧响应', async () => {
+    let onCatalogCb: ((c: OpencodeCatalog) => void) | undefined;
+    let resolveInflight!: (c: OpencodeCatalog) => void;
+    const explicit: Record<string, unknown> = {
+      opencodeCatalogGet: vi.fn(() => new Promise<OpencodeCatalog>((r) => { resolveInflight = r; })),
+      onOpencodeCatalogUpdated: (cb: (c: OpencodeCatalog) => void) => {
+        onCatalogCb = cb;
+        return () => undefined;
+      },
+      sessionList: async () => [],
+      settingsGet: async () => ({ browserUse: { enabled: false }, computerUse: false }),
+      outboxLoad: async () => ({}),
+      worktreePendingList: async () => [],
+      engineConfigsGet: async () => ({}),
+      compatAuditGet: async () => ({ entries: [] }),
+    };
+    (window as unknown as { cyberslots: unknown }).cyberslots = new Proxy(explicit, {
+      get(target, prop: string | symbol) {
+        if (typeof prop === 'string' && prop in target) return target[prop];
+        if (typeof prop === 'string' && prop.startsWith('on')) return () => () => undefined;
+        return async () => undefined;
+      },
+    });
+
+    await useChatStore.getState().init();
+    const p = useChatStore.getState().loadOpencodeCatalog(true);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(true);
+
+    onCatalogCb?.(PARTIAL);
+    onCatalogCb?.({ models: [], defaults: {}, settled: true });
+    onCatalogCb?.({ ...COMPLETE, error: 'bad' });
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(true);
+    expect(useChatStore.getState().opencodeCatalog).toBeNull();
+
+    onCatalogCb?.(COMPLETE);
+    expect(useChatStore.getState().opencodeCatalog).toEqual(COMPLETE);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+
+    resolveInflight(PARTIAL);
+    await p;
+    expect(useChatStore.getState().opencodeCatalog).toEqual(COMPLETE);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+  });
+
+  it('★ 桥缺失或同步抛错不得污染 opencodeCatalogInFlight 导致后续非 force 死锁', async () => {
+    (window as unknown as { cyberslots: unknown }).cyberslots = {};
+    await useChatStore.getState().loadOpencodeCatalog(false);
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+
+    const opencodeCatalogGet = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('sync boom');
+      })
+      .mockResolvedValueOnce(COMPLETE);
+    (window as unknown as { cyberslots: unknown }).cyberslots = { opencodeCatalogGet };
+
+    await useChatStore.getState().loadOpencodeCatalog(false);
+    expect(useChatStore.getState().opencodeCatalog?.error).toContain('sync boom');
+    expect(useChatStore.getState().opencodeCatalogLoading).toBe(false);
+
+    await useChatStore.getState().loadOpencodeCatalog(false);
+    expect(opencodeCatalogGet).toHaveBeenCalledTimes(2);
+    expect(useChatStore.getState().opencodeCatalog).toEqual(COMPLETE);
   });
 });

@@ -17,11 +17,13 @@ import { fmtCtxWindow } from '@shared/format';
 import { createEngineModelGroupResolver, enumerateRawEngineModelOptions, modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
 import { engineUsesOmpCatalog, engineUsesOpencodeCatalog } from '@shared/engines';
 import { buildEffectiveModelOptions, type ModelOption } from '@shared/modelCatalog';
+import { resolveModelListLoading } from '@shared/modelLoading';
 import { isSettingEffectBusy } from '@shared/settingSwitchEffect';
 import { CLAUDE_SUBAGENT_MODEL_SLUGS, isValidSubagentModel, subagentCapability } from '@shared/subagentCapabilities';
 import { mergedSubagentRoles } from '@shared/subagentPresets';
 import type { OpencodeModelEntry, SubagentRole } from '@shared/types';
 import { resolveEffectiveEffort, resolvePickedModelEfforts } from '../../effort';
+import { useEngineCatalogLoading } from '../../hooks/useEngineCatalogLoading';
 import { useMenuAnimation } from '../../hooks/useMenuAnimation';
 import { useT } from '../../i18n';
 import { antigravityModelsForSession } from '../../store/antigravityCatalogLoader';
@@ -102,10 +104,6 @@ export function useModelPickerState(sessionId: string) {
       void loadAntigravityCatalog(false, agyAccountSlot ?? 'active');
     }
   }, [agyCatalogEngine, agyAccountSlot, loadAntigravityCatalog]);
-  const ompLoading =
-    usesOmpCatalog && (!ompCatalog || (!uiModels?.available?.length && meta?.status !== 'closed' && meta?.status !== 'error'));
-  const ocLoading =
-    usesOpencodeCatalog && (!ocCatalog || (!uiModels?.available?.length && meta?.status !== 'closed' && meta?.status !== 'error'));
   // 思考深度（Effort）状态与数据源
   const override = useChatStore((s) => s.efforts[sessionId]);
   const cfgDefault = useChatStore((s) => s.codexDefaultEffort);
@@ -153,6 +151,12 @@ export function useModelPickerState(sessionId: string) {
     [meta?.engine, meta?.codexProviderId, engineSnap?.codex, codexProviderCatalogs, catalog, cfgDefault, codexDefaultModel],
   );
 
+  const catalogLoading = useEngineCatalogLoading(meta?.engine, {
+    scope: 'session',
+    slot: agyAccountSlot,
+    providerId: sessionPinnedNonDefaultCodex ? currentCodexProviderId : undefined,
+    treatUnloadedAsLoading: true,
+  });
   const catalogSlugs = sessionCodexCatalog.catalog.map((c) => c.slug);
   const { current, available, active: fallbackActive, currentFallbackOnly } = modelPickerFallback({
     engine: meta?.engine,
@@ -168,16 +172,38 @@ export function useModelPickerState(sessionId: string) {
     settings,
     dshCatalog,
   });
-  // 只有「明确启动中 + 唯一候选由 current 兜底合成」才禁用兜底项。
-  // 静态单模型目录、隐藏后单项、idle/running 等已有稳定状态的会话都不得被误判为在途加载。
-  const runtimeLoading = Boolean(current) && currentFallbackOnly && meta?.status === 'starting';
-  const modelLoading = ompLoading || ocLoading || runtimeLoading;
+  const modelLoadingState = resolveModelListLoading({
+    mode: 'local',
+    sessionStatus: meta?.status,
+    runtimeAvailableCount: uiModels?.available?.length ?? 0,
+    catalogLoading,
+    currentFallbackOnly,
+    hasCurrent: Boolean(current),
+  });
+  const modelLoading = modelLoadingState.showLoading;
+  const disableFallbackChoices = modelLoadingState.disableChoices;
   const [open, setOpen] = useState(false);
   const [cardView, setCardView] = useState<'dashboard' | 'models' | 'subagents'>('dashboard');
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState('');
   const [browsingProviderId, setBrowsingProviderId] = useState<string>(currentCodexProviderId);
+  const effectiveBrowsingProviderId = codexProviderScope?.effectiveMultiProvider
+    ? codexProviderScope.providers.some((p) => p.id === browsingProviderId)
+      ? browsingProviderId
+      : currentCodexProviderId
+    : '';
+  const shouldLoadBrowsingCodexCatalog = Boolean(
+    codexProviderScope?.effectiveMultiProvider &&
+      effectiveBrowsingProviderId &&
+      (effectiveBrowsingProviderId !== codexProviderScope.current || sessionPinnedNonDefaultCodex),
+  );
+
+  useEffect(() => {
+    if (!current && !available.length && !modelLoading && open) {
+      setOpen(false);
+    }
+  }, [current, available.length, modelLoading, open]);
 
   useEffect(() => {
     setBrowsingProviderId(currentCodexProviderId);
@@ -192,10 +218,16 @@ export function useModelPickerState(sessionId: string) {
   }, [open, currentCodexProviderId]);
 
   useEffect(() => {
-    if (open && cardView === 'models' && codexProviderScope?.effectiveMultiProvider && browsingProviderId) {
-      void loadCodexProviderCatalog(browsingProviderId);
+    if (effectiveBrowsingProviderId !== browsingProviderId) {
+      setBrowsingProviderId(effectiveBrowsingProviderId);
     }
-  }, [open, cardView, codexProviderScope?.effectiveMultiProvider, browsingProviderId, loadCodexProviderCatalog]);
+  }, [effectiveBrowsingProviderId, browsingProviderId]);
+
+  useEffect(() => {
+    if (open && cardView === 'models' && shouldLoadBrowsingCodexCatalog && effectiveBrowsingProviderId) {
+      void loadCodexProviderCatalog(effectiveBrowsingProviderId);
+    }
+  }, [open, cardView, shouldLoadBrowsingCodexCatalog, effectiveBrowsingProviderId, loadCodexProviderCatalog]);
 
   const btnRef = useRef<HTMLButtonElement>(null);
   const { menuOpen, leaving } = useMenuAnimation(open);
@@ -250,6 +282,7 @@ export function useModelPickerState(sessionId: string) {
         showProviderHost,
         claudeCustomBaseUrl,
         customFallbackLabel,
+        catalogPending: modelLoadingState.disableChoices,
         labelFor: (slug) => labelFor(slug),
         shortLabelFor: (slug) => labelFor(slug, true),
       }),
@@ -271,6 +304,7 @@ export function useModelPickerState(sessionId: string) {
       showProviderHost,
       claudeCustomBaseUrl,
       customFallbackLabel,
+      modelLoadingState.disableChoices,
       kimiModels,
       claudeLabels,
       lang,
@@ -425,16 +459,19 @@ export function useModelPickerState(sessionId: string) {
   ]);
 
   const activeBrowsingCatalog: CodexProviderCatalog | undefined =
-    codexProviderScope?.effectiveMultiProvider && browsingProviderId
-      ? codexProviderCatalogs?.[browsingProviderId]
+    codexProviderScope?.effectiveMultiProvider && effectiveBrowsingProviderId
+      ? codexProviderCatalogs?.[effectiveBrowsingProviderId]
       : undefined;
   const browsingDifferentProvider =
-    Boolean(codexProviderScope?.effectiveMultiProvider && browsingProviderId && browsingProviderId !== codexProviderScope.current);
+    Boolean(
+      codexProviderScope?.effectiveMultiProvider &&
+        effectiveBrowsingProviderId &&
+        effectiveBrowsingProviderId !== codexProviderScope.current,
+    );
 
   const modelChoices = (): ModelOption[] => {
     if (codexProviderScope?.effectiveMultiProvider && (browsingDifferentProvider || sessionPinnedNonDefaultCodex)) {
-      const catModels = activeBrowsingCatalog?.models ?? [];
-      const opts: ModelOption[] = catModels.map((entry) => {
+      const opts: ModelOption[] = (activeBrowsingCatalog?.models ?? []).map((entry) => {
         const image = entry.inputModalities?.includes('image') === true;
         const metaInfo =
           entry.contextWindow || image
@@ -464,11 +501,11 @@ export function useModelPickerState(sessionId: string) {
       pick(cleanModel);
       return true;
     }
-    const choice = codexProviderScope.providers.find((p) => p.id === browsingProviderId);
-    if (!choice || !choice.ready || choice.invalidReason) return false;
+    const choice = codexProviderScope.providers.find((p) => p.id === effectiveBrowsingProviderId);
+    if (!choice || (!choice.ready && !choice.authUnknown) || choice.invalidReason) return false;
     return switchSessionProvider({
       sessionId,
-      providerId: browsingProviderId,
+      providerId: effectiveBrowsingProviderId,
       modelId: cleanModel,
       confirmRebuild: true,
     });
@@ -479,7 +516,7 @@ export function useModelPickerState(sessionId: string) {
     current,
     available,
     modelLoading,
-    runtimeLoading,
+    disableFallbackChoices,
     open,
     setOpen,
     cardView,
@@ -506,14 +543,18 @@ export function useModelPickerState(sessionId: string) {
     showModelProvider,
     showProviderHost,
     codexProviderScope,
-    browsingProviderId,
+    browsingProviderId: effectiveBrowsingProviderId,
     setBrowsingProviderId: (pid: string) => {
       setBrowsingProviderId(pid);
       setModelQuery('');
       setExpandedSlug(null);
     },
     browsingDifferentProvider,
-    codexProviderLoading: Boolean(browsingProviderId && codexProviderCatalogLoading?.[browsingProviderId]),
+    codexProviderLoading: Boolean(
+      shouldLoadBrowsingCodexCatalog &&
+        effectiveBrowsingProviderId &&
+        codexProviderCatalogLoading?.[effectiveBrowsingProviderId],
+    ),
     codexProviderSwitching,
     codexProviderCatalogError: activeBrowsingCatalog?.error,
     subagentModelOptionOf,

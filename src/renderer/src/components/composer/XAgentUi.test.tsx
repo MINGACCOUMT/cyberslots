@@ -450,4 +450,69 @@ describe('Desktop XAgent UI components & store guards', () => {
     });
     expect(useChatStore.getState().composerDrafts[SID]?.xagentDispatch?.targets[1]?.agentPreset).toBe('standard');
   });
+
+  it('XAgentPopover antigravity 仅订阅 pool 加载态，不受单槽 slot:1 干扰', async () => {
+    useChatStore.setState({
+      antigravityModels: [],
+      antigravityCatalogLoading: { 'slot:1': true },
+      composerDrafts: {
+        [SID]: {
+          text: '',
+          nonce: 1,
+          xagentDispatch: { version: 1, targets: [{ engine: 'antigravity' }] },
+        },
+      },
+    });
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    hosts.push(el);
+    const root = createRoot(el);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(<TriggerHarness initialActive="antigravity" />);
+    });
+    await act(async () => {});
+
+    try {
+      const findModelRow = (): HTMLButtonElement | undefined =>
+        [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('模型'));
+
+      expect(findModelRow()?.querySelector('[data-model-loading-inline]')).toBeNull();
+      await act(async () => {
+        findModelRow()!.click();
+      });
+      expect(document.body.querySelector('[data-model-loading]')).toBeNull();
+
+      // 返回根视图，切换到 pool 加载态：根视图模型行与 models 视图都应呈现加载态。
+      const backBtn = document.body.querySelector<HTMLButtonElement>('[data-nav="back"]');
+      await act(async () => {
+        backBtn!.click();
+      });
+      await act(async () => {
+        useChatStore.setState({ antigravityCatalogLoading: { pool: true } });
+      });
+      expect(findModelRow()?.querySelector('[data-model-loading-inline]')).not.toBeNull();
+      expect(findModelRow()?.querySelector('[role="status"]')).toBeNull();
+      const rootStatuses = [...document.body.querySelectorAll('[role="status"]')];
+      expect(rootStatuses).toHaveLength(1);
+      expect(rootStatuses[0]?.textContent).toContain('模型加载中…');
+      await act(async () => {
+        findModelRow()!.click();
+      });
+      expect(document.body.querySelector('[data-model-loading]')).not.toBeNull();
+
+      // pool 完成清理后，两处加载态同步消失。
+      await act(async () => {
+        useChatStore.setState({ antigravityCatalogLoading: {} });
+      });
+      expect(document.body.querySelector('[data-model-loading]')).toBeNull();
+      await act(async () => {
+        document.body.querySelector<HTMLButtonElement>('[data-nav="back"]')!.click();
+      });
+      expect(findModelRow()?.querySelector('[data-model-loading-inline]')).toBeNull();
+    } finally {
+      useChatStore.setState({ antigravityCatalogLoading: {} });
+    }
+  });
 });

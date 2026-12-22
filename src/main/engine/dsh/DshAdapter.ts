@@ -663,10 +663,17 @@ export class DshAdapter
 
     // 模型目录 best effort（只服务选择器列表，不阻断启动）。就绪即拉可能是
     // provider 未落位的残版 —— 订阅目录失效重拉广播，落位后自动补全。
-    this.catalog.get().then((c) => this.acceptCatalog(c)).catch(() => undefined);
+    const startHostGen = this.host.gen;
+    let catalogPushed = false;
+    this.catalog.get().then((c) => {
+      if (this.disposed || catalogPushed || this.host.gen !== startHostGen) return;
+      if (c.error || c.models.length === 0) return;
+      this.acceptCatalog(c);
+    }).catch(() => undefined);
     this.catalogUnsub?.();
     this.catalogUnsub = this.catalog.onUpdated((c) => {
       if (this.disposed) return;
+      catalogPushed = true;
       this.acceptCatalog(c);
     });
 

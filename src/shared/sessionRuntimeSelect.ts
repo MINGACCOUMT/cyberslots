@@ -157,8 +157,8 @@ function selectThinking(
   if (!thinking) {
     const resolved = resolveEngineThinkingFallback(
       ctx.meta.engine,
-      ctx.resolveThinkingFallback(currentModelId),
-      currentModelId,
+      ctx.resolveThinkingFallback(activeModel),
+      activeModel,
     );
     if (resolved && resolved.efforts.length > 0) {
       const cur = ctx.meta.effort;
@@ -193,11 +193,11 @@ export function selectRuntimeView(
   const canonicalizeId = (id: string, list: readonly string[]): string =>
     canonicalizeEngineModelId(meta.engine, id, fallbackModels?.length ? fallbackModels : list);
   const canonicalizeList = (list: readonly string[]): string[] =>
-    [...new Set(list.map((id) => canonicalizeId(id, list)))];
+    [...new Set(list.filter(Boolean).map((id) => canonicalizeId(id, list)))];
 
   const currentModelId = canonicalizeId(meta.modelId, cachedModels?.available ?? []);
   const ensureCurrent = (list: string[]): string[] =>
-    list.includes(currentModelId) ? list : [currentModelId, ...list];
+    !currentModelId || list.includes(currentModelId) ? list : [currentModelId, ...list];
   const fallbackWithCurrent = fallbackModels?.length ? ensureCurrent(canonicalizeList(fallbackModels)) : undefined;
 
   const rawModels = cachedModels
@@ -209,7 +209,7 @@ export function selectRuntimeView(
       }
     : {
         current: currentModelId,
-        available: fallbackWithCurrent ?? [currentModelId],
+        available: fallbackWithCurrent ?? (currentModelId ? [currentModelId] : []),
       };
 
   const models: SessionRuntimeView['models'] = {

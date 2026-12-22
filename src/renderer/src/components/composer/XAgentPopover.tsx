@@ -9,6 +9,7 @@ import { MAX_XAGENT_DISPATCH_TARGETS } from '@shared/xagentDispatch';
 import { normalizeLinkedOverride } from '@shared/engineTargetDefaults';
 import { engineLabel, type EngineId } from '@shared/types';
 import type { useXAgentDraftController } from '@shared-ui/hooks/useXAgentDraftController';
+import { useEngineCatalogLoading } from '../../hooks/useEngineCatalogLoading';
 import { useEngineTargetResolver } from '../../hooks/useEngineTargetResolver';
 import { usePiCatalogLazyLoad } from '../../hooks/useEngineRoleSelection';
 import { useEscClose } from '../../hooks/useEscClose';
@@ -16,6 +17,7 @@ import { useMenuAnimation } from '../../hooks/useMenuAnimation';
 import { useLang, useT } from '../../i18n';
 import { useChatStore } from '../../store/chatStore';
 import { CollapsibleGroup } from '../CollapsibleGroup';
+import { BrandSpinner } from '../brand';
 import { ENGINE_LABELS, EngineIcon, useEngineOrder } from '../EngineIcon';
 import PopoverSurface from '../PopoverSurface';
 import { Select } from '../Select';
@@ -72,6 +74,10 @@ export function XAgentPopover({
   }, [activeEngine, open]);
 
   const activeEngineId = activeTarget?.engine;
+  const activeCatalogLoading = useEngineCatalogLoading(activeEngineId, {
+    scope: 'pool',
+    treatUnloadedAsLoading: true,
+  });
   const dshPresets = catalogs.dshCatalog?.presets ?? [];
   const resolved = activeEngineId
     ? resolveTarget(activeEngineId, activeTarget, {
@@ -117,6 +123,7 @@ export function XAgentPopover({
             showGroups={modelMultiProvider}
             modelQuery={modelQuery}
             activeId={resolved?.effectiveModelId ?? ''}
+            loading={activeCatalogLoading}
             onBack={() => setView('root')}
             onQueryChange={setModelQuery}
             onPick={(modelId) => {
@@ -196,6 +203,11 @@ export function XAgentPopover({
                       >
                         <span className="shrink-0 whitespace-nowrap text-ink-soft">{t('model')}</span>
                         <span className="flex min-w-0 items-center gap-1 text-ink">
+                          {activeCatalogLoading && (
+                            <span className="shrink-0" data-model-loading-inline="" aria-hidden="true">
+                              <BrandSpinner size={11} color="var(--accent)" className="shrink-0" />
+                            </span>
+                          )}
                           <span className="min-w-0 truncate">{activeModelLabel || '—'}</span>
                           <ChevronRight size={13} className="shrink-0 text-ink-faint" />
                         </span>
@@ -244,6 +256,11 @@ export function XAgentPopover({
                       ) : null}
                     </div>
                   ) : null}
+                  {activeCatalogLoading && (
+                    <span role="status" aria-live="polite" className="sr-only">
+                      {t('ocModelLoading')}
+                    </span>
+                  )}
                 </div>
               </CollapsibleGroup>
             </div>

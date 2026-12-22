@@ -1,11 +1,13 @@
 import type { AntigravityCatalogSnapshot } from '@shared/ipc';
-import type { AntigravityCatalogModelView } from '@shared/antigravity';
+import {
+  antigravityCatalogTargetKey,
+  type AntigravityCatalogModelView,
+  type AntigravityCatalogTargetSlot,
+} from '@shared/antigravity';
 import { engineManifest } from '@shared/engines';
 import type { EngineId } from '@shared/types';
 
 import { rlog } from '../log/logger';
-
-export type AntigravityCatalogTargetSlot = number | 'active';
 
 export const EMPTY_ANTIGRAVITY_MODELS: AntigravityCatalogModelView[] = [];
 
@@ -16,10 +18,14 @@ export function needsAntigravityCatalog(engine: EngineId | undefined): boolean {
 export interface AntigravityCatalogLoaderSlice {
   /** 池级模型总集（跨账号去重并集，供 XAgent / 赛马 / 自动任务 / 设置页选型使用）。 */
   antigravityModels: AntigravityCatalogModelView[];
+  /** 池级目录最近一次失败原因（槽位级失败只进单槽资源，不污染池级状态）。 */
+  antigravityCatalogError?: string;
   /** 按账号槽位分桶的单槽模型目录（供已绑定槽位的对话内模型选择器使用，不混入他槽）。 */
   antigravitySlotModels: Partial<Record<number, AntigravityCatalogModelView[]>>;
   /** 当前活跃单槽模型目录（供尚未绑定槽位的对话内模型选择器使用，不回落总集）。 */
   antigravityActiveSlotModels: AntigravityCatalogModelView[];
+  /** 按目标键（pool / active / slot:<n>）追踪在途拉取态。 */
+  antigravityCatalogLoading?: Partial<Record<string, boolean>>;
 }
 
 export interface AntigravityCatalogLoaderDeps {
@@ -43,10 +49,22 @@ const slotLoadedEpoch = new Map<number, number>();
 let allSlotsEpoch = 0;
 let poolDirtiedEpoch = 0;
 
-function targetKeyOf(slot: AntigravityCatalogTargetSlot | undefined): string {
-  if (slot === undefined) return 'pool';
-  if (slot === 'active') return 'active';
-  return `slot:${slot}`;
+/** 清理已失效且未重拉的 Antigravity 目标 loading 位，防止挂起/丢弃请求永久转圈。 */
+export function clearIdleAntigravityCatalogLoading(
+  set: AntigravityCatalogLoaderDeps['set'],
+): void {
+  set((state) => {
+    const cur = state.antigravityCatalogLoading;
+    if (!cur) return {};
+    let changed = false;
+    const next: Partial<Record<string, boolean>> = {};
+    for (const [key, value] of Object.entries(cur)) {
+      if (!value) continue;
+      if (inflightByTarget.has(key)) next[key] = true;
+      else changed = true;
+    }
+    return changed ? { antigravityCatalogLoading: next } : {};
+  });
 }
 
 function invalidateTargetKey(key: string): void {
@@ -75,7 +93,7 @@ export function invalidateAntigravityCatalog(opts?: {
     }
   }
   for (const slot of opts?.slots ?? []) {
-    invalidateTargetKey(targetKeyOf(slot));
+    invalidateTargetKey(antigravityCatalogTargetKey(slot));
   }
 }
 
@@ -167,30 +185,46 @@ export async function loadAntigravityCatalogAction({
   slot,
 }: AntigravityCatalogLoaderDeps): Promise<AntigravityCatalogSnapshot | undefined> {
   const isForce = !!force;
-  const targetKey = targetKeyOf(slot);
+  const targetKey = antigravityCatalogTargetKey(slot);
   const dirty = isTargetDirty(slot, targetKey);
   if (!isForce && !dirty && existingModelsFor(get(), slot).length > 0) return undefined;
 
   const inflight = inflightByTarget.get(targetKey);
   if (inflight && (!isForce || inflight.force)) return inflight.promise;
 
+  const fn = window.cyberslots?.antigravityCatalogGet;
+  if (typeof fn !== 'function') return undefined;
+
   const seq = (seqByTarget.get(targetKey) ?? 0) + 1;
   seqByTarget.set(targetKey, seq);
   const epochAtStart = allSlotsEpoch;
   const poolEpochAtStart = poolDirtiedEpoch;
+  set((state) => {
+    if (state.antigravityCatalogLoading?.[targetKey] === true) return {};
+    return {
+      antigravityCatalogLoading: { ...state.antigravityCatalogLoading, [targetKey]: true },
+    };
+  });
 
   const promise = (async (): Promise<AntigravityCatalogSnapshot | undefined> => {
-    const fn = window.cyberslots?.antigravityCatalogGet;
-    if (typeof fn !== 'function') return undefined;
     try {
+      if (seqByTarget.get(targetKey) !== seq) return undefined;
       const snap = await fn(isForce, slot);
       // 带 error 的快照不得被当作就绪目录写回或清脏标，避免错误态旧快照钉死缓存。
       const accept = !snap.error && snap.models.length > 0 && Boolean(snap.cliIdentity);
+      if (seqByTarget.get(targetKey) === seq && slot === undefined && snap.error) {
+        set({ antigravityCatalogError: snap.error });
+      }
       if (seqByTarget.get(targetKey) === seq && accept) {
         if (slot === undefined) {
-          // 若在途期间有单槽目录刚落盘并标脏了 pool，不得被旧 pool 响应清掉新脏标。
-          if (poolDirtiedEpoch === poolEpochAtStart) dirtyTargets.delete(targetKey);
-          set({ antigravityModels: snap.models });
+          // 若在途期间有单槽目录刚落盘并标脏了 pool，不得清掉新脏标或用旧响应覆盖已有非空总集；
+          // 仅在冷态尚无数据时先展示本次结果，下次打开面板会因脏标仍在而重拉完整并集。
+          if (poolDirtiedEpoch === poolEpochAtStart) {
+            dirtyTargets.delete(targetKey);
+            set({ antigravityModels: snap.models, antigravityCatalogError: undefined });
+          } else if (get().antigravityModels.length === 0) {
+            set({ antigravityModels: snap.models, antigravityCatalogError: undefined });
+          }
         } else if (slot === 'active') {
           dirtyTargets.delete(targetKey);
           poolDirtiedEpoch += 1;
@@ -210,16 +244,30 @@ export async function loadAntigravityCatalogAction({
       return snap;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (seqByTarget.get(targetKey) === seq && slot === undefined) {
+        set({ antigravityCatalogError: message });
+      }
       rlog.warn('chat', 'antigravity catalog load failed', { force: isForce, slot, error: message });
       return { models: [], error: message };
     }
   })();
 
-  inflightByTarget.set(targetKey, { seq, force: isForce, promise });
+  if (seqByTarget.get(targetKey) === seq) {
+    inflightByTarget.set(targetKey, { seq, force: isForce, promise });
+  }
   try {
     return await promise;
   } finally {
-    if (inflightByTarget.get(targetKey)?.seq === seq) inflightByTarget.delete(targetKey);
+    const stillActiveForThisSeq = inflightByTarget.get(targetKey)?.seq === seq;
+    if (stillActiveForThisSeq) inflightByTarget.delete(targetKey);
+    if (stillActiveForThisSeq || !inflightByTarget.has(targetKey)) {
+      set((state) => {
+        if (!state.antigravityCatalogLoading?.[targetKey]) return {};
+        const next = { ...state.antigravityCatalogLoading };
+        delete next[targetKey];
+        return { antigravityCatalogLoading: next };
+      });
+    }
   }
 }
 

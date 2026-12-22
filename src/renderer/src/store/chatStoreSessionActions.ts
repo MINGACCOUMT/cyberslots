@@ -46,6 +46,19 @@ const CODEX_CATALOG_TTL_MS = 5 * 60_000;
 const CODEX_CATALOG_FAIL_TTL_MS = 30_000;
 const codexCatalogFetchedAt = new Map<string, number>();
 const codexCatalogErrorAt = new Map<string, number>();
+const codexCatalogSeq = new Map<string, number>();
+const codexCatalogInFlight = new Map<
+  string,
+  { seq: number; promise: Promise<import('@shared/codexProvider').CodexProviderCatalog | null> }
+>();
+
+/** 测试用：重置 Codex Provider 目录加载器的模块级缓存与竞态状态。 */
+export function resetCodexProviderCatalogLoaderForTest(): void {
+  codexCatalogSeq.clear();
+  codexCatalogInFlight.clear();
+  codexCatalogFetchedAt.clear();
+  codexCatalogErrorAt.clear();
+}
 
 export type ChatSessionActions = Pick<
   ChatState,
@@ -639,34 +652,59 @@ export function createChatSessionActions(set: ChatSetFn, get: ChatGetFn): ChatSe
       if (!force) {
         if (existing && Date.now() - fetchedAt < ttl) return existing;
         if (errAt > 0 && Date.now() - errAt < CODEX_CATALOG_FAIL_TTL_MS) return existing ?? null;
+        const active = codexCatalogInFlight.get(pid);
+        if (active) return active.promise;
       }
-      if (get().codexProviderCatalogLoading?.[pid]) return existing ?? null;
       const fn = window.cyberslots?.codexProviderCatalog;
       if (typeof fn !== 'function') return null;
+      const seq = (codexCatalogSeq.get(pid) ?? 0) + 1;
+      codexCatalogSeq.set(pid, seq);
       set((s) => ({
         codexProviderCatalogLoading: { ...(s.codexProviderCatalogLoading ?? {}), [pid]: true },
       }));
+      const promise = (async (): Promise<import('@shared/codexProvider').CodexProviderCatalog | null> => {
+        try {
+          if (codexCatalogSeq.get(pid) !== seq) {
+            return get().codexProviderCatalogs?.[pid] ?? existing ?? null;
+          }
+          const cat = await fn(pid, { force });
+          if (codexCatalogSeq.get(pid) !== seq) {
+            return get().codexProviderCatalogs?.[pid] ?? existing ?? null;
+          }
+          codexCatalogFetchedAt.set(pid, Date.now());
+          codexCatalogErrorAt.delete(pid);
+          set((s) => {
+            const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
+            delete nextLoading[pid];
+            return {
+              codexProviderCatalogs: { ...(s.codexProviderCatalogs ?? {}), [pid]: cat },
+              codexProviderCatalogLoading: nextLoading,
+            };
+          });
+          return cat;
+        } catch {
+          if (codexCatalogSeq.get(pid) !== seq) {
+            return get().codexProviderCatalogs?.[pid] ?? existing ?? null;
+          }
+          codexCatalogErrorAt.set(pid, Date.now());
+          return existing ?? null;
+        }
+      })();
+      if (codexCatalogSeq.get(pid) === seq) {
+        codexCatalogInFlight.set(pid, { seq, promise });
+      }
       try {
-        const cat = await fn(pid, { force });
-        codexCatalogFetchedAt.set(pid, Date.now());
-        codexCatalogErrorAt.delete(pid);
-        set((s) => {
-          const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
-          delete nextLoading[pid];
-          return {
-            codexProviderCatalogs: { ...(s.codexProviderCatalogs ?? {}), [pid]: cat },
-            codexProviderCatalogLoading: nextLoading,
-          };
-        });
-        return cat;
-      } catch {
-        codexCatalogErrorAt.set(pid, Date.now());
-        set((s) => {
-          const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
-          delete nextLoading[pid];
-          return { codexProviderCatalogLoading: nextLoading };
-        });
-        return existing ?? null;
+        return await promise;
+      } finally {
+        if (codexCatalogInFlight.get(pid)?.seq === seq) codexCatalogInFlight.delete(pid);
+        if (codexCatalogSeq.get(pid) === seq) {
+          set((s) => {
+            if (!s.codexProviderCatalogLoading?.[pid]) return {};
+            const nextLoading = { ...(s.codexProviderCatalogLoading ?? {}) };
+            delete nextLoading[pid];
+            return { codexProviderCatalogLoading: nextLoading };
+          });
+        }
       }
     },
 

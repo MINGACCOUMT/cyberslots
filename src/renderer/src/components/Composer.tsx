@@ -59,6 +59,7 @@ import { EngineIcon, ENGINE_LABELS, PseudoWorkspaceBadge, useEngineOrder } from 
 import { BrandSpinner } from './brand';
 import { showToast } from '../store/toastStore';
 import TowerGlyph from './TowerGlyph';
+import { ModelLoadingRow } from './ModelLoadingRow';
 import { ModelPillLabel } from './ModelPillLabel';
 import { Tip } from './Tip';
 import { ImageThumb, Lightbox, draftLightboxSlots } from './attachments';
@@ -152,8 +153,10 @@ import { GoalBar } from './composer/GoalBar';
 import {
   ModelCatalogView,
   ModelPickerDashboard,
+  ModelPickerLoadingTrigger,
   ModelSubagentsView,
   OpenCodeDetailCard,
+  renderModelPillTip,
 } from './composer/ModelPickerViews';
 import { useComposerMediaAndDrafts } from './composer/useComposerMediaAndDrafts';
 import { useComposerMenusAndHotkeys } from './composer/useComposerMenusAndHotkeys';
@@ -1986,11 +1989,10 @@ export function ModelPicker({
   compact?: boolean;
 }): JSX.Element | null {
   const {
-    t,
     current,
     available,
     modelLoading,
-    runtimeLoading,
+    disableFallbackChoices,
     open,
     setOpen,
     cardView,
@@ -2047,31 +2049,31 @@ export function ModelPicker({
   } = useModelPickerState(sessionId);
 
   if (!current && !available.length) {
-    if (modelLoading) {
-      return (
-        <Tip content={t('ocModelLoading')}>
-          <span className="flex items-center px-2 py-1 text-ink-faint">
-            <BrandSpinner size={12} color="var(--accent)" />
-          </span>
-        </Tip>
-      );
-    }
-    return null;
+    if (!modelLoading) return null;
+    return (
+      <ModelPickerLoadingTrigger
+        btnRef={btnRef}
+        onClick={() => {
+          if (!open) void maybeRefreshEngineConfigs();
+          setOpen(!open);
+        }}
+        menu={
+          menuOpen ? (
+            <Dropdown onClose={closeMenu} overlayOnClose={() => setOpen(false)} align={align} leaving={leaving} anchor={portal ? btnRef.current : undefined}>
+              <div className="w-[240px] p-1.5 text-ui">
+                <ModelLoadingRow variant="list" />
+              </div>
+            </Dropdown>
+          ) : undefined
+        }
+      />
+    );
   }
 
   const showProviderInPill = pillShouldShowProvider && !hideModelProvider;
   const providerHiddenByWidth = pillShouldShowProvider && hideModelProvider;
   const pillTipLabel = pillShouldShowProvider ? activeShortParts.combined : activeShortParts.model;
-  const pillTipContent = activeEndpointHost ? (
-    <span className="block">
-      <span>{pillTipLabel}</span>
-      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">
-        {activeEndpointBaseUrl || activeEndpointHost}
-      </span>
-    </span>
-  ) : (
-    pillTipLabel
-  );
+  const pillTipContent = renderModelPillTip(pillTipLabel, activeEndpointHost, activeEndpointBaseUrl);
 
   return (
     <div className={`relative flex min-w-0 ${showProviderInPill ? 'max-w-[min(360px,56vw)]' : 'max-w-[min(280px,44vw)]'}`}>
@@ -2143,7 +2145,7 @@ export function ModelPicker({
                 modelQuery={modelQuery}
                 activeId={activeId}
                 loading={modelLoading}
-                disableChoices={runtimeLoading && !browsingDifferentProvider}
+                disableChoices={disableFallbackChoices && !browsingDifferentProvider}
                 codexProvider={
                   codexProviderScope?.effectiveMultiProvider
                     ? {
@@ -2207,12 +2209,7 @@ export function ModelPicker({
               />
             )}
 
-            {modelLoading && cardView !== 'models' && (
-              <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-ink-faint">
-                <BrandSpinner size={12} color="var(--accent)" />
-                <span>{t('ocModelLoading')}</span>
-              </div>
-            )}
+            {modelLoading && cardView !== 'models' && <ModelLoadingRow variant="footer" />}
           </div>
         </Dropdown>
       )}

@@ -66,6 +66,15 @@ export function isAntigravityAccountSlot(value: unknown): value is AntigravityAc
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= ANTIGRAVITY_MAX_SLOT_ID;
 }
 
+export type AntigravityCatalogTargetSlot = number | 'active';
+
+/** 单源目标键推导（供 loader 与 `useEngineCatalogLoading` 共用，杜绝键格式漂移）。 */
+export function antigravityCatalogTargetKey(slot: AntigravityCatalogTargetSlot | undefined): string {
+  if (slot === undefined) return 'pool';
+  if (slot === 'active') return 'active';
+  return `slot:${slot}`;
+}
+
 /** 模型是否默认属于 Pro / 高阶订阅通道（`thirdParty` 或 `argon` / `neon` / `carbon` / `orchestrator` 系列；
  *  `hydrogen` / `flash` 等基础 Gemini 模型已全档位开放，不再按字面假定需要 Pro）。 */
 export function antigravityModelRequiresPro(modelId: string): boolean {

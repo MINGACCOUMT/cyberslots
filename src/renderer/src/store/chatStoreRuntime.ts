@@ -303,8 +303,6 @@ export const chatRuntimeFlags = {
   fsEventNonce: 0,
   worktreePendingInflight: false,
   worktreePendingQueued: false,
-  opencodeCatalogLoading: false,
-  ompCatalogLoading: false,
   engineConfigsLazyAt: 0,
   warmUpTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   missionWarmUpTimer: undefined as ReturnType<typeof setTimeout> | undefined,

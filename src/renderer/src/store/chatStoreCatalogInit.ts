@@ -10,6 +10,7 @@ import { translate } from '../i18n';
 import { rlog } from '../log/logger';
 import { invalidateLiveTail, patchLiveTailPlanImplemented, patchLiveTailRaceResult } from './chatStoreLiveTail';
 import {
+  clearIdleAntigravityCatalogLoading,
   invalidateAntigravityCatalog,
   listInflightAntigravityCatalogTargets,
   loadAntigravityCatalogAction,
@@ -91,6 +92,7 @@ function resetAllAntigravityCatalogs(get: ChatGetFn, set: ChatSetFn): () => void
   invalidateAntigravityCatalog({ pool: true, active: true, allSlots: true });
   set({
     antigravityModels: [],
+    antigravityCatalogError: undefined,
     antigravitySlotModels: {},
     antigravityActiveSlotModels: [],
     ...(clearedUi ? { ui: clearedUi } : {}),
@@ -112,6 +114,7 @@ function resetAllAntigravityCatalogs(get: ChatGetFn, set: ChatSetFn): () => void
     for (const slot of inflightBefore.slots) {
       if (slot !== activeTarget) void st.loadAntigravityCatalog(false, slot);
     }
+    clearIdleAntigravityCatalogLoading(set);
   };
 }
 
@@ -146,10 +149,74 @@ let webPasswordAskUnsubscribe: (() => void) | undefined;
 let webPermissionAskUnsubscribe: (() => void) | undefined;
 let webMainActionBridgeUnsubscribe: (() => void) | undefined;
 let activateUnsubscribe: (() => void) | undefined;
+interface CatalogLoadSlot {
+  seq: number;
+  inFlight: { seq: number; promise: Promise<void> } | null;
+}
+
+function resetCatalogSlot(slot: CatalogLoadSlot): void {
+  slot.seq = 0;
+  slot.inFlight = null;
+}
+
+function supersedeCatalogSlot(slot: CatalogLoadSlot): void {
+  slot.seq += 1;
+  slot.inFlight = null;
+}
+
+/** 统一目录加载代次/在途/先置 loading 保护：同步抛错与重入 force 均不污染 inFlight 或残留 loading。 */
+async function runCatalogSlot(
+  slot: CatalogLoadSlot,
+  force: boolean | undefined,
+  set: (patch: Partial<ChatState>) => void,
+  startPatch: Partial<ChatState>,
+  donePatch: Partial<ChatState>,
+  work: (isCurrent: () => boolean) => Promise<void>,
+): Promise<void> {
+  if (!force && slot.inFlight) return slot.inFlight.promise;
+  const seq = ++slot.seq;
+  const isCurrent = (): boolean => slot.seq === seq;
+  set(startPatch);
+  const promise = (async () => {
+    if (!isCurrent()) return;
+    await work(isCurrent);
+  })();
+  if (isCurrent()) slot.inFlight = { seq, promise };
+  try {
+    await promise;
+  } finally {
+    if (slot.inFlight?.seq === seq) slot.inFlight = null;
+    if (isCurrent()) set(donePatch);
+  }
+}
+
 let opencodeCatalogUnsubscribe: (() => void) | undefined;
+const opencodeCatalogSlot: CatalogLoadSlot = { seq: 0, inFlight: null };
 let opencodeIntegrationsUnsubscribe: (() => void) | undefined;
 let opencodeIntegrationsSeq = 0;
+let ompCatalogSeq = 0;
+let ompCatalogInFlight: { seq: number; promise: Promise<void> } | null = null;
+let ompSelfHealAttempted = false;
+
+/** 测试用：重置 OpenCode 目录加载器的模块级竞态状态。 */
+export function resetOpencodeCatalogLoaderForTest(): void {
+  resetCatalogSlot(opencodeCatalogSlot);
+}
+
+/** 测试用：重置 OMP 目录加载器的模块级竞态与自愈标记。 */
+export function resetOmpCatalogLoaderForTest(): void {
+  ompCatalogSeq = 0;
+  ompCatalogInFlight = null;
+  ompSelfHealAttempted = false;
+}
+const kimiCatalogSlot: CatalogLoadSlot = { seq: 0, inFlight: null };
 let dshCatalogUnsubscribe: (() => void) | undefined;
+const dshCatalogSlot: CatalogLoadSlot = { seq: 0, inFlight: null };
+
+/** 测试用：重置 DSH 目录加载器的模块级竞态状态。 */
+export function resetDshCatalogLoaderForTest(): void {
+  resetCatalogSlot(dshCatalogSlot);
+}
 let loginEnvUnsubscribe: (() => void) | undefined;
 let metasUnsubscribe: (() => void) | undefined;
 let cronChangedUnsubscribe: (() => void) | undefined;
@@ -260,19 +327,29 @@ export function createChatCatalogInitActions(
     async loadOpencodeCatalog(force) {
       const cur = get().opencodeCatalog;
       const ready = cur != null && !cur.error && cur.models.length > 0 && cur.settled !== false;
-      if (!force && (ready || chatRuntimeFlags.opencodeCatalogLoading)) return;
-      chatRuntimeFlags.opencodeCatalogLoading = true;
-      try {
-        const catalog = await window.cyberslots.opencodeCatalogGet(force);
-        set({ opencodeCatalog: catalog });
-        if (!catalog.error && typeof get().loadOpencodeIntegrations === 'function') {
-          void get().loadOpencodeIntegrations(Boolean(force));
-        }
-      } catch (err) {
-        set({ opencodeCatalog: { models: [], defaults: {}, error: err instanceof Error ? err.message : String(err) } });
-      } finally {
-        chatRuntimeFlags.opencodeCatalogLoading = false;
-      }
+      if (!force && ready) return;
+      const fn = window.cyberslots?.opencodeCatalogGet;
+      if (typeof fn !== 'function') return;
+      await runCatalogSlot(
+        opencodeCatalogSlot,
+        force,
+        (patch) => set(patch),
+        { opencodeCatalogLoading: true },
+        { opencodeCatalogLoading: false },
+        async (isCurrent) => {
+          try {
+            const catalog = await fn(force);
+            if (!isCurrent()) return;
+            set({ opencodeCatalog: catalog });
+            if (!catalog.error && typeof get().loadOpencodeIntegrations === 'function') {
+              void get().loadOpencodeIntegrations(Boolean(force));
+            }
+          } catch (err) {
+            if (!isCurrent()) return;
+            set({ opencodeCatalog: { models: [], defaults: {}, error: err instanceof Error ? err.message : String(err) } });
+          }
+        },
+      );
     },
 
     async loadOpencodeIntegrations(refresh) {
@@ -301,44 +378,85 @@ export function createChatCatalogInitActions(
      *  catalog 里没有 codebuddy 模型 — 典型场景：fast --no-extensions 回退
      *  路径），自动 force=true 重拉 full 路径，确保运行时扩展模型可见。 */
     async loadOmpCatalog(force) {
-      if (!force && (get().ompCatalog || chatRuntimeFlags.ompCatalogLoading)) return;
-      chatRuntimeFlags.ompCatalogLoading = true;
-      try {
-        const catalog = await window.cyberslots.ompCatalogGet(force);
-        set({ ompCatalog: catalog });
-        // 自愈：catalog 里缺运行时扩展 → 强制重试一次 full 路径（不阻塞 UI）
-        const activeEngine = (get().sessions ?? []).find((s) => s.id === get().activeSessionId)?.engine;
-        // omp 共用同一份 omp 模型目录 / `ompCatalogGet` 端点，运行时扩展 provider
-        // 自愈（codebuddy 等）对它同样适用，故一并触发。
-        if (
-          !force
-          && !catalog.error
-          && engineSharesOmpRuntimeCatalog(activeEngine)
-          && !catalog.models.some((m) => (m.provider || '').toLowerCase() === 'codebuddy')
-        ) {
-          chatRuntimeFlags.ompCatalogLoading = false;
-          void get().loadOmpCatalog(true);
-          return;
-        }
-      } catch (err) {
-        set({ ompCatalog: { models: [], error: err instanceof Error ? err.message : String(err) } });
-      } finally {
-        chatRuntimeFlags.ompCatalogLoading = false;
-      }
+      const cur = get().ompCatalog;
+      // 契约 173：失败或空目录不得作为可用缓存短路后续拉取。
+      const ready = cur != null && !cur.error && cur.models.length > 0;
+      if (!force && ready) return;
+      if (!force && ompCatalogInFlight) return ompCatalogInFlight.promise;
+      const fn = window.cyberslots?.ompCatalogGet;
+      if (typeof fn !== 'function') return;
+      if (force) ompSelfHealAttempted = false;
+
+      const run = (isForce: boolean, allowSelfHeal: boolean): Promise<void> => {
+        const seq = ++ompCatalogSeq;
+        let handoff: Promise<void> | undefined;
+        set({ ompCatalogLoading: true });
+        const promise = (async () => {
+          try {
+            if (seq !== ompCatalogSeq) return;
+            const catalog = await fn(isForce);
+            if (seq !== ompCatalogSeq) return;
+            const hasCodebuddy = catalog.models.some((m) => (m.provider || '').toLowerCase() === 'codebuddy');
+            if (hasCodebuddy) ompSelfHealAttempted = false;
+            const activeEngine = (get().sessions ?? []).find((s) => s.id === get().activeSessionId)?.engine;
+            const willSelfHeal =
+              allowSelfHeal
+              && !isForce
+              && !ompSelfHealAttempted
+              && !catalog.error
+              && catalog.models.length > 0
+              && engineSharesOmpRuntimeCatalog(activeEngine)
+              && !hasCodebuddy;
+            if (willSelfHeal) {
+              ompSelfHealAttempted = true;
+              handoff = run(true, false);
+              return;
+            }
+            set({ ompCatalog: catalog });
+          } catch (err) {
+            if (seq !== ompCatalogSeq) return;
+            set({ ompCatalog: { models: [], error: err instanceof Error ? err.message : String(err) } });
+          }
+        })();
+        const wrapped = (async () => {
+          try {
+            await promise;
+          } finally {
+            if (ompCatalogInFlight?.seq === seq) ompCatalogInFlight = null;
+            if (!handoff && seq === ompCatalogSeq) set({ ompCatalogLoading: false });
+          }
+          if (handoff) await handoff;
+        })();
+        // 存外层 wrapped 而非内层 promise：自愈 handoff 期间提前合流的调用方也必须等 full 结束。
+        if (seq === ompCatalogSeq) ompCatalogInFlight = { seq, promise: wrapped };
+        return wrapped;
+      };
+
+      return run(Boolean(force), true);
     },
 
     async loadKimiCatalog(force) {
       const cached = get().kimiCatalog ?? [];
-      if (!force && (cached.length > 0 || get().kimiCatalogLoading)) return;
-      set({ kimiCatalogLoading: true, kimiCatalogError: undefined });
-      try {
-        const kimiCatalog = await window.cyberslots.kimiCatalogGet(force);
-        set({ kimiCatalog });
-      } catch (err) {
-        set({ kimiCatalogError: err instanceof Error ? err.message : String(err) });
-      } finally {
-        set({ kimiCatalogLoading: false });
-      }
+      // 非 force 已有非空缓存直接复用；但若上次刷新失败留下错误态，则重新尝试自愈，
+      // 避免重新进入设置页时旧错误横幅长期残留。
+      if (!force && cached.length > 0 && !get().kimiCatalogError) return;
+      const fn = window.cyberslots?.kimiCatalogGet;
+      if (typeof fn !== 'function') return;
+      await runCatalogSlot(
+        kimiCatalogSlot,
+        force,
+        (patch) => set(patch),
+        { kimiCatalogLoading: true, kimiCatalogError: undefined },
+        { kimiCatalogLoading: false },
+        async (isCurrent) => {
+          try {
+            const kimiCatalog = await fn(force);
+            if (isCurrent()) set({ kimiCatalog });
+          } catch (err) {
+            if (isCurrent()) set({ kimiCatalogError: err instanceof Error ? err.message : String(err) });
+          }
+        },
+      );
     },
 
     /** 懒加载 dsh 模型目录（in-flight 去重）。失败/空目录不短路下次调用 —— 撞上
@@ -348,33 +466,50 @@ export function createChatCatalogInitActions(
       const cur = get().dshCatalog;
       // 就绪判据必须**同时**覆盖 models 与 presets：presets 是本轮新增字段，
       // 只看 models.length 会让「改动前已缓存过目录」的进程永不重拉 → 模式下拉恒空。
-      const ready = cur != null && !cur.error && cur.models.length > 0 && cur.presets.length > 0;
-      if (!force && (ready || get().dshCatalogLoading)) return;
-      set({ dshCatalogLoading: true });
-      try {
-        const catalog = await window.cyberslots.dshCatalogGet(force);
-        set({ dshCatalog: catalog });
-      } catch (err) {
-        // dsh 宿主拉取失败（最常见成因：源码树形态未构建 —— dsh web 子进程启动即退出）。
-        // **仍给静态兜底清单**：主进程侧 DshCatalog.ts 已有同一份兜底，但只覆盖
-        // 「server 还没起」分支；此处若不补，UI 会连模式胶囊都不渲染，用户只看到
-        // 「某个控件莫名其妙不见了」这种无从排查的症状。
-        const message = err instanceof Error ? err.message : String(err);
-        set({
-          dshCatalog: {
-            models: [],
-            presets: [
-              // 不带 label：展示名走 @shared/dshPresets 按 id 解析，与动态清单同口径
-              //（硬写 'Standard' 会让中文界面在兜底路径显示英文，见 DshCatalog 同处注释）。
-              { id: 'standard' },
-              { id: 'minimal' },
-            ],
-            error: message,
-          },
-        });
-      } finally {
-        set({ dshCatalogLoading: false });
-      }
+      const ready =
+        cur != null
+        && !cur.error
+        && Array.isArray(cur.models)
+        && cur.models.length > 0
+        && Array.isArray(cur.presets)
+        && cur.presets.length > 0;
+      if (!force && ready) return;
+      const fn = window.cyberslots?.dshCatalogGet;
+      if (typeof fn !== 'function') return;
+      await runCatalogSlot(
+        dshCatalogSlot,
+        force,
+        (patch) => set(patch),
+        { dshCatalogLoading: true },
+        { dshCatalogLoading: false },
+        async (isCurrent) => {
+          try {
+            const catalog = await fn(force);
+            if (!catalog) throw new Error('empty dsh catalog');
+            if (!isCurrent()) return;
+            set({ dshCatalog: catalog });
+          } catch (err) {
+            if (!isCurrent()) return;
+            // dsh 宿主拉取失败（最常见成因：源码树形态未构建 —— dsh web 子进程启动即退出）。
+            // **仍给静态兜底清单**：主进程侧 DshCatalog.ts 已有同一份兜底，但只覆盖
+            // 「server 还没起」分支；此处若不补，UI 会连模式胶囊都不渲染，用户只看到
+            // 「某个控件莫名其妙不见了」这种无从排查的症状。
+            const message = err instanceof Error ? err.message : String(err);
+            set({
+              dshCatalog: {
+                models: [],
+                presets: [
+                  // 不带 label：展示名走 @shared/dshPresets 按 id 解析，与动态清单同口径
+                  //（硬写 'Standard' 会让中文界面在兜底路径显示英文，见 DshCatalog 同处注释）。
+                  { id: 'standard' },
+                  { id: 'minimal' },
+                ],
+                error: message,
+              },
+            });
+          }
+        },
+      );
     },
 
     async loadPiCatalog(force) {
@@ -639,7 +774,11 @@ export function createChatCatalogInitActions(
       opencodeCatalogUnsubscribe?.();
       opencodeCatalogUnsubscribe =
         typeof window.cyberslots.onOpencodeCatalogUpdated === 'function'
-          ? window.cyberslots.onOpencodeCatalogUpdated((catalog) => set({ opencodeCatalog: catalog }))
+          ? window.cyberslots.onOpencodeCatalogUpdated((catalog) => {
+              if (!catalog || catalog.error || !catalog.models?.length || catalog.settled === false) return;
+              supersedeCatalogSlot(opencodeCatalogSlot);
+              set({ opencodeCatalog: catalog, opencodeCatalogLoading: false });
+            })
           : undefined;
       opencodeIntegrationsUnsubscribe?.();
       opencodeIntegrationsUnsubscribe =
@@ -652,7 +791,14 @@ export function createChatCatalogInitActions(
       // dsh 目录失效重拉后的全量推送（provider 注册落位 / 用户改 dsh 配置）——
       // 直接覆盖内存目录，设置页下拉与选择器无需重开即补全。
       dshCatalogUnsubscribe?.();
-      dshCatalogUnsubscribe = window.cyberslots.onDshCatalogUpdated((catalog) => set({ dshCatalog: catalog }));
+      dshCatalogUnsubscribe =
+        typeof window.cyberslots.onDshCatalogUpdated === 'function'
+          ? window.cyberslots.onDshCatalogUpdated((catalog) => {
+              if (!catalog || catalog.error || !catalog.models?.length || !catalog.presets?.length) return;
+              supersedeCatalogSlot(dshCatalogSlot);
+              set({ dshCatalog: catalog, dshCatalogLoading: false });
+            })
+          : undefined;
       // 兼容性审计：启动时拉一次存量（主进程内存态），后续增量走推送并触发即时非阻塞提示。
       void window.cyberslots.compatAuditGet().then((snap) => {
         seedCompatAuditBaseline(snap);
@@ -679,11 +825,12 @@ export function createChatCatalogInitActions(
           })
           .catch(() => undefined);
       };
-      if (typeof window.cyberslots.engineCliVersionsGet === 'function') {
+      if (typeof window.cyberslots.engineCliVersionsGet === 'function' && typeof window.cyberslots.onDarwinLoginEnvReady === 'function') {
         loginEnvUnsubscribe?.();
         loginEnvUnsubscribe = window.cyberslots.onDarwinLoginEnvReady((result) => {
           if (!result.applied) return;
           const reloadAntigravity = resetAllAntigravityCatalogs(get, set);
+          clearIdleAntigravityCatalogLoading(set);
           void get().refreshEngineConfigs(true).then(() => {
             if (get().engineAvailability?.omp) void get().loadOmpCatalog();
             if (get().engineAvailability?.opencode) void get().loadOpencodeCatalog();
@@ -1127,7 +1274,10 @@ export function createChatCatalogInitActions(
           }
 
           // 若当前活跃会话或此前有在途加载的目标仍健康且刚被失效，立即重拉（冷探测落地会秒命主进程内存缓存，避免自取消卡空）
-          if (cliMissing) return;
+          if (cliMissing) {
+            clearIdleAntigravityCatalogLoading(set);
+            return;
+          }
           const st = get();
           if (
             hasAnyHealthy &&
@@ -1168,6 +1318,7 @@ export function createChatCatalogInitActions(
               void st.loadAntigravityCatalog(false, slot);
             }
           }
+          clearIdleAntigravityCatalogLoading(set);
         });
       }
     },

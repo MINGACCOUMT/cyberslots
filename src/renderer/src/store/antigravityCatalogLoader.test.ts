@@ -6,6 +6,7 @@ import type { AntigravityCatalogSnapshot } from '@shared/ipc';
 import type { AppSettings, SessionMeta } from '@shared/types';
 import {
   antigravityModelsForSession,
+  clearIdleAntigravityCatalogLoading,
   findAntigravityModelMetadata,
   invalidateAntigravityCatalog,
   listInflightAntigravityCatalogTargets,
@@ -476,5 +477,73 @@ describe('antigravityCatalogLoader（池级总集 vs 对话单槽目录隔离与
     await Promise.resolve();
     expect(poolCalls).toBe(poolCallsBeforeCli + 1);
     expect(slot2Calls.mock.calls.length).toBe(slot2CallsBeforeCli + 1);
+  });
+
+  it('antigravityCatalogLoading 按目标键独立推进并在失效与 force 竞态下准确收口', async () => {
+    let resolveSlot1First!: (v: AntigravityCatalogSnapshot) => void;
+    let resolveSlot1Second!: (v: AntigravityCatalogSnapshot) => void;
+    let resolvePool!: (v: AntigravityCatalogSnapshot) => void;
+    let resolveActive!: (v: AntigravityCatalogSnapshot) => void;
+    const getCatalog = vi.fn((_force?: boolean, slot?: number | 'active') => {
+      if (slot === undefined) return new Promise<AntigravityCatalogSnapshot>((r) => { resolvePool = r; });
+      if (slot === 'active') return new Promise<AntigravityCatalogSnapshot>((r) => { resolveActive = r; });
+      if (getCatalog.mock.calls.filter((c) => c[1] === 1).length === 1) {
+        return new Promise<AntigravityCatalogSnapshot>((r) => { resolveSlot1First = r; });
+      }
+      return new Promise<AntigravityCatalogSnapshot>((r) => { resolveSlot1Second = r; });
+    });
+    (globalThis as { window?: unknown }).window = {
+      cyberslots: { antigravityCatalogGet: getCatalog },
+    };
+
+    const store = makeStore();
+    store.set({ antigravityModels: [{ slug: 'existing-pool', efforts: ['high'] }] });
+    const pSlot1A = loadAntigravityCatalogAction({ get: store.get, set: store.set, slot: 1 });
+    const pPool = loadAntigravityCatalogAction({ get: store.get, set: store.set, force: true });
+    const pActive = loadAntigravityCatalogAction({ get: store.get, set: store.set, slot: 'active' });
+    expect(store.get().antigravityCatalogLoading?.['slot:1']).toBe(true);
+    expect(store.get().antigravityCatalogLoading?.pool).toBe(true);
+    expect(store.get().antigravityCatalogLoading?.active).toBe(true);
+
+    // 标脏后发起新 force 请求：旧响应迟到不得清掉新请求的 loading 位。
+    invalidateAntigravityCatalog({ slots: [1] });
+    const pSlot1B = loadAntigravityCatalogAction({ get: store.get, set: store.set, force: true, slot: 1 });
+    resolveSlot1First({ cliIdentity: 'agy#1', models: [{ slug: 'stale', efforts: ['low'] }] });
+    await pSlot1A;
+    expect(store.get().antigravityCatalogLoading?.['slot:1']).toBe(true);
+
+    resolveSlot1Second({ cliIdentity: 'agy#1', models: [{ slug: 'fresh', efforts: ['high'] }] });
+    await pSlot1B;
+    expect(store.get().antigravityCatalogLoading?.['slot:1']).toBeUndefined();
+    expect(store.get().antigravitySlotModels[1]?.map((m) => m.slug)).toEqual(['fresh']);
+    expect(store.get().antigravityCatalogLoading?.pool).toBe(true);
+
+    // slot:1 落盘已推进 poolDirtiedEpoch → 在途旧 pool 响应不得覆写已有非空 antigravityModels。
+    resolvePool({ cliIdentity: 'agy#pool', models: [{ slug: 'stale-pool', efforts: ['high'] }] });
+    await pPool;
+    expect(store.get().antigravityCatalogLoading?.pool).toBeUndefined();
+    expect(store.get().antigravityModels.map((m) => m.slug)).toEqual(['existing-pool']);
+
+    // 失效后无替代请求：clearIdleAntigravityCatalogLoading 立即清理残留 loading 位（无需等挂起 IPC）。
+    invalidateAntigravityCatalog({ active: true });
+    clearIdleAntigravityCatalogLoading(store.set);
+    expect(store.get().antigravityCatalogLoading?.active).toBeUndefined();
+    resolveActive({ cliIdentity: 'agy#active', models: [{ slug: 'stale-active', efforts: ['low'] }] });
+    await pActive;
+    expect(store.get().antigravityActiveSlotModels).toEqual([]);
+
+    // bridge 缺失时不闪烁 loading（store.set 零调用）；reject 时复位 loading。
+    (globalThis as { window?: unknown }).window = { cyberslots: {} };
+    const setSpy = vi.spyOn(store, 'set');
+    expect(await loadAntigravityCatalogAction({ get: store.get, set: store.set })).toBeUndefined();
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(store.get().antigravityCatalogLoading?.pool).toBeUndefined();
+
+    (globalThis as { window?: unknown }).window = {
+      cyberslots: { antigravityCatalogGet: vi.fn().mockRejectedValueOnce(new Error('boom')) },
+    };
+    const errSnap = await loadAntigravityCatalogAction({ get: store.get, set: store.set, slot: 2 });
+    expect(errSnap?.error).toBe('boom');
+    expect(store.get().antigravityCatalogLoading?.['slot:2']).toBeUndefined();
   });
 });

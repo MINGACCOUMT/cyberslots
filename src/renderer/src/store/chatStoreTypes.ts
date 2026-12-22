@@ -484,22 +484,28 @@ export interface ChatState {
   /** opencode 模型目录（懒加载 — 首个 opencode 会话的选择器触发，
    *  来自 /config/providers；拉取会按需启动 opencode server）。 */
   opencodeCatalog: OpencodeCatalog | null;
+  opencodeCatalogLoading?: boolean;
   loadOpencodeCatalog(force?: boolean): Promise<void>;
   /** opencode 已连接凭据与 OAuth 状态快照（只读，不含密钥）。 */
   opencodeIntegrations: OpencodeIntegrationsSnapshot | null;
   loadOpencodeIntegrations(refresh?: boolean): Promise<void>;
   /** omp 模型目录（懒加载 — 共享 oh-my-pi 的 `omp models --json`，无凭据时为空目录）。 */
   ompCatalog: OmpCatalog | null;
+  ompCatalogLoading?: boolean;
   loadOmpCatalog(force?: boolean): Promise<void>;
   /** Pi 模型目录投影（主进程 `getPiCatalog`；无活会话时为空，绝不落别家目录）。 */
   piModels: PiConfigModelView[];
+  piCatalogLoading?: boolean;
+  piCatalogError?: string;
   loadPiCatalog(force?: boolean): Promise<PiCatalogSnapshot | undefined>;
   /** Antigravity ACP 池级模型总集（跨账号并集，供 XAgent / 赛马 / 自动任务 / 设置页选型使用）。 */
   antigravityModels: AntigravityCatalogModelView[];
+  antigravityCatalogError?: string;
   /** Antigravity 按账号槽位隔离的单槽模型目录（供已绑定槽位的对话内模型选择器使用）。 */
   antigravitySlotModels: Partial<Record<number, AntigravityCatalogModelView[]>>;
   /** Antigravity 当前活跃单槽模型目录（供未绑槽对话内模型选择器使用，不回落总集）。 */
   antigravityActiveSlotModels: AntigravityCatalogModelView[];
+  antigravityCatalogLoading?: Partial<Record<string, boolean>>;
   loadAntigravityCatalog(force?: boolean, slot?: number | 'active'): Promise<AntigravityCatalogSnapshot | undefined>;
   /** dsh 模型目录（懒加载 — 主进程读 DSH host 配置归一化，无凭据时为空目录）。 */
   dshCatalog: DshCatalog | null;

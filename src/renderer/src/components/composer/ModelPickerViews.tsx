@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode, type RefObject } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Search, Users, X } from 'lucide-react';
 import type { SessionProviderScope } from '@shared/codexProvider';
 import {
@@ -14,14 +14,71 @@ import { type SubagentCapability } from '@shared/subagentCapabilities';
 import type { EngineId, OpencodeModelEntry, SubagentRole } from '@shared/types';
 import type { SubagentRow } from '../../store/chatStore';
 import { subagentInheritLabel, useT } from '../../i18n';
-import { ENGINE_LABELS } from '../EngineIcon';
 import { BrandSpinner } from '../brand';
+import { ENGINE_LABELS } from '../EngineIcon';
 import { HeightMorph } from '../HeightMorph';
 import { ModelList } from '../ModelList';
+import { ModelLoadingRow } from '../ModelLoadingRow';
 import { ModelPillLabel } from '../ModelPillLabel';
 import { Tip } from '../Tip';
 import { CodexProviderSwitcher } from './CodexProviderSwitcher';
 import { EffortSlider } from './ComposerBars';
+
+export function ModelPickerLoadingTrigger({
+  btnRef,
+  onClick,
+  menu,
+}: {
+  btnRef: RefObject<HTMLButtonElement>;
+  onClick: () => void;
+  menu?: ReactNode;
+}): JSX.Element {
+  const t = useT();
+  const expanded = Boolean(menu);
+  return (
+    <div className="relative flex min-w-0 shrink-0">
+      <Tip content={t('ocModelLoading')}>
+        <button
+          ref={btnRef}
+          type="button"
+          data-model-loading-trigger=""
+          aria-haspopup="menu"
+          aria-expanded={expanded}
+          aria-busy="true"
+          aria-label={t('ocModelLoading')}
+          onClick={onClick}
+          className="flex h-8 cursor-pointer items-center rounded-full px-2.5 text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+        >
+          <span className="shrink-0" aria-hidden="true">
+            <BrandSpinner size={12} color="var(--accent)" className="shrink-0" />
+          </span>
+        </button>
+      </Tip>
+      {!expanded && (
+        <span role="status" aria-live="polite" className="sr-only">
+          {t('ocModelLoading')}
+        </span>
+      )}
+      {menu}
+    </div>
+  );
+}
+
+export function renderModelPillTip(
+  pillLabel: string,
+  endpointHost?: string,
+  endpointBaseUrl?: string,
+): ReactNode {
+  if (!endpointHost) return pillLabel;
+  return (
+    <span className="block">
+      <span>{pillLabel}</span>
+      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">
+        {endpointBaseUrl || endpointHost}
+      </span>
+    </span>
+  );
+}
 
 export function OpenCodeDetailCard({
   detail,
@@ -116,14 +173,7 @@ export function ModelPickerDashboard({
     resolved && previewIdx !== null && resolved.options[previewIdx]
       ? resolved.options[previewIdx]
       : resolved?.value;
-  const headingTip = endpointHost ? (
-    <span className="block">
-      <span>{activeParts.combined}</span>
-      <span className="mt-0.5 block font-mono text-[10.5px] opacity-75">{endpointBaseUrl || endpointHost}</span>
-    </span>
-  ) : (
-    activeParts.combined
-  );
+  const headingTip = renderModelPillTip(activeParts.combined, endpointHost, endpointBaseUrl);
   return (
     <div className="space-y-3 p-3">
       <div>
@@ -243,7 +293,7 @@ export function ModelCatalogView({
   showProviderHost?: boolean;
   modelQuery: string;
   activeId: string;
-  /** 运行时候选尚未就绪：首项展示品牌加载态。 */
+  /** 会话启动期或异步目录拉取中：顶部展示统一加载行。 */
   loading?: boolean;
   /** 仅禁用确认由 current 合成的启动兜底项；独立目录加载不得禁用已有候选。 */
   disableChoices?: boolean;
@@ -270,6 +320,10 @@ export function ModelCatalogView({
     Boolean(codexProvider && trimmedQuery && !browsingBlocked) &&
     !choices.some((c) => c.value === trimmedQuery);
   const listActiveId = codexProvider?.browsingDifferentProvider ? '' : activeId;
+  const sessionLoading = loading && !codexProvider?.browsingDifferentProvider;
+  const codexEmptyLoading = Boolean(codexProvider?.loading && choices.length === 0);
+  const showTopLoadingRow = sessionLoading && !codexEmptyLoading;
+  const showSwitcherSpinner = Boolean(codexProvider?.loading && !codexEmptyLoading && !sessionLoading);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -319,51 +373,49 @@ export function ModelCatalogView({
           scope={codexProvider.scope}
           browsingProviderId={codexProvider.browsingProviderId}
           showProviderHost={showProviderHost}
-          loading={codexProvider.loading}
+          loading={showSwitcherSpinner}
           switching={codexProvider.switching}
           onSelectProvider={codexProvider.onSelectProvider}
         />
       )}
 
+      {showTopLoadingRow && (
+        <div className="shrink-0 px-1.5 pt-1">
+          <ModelLoadingRow variant="list" />
+        </div>
+      )}
+
       <div className="min-h-0 max-h-80 overflow-y-auto overscroll-contain px-1.5 py-1">
-        {codexProvider?.loading && shown.length === 0 ? (
-          <div className="px-3 py-4 text-center text-[11.5px] text-ink-faint">
-            {t('codexProviderCatalogLoading')}
-          </div>
+        {canUseCustomModel && (
+          <button
+            type="button"
+            onClick={() => onPick(trimmedQuery)}
+            className="mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-left text-[12px] font-medium text-accent transition hover:bg-accent/15"
+          >
+            <span className="min-w-0 truncate">
+              {t('codexProviderCustomModelUse', { model: trimmedQuery })}
+            </span>
+          </button>
+        )}
+        {codexEmptyLoading ? (
+          <ModelLoadingRow variant="list" label={t('codexProviderCatalogLoading')} />
         ) : (
-          <>
-            {loading && (
-              <div data-model-loading="" className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] text-ink-faint">
-                <BrandSpinner size={12} />
-                <span>{t('ocModelLoading')}</span>
-              </div>
-            )}
-            {canUseCustomModel && (
-              <button
-                type="button"
-                onClick={() => onPick(trimmedQuery)}
-                className="mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-left text-[12px] font-medium text-accent transition hover:bg-accent/15"
-              >
-                <span className="min-w-0 truncate">
-                  {t('codexProviderCustomModelUse', { model: trimmedQuery })}
-                </span>
-              </button>
-            )}
-            <ModelList
-              items={browsingBlocked || disableChoices ? shown.map((item) => ({ ...item, disabled: true })) : shown}
-              showGroups={effectiveShowGroups}
-              showGroupHost={showProviderHost}
-              showRowHost={showProviderHost && !effectiveShowGroups && Boolean(trimmedQuery)}
-              current={listActiveId}
-              onPick={onPick}
-              onHover={onHover}
-              emptyText={
-                codexProvider && !trimmedQuery
+          <ModelList
+            items={browsingBlocked || disableChoices ? shown.map((item) => ({ ...item, disabled: true })) : shown}
+            showGroups={effectiveShowGroups}
+            showGroupHost={showProviderHost}
+            showRowHost={showProviderHost && !effectiveShowGroups && Boolean(trimmedQuery)}
+            current={listActiveId}
+            onPick={onPick}
+            onHover={onHover}
+            emptyText={
+              sessionLoading && !(choices.length > 0 && trimmedQuery)
+                ? undefined
+                : codexProvider && !trimmedQuery
                   ? codexProvider.catalogError || t('codexProviderCatalogEmpty')
                   : t('ocNoMatch')
-              }
-            />
-          </>
+            }
+          />
         )}
       </div>
     </div>

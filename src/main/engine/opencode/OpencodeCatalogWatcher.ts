@@ -140,6 +140,7 @@ export class OpencodeCatalogWatcher {
   /** Known integration IDs seen per workspace directory (separates same-dir external logout/login from cross-dir MCP differences). */
   private readonly baselineIdsByDir = new Map<string, Set<string>>();
   private lastCatalogSig: string | undefined;
+  private catalogRefreshSeq = 0;
   private lastIntegrations: OpencodeIntegrationsSnapshot | undefined;
   private lastDriftCheckAt = 0;
   private driftInFlight: { gen: number; dirKey: string; promise: Promise<OpencodeIntegrationsSnapshot> } | undefined;
@@ -177,6 +178,7 @@ export class OpencodeCatalogWatcher {
     this.clearTimers();
     this.baselineByIntegration.clear();
     this.baselineIdsByDir.clear();
+    this.catalogRefreshSeq += 1;
     this.lastCatalogSig = undefined;
     if (!this.idleSyncInFlight && this.credentialsStale) {
       this.credentialsStale = false;
@@ -298,9 +300,10 @@ export class OpencodeCatalogWatcher {
 
   private async refreshCatalog(gen: number): Promise<void> {
     if (this.disposed || !this.host.running || this.host.gen !== gen) return;
+    const seq = ++this.catalogRefreshSeq;
     try {
       const catalog = await this.host.getCatalog(false, true);
-      if (this.disposed || this.host.gen !== gen || catalog.error || catalog.models.length === 0) return;
+      if (this.disposed || seq !== this.catalogRefreshSeq || this.host.gen !== gen || catalog.error || catalog.models.length === 0 || catalog.settled === false) return;
       const sig = catalogSignature(catalog);
       if (sig === this.lastCatalogSig) return;
       this.lastCatalogSig = sig;
@@ -468,9 +471,11 @@ export class OpencodeCatalogWatcher {
       this.credentialsStale = false;
       this.baselineByIntegration.clear();
       this.baselineIdsByDir.clear();
+      const seq = ++this.catalogRefreshSeq;
       const catalog = await this.host.getCatalog(true);
-      if (this.disposed) return this.lastIntegrations ?? { integrations: [] };
-      if (catalog.models.length > 0 && !catalog.error) {
+      if (this.disposed || !this.host.running) return this.lastIntegrations ?? { integrations: [] };
+      const postGen = this.host.gen;
+      if (seq === this.catalogRefreshSeq && catalog.models.length > 0 && !catalog.error && catalog.settled !== false) {
         this.lastCatalogSig = catalogSignature(catalog);
         this.opts.onCatalogUpdated(catalog);
       }
@@ -480,7 +485,7 @@ export class OpencodeCatalogWatcher {
         ...(freshDir ? { directory: freshDir } : {}),
         startIfStopped: false,
       });
-      if (this.disposed) return this.lastIntegrations ?? { integrations: [] };
+      if (this.disposed || !this.host.running || this.host.gen !== postGen) return this.lastIntegrations ?? { integrations: [] };
       if (!fresh.error) {
         if (fresh.integrations.length > 0) this.seedMissingIntegrations(fresh, freshDirKey);
         this.emitIntegrationsIfChanged(fresh);

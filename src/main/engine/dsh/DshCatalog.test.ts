@@ -142,4 +142,77 @@ describe('DshCatalogService（models/catalog 主通道与 HTTP 404 回退）', (
     expect(catalog.presets.map((p) => p.id)).toEqual(['standard']);
     expect(catalog.error).toBe('HTTP 500');
   });
+
+  it('空模型或降级 presets 结果不写入 gen 缓存，下次 get() 会重试自愈', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      const endpoint = endpointOf(url);
+      if (endpoint === 'models/catalog') {
+        calls += 1;
+        return rpcOk({
+          routableProviders: ['deepseek-official'],
+          groups: [
+            {
+              id: 'deepseek-official',
+              name: 'DeepSeek',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+            },
+          ],
+        });
+      }
+      if (endpoint === 'agentPresets/list') {
+        if (calls === 1) return new Response('boom', { status: 500 });
+        return rpcOk({ presets: [{ id: 'standard', isDefault: true }] });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+
+    const service = new DshCatalogService(makeHost());
+    const degraded = await service.get();
+    expect(degraded.presetsDegraded).toBeTruthy();
+    expect(calls).toBe(1);
+
+    const healthy = await service.get();
+    expect(healthy.presetsDegraded).toBeUndefined();
+    expect(calls).toBe(2);
+
+    // 健康完整目录命中 gen 缓存
+    const cached = await service.get();
+    expect(cached).toBe(healthy);
+    expect(calls).toBe(2);
+  });
+
+  it('同代并发请求：慢旧 get(false) 晚于快新 get(true) 返回时不得覆盖缓存', async () => {
+    let resolveSlow!: (res: Response) => void;
+    let resolveFast!: (res: Response) => void;
+    let modelCalls = 0;
+    vi.stubGlobal('fetch', (url: unknown) => {
+      const endpoint = endpointOf(url);
+      if (endpoint === 'models/catalog') {
+        modelCalls += 1;
+        if (modelCalls === 1) return new Promise<Response>((r) => { resolveSlow = r; });
+        return new Promise<Response>((r) => { resolveFast = r; });
+      }
+      return Promise.resolve(rpcOk({ presets: [{ id: 'standard', isDefault: true }] }));
+    });
+
+    const service = new DshCatalogService(makeHost());
+    const pSlow = service.get(false);
+    await Promise.resolve();
+    const pFast = service.get(true);
+    await Promise.resolve();
+
+    resolveFast(rpcOk({
+      groups: [{ id: 'p', name: 'P', models: [{ id: 'fresh', name: 'Fresh' }] }],
+    }));
+    await pFast;
+
+    resolveSlow(rpcOk({
+      groups: [{ id: 'p', name: 'P', models: [{ id: 'stale', name: 'Stale' }] }],
+    }));
+    await pSlow;
+
+    const cached = await service.get(false);
+    expect(cached.models.map((m) => m.model)).toEqual(['fresh']);
+  });
 });

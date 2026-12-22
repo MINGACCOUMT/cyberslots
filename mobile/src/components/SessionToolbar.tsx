@@ -24,6 +24,7 @@ import { EffortPicker, EffortSlider, showsAllEffortLabels } from './EffortPicker
 import { ModeSwitch } from './ModeSwitch';
 import { SubagentApplyStatusLine } from './SubagentApplyStatusLine';
 import { ModelList } from './ModelList';
+import { ModelLoadingRow } from './ModelLoadingRow';
 import { MobileSelect } from './SelectSheet';
 import { Sheet } from './Sheet';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -55,6 +56,7 @@ import {
   type ModelDisplayParts,
   type ModelOption,
 } from '@shared/modelCatalog';
+import { resolveModelListLoading } from '@shared/modelLoading';
 import { ModelPillLabel } from './ModelPillLabel';
 import { builtinRoleInheritAlias } from '@shared/subagentPresets';
 import { isValidSubagentModel } from '@shared/subagentCapabilities';
@@ -407,6 +409,11 @@ export function ModelEffortPicker({
   const providerScope = runtime?.providerScope;
   const currentProviderId = providerScope?.current ?? '';
   const [browsingProviderId, setBrowsingProviderId] = useState<string>(currentProviderId);
+  const effectiveBrowsingProviderId = providerScope?.effectiveMultiProvider
+    ? providerScope.providers.some((p) => p.id === browsingProviderId)
+      ? browsingProviderId
+      : currentProviderId
+    : '';
   const [browsingCatalog, setBrowsingCatalog] = useState<CodexProviderCatalog | null>(null);
   const [browsingLoading, setBrowsingLoading] = useState(false);
   const [providerSwitching, setProviderSwitching] = useState(false);
@@ -437,17 +444,26 @@ export function ModelEffortPicker({
   }, [sheetOpen, currentProviderId]);
 
   useEffect(() => {
-    if (!sheetOpen || view !== 'models' || !providerScope?.effectiveMultiProvider || !browsingProviderId) {
+    if (effectiveBrowsingProviderId !== browsingProviderId) {
+      setBrowsingProviderId(effectiveBrowsingProviderId);
+    }
+  }, [effectiveBrowsingProviderId, browsingProviderId]);
+
+  useEffect(() => {
+    if (!sheetOpen || view !== 'models' || !providerScope?.effectiveMultiProvider || !effectiveBrowsingProviderId) {
+      setBrowsingCatalog(null);
+      setBrowsingLoading(false);
       return;
     }
-    if (browsingProviderId === providerScope.current) {
+    if (effectiveBrowsingProviderId === providerScope.current) {
       setBrowsingCatalog(null);
       setBrowsingLoading(false);
       return;
     }
     let cancelled = false;
+    setBrowsingCatalog(null);
     setBrowsingLoading(true);
-    void fetchMobileProviderCatalog(sessionId, browsingProviderId)
+    void fetchMobileProviderCatalog(sessionId, effectiveBrowsingProviderId)
       .then((cat) => {
         if (!cancelled) setBrowsingCatalog(cat);
       })
@@ -457,7 +473,7 @@ export function ModelEffortPicker({
     return () => {
       cancelled = true;
     };
-  }, [sheetOpen, view, providerScope?.effectiveMultiProvider, providerScope?.current, browsingProviderId, sessionId]);
+  }, [sheetOpen, view, providerScope?.effectiveMultiProvider, providerScope?.current, effectiveBrowsingProviderId, sessionId]);
 
   const runtimeLabels = runtime?.models?.labels;
   const hasRuntimeLabels = Boolean(runtimeLabels && Object.keys(runtimeLabels).length > 0);
@@ -514,6 +530,12 @@ export function ModelEffortPicker({
   const activeEndpointHost = presentation.activeEndpointHost;
   const isMultiProvider = presentation.multiProvider === true;
   const showProviderInBar = presentation.pillShouldShowProvider && !hideModelProvider;
+  // 严守契约 380：远端仅消费主进程投影的 `runtime.models.pending`，禁止按 sessionStatus 本地复算。
+  const modelLoading = resolveModelListLoading({
+    mode: 'remote',
+    remotePending: runtime.models?.pending === true,
+    disableProvisional: true,
+  });
 
   const effortAvailable = runtime.thinking?.available.filter(Boolean) ?? [];
   const hasEffort = effortAvailable.length >= 2;
@@ -594,12 +616,15 @@ export function ModelEffortPicker({
 
   const hasCodexMultiProvider = providerScope?.effectiveMultiProvider === true;
   const browsingDifferentProvider =
-    hasCodexMultiProvider && Boolean(browsingProviderId && browsingProviderId !== providerScope!.current);
+    hasCodexMultiProvider && Boolean(effectiveBrowsingProviderId && effectiveBrowsingProviderId !== providerScope!.current);
   const browsingProviderChoice = hasCodexMultiProvider
-    ? providerScope!.providers.find((p) => p.id === browsingProviderId)
+    ? providerScope!.providers.find((p) => p.id === effectiveBrowsingProviderId)
     : undefined;
   const browsingBlocked = Boolean(
-    hasCodexMultiProvider && (!browsingProviderChoice?.ready || browsingProviderChoice?.invalidReason || providerSwitching),
+    hasCodexMultiProvider &&
+      ((!browsingProviderChoice?.ready && !browsingProviderChoice?.authUnknown) ||
+        browsingProviderChoice?.invalidReason ||
+        providerSwitching),
   );
   /** 模型列表条目：浏览当前 Provider 复用 `resolveMobileSessionModelPresentation`，浏览其他 Provider 使用发现目录。 */
   const modelOptions: ModelOption[] = browsingDifferentProvider
@@ -764,9 +789,18 @@ export function ModelEffortPicker({
                   </span>
                   {/* 引擎启动期列表仍是兜底：主模型名旁给转圈，否则用户会把这唯一的
                       兜底名当成「该引擎只有一个模型」（桌面退化态胶囊转圈的手机端对应物）。 */}
-                  {runtime.models?.pending && <BrandSpinner size={12} />}
+                  {modelLoading.showLoading && (
+                    <span className="shrink-0" aria-hidden="true">
+                      <BrandSpinner size={12} />
+                    </span>
+                  )}
                   <ChevronRight size={15} className="shrink-0 text-ink-faint" />
                 </div>
+                {modelLoading.showLoading && (
+                  <span role="status" aria-live="polite" className="sr-only">
+                    {t('loading')}
+                  </span>
+                )}
                 {showProviderHost && activeEndpointHost && (
                   <div
                     data-model-dashboard-host=""
@@ -896,9 +930,15 @@ export function ModelEffortPicker({
                 <div className="mb-2 space-y-1.5 px-2" data-codex-provider-switcher="">
                   <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t('codexProviderLabel')}>
                     {providerScope.providers.map((p) => {
-                      const active = p.id === browsingProviderId;
+                      const active = p.id === effectiveBrowsingProviderId;
                       const isCurrent = p.id === providerScope.current;
-                      const dotClass = p.invalidReason ? 'bg-err' : !p.ready ? 'bg-warn' : 'bg-ok';
+                      const dotClass = p.invalidReason
+                        ? 'bg-err'
+                        : p.authUnknown
+                          ? 'bg-ink-faint/50'
+                          : !p.ready
+                            ? 'bg-warn'
+                            : 'bg-ok';
                       return (
                         <button
                           key={p.id}
@@ -910,6 +950,10 @@ export function ModelEffortPicker({
                           disabled={providerSwitching}
                           onClick={() => {
                             haptics.impact('light');
+                            if (p.id !== effectiveBrowsingProviderId) {
+                              setBrowsingCatalog(null);
+                              setBrowsingLoading(p.id !== providerScope.current);
+                            }
                             setBrowsingProviderId(p.id);
                             setQuery('');
                           }}
@@ -925,7 +969,11 @@ export function ModelEffortPicker({
                         </button>
                       );
                     })}
-                    {browsingLoading && <BrandSpinner size={12} color="var(--accent)" />}
+                    {browsingDifferentProvider && browsingLoading && modelOptions.length > 0 && (
+                      <span className="shrink-0" aria-hidden="true">
+                        <BrandSpinner size={12} color="var(--accent)" />
+                      </span>
+                    )}
                   </div>
                   {showProviderHost &&
                     extractEndpointHost(browsingProviderChoice?.baseUrl, {
@@ -945,7 +993,7 @@ export function ModelEffortPicker({
                       {t('codexProviderConfigIssueHint', { issue: providerScope.configIssue })}
                     </div>
                   )}
-                  {browsingProviderChoice && (!browsingProviderChoice.ready || browsingProviderChoice.invalidReason) && (
+                  {browsingProviderChoice && ((!browsingProviderChoice.ready && !browsingProviderChoice.authUnknown) || browsingProviderChoice.invalidReason) && (
                     <div className="rounded-lg bg-err/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-err">
                       {browsingProviderChoice.invalidReason
                         ? browsingProviderChoice.invalidReason
@@ -957,15 +1005,11 @@ export function ModelEffortPicker({
                 </div>
               )}
 
-              {/* 引擎启动期列表仍是兜底：显式加载行（镜像桌面下拉底部的
-                  「模型加载中…」），否则这唯一一条兜底会被当成真实目录。 */}
-              {!browsingDifferentProvider && runtime.models?.pending && (
-                <div className="flex items-center gap-2 px-2 py-2 text-[11px] text-ink-faint">
-                  <BrandSpinner size={12} color="var(--accent)" />
-                  <span>{t('loading')}</span>
-                </div>
-              )}
+              {/* 引擎启动期列表仍是兜底：显式加载行（复用跨端共享 ModelLoadingRow），
+                  否则这唯一一条兜底会被当成真实目录。 */}
+              {!browsingDifferentProvider && modelLoading.showLoading && <ModelLoadingRow />}
 
+              {/* 模型列表（渲染件与设置页子代理选择器共用 `ModelList`，分组/选中态单源） */}
               {canUseCustomModel && (
                 <button
                   type="button"
@@ -977,24 +1021,26 @@ export function ModelEffortPicker({
                   </span>
                 </button>
               )}
-
-              {/* 模型列表（渲染件与设置页子代理选择器共用 `ModelList`，分组/选中态单源） */}
-              {browsingDifferentProvider && browsingLoading && filteredModels.length === 0 ? (
-                <div className="px-3 py-5 text-center text-[11.5px] text-ink-faint">
-                  {t('codexProviderCatalogLoading')}
-                </div>
+              {browsingDifferentProvider && browsingLoading && modelOptions.length === 0 ? (
+                <ModelLoadingRow label={t('codexProviderCatalogLoading')} />
               ) : (
                 <ModelList
-                  items={browsingBlocked ? filteredModels.map((item) => ({ ...item, disabled: true })) : filteredModels}
+                  items={
+                    browsingBlocked || (!browsingDifferentProvider && modelLoading.disableChoices)
+                      ? filteredModels.map((item) => ({ ...item, disabled: true }))
+                      : filteredModels
+                  }
                   showGroups={isMultiProvider && !hasCodexMultiProvider}
                   showGroupHost={showProviderHost}
                   showRowHost={showProviderHost && !(isMultiProvider && !hasCodexMultiProvider) && Boolean(trimmedQuery)}
                   current={browsingDifferentProvider ? '' : currentModel}
                   onPick={handlePickModel}
                   emptyText={
-                    hasCodexMultiProvider && !trimmedQuery
-                      ? browsingCatalog?.error || t('codexProviderCatalogEmpty')
-                      : undefined
+                    !browsingDifferentProvider && modelLoading.showLoading && !(modelOptions.length > 0 && trimmedQuery)
+                      ? undefined
+                      : hasCodexMultiProvider && !trimmedQuery
+                        ? browsingCatalog?.error || t('codexProviderCatalogEmpty')
+                        : t('ocNoMatch')
                   }
                 />
               )}

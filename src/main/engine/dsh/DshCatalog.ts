@@ -65,6 +65,10 @@ export class DshCatalogService {
   private cache: { gen: number; catalog: DshCatalog } | undefined;
   /** 同代首拉共享一个 promise（渲染层预拉与 adapter 启动常并发）。 */
   private inflight: { gen: number; p: Promise<DshCatalog> } | undefined;
+  /** 同代请求/刷新单调代次，防止慢响应覆盖新缓存或广播陈旧目录。 */
+  private fetchSeq = 0;
+  private refreshSeq = 0;
+  private latestCatalog: DshCatalog | undefined;
   private readonly updateListeners = new Set<(catalog: DshCatalog) => void>();
   private signalTimer: NodeJS.Timeout | undefined;
 
@@ -101,7 +105,7 @@ export class DshCatalogService {
     }
     const gen = this.host.gen;
     if (!force && this.cache && this.cache.gen === gen) return this.cache.catalog;
-    if (this.inflight && this.inflight.gen === gen) return this.inflight.p;
+    if (!force && this.inflight && this.inflight.gen === gen) return this.inflight.p;
     const p = this.fetch(gen);
     this.inflight = { gen, p };
     try {
@@ -117,9 +121,11 @@ export class DshCatalogService {
     this.signalTimer = setTimeout(() => {
       this.signalTimer = undefined;
       this.cache = undefined;
+      const refreshSeq = ++this.refreshSeq;
       void this.get(true)
         .then((catalog) => {
-          if (catalog.error) return; // 重拉失败保留旧目录与旧订阅者视图
+          if (refreshSeq !== this.refreshSeq || this.latestCatalog !== catalog) return;
+          if (catalog.error || !catalog.models.length || !catalog.presets.length) return; // 重拉失败/空目录保留旧视图
           for (const fn of [...this.updateListeners]) fn(catalog);
         })
         .catch(() => undefined);
@@ -128,6 +134,7 @@ export class DshCatalogService {
   }
 
   private async fetch(gen: number): Promise<DshCatalog> {
+    const seq = ++this.fetchSeq;
     const conn = this.host.conn();
     if (!conn) return { models: [], presets: STATIC_PRESET_FALLBACK, error: 'dsh server not ready' };
     // preset 清单与模型目录并行拉：两者都是设置页/新建页要渲染的下拉数据源。
@@ -169,7 +176,13 @@ export class DshCatalogService {
       ...(presetFallback ? { presetsDegraded: presetFallback } : {}),
       ...(defaultSelection ? { defaultSelection } : {}),
     };
-    this.cache = { gen: this.host.gen, catalog };
+    if (this.host.gen === gen && seq === this.fetchSeq) {
+      this.latestCatalog = catalog;
+      // 空模型或降级 presets 结果不钉死在 gen 缓存里，允许后续 get() 重试自愈。
+      if (models.length > 0 && !presetFallback) {
+        this.cache = { gen, catalog };
+      }
+    }
     log.info('dsh', 'model catalog fetched', { providers: groups.length, models: models.length, presets: presets.length });
     return catalog;
   }

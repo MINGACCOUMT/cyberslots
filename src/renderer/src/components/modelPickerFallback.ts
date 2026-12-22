@@ -2,20 +2,19 @@
  * modelPickerFallback — 模型选择器与 Ctrl+M 快捷键共用的「可用模型 slug」解析。
  *
  * 真源顺序与 ModelPicker 完全一致：runtime `models.available` → 引擎目录
- * （codex/omp/opencode/Pi 一次性探针目录）→ current 兜底；omp 运行时扩展
- * provider 再并入。快捷键不得复制第二份目录逻辑（R2 P2）。
+ * （codex / opencode / dsh / pi / antigravity；omp 目录 ≠ 会话可用集故不铺全量）→ current 兜底；
+ * omp 运行时扩展 provider 再并入。快捷键不得复制第二份目录逻辑（R2 P2）。
  *
  * 用 Record 表而非 engine 字面量比较（契约 311/450），新增引擎只登记一张表。
  */
 
 import type { AppSettings, DshCatalog, EngineId, OmpCatalog, OpencodeCatalog, PiConfigModelView } from '@shared/types';
 import { antigravityCanonicalModelId, type AntigravityCatalogModelView } from '@shared/antigravity';
-import { engineManifest, engineUsesOmpCatalog, engineUsesOpencodeCatalog, type EngineModelCatalogSource } from '@shared/engines';
+import { engineManifest, type EngineModelCatalogSource } from '@shared/engines';
 import { engineModelDefault, engineSharesOmpRuntimeCatalog } from '@shared/engineModelCatalog';
 import { OMP_RUNTIME_PROVIDERS } from '@shared/types';
-import { filterHiddenSlugs, withCurrent } from '@shared/modelCatalog';
+import { filterHiddenSlugs } from '@shared/modelCatalog';
 
-import { needsPiCatalog } from '../store/piCatalogLoader';
 import { needsAntigravityCatalog } from '../store/antigravityCatalogLoader';
 
 export { hiddenModelSlugs } from '@shared/modelCatalog';
@@ -35,37 +34,47 @@ export interface ModelPickerFallbackInput {
   dshCatalog?: DshCatalog | null;
 }
 
-interface Slugs {
-  current: string;
-  codexSlugs: readonly string[];
-  ompSlugs: readonly string[];
-  ocSlugs: readonly string[];
-  piSlugs: readonly string[];
-  antigravitySlugs: readonly string[];
+interface FallbackEntry {
+  readonly available: string[];
+  readonly hasCatalogFallback: boolean;
 }
 
-type FallbackFn = (input: ModelPickerFallbackInput, slugs: Slugs) => string[];
-
-/** 当前值并入候选（共享 `withCurrent`：无哨兵 → 插首位；已在列表 → 同一序列）。
- *  **只在需要补 current 的引擎分支调用** —— codex/pi 的现状是「有目录就完全以目录为准」，
- *  不能顺手补；omp 只出 current（空列表 + 当前值 = 单条）。 */
 function pinCurrent(slugs: readonly string[], current: string): string[] {
-  return withCurrent(
-    slugs.map((value) => ({ value, label: value })),
-    current,
-    (value) => ({ value, label: value }),
-  ).map((o) => o.value);
+  return current && !slugs.includes(current) ? [current, ...slugs] : [...slugs];
 }
 
-const FALLBACKS: Partial<Record<EngineModelCatalogSource, FallbackFn>> = {
-  'codex-config': (_input, s) => (s.codexSlugs.length ? [...s.codexSlugs] : s.current ? [s.current] : []),
+const FALLBACK_BY_SOURCE: Record<
+  EngineModelCatalogSource,
+  (input: ModelPickerFallbackInput, current: string) => FallbackEntry
+> = {
+  'codex-config': (input, current) =>
+    input.codexSlugs.length
+      ? { available: [...input.codexSlugs], hasCatalogFallback: true }
+      : { available: current ? [current] : [], hasCatalogFallback: false },
   // omp 模型值域未到前不展示目录全量（目录 ≠ 会话可用集）。
-  'omp-catalog': (_input, s) => pinCurrent([], s.current),
-  'opencode-catalog': (_input, s) => pinCurrent(s.ocSlugs, s.current),
-  'pi-probe': (_input, s) =>
-    s.piSlugs.length ? [...s.piSlugs] : s.current ? [s.current] : [],
-  'antigravity-probe': (_input, s) =>
-    s.antigravitySlugs.length ? [...s.antigravitySlugs] : s.current ? [s.current] : [],
+  'omp-catalog': (_input, current) => ({ available: pinCurrent([], current), hasCatalogFallback: false }),
+  'opencode-catalog': (input, current) => {
+    const slugs = (input.opencodeCatalog?.models ?? []).map((m) => m.slug);
+    return { available: pinCurrent(slugs, current), hasCatalogFallback: slugs.length > 0 };
+  },
+  'dsh-catalog': (input, current) => {
+    const slugs = (input.dshCatalog?.models ?? []).map((m) => m.slug);
+    return { available: pinCurrent(slugs, current), hasCatalogFallback: slugs.length > 0 };
+  },
+  'pi-probe': (input, current) => {
+    const slugs = input.piModels.map((m) => m.slug);
+    return slugs.length
+      ? { available: slugs, hasCatalogFallback: true }
+      : { available: current ? [current] : [], hasCatalogFallback: false };
+  },
+  'antigravity-probe': (input, current) => {
+    const slugs = input.antigravityModels.map((m) => m.slug);
+    return slugs.length
+      ? { available: slugs, hasCatalogFallback: true }
+      : { available: current ? [current] : [], hasCatalogFallback: false };
+  },
+  'kimi-catalog': (_input, current) => ({ available: current ? [current] : [], hasCatalogFallback: false }),
+  'claude-aliases': (_input, current) => ({ available: current ? [current] : [], hasCatalogFallback: false }),
 };
 
 /** 仅当 `engineModelDefault` 在 `snap: null` 下取不到默认模型时由各数据源补齐（如 Codex 官方 `isDefault`）。 */
@@ -89,24 +98,10 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
   const current = agyEngine
     ? antigravityCanonicalModelId(input.current, agySlugs)
     : input.current;
-  const ompSlugs = engineUsesOmpCatalog(input.engine) ? (input.ompCatalog?.models ?? []).map((m) => m.slug) : [];
-  const ocSlugs = engineUsesOpencodeCatalog(input.engine) ? (input.opencodeCatalog?.models ?? []).map((m) => m.slug) : [];
-  const slugs: Slugs = {
-    current,
-    codexSlugs: input.codexSlugs,
-    ompSlugs,
-    ocSlugs,
-    piSlugs: needsPiCatalog(input.engine) ? input.piModels.map((m) => m.slug) : [],
-    antigravitySlugs: needsAntigravityCatalog(input.engine) ? input.antigravityModels.map((m) => m.slug) : [],
-  };
-  const fallback = manifest ? FALLBACKS[manifest.modelCatalogSource] : undefined;
-  let raw = input.runtimeAvailable.length
-    ? [...input.runtimeAvailable]
-    : fallback
-      ? fallback(input, slugs)
-      : current
-        ? [current]
-        : [];
+  const fallbackEntry = manifest
+    ? FALLBACK_BY_SOURCE[manifest.modelCatalogSource](input, current)
+    : { available: current ? [current] : [], hasCatalogFallback: false };
+  let raw = input.runtimeAvailable.length ? [...input.runtimeAvailable] : fallbackEntry.available;
 
   // omp 运行时扩展 provider 并入（与 ModelPicker 原逻辑一致）。
   let hasRuntimeExtension = false;
@@ -116,7 +111,7 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
       .map((m) => m.slug);
     if (runtimeSlugs.length) {
       hasRuntimeExtension = true;
-      const merged = current && !raw.includes(current) ? [current, ...raw] : [...raw];
+      const merged = pinCurrent(raw, current);
       for (const slug of runtimeSlugs) if (!merged.includes(slug)) merged.push(slug);
       raw = merged;
     }
@@ -149,15 +144,7 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
     '';
   // 只看候选的真实来源，不看过滤后的数量：静态目录即使只有一项（或经隐藏后只剩一项），
   // 也不是「等待运行时候选」；omp 静态目录刻意不参与此判定，因为它的可选集以运行时事件为准。
-  const catalogFallbackSlugs: Partial<Record<EngineModelCatalogSource, readonly string[]>> = {
-    'codex-config': slugs.codexSlugs,
-    'opencode-catalog': slugs.ocSlugs,
-    'pi-probe': slugs.piSlugs,
-    'antigravity-probe': slugs.antigravitySlugs,
-  };
-  const hasCatalogFallback = manifest
-    ? (catalogFallbackSlugs[manifest.modelCatalogSource]?.length ?? 0) > 0
-    : false;
-  const currentFallbackOnly = input.runtimeAvailable.length === 0 && !hasCatalogFallback && !hasRuntimeExtension;
+  const currentFallbackOnly =
+    input.runtimeAvailable.length === 0 && !fallbackEntry.hasCatalogFallback && !hasRuntimeExtension;
   return { current, available, active, currentFallbackOnly };
 }

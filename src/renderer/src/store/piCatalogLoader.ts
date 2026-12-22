@@ -23,6 +23,8 @@ export function needsPiCatalog(engine: EngineId | undefined): boolean {
 
 export interface PiCatalogLoaderSlice {
   piModels: PiConfigModelView[];
+  piCatalogLoading?: boolean;
+  piCatalogError?: string;
 }
 
 export interface PiCatalogLoaderDeps {
@@ -45,30 +47,40 @@ export async function loadPiCatalogAction({
   if (!force && get().piModels.length > 0) return undefined;
   // 非 force 的重复请求 join 当前在途（同路径语义由主进程身份键保证）。
   if (!force && inflight) return inflight.promise;
+  const fn = window.cyberslots?.piCatalogGet;
+  if (typeof fn !== 'function') return undefined;
   const seq = ++requestSeq;
+  set({ piCatalogLoading: true });
   const promise = (async (): Promise<PiCatalogSnapshot | undefined> => {
     try {
-      const snap = await window.cyberslots.piCatalogGet(!!force);
+      if (seq !== requestSeq) return undefined;
+      const snap = await fn(!!force);
       // 代际防旧响应回写：A pending → blur B（force）后，A 的迟到结果不得覆盖 B。
       // 身份门：无 `cliIdentity` 的结果不得把旧 authority 的模型当成新路径目录回写；
       // 同 CLI 的旧可靠目录（带 error）仍接受，避免一次失败把已展示目录清空。
       const accept = snap.models.length > 0 && Boolean(snap.cliIdentity);
-      if (seq === requestSeq && accept) {
-        set({ piModels: snap.models });
-        setPiCatalogRevision(snap.revision ?? 0);
+      if (seq === requestSeq) {
+        if (accept) {
+          set({ piModels: snap.models });
+          setPiCatalogRevision(snap.revision ?? 0);
+        }
+        if (snap.error) set({ piCatalogError: snap.error });
+        else if (accept) set({ piCatalogError: undefined });
       }
       return snap;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       rlog.warn('chat', 'pi catalog load failed', { force: !!force, error: message });
+      if (seq === requestSeq) set({ piCatalogError: message });
       return { models: [], error: message };
     }
   })();
-  inflight = { seq, promise };
+  if (seq === requestSeq) inflight = { seq, promise };
   try {
     return await promise;
   } finally {
     if (inflight?.seq === seq) inflight = null;
+    if (seq === requestSeq || !inflight) set({ piCatalogLoading: false });
   }
 }
 
