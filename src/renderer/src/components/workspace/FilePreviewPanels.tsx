@@ -199,10 +199,67 @@ function visualCols(line: string): number {
 }
 
 /** Markdown 渲染预览的选区「添加到对话」包装层。
- *  复用与 NumberedSource 相同的 evalSelection 逻辑：
- *  - 把 DOM 选区钳制到渲染区内，换算为源文本行号（indexOf 反查）。
+ *  - 把 DOM 选区钳制到渲染区内，经 AST source position 投射的 data 属性换算源码行号。
  *  - 弹出「添加到对话」按钮（与源码视图同款外观）。 */
 const EMPTY_ROOTS: readonly string[] = [];
+const MD_SOURCE_ELEMENT = '[data-md-source-start][data-md-source-end]';
+
+/** 选区端点可能落在元素边界而非文本节点：start 取边界后的首个节点，end 取边界前的末节点。 */
+function mdSourceLineAtEndpoint(
+  root: HTMLElement,
+  container: Node,
+  offset: number,
+  edge: 'start' | 'end',
+  trimTrailingNewlines = 0,
+): number | null {
+  let target: Node = container;
+  if (container instanceof Text
+    && ((edge === 'start' && offset === container.data.length) || (edge === 'end' && offset === 0))) {
+    const ownSource = container.parentElement?.closest(MD_SOURCE_ELEMENT);
+    if (ownSource && ownSource.tagName !== 'CODE' && ownSource.tagName !== 'PRE') {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      walker.currentNode = container;
+      let adjacent = edge === 'start' ? walker.nextNode() : walker.previousNode();
+      while (adjacent && !adjacent.nodeValue?.trim()) adjacent = edge === 'start' ? walker.nextNode() : walker.previousNode();
+      if (adjacent) target = adjacent;
+    }
+  }
+  if (container instanceof Element && container.childNodes.length > 0) {
+    const boundary = edge === 'start' ? offset : offset - 1;
+    const index = Math.max(0, Math.min(boundary, container.childNodes.length - 1));
+    target = container.childNodes[index] ?? container;
+  }
+  const targetElement = target instanceof Element ? target : target.parentElement;
+  let sourceElement = targetElement?.closest(MD_SOURCE_ELEMENT) ?? null;
+  if (!sourceElement && target instanceof Element) {
+    // 选区被钳到正文根节点时，端点是没有位置属性的 MdRender 容器，向内部找真实内容节点。
+    const descendants = target.querySelectorAll(MD_SOURCE_ELEMENT);
+    sourceElement = (edge === 'start' ? descendants[0] : descendants[descendants.length - 1]) ?? null;
+  }
+  if (!sourceElement || !root.contains(sourceElement)) return null;
+
+  // 高亮与 diff 会重写 code 内部 DOM；pre 上的内容范围不受其影响，按实际文本偏移还原逐行行号。
+  const codeOwner = sourceElement.hasAttribute('data-md-content-start')
+    ? sourceElement
+    : sourceElement.tagName === 'CODE' && sourceElement.parentElement?.tagName === 'PRE'
+      ? sourceElement.parentElement
+      : null;
+  const contentStart = Number(codeOwner?.getAttribute('data-md-content-start'));
+  const contentEnd = Number(codeOwner?.getAttribute('data-md-content-end'));
+  if (codeOwner && Number.isInteger(contentStart) && Number.isInteger(contentEnd) && contentStart > 0 && contentEnd >= contentStart) {
+    let line = edge === 'start' ? contentStart : contentEnd;
+    if (codeOwner.tagName === 'PRE' && codeOwner.contains(container)) {
+      const prefix = document.createRange();
+      prefix.setStart(codeOwner, 0);
+      prefix.setEnd(container, offset);
+      line = contentStart + (prefix.toString().match(/\n/g)?.length ?? 0) - (edge === 'end' ? trimTrailingNewlines : 0);
+    }
+    return Math.max(contentStart, Math.min(contentEnd, line));
+  }
+
+  const line = Number(sourceElement.getAttribute(edge === 'start' ? 'data-md-source-start' : 'data-md-source-end'));
+  return Number.isInteger(line) && line > 0 ? line : null;
+}
 
 export function MdSelectionArea({
   text,
@@ -239,14 +296,26 @@ export function MdSelectionArea({
     [path, readOnly, effectiveLinkSessionId],
   );
   const renderImg = useCallback(
-    (props: ComponentPropsWithoutRef<'img'> & ExtraProps) => (
-      <MdPreviewImg
-        {...props}
-        docPath={path}
-        sessionId={effectiveLinkSessionId}
-        allowedRoots={allowedRoots}
-      />
-    ),
+    (props: ComponentPropsWithoutRef<'img'> & ExtraProps) => {
+      const source = props as typeof props & {
+        'data-md-source-start'?: string | number;
+        'data-md-source-end'?: string | number;
+      };
+      return (
+        <span
+          className="contents"
+          data-md-source-start={source['data-md-source-start']}
+          data-md-source-end={source['data-md-source-end']}
+        >
+          <MdPreviewImg
+            {...props}
+            docPath={path}
+            sessionId={effectiveLinkSessionId}
+            allowedRoots={allowedRoots}
+          />
+        </span>
+      );
+    },
     [path, effectiveLinkSessionId, allowedRoots],
   );
   const rootRef = useRef<HTMLDivElement>(null);
@@ -257,15 +326,19 @@ export function MdSelectionArea({
     const sel = window.getSelection();
     if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) { setSelBtn(null); return; }
     const range = sel.getRangeAt(0);
-    if (!range.intersectsNode(root)) { setSelBtn(null); return; }
+    const content = root.querySelector<HTMLElement>('.md-body');
+    if (!content || !range.intersectsNode(content)) { setSelBtn(null); return; }
     const r = range.cloneRange();
-    if (!root.contains(r.startContainer)) r.setStart(root, 0);
-    if (!root.contains(r.endContainer)) r.setEnd(root, root.childNodes.length);
-    const snapshot = r.toString().replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    if (!content.contains(r.startContainer)) r.setStart(content, 0);
+    if (!content.contains(r.endContainer)) r.setEnd(content, content.childNodes.length);
+    const rawSnapshot = r.toString().replace(/\r\n/g, '\n');
+    const snapshot = rawSnapshot.replace(/\n+$/, '');
     if (!snapshot.trim()) { setSelBtn(null); return; }
-    const srcIdx = text.indexOf(snapshot);
-    const startLine = srcIdx >= 0 ? text.slice(0, srcIdx).split('\n').length : 1;
-    const endLine = startLine + snapshot.split('\n').length - 1;
+    const trailingNewlines = rawSnapshot.length - snapshot.length;
+    const startLine = mdSourceLineAtEndpoint(content, r.startContainer, r.startOffset, 'start');
+    const endLine = mdSourceLineAtEndpoint(content, r.endContainer, r.endOffset, 'end', trailingNewlines);
+    // 渲染文本已去掉 Markdown 语法，不能靠 indexOf 猜测；位置属性缺失时放弃添加，绝不伪造 L1。
+    if (startLine == null || endLine == null || endLine < startLine) { setSelBtn(null); return; }
     const rects = r.getClientRects();
     if (rects.length === 0) { setSelBtn(null); return; }
     const last = rects[rects.length - 1]!;
@@ -281,8 +354,10 @@ export function MdSelectionArea({
 
   useEffect(() => {
     const onSelChange = (): void => {
+      const root = rootRef.current;
+      const content = root?.querySelector('.md-body');
       const sel = window.getSelection();
-      if (!rootRef.current || !sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.getRangeAt(0).intersectsNode(rootRef.current)) setSelBtn(null);
+      if (!content || !sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.getRangeAt(0).intersectsNode(content)) setSelBtn(null);
     };
     document.addEventListener('selectionchange', onSelChange);
     return () => document.removeEventListener('selectionchange', onSelChange);

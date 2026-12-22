@@ -1386,7 +1386,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
   addSelection(sessionId, sel) {
     set((s) => {
       const list = s.selections[sessionId] ?? [];
-      // 同出处同内容不重复添加（文件按路径+行号，终端按 tab+快照，赛马产物按
+      // 同出处同内容不重复添加（文件按路径+行号+正文快照，终端按 tab+快照，赛马产物按
       // raceId+类别+正文快照 —— finalPlan 重定稿出新版本后正文变化、允许再引用；
       // 避免卡片刷屏 —— 同一产物两处入口连点会插两颗相同胶囊）。
       const dup = list.some((x) => {
@@ -1399,7 +1399,7 @@ export const useChatStore: UseBoundStore<StoreApi<ChatState>> = create<ChatState
           return x.termId === sel.termId && x.text === sel.text;
         }
         if (isCodeSelection(sel) && isCodeSelection(x)) {
-          return x.path === sel.path && x.startLine === sel.startLine && x.endLine === sel.endLine;
+          return x.path === sel.path && x.startLine === sel.startLine && x.endLine === sel.endLine && x.text === sel.text;
         }
         if (isRaceArtifactSelection(sel) && isRaceArtifactSelection(x)) {
           return x.raceId === sel.raceId && x.artifactKind === sel.artifactKind && x.text === sel.text;

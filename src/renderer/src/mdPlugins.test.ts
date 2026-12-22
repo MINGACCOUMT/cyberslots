@@ -114,14 +114,14 @@ describe('文件预览安全 HTML 管线（filePreviewRehypePlugins）', () => {
       ),
     );
 
-    expect(html).toContain('<div align="center">');
-    expect(html).toContain('<h1>CyberSlots</h1>');
-    expect(html).toContain('<img src="resources/icon.png" alt="CyberSlots" width="80" height="80"/>');
+    expect(html).toContain('<div align="center" data-md-source-start="1" data-md-source-end="6">');
+    expect(html).toContain('<h1 data-md-source-start="3" data-md-source-end="3">CyberSlots</h1>');
+    expect(html).toContain('<img src="resources/icon.png" alt="CyberSlots" width="80" height="80" data-md-source-start="2" data-md-source-end="2"/>');
     expect(html).toContain('One desktop &amp; mobile workbench');
-    expect(html).toContain('<a href="./README.zh-CN.md">简体中文</a>');
-    expect(html).toContain('<h2>Highlights</h2>');
-    expect(html).toContain('<td width="50%" style="text-align:center">');
-    expect(html).toContain('<details><summary>More</summary>');
+    expect(html).toContain('<a href="./README.zh-CN.md" data-md-source-start="5" data-md-source-end="5"><span data-md-source-start="5" data-md-source-end="5">简体中文</span></a>');
+    expect(html).toContain('<h2 data-md-source-start="10" data-md-source-end="10">Highlights</h2>');
+    expect(html).toContain('<td width="50%" data-md-source-start="12" data-md-source-end="12" style="text-align:center">');
+    expect(html).toContain('<details data-md-source-start="13" data-md-source-end="13"><summary data-md-source-start="13" data-md-source-end="13">More</summary>');
     expect(html).not.toContain('&lt;div align=&quot;center&quot;&gt;');
   });
 
@@ -141,7 +141,7 @@ describe('文件预览安全 HTML 管线（filePreviewRehypePlugins）', () => {
         xss,
       ),
     );
-    expect(previewHtml).toContain('<div align="center">ok</div>');
+    expect(previewHtml).toContain('<div align="center" data-md-source-start="1" data-md-source-end="1">ok</div>');
     expect(previewHtml).not.toContain('<script');
     expect(previewHtml).not.toContain('__xss');
     expect(previewHtml).not.toContain('<style');

@@ -8,7 +8,7 @@
  * --bg-panel 底色后作 data URL 传入（@shared/mermaidSvg），透明底不瞎主题。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react';
 import { Check, Copy, FileCode2, ImageDown, Maximize2 } from 'lucide-react';
 import { BrandSpinner } from './brand';
 import { Tip } from './Tip';
@@ -71,7 +71,16 @@ function download(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-export default function MdMermaid({ code, streaming = false }: { code: string; streaming?: boolean }): JSX.Element {
+export default function MdMermaid({
+  code,
+  streaming = false,
+  fallbackPreProps,
+}: {
+  code: string;
+  streaming?: boolean;
+  /** 仅解析失败降级源码使用；成功 SVG 不继承代码围栏位置，避免把图内标签当源码选区。 */
+  fallbackPreProps?: ComponentPropsWithoutRef<'pre'>;
+}): JSX.Element {
   const t = useT();
   const [mode, setMode] = useState(() => document.documentElement.dataset.mode ?? 'light');
   const [svg, setSvg] = useState<string | null>(null);
@@ -242,7 +251,7 @@ export default function MdMermaid({ code, streaming = false }: { code: string; s
       {failed ? (
         <div className="md-mermaid-status md-mermaid-failed">
           <span>{t('mermaidInvalid')}</span>
-          <pre>{code}</pre>
+          <pre {...fallbackPreProps}>{code}</pre>
         </div>
       ) : svg ? (
         // securityLevel: 'strict' 已对 mermaid 输出做净化

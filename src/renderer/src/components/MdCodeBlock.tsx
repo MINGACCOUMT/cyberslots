@@ -153,7 +153,7 @@ export default function MdPre({
   }
 
   // mermaid 围栏走图表渲染（解析失败/流式半截在组件内回退源码，流式期防抖渲染）
-  if (isMermaid) return <MdMermaid code={rawText} streaming={streaming} />;
+  if (isMermaid) return <MdMermaid code={rawText} streaming={streaming} fallbackPreProps={preProps} />;
 
   // HTML 围栏预览态：整体替换代码块（用户点「查看源码」切回代码态）。
   // 默认视图 = 完整文档进预览、片段留在代码态；manualView 一旦被点过就永久尊重。
@@ -224,6 +224,7 @@ export default function MdPre({
         </IconButton>
       </div>
       <pre
+        {...preProps}
         ref={preRef}
         style={canCollapse && !expanded ? { maxHeight: codeCollapseMaxHeight(threshold), overflowY: 'hidden' } : undefined}
       >
