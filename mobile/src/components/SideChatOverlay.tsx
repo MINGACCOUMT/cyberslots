@@ -88,6 +88,7 @@ import { trackOlderTask } from '../pages/session/sessionScrollHelpers';
 import { useSessionSharedRefs } from '../pages/session/sessionSharedRefs';
 import { useJumpLock } from '../pages/session/useJumpLock';
 import { useSessionScroll } from '../pages/session/useSessionScroll';
+import { PromptTextInsertButton } from './PromptTextInsertButton';
 
 /** turnEnded/invalidate 后的三段式 refetch 节奏（同 SessionPage）。 */
 const REFETCH_DELAYS = [150, 1000, 3500];
@@ -1610,6 +1611,13 @@ export default function SideChatOverlay({
           {/* Sidechat 没有加号菜单：附件与语音固定内联，不消费主会话的位置偏好。 */}
           <div className="flex items-center px-2 pb-2">
             <div className="flex shrink-0 items-center gap-1">
+              <PromptTextInsertButton
+                value={input}
+                targetRef={inputRef}
+                onChange={setInput}
+                onToast={toast}
+                disabled={sending || sttActive || isVoiceBusy()}
+              />
               <button
                 type="button"
                 onClick={() => triggerImagePicker(fileInputRef.current)}

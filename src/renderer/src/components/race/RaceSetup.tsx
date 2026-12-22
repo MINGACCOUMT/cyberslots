@@ -52,6 +52,7 @@ import { useLayerTransition } from '../../layers/useLayerTransition';
 import { IconButton } from '../IconButton';
 import OverlaySurface from '../OverlaySurface';
 import OnboardingTipBanner from '../onboarding/OnboardingTipBanner';
+import { PromptTextInsertButton } from '../composer/PromptTextInsertButton';
 
 interface RoleDraft {
   engine: EngineId;
@@ -140,6 +141,7 @@ export default function RaceSetup(): JSX.Element | null {
   // 图片附件（画廊顺序与缩略图一致）。
   const imageAtts = attachments.filter((a) => a.isImage);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
   // AI 初审滑动胶囊：测量选中按钮位置，用 transform/宽度过渡实现平移而非瞬移（同新会话页引擎切换）。
   const preJudgeTabRefs = useRef<Partial<Record<RacePreJudgeMode, HTMLButtonElement | null>>>({});
   const [preJudgePill, setPreJudgePill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -337,6 +339,7 @@ export default function RaceSetup(): JSX.Element | null {
             </div>
           )}
           <textarea
+            ref={promptInputRef}
             autoFocus
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -561,6 +564,13 @@ export default function RaceSetup(): JSX.Element | null {
                 if (list.length) addFiles(list);
                 e.target.value = '';
               }}
+            />
+            <PromptTextInsertButton
+              value={prompt}
+              targetRef={promptInputRef}
+              onChange={setPrompt}
+              disabled={starting}
+              allowManage={false}
             />
           </div>
           <button

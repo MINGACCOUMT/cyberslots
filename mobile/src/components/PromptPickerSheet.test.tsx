@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PromptItem } from '@shared/prompts';
 import { bindMobilePromptsRpc, useMobilePromptsStore } from '../store/promptsStore';
+import { resetBackInterceptForTest } from '../hooks/useBackIntercept';
 import { downloadPromptExportBundle } from '../services/promptFiles';
 import { PromptPickerSheet } from './PromptPickerSheet';
 
@@ -30,6 +31,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  resetBackInterceptForTest();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -49,6 +51,7 @@ afterEach(() => {
   });
   container.remove();
   vi.clearAllMocks();
+  resetBackInterceptForTest();
 });
 
 async function flush(): Promise<void> {
@@ -314,5 +317,43 @@ describe('PromptPickerSheet', () => {
     await flush();
     expect(exportBundle).toHaveBeenCalledTimes(1);
     expect(downloadPromptExportBundle).toHaveBeenCalledWith(bundle);
+  });
+
+  it('re-arms system back after returning from detail to list', async () => {
+    const onClose = vi.fn();
+    const pageBack = vi.fn();
+    window.addEventListener('cyberslots:page-back', pageBack);
+    useMobilePromptsStore.setState({
+      items: [makeItem({ id: 'p1', title: 'Detail', content: 'Body' })],
+      loaded: true,
+    });
+    act(() => {
+      root.render(<PromptPickerSheet open onClose={onClose} onInsert={() => true} onToast={vi.fn()} />);
+    });
+    await flush();
+
+    const detailButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => /^(提示词详情|Prompt details)$/.test(button.getAttribute('aria-label') ?? ''),
+    );
+    expect(detailButton).toBeTruthy();
+    await act(async () => {
+      detailButton!.click();
+    });
+    await flush();
+
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await Promise.resolve();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-prompt-picker-sheet]')).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await Promise.resolve();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(pageBack).not.toHaveBeenCalled();
+    window.removeEventListener('cyberslots:page-back', pageBack);
   });
 });

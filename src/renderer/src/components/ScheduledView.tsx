@@ -42,6 +42,7 @@ import { engineSupportsAgentPreset } from '@shared/engineCapabilities';
 import { FolderBrowserModal } from './FolderBrowserModal';
 import { Select } from './Select';
 import OverlaySurface from './OverlaySurface';
+import { PromptTextInsertButton } from './composer/PromptTextInsertButton';
 
 const EMPTY_WORKSPACES: WorkspaceInfo[] = [];
 
@@ -649,6 +650,7 @@ function TaskForm({
   // 图片附件（画廊顺序与缩略图一致）。
   const imageAtts = atts.filter((a) => a.isImage);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
 
   // 目标引擎：无头模式为 task.engine，绑定模式切换引擎时为 task.switchEngine。
   const piWatch = useMemo(() => (targetEngine ? [targetEngine] : []), [targetEngine]);
@@ -1098,6 +1100,7 @@ function TaskForm({
             </div>
           )}
           <textarea
+            ref={promptInputRef}
             value={task.prompt}
             onChange={(e) => onChange({ ...task, prompt: e.target.value })}
             onPaste={onPasteImages}
@@ -1106,14 +1109,23 @@ function TaskForm({
             className="w-full resize-y bg-transparent px-3.5 pt-2.5 text-ui outline-none placeholder:text-ink-faint"
           />
           <div className="flex items-center justify-between px-2.5 pb-2 pt-0.5">
-            <Tip content={t('addFiles')}>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="shrink-0 rounded-lg p-1.5 text-ink-faint transition hover:bg-bg-hover hover:text-ink"
-              >
-                <Paperclip size={14} />
-              </button>
-            </Tip>
+            <div className="flex items-center gap-1">
+              <Tip content={t('addFiles')}>
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="shrink-0 rounded-lg p-1.5 text-ink-faint transition hover:bg-bg-hover hover:text-ink"
+                >
+                  <Paperclip size={14} />
+                </button>
+              </Tip>
+              <PromptTextInsertButton
+                value={task.prompt}
+                targetRef={promptInputRef}
+                onChange={(next) => onChange({ ...task, prompt: next })}
+                disabled={saving}
+                allowManage={false}
+              />
+            </div>
           </div>
         </div>
         <input

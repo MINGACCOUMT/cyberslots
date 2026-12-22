@@ -68,6 +68,7 @@ import type {
 
 import { raceSeedHistory, type MessageWindow } from '../pages/messageWindow';
 import { buildRaceContextRecipe } from '@shared/raceContext';
+import { PromptTextInsertButton } from './PromptTextInsertButton';
 
 
 const FALLBACK_DEFAULTS: RemoteRaceDefaults = {
@@ -534,6 +535,15 @@ export default function RaceFireSheet({
                 {sttActive ? <Square size={11} fill="currentColor" /> : <Mic size={14} />}
               </button>
             )}
+          </div>
+          <div className="mt-1.5 flex items-center">
+            <PromptTextInsertButton
+              value={prompt}
+              targetRef={promptInputRef}
+              onChange={setPrompt}
+              onToast={showToast}
+              disabled={sending || sttActive || isVoiceBusy()}
+            />
           </div>
           {cloneSource && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--ink-faint)' }}>

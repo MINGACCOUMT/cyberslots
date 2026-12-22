@@ -263,7 +263,7 @@ export function PromptPickerSheet({
     onClose();
   }, [saving, rowBusy, view, runWithDirtyGuard, onClose]);
 
-  useBackIntercept(open && !confirmDelete && !confirmDiscard && !confirmImport && !saving && !rowBusy, handleBack, { modal: 'prompt-picker' });
+  useBackIntercept(open && !confirmDelete && !confirmDiscard && !confirmImport && !saving && !rowBusy, handleBack, { modal: 'prompt-picker' }, false, view.kind);
 
   const handleInsert = (item: PromptItem): void => {
     if (manageMode || !onInsert) return;

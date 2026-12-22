@@ -54,6 +54,7 @@ import { useSendKeyHandler } from '../hooks/useSendKeyHandler';
 import { ensureSessionMemory, peekSessionMemory } from '../store/rightPanelMemoryStore';
 import { useStickToBottom } from '../hooks/useStickToBottom';
 import { ModelPicker, PermissionPicker } from './Composer';
+import { PromptTextInsertButton } from './composer/PromptTextInsertButton';
 import { dockWidthTransitionClass } from './rightDockWidth';
 
 export default function SideChatPanel({ sessionId, width, resizing = false }: { sessionId: string; width: number; resizing?: boolean }): JSX.Element {
@@ -392,6 +393,12 @@ export default function SideChatPanel({ sessionId, width, resizing = false }: { 
                 className={`no-scrollbar block max-h-32 min-h-[3.25rem] w-full resize-none overflow-y-auto bg-transparent ${COMPOSER_INPUT_PX} pb-1 pt-3 text-body outline-none placeholder:text-ink-faint`}
               />
               <div className="flex items-center gap-1.5 px-2 pb-2">
+                <PromptTextInsertButton
+                  value={text}
+                  targetRef={textareaRef}
+                  onChange={setText}
+                  disabled={meta?.archived}
+                />
                 <Tip content={t('addImage')}>
                   <button
                     onClick={() => fileInputRef.current?.click()}

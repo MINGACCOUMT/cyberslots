@@ -83,6 +83,8 @@ export interface PromptPickerPopoverProps {
   onCreateNew: (initialTitle?: string) => void;
   onEdit: (item: PromptItem) => void;
   onManage: () => void;
+  /** 模态表单可关闭全局设置跳转，改为仅在当前浮层内新建/编辑提示词。 */
+  showManage?: boolean;
   /** 键盘 Esc 取消时归还输入框焦点；鼠标点外部关闭不调用。 */
   onCancel?: () => void;
 }
@@ -95,6 +97,7 @@ export function PromptPickerPopover({
   onCreateNew,
   onEdit,
   onManage,
+  showManage = true,
   onCancel,
 }: PromptPickerPopoverProps): JSX.Element {
   const t = useT();
@@ -564,17 +567,19 @@ export function PromptPickerPopover({
         {/* 底栏：按键说明 + 打开设置管理 */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line/50 px-3.5 py-1.5 text-[11px] text-ink-faint">
           <span className="min-w-0 truncate">{t('promptsPickerHint')}</span>
-          <button
-            type="button"
-            onClick={() => {
-              dismiss();
-              onManage();
-            }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11.5px] font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink"
-          >
-            <Settings2 size={12} className="shrink-0" />
-            <span>{t('promptsManage')}</span>
-          </button>
+          {showManage && (
+            <button
+              type="button"
+              onClick={() => {
+                dismiss();
+                onManage();
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11.5px] font-medium text-ink-soft transition hover:bg-bg-hover hover:text-ink"
+            >
+              <Settings2 size={12} className="shrink-0" />
+              <span>{t('promptsManage')}</span>
+            </button>
+          )}
         </div>
       </div>
     </PopoverSurface>

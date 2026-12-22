@@ -41,6 +41,7 @@ import { triggerImagePicker } from '../services/images';
 import { DRAFT_DOCUMENT_ACCEPT, triggerDocumentPicker } from '../services/attachments';
 import { VoiceInputOverlay } from './VoiceInputOverlay';
 import { useVoiceInput } from '../hooks/useVoiceInput';
+import { PromptTextInsertButton } from './PromptTextInsertButton';
 
 /** 引擎显示名 —— 单一真源是 `@shared/types` 的 `engineDisplayLabel`
  *  （别名安全：宿主仍是旧版时 `omp-rpc` 也显示为「Oh My Pi」）。 */
@@ -1422,6 +1423,13 @@ function TaskForm({
               >
                 <Paperclip size={14} />
               </button>
+              <PromptTextInsertButton
+                value={task.prompt ?? ''}
+                targetRef={promptInputRef}
+                onChange={(next) => onChange({ ...taskRef.current, prompt: next })}
+                onToast={showToast}
+                disabled={saving || sttActive || isVoiceBusy()}
+              />
               <span className="ml-0.5 text-[10px]" style={{ color: 'var(--ink-faint)' }}>{t('supportsImagesDocs')}</span>
             </div>
             {settings?.stt?.enabled !== false && (
