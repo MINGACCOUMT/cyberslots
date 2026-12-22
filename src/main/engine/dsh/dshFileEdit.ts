@@ -47,6 +47,7 @@ export function dshToolCardParts(name: string, args: string, mappedKind: string)
   const inner = isBareInterpreter(name) ? invokeExpressionPayload(args) : undefined;
   const title = inner ?? dshToolTitle(toolKind, parsed, fileEdit) ?? name;
   const content = buildToolContent({
+    ...(args ? { input: args } : {}),
     ...(args
       ? toolKind === 'execute'
         ? { command: command.slice(0, 20_000) }

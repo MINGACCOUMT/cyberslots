@@ -81,6 +81,37 @@ describe('dshWireDecoder unit behavior', () => {
     expect(settled?.content?.text).toBe('ok');
   });
 
+  it('persists browser MCP arguments in content.input through terminal tool upserts', () => {
+    const emitted: EngineEvent[] = [];
+    const kernel = new TurnLifecycleKernel({
+      sessionId: 'dsh-wire-test',
+      engine: 'dsh',
+      emit: (ev) => emitted.push(ev),
+    });
+    const argsText = JSON.stringify({ query: 'submit', tabId: 'tab-1', timeoutMs: 10_000 });
+    const openFrame = decodeDshToolCallFrame({
+      turnId: 1,
+      toolCallId: 'call-browser-mcp-1',
+      toolName: 'mcp__cyberslots-browser__find',
+      argsText,
+    });
+    expect(openFrame.content?.input).toBe(argsText);
+    kernel.ingest(openFrame);
+    kernel.ingest(
+      decodeDshToolResultFrame({
+        turnId: 1,
+        toolCallId: 'call-browser-mcp-1',
+        isError: false,
+        text: '{"found":true}',
+      }),
+    );
+
+    const settled = emitted.filter((e): e is Extract<EngineEvent, { type: 'tool.upsert' }> => e.type === 'tool.upsert')[1];
+    expect(settled?.status).toBe('completed');
+    expect(settled?.content?.input).toBe(argsText);
+    expect(settled?.content?.text).toBe('{"found":true}');
+  });
+
   it('decodes toolResult presentationMeta patch diff, locations, exitCode, matches, and images', () => {
     const frame = decodeDshToolResultFrame({
       turnId: 2,
