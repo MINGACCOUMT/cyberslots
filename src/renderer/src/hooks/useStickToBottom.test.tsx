@@ -252,6 +252,27 @@ describe('useStickToBottom', () => {
     expect(scrollTop).toBe(1060);
   });
 
+  it('贴底触摸按住时 ResizeObserver 先到：不得消费视口缩放基准并在滞后 scroll 中退出跟随', async () => {
+    await render();
+    const el = scroller();
+    geo(el, 1000, 200, 800);
+    await fireResize();
+    await fireScroll(el);
+
+    await touch(el, 'touchstart', 500);
+    geo(el, 1000, 80, 734); // 浏览器锚定先移动，scroll 事件尚未投递
+    await fireResize();
+    await touch(el, 'touchend');
+    await fireScroll(el);
+
+    expect(scrollTop).toBe(920); // 1000 - 80：仍贴到 rail 上方的可见底部
+    expect(api!.atBottom).toBe(true);
+
+    geo(el, 1140, 80, scrollTop);
+    await fireResize();
+    expect(scrollTop).toBe(1060);
+  });
+
   it('闸 2：视口被挪走（无输入信号通道）时位置归属校验拒绝写回，不抹掉用户位置', async () => {
     await render();
     const el = scroller();
@@ -628,6 +649,40 @@ describe('useStickToBottom · 契约 220 比例恢复与 createScrollPositionCac
     expect(el.scrollTop).toBe(80);
   });
 
+  it('比例恢复后 RO 先于锚定 scroll：不得误置 interrupted 并阻断 near 带复挂', async () => {
+    const stableItems = [1, 2, 3];
+    function ProbeRestoreViewport(): JSX.Element {
+      api = useStickToBottom(stableItems, 'restore-viewport', { restoreRatio: () => 0.5 });
+      return (
+        <div ref={api.scrollRef} onScroll={api.onScroll}>
+          <div ref={api.contentRef} />
+        </div>
+      );
+    }
+
+    await act(async () => { root.render(<ProbeRestoreViewport />); });
+    const el = scroller();
+    geo(el, 1000, 200, 0);
+    await fireResize();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(el.scrollTop).toBe(400);
+    expect(api!.atBottom).toBe(false);
+
+    // 浏览器锚定先移动 400→284，RO 先于对应 scroll 到达；恢复态并未被用户打断。
+    geo(el, 1000, 80, 284);
+    await fireResize();
+    await fireScroll(el);
+
+    // 拖滚动条进入 near 带（距底 70px）即可复挂，不依赖 wheel 提供 downwardIntent。
+    await scrollTo(el, 850);
+    expect(api!.atBottom).toBe(true);
+
+    geo(el, 2200, 80, scrollTop);
+    await fireResize();
+    expect(scrollTop).toBe(2120);
+    expect(api!.atBottom).toBe(true);
+  });
+
   it('首帧高度为 0（待布局）→ ResizeObserver 撑高立即恢复；流式新消息到达后不再按比例下拉', async () => {
     let currentItems = [1, 2, 3];
     let currentKey = 'side-init';
@@ -779,6 +834,32 @@ describe('useStickToBottom · 契约 220 比例恢复与 createScrollPositionCac
 
     // 后续内容增长（流式追加）：不得把视口拽回底部
     geo(el, 2600, 200, 400);
+    await fireResize();
+    expect(scrollTop).toBe(400);
+    expect(api!.atBottom).toBe(false);
+  });
+
+  it('jumpToTop 落地后 TopRails 显隐改变视口高度，不得把非跟随视口拉回底部', async () => {
+    await render();
+    const el = scroller();
+    geo(el, 2000, 200, 1800);
+    await fireScroll(el);
+    expect(api!.atBottom).toBe(true);
+
+    await act(async () => {
+      api!.jumpToTop(400, 'auto');
+    });
+    expect(scrollTop).toBe(400);
+    expect(api!.atBottom).toBe(false);
+
+    // TopRails 出现：视口 200→140，但跳转落点不变。旧实现会通过位置归属校验并写到底部 2460。
+    geo(el, 2600, 140, 400);
+    await fireResize();
+    expect(scrollTop).toBe(400);
+    expect(api!.atBottom).toBe(false);
+
+    // TopRails 收起：视口再次变化时同样保持阅读位置。
+    geo(el, 2800, 220, 400);
     await fireResize();
     expect(scrollTop).toBe(400);
     expect(api!.atBottom).toBe(false);

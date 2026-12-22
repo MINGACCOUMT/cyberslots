@@ -480,7 +480,14 @@ export function useStickToBottom<T>(
         setAtBottom(true);
       }
       if (viewportResized) {
-        writeBottom(el, canFollow());
+        if (canFollow()) {
+          writeBottom(el, true);
+        } else if (interrupted.current) {
+          // 只有明确打断跟随后才消费视口缩放基准；不能用 jumpToTop 留下的
+          // lastWritten 相等当作写底许可。比例恢复/初始置顶与 touchActive 都未
+          // 打断，必须保留旧基准，让滞后的 onScroll 仍能识别 viewportResized。
+          prevClientHeight.current = el.clientHeight;
+        }
       } else if (canFollow()) {
         writeBottom(el);
       } else if (el.scrollHeight - el.clientHeight <= 0 && !switchGuard.current) {
