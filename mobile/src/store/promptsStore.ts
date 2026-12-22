@@ -12,6 +12,8 @@ import { create } from 'zustand';
 import {
   extractPromptErrorCode,
   type PromptErrorCode,
+  type PromptExportBundle,
+  type PromptImportMode,
   type PromptImportResult,
   type PromptItem,
   type PromptSaveInput,
@@ -41,6 +43,7 @@ export function formatMobilePromptError(
 ): string {
   const code = extractPromptErrorCode(err);
   if (code) return t(ERROR_CODE_KEY_MAP[code]);
+  if (isMethodNotFoundError(err)) return t('promptsHostUpgradeHint');
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -78,6 +81,10 @@ export interface MobilePromptsStoreState {
   save: (input: PromptSaveInput) => Promise<PromptItem>;
   remove: (id: string) => Promise<boolean>;
   togglePin: (id: string) => Promise<PromptItem | null>;
+  reorderPinned: (ids: string[]) => Promise<PromptItem[]>;
+  duplicate: (id: string, suffix?: string) => Promise<PromptItem | null>;
+  importItems: (raw: unknown, mode: PromptImportMode) => Promise<PromptImportResult>;
+  exportBundle: () => Promise<PromptExportBundle>;
   importStarters: (locale: 'zh' | 'en') => Promise<PromptImportResult>;
   recordUse: (id: string) => Promise<void>;
   resetHostState: () => void;
@@ -198,6 +205,65 @@ export const useMobilePromptsStore = create<MobilePromptsStoreState>((set, get) 
       set({ items: res.items, loaded: true, stale: false });
     }
     return res?.item ?? null;
+  },
+
+  reorderPinned: async (ids) => {
+    const rpc = boundRpcClient;
+    if (!rpc) throw new Error('service_unavailable');
+    const gen = hostGeneration;
+    const res = await rpc.call<{ items?: PromptItem[] }>('prompts.reorderPinned', { ids }, 15_000);
+    if (gen !== hostGeneration) throw new Error('service_unavailable');
+    if (!Array.isArray(res?.items)) throw new Error('invalid_response');
+    storeSeq += 1;
+    set({ items: res.items, loaded: true, stale: false, error: null });
+    return res.items;
+  },
+
+  duplicate: async (id, suffix) => {
+    const rpc = boundRpcClient;
+    if (!rpc) throw new Error('service_unavailable');
+    const gen = hostGeneration;
+    const res = await rpc.call<{ item?: PromptItem | null; items?: PromptItem[] }>(
+      'prompts.duplicate',
+      { id, ...(suffix !== undefined ? { suffix } : {}) },
+      15_000,
+    );
+    if (gen !== hostGeneration) return null;
+    const duplicated = res?.item ?? null;
+    storeSeq += 1;
+    if (Array.isArray(res?.items)) {
+      set({ items: res.items, loaded: true, stale: false, error: null });
+    } else if (duplicated) {
+      set((state) => ({ items: [duplicated, ...state.items], loaded: true, stale: false, error: null }));
+    }
+    return duplicated;
+  },
+
+  importItems: async (raw, mode) => {
+    const rpc = boundRpcClient;
+    if (!rpc) throw new Error('service_unavailable');
+    const gen = hostGeneration;
+    const res = await rpc.call<PromptImportResult>('prompts.import', { raw, mode }, 30_000);
+    if (gen !== hostGeneration) {
+      return { ok: false, persisted: false, error: 'service_unavailable', items: [], added: 0, updated: 0, skipped: 0 };
+    }
+    if (res?.ok && res.persisted && Array.isArray(res.items)) {
+      storeSeq += 1;
+      set({ items: res.items, loaded: true, stale: false, error: null });
+    }
+    return res;
+  },
+
+  exportBundle: async () => {
+    const rpc = boundRpcClient;
+    if (!rpc) throw new Error('service_unavailable');
+    const gen = hostGeneration;
+    const res = await rpc.call<PromptExportBundle>('prompts.export', {}, 30_000);
+    if (gen !== hostGeneration) throw new Error('service_unavailable');
+    if (!res || res.format !== 'cyberslots-prompts' || !Array.isArray(res.items)) {
+      throw new Error('invalid_response');
+    }
+    return res;
   },
 
   importStarters: async (locale) => {

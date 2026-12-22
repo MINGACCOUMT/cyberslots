@@ -2,7 +2,8 @@
  * PromptPickerSheet — 移动端自定义提示词贴底抽屉。
  *
  * 交互原则：
- * - 单击行体：立即插入到输入框光标处并关闭抽屉（最快复制粘贴体验）；
+ * - picker 模式单击行体：立即插入到输入框光标处并关闭抽屉（最快复制粘贴体验）；
+ * - manage 模式点行进详情：支持置顶排序、创建副本与 JSON 导入导出；
  * - 点行尾图标：抽屉内原地切至详情页（预览全文 / 复制 / 置顶 / 编辑 / 删除）；
  * - 点顶部「新建」：抽屉内原地切至新建/编辑表单，支持未保存改动确认与保存期间冻结；
  * - 零水平实线（契约 1）、去 Box-in-Box（契约 2）、无下拉手柄且显式 X 关闭（契约 42）、同心圆角（契约 57）、面板级 BrandHero（契约 90）。
@@ -10,17 +11,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bookmark,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  CopyPlus,
+  Download,
   Pencil,
   Pin,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 
@@ -35,12 +41,14 @@ import {
   parseTagInput,
   samePromptTags,
   validatePromptInput,
+  type PromptImportMode,
   type PromptItem,
 } from '@shared/prompts';
 import { useBackIntercept } from '../hooks/useBackIntercept';
 import { useI18nStore, useT } from '../i18n';
 import { copyText } from '../services/clipboard';
 import { haptics } from '../services/haptics';
+import { downloadPromptExportBundle, readPromptImportFile } from '../services/promptFiles';
 import { formatMobilePromptError, useMobilePromptsStore } from '../store/promptsStore';
 import { BrandHero } from './BrandHero';
 import { BrandSpinner } from './BrandSpinner';
@@ -51,8 +59,10 @@ import { Sheet } from './Sheet';
 export interface PromptPickerSheetProps {
   open: boolean;
   onClose: () => void;
-  /** 返回 true 表示实际成功插入，才会弹出「已插入」并记次。 */
-  onInsert: (item: PromptItem) => boolean;
+  /** picker = 点行插入；manage = 点行进详情并提供排序、副本和导入导出。 */
+  mode?: 'picker' | 'manage';
+  /** picker 模式返回 true 表示实际成功插入，才会记次；manage 模式无需提供。 */
+  onInsert?: (item: PromptItem) => boolean;
   onToast: (message: string) => void;
 }
 
@@ -64,10 +74,12 @@ type SheetView =
 export function PromptPickerSheet({
   open,
   onClose,
+  mode = 'picker',
   onInsert,
   onToast,
 }: PromptPickerSheetProps): JSX.Element {
   const t = useT();
+  const manageMode = mode === 'manage';
   const locale = useI18nStore((s) => s.locale);
   const items = useMobilePromptsStore((s) => s.items);
   const loaded = useMobilePromptsStore((s) => s.loaded);
@@ -78,6 +90,10 @@ export function PromptPickerSheet({
   const save = useMobilePromptsStore((s) => s.save);
   const remove = useMobilePromptsStore((s) => s.remove);
   const togglePin = useMobilePromptsStore((s) => s.togglePin);
+  const reorderPinned = useMobilePromptsStore((s) => s.reorderPinned);
+  const duplicate = useMobilePromptsStore((s) => s.duplicate);
+  const importItems = useMobilePromptsStore((s) => s.importItems);
+  const exportBundle = useMobilePromptsStore((s) => s.exportBundle);
   const importStarters = useMobilePromptsStore((s) => s.importStarters);
   const recordUse = useMobilePromptsStore((s) => s.recordUse);
 
@@ -86,6 +102,9 @@ export function PromptPickerSheet({
   const [selectedTag, setSelectedTag] = useState('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importingStarters, setImportingStarters] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [confirmImport, setConfirmImport] = useState(false);
   const [rowBusy, setRowBusy] = useState(false);
 
   // 编辑表单状态
@@ -101,6 +120,8 @@ export function PromptPickerSheet({
   const [confirmDelete, setConfirmDelete] = useState<PromptItem | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState<(() => void) | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const pendingImportRef = useRef<unknown>(null);
   const viewEpochRef = useRef(0);
 
   const clearCopyTimer = useCallback(() => {
@@ -121,6 +142,10 @@ export function PromptPickerSheet({
       setCopiedId(null);
       setSaving(false);
       setRowBusy(false);
+      setImporting(false);
+      setExporting(false);
+      setConfirmImport(false);
+      pendingImportRef.current = null;
       setConfirmDelete(null);
       setConfirmDiscard(null);
       clearCopyTimer();
@@ -146,6 +171,11 @@ export function PromptPickerSheet({
   const visibleItems = useMemo(
     () => filterAndSortPrompts(items, { query, tag: selectedTag }),
     [items, query, selectedTag],
+  );
+
+  const pinnedOrdered = useMemo(
+    () => filterAndSortPrompts(items.filter((it) => it.pinned)),
+    [items],
   );
 
   const isSearching = query.trim().length > 0;
@@ -185,6 +215,12 @@ export function PromptPickerSheet({
     setView({ kind: 'edit', editing, initialTitle });
   };
 
+  const openDetail = (item: PromptItem): void => {
+    haptics.impact('light');
+    viewEpochRef.current += 1;
+    setView({ kind: 'detail', promptId: item.id });
+  };
+
   const effectiveTags = useMemo(() => {
     if (!tagDraft.trim()) return tags;
     return normalizePromptTags([...tags, ...parseTagInput(tagDraft)]);
@@ -199,14 +235,14 @@ export function PromptPickerSheet({
 
   const runWithDirtyGuard = useCallback(
     (action: () => void) => {
-      if (saving) return;
+      if (saving || rowBusy) return;
       if (isEditDirty) {
         setConfirmDiscard(() => action);
         return;
       }
       action();
     },
-    [saving, isEditDirty],
+    [saving, rowBusy, isEditDirty],
   );
 
   const handleBack = useCallback(() => {
@@ -227,9 +263,10 @@ export function PromptPickerSheet({
     onClose();
   }, [saving, rowBusy, view, runWithDirtyGuard, onClose]);
 
-  useBackIntercept(open && !confirmDelete && !confirmDiscard && !saving && !rowBusy, handleBack, { modal: 'prompt-picker' });
+  useBackIntercept(open && !confirmDelete && !confirmDiscard && !confirmImport && !saving && !rowBusy, handleBack, { modal: 'prompt-picker' });
 
   const handleInsert = (item: PromptItem): void => {
+    if (manageMode || !onInsert) return;
     haptics.impact('light');
     const inserted = onInsert(item);
     if (inserted) {
@@ -283,6 +320,105 @@ export function PromptPickerSheet({
     } catch (err) {
       onToast(t('promptsActionFailed', { reason: formatMobilePromptError(err, t) }));
     } finally {
+      setRowBusy(false);
+    }
+  };
+
+  const handleMovePinned = async (item: PromptItem, delta: -1 | 1): Promise<void> => {
+    if (rowBusy || !item.pinned) return;
+    const ids = pinnedOrdered.map((it) => it.id);
+    const index = ids.indexOf(item.id);
+    const targetIndex = index + delta;
+    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return;
+    [ids[index], ids[targetIndex]] = [ids[targetIndex]!, ids[index]!];
+    setRowBusy(true);
+    try {
+      await reorderPinned(ids);
+      haptics.selection();
+    } catch (err) {
+      onToast(t('promptsActionFailed', { reason: formatMobilePromptError(err, t) }));
+    } finally {
+      setRowBusy(false);
+    }
+  };
+
+  const handleDuplicate = async (item: PromptItem): Promise<void> => {
+    if (rowBusy) return;
+    const epoch = viewEpochRef.current;
+    setRowBusy(true);
+    try {
+      const copy = await duplicate(item.id, t('promptsDuplicateSuffix'));
+      if (!copy) {
+        onToast(t('promptsErrNotFound'));
+        return;
+      }
+      haptics.impact('light');
+      onToast(t('promptsDuplicateDone'));
+      if (epoch === viewEpochRef.current) {
+        viewEpochRef.current += 1;
+        setView({ kind: 'detail', promptId: copy.id });
+      }
+    } catch (err) {
+      onToast(t('promptsActionFailed', { reason: formatMobilePromptError(err, t) }));
+    } finally {
+      setRowBusy(false);
+    }
+  };
+
+  const handleImportFile = async (file: File | undefined): Promise<void> => {
+    if (!file || rowBusy) return;
+    setRowBusy(true);
+    try {
+      pendingImportRef.current = await readPromptImportFile(file);
+      setConfirmImport(true);
+    } catch (err) {
+      onToast(t('promptsImportFailed', { reason: formatMobilePromptError(err, t) }));
+    } finally {
+      setRowBusy(false);
+    }
+  };
+
+  const handleImport = async (mode: PromptImportMode): Promise<void> => {
+    if (importing || pendingImportRef.current === null) return;
+    setImporting(true);
+    setRowBusy(true);
+    try {
+      const res = await importItems(pendingImportRef.current, mode);
+      if (!res?.ok) {
+        onToast(t('promptsImportFailed', {
+          reason: formatMobilePromptError(res?.error ?? 'invalid_bundle', t),
+        }));
+        return;
+      }
+      haptics.impact('light');
+      onToast(t('promptsImportDone', {
+        added: res.added,
+        updated: res.updated,
+        skipped: res.skipped,
+      }));
+    } catch (err) {
+      onToast(t('promptsImportFailed', { reason: formatMobilePromptError(err, t) }));
+    } finally {
+      pendingImportRef.current = null;
+      setConfirmImport(false);
+      setImporting(false);
+      setRowBusy(false);
+    }
+  };
+
+  const handleExport = async (): Promise<void> => {
+    if (exporting || rowBusy || items.length === 0) return;
+    setExporting(true);
+    setRowBusy(true);
+    try {
+      const bundle = await exportBundle();
+      downloadPromptExportBundle(bundle);
+      haptics.impact('light');
+      onToast(t('promptsExportDone', { n: bundle.items.length }));
+    } catch (err) {
+      onToast(t('promptsExportFailed', { reason: formatMobilePromptError(err, t) }));
+    } finally {
+      setExporting(false);
       setRowBusy(false);
     }
   };
@@ -362,7 +498,10 @@ export function PromptPickerSheet({
         <button
           type="button"
           data-testid="mobile-prompt-row"
-          onClick={() => handleInsert(item)}
+          onClick={() => {
+            if (manageMode) openDetail(item);
+            else handleInsert(item);
+          }}
           className="flex min-w-0 flex-1 items-start gap-2.5 px-3.5 py-3 text-left"
         >
           <span className="mt-[3px] flex h-4 w-4 shrink-0 items-center justify-center">
@@ -402,9 +541,7 @@ export function PromptPickerSheet({
           aria-label={t('promptsDetailTitle')}
           onClick={(e) => {
             e.stopPropagation();
-            haptics.impact('light');
-            viewEpochRef.current += 1;
-            setView({ kind: 'detail', promptId: item.id });
+            openDetail(item);
           }}
           className="flex w-10 shrink-0 items-center justify-center text-ink-faint active:bg-bg-hover active:text-ink"
         >
@@ -431,7 +568,7 @@ export function PromptPickerSheet({
               <div className="flex shrink-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <Bookmark size={15} className="shrink-0 text-accent" />
-                  <span className="truncate text-[15px] font-semibold text-ink">{t('promptsTitle')}</span>
+                  <span className="truncate text-[15px] font-semibold text-ink">{t(manageMode ? 'promptsManageTitle' : 'promptsTitle')}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {hasPrompts && (
@@ -446,17 +583,54 @@ export function PromptPickerSheet({
                   )}
                   <button
                     type="button"
+                    disabled={rowBusy || saving}
                     aria-label={t('close')}
                     onClick={() => {
                       haptics.impact('light');
-                      onClose();
+                      runWithDirtyGuard(onClose);
                     }}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-faint active:bg-bg-hover active:text-ink"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-faint active:bg-bg-hover active:text-ink disabled:opacity-40"
                   >
                     <X size={15} />
                   </button>
                 </div>
               </div>
+
+              {manageMode && hostSupported && (
+                <>
+                  <div className="mt-3 grid shrink-0 grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={rowBusy || exporting}
+                      onClick={() => importInputRef.current?.click()}
+                      className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-bg-panel text-[12.5px] font-medium text-ink-soft active:bg-bg-hover disabled:opacity-50"
+                    >
+                      {importing ? <BrandSpinner size={12} /> : <Upload size={13} />}
+                      <span>{t('promptsImport')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={rowBusy || exporting || items.length === 0}
+                      onClick={() => void handleExport()}
+                      className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-bg-panel text-[12.5px] font-medium text-ink-soft active:bg-bg-hover disabled:opacity-50"
+                    >
+                      {exporting ? <BrandSpinner size={12} /> : <Download size={13} />}
+                      <span>{t('promptsExport')}</span>
+                    </button>
+                  </div>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,text/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleImportFile(file);
+                    }}
+                  />
+                </>
+              )}
 
               {hasPrompts && (
                 <div className="mt-3 flex shrink-0 items-center gap-2 rounded-[14px] bg-bg-panel/75 px-3 py-2">
@@ -664,14 +838,51 @@ export function PromptPickerSheet({
                   </div>
 
                   <div className="mt-3 shrink-0 space-y-2">
-                    <button
-                      type="button"
-                      disabled={rowBusy}
-                      onClick={() => handleInsert(detailItem)}
-                      className="flex h-10 w-full items-center justify-center rounded-xl bg-accent text-[14px] font-medium text-white active:opacity-90 disabled:opacity-60"
-                    >
-                      {t('promptsInsertToInput')}
-                    </button>
+                    {!manageMode && (
+                      <button
+                        type="button"
+                        disabled={rowBusy}
+                        onClick={() => handleInsert(detailItem)}
+                        className="flex h-10 w-full items-center justify-center rounded-xl bg-accent text-[14px] font-medium text-white active:opacity-90 disabled:opacity-60"
+                      >
+                        {t('promptsInsertToInput')}
+                      </button>
+                    )}
+                    {manageMode && (
+                      <div className={`grid gap-2 ${detailItem.pinned && pinnedOrdered.length > 1 ? 'grid-cols-3' : 'grid-cols-1'}`}>
+                        <button
+                          type="button"
+                          disabled={rowBusy}
+                          onClick={() => void handleDuplicate(detailItem)}
+                          className="flex h-9 items-center justify-center gap-1 rounded-xl bg-bg-panel text-[12px] font-medium text-ink-soft active:bg-bg-hover disabled:opacity-50"
+                        >
+                          <CopyPlus size={13} />
+                          <span>{t('promptsDuplicate')}</span>
+                        </button>
+                        {detailItem.pinned && pinnedOrdered.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={rowBusy || pinnedOrdered.findIndex((it) => it.id === detailItem.id) <= 0}
+                              onClick={() => void handleMovePinned(detailItem, -1)}
+                              className="flex h-9 items-center justify-center gap-1 rounded-xl bg-bg-panel text-[12px] font-medium text-ink-soft active:bg-bg-hover disabled:opacity-40"
+                            >
+                              <ArrowUp size={13} />
+                              <span>{t('promptsMoveUp')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy || pinnedOrdered.findIndex((it) => it.id === detailItem.id) >= pinnedOrdered.length - 1}
+                              onClick={() => void handleMovePinned(detailItem, 1)}
+                              className="flex h-9 items-center justify-center gap-1 rounded-xl bg-bg-panel text-[12px] font-medium text-ink-soft active:bg-bg-hover disabled:opacity-40"
+                            >
+                              <ArrowDown size={13} />
+                              <span>{t('promptsMoveDown')}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-4 gap-2">
                       <button
                         type="button"
@@ -900,6 +1111,22 @@ export function PromptPickerSheet({
           if (!target) return;
           void handleDeleteConfirmed(target);
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmImport}
+        title={t('promptsImportModeTitle')}
+        message={t('promptsImportModeMessage')}
+        confirmLabel={t('promptsImportMerge')}
+        secondaryLabel={t('promptsImportReplace')}
+        cancelLabel={t('cancel')}
+        busy={importing}
+        onClose={() => {
+          pendingImportRef.current = null;
+          setConfirmImport(false);
+        }}
+        onConfirm={() => void handleImport('merge')}
+        onSecondary={() => void handleImport('replace')}
       />
 
       <ConfirmDialog

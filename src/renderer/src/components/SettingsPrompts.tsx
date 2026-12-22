@@ -1,7 +1,7 @@
 /**
  * SettingsPrompts — 桌面设置「工具 → 提示词」管理页。
  *
- * - 全局提示词增删改、置顶与置顶组上下排序、复制副本、导入/导出 JSON、打开数据目录；
+ * - 全局提示词增删改、置顶与置顶组拖拽/按钮排序、复制副本、导入/导出 JSON、打开数据目录；
  * - 单一体化分组卡片 + `divide-y divide-line/50`（D4），内部操作无边框幽灵态（D2）；
  * - 全部异步写操作统一捕获并映射错误码提示，复制定时器随卸载清理，面板级等待使用 BrandHero。
  */
@@ -16,6 +16,7 @@ import {
   CopyPlus,
   Download,
   FolderOpen,
+  GripVertical,
   Pencil,
   Pin,
   Plus,
@@ -38,6 +39,7 @@ import { showToast } from '../store/toastStore';
 import { BrandHero, BrandSpinner } from './brand';
 import { ConfirmTrashButton } from './ConfirmTrashButton';
 import { PromptEditorDialog } from './composer/PromptEditorDialog';
+import { resolveVerticalDragTarget } from './EngineCliVersionSection';
 import { HighlightText } from './HighlightText';
 import { SETTINGS_BTN_ACCENT_CLS, SETTINGS_BTN_GHOST_CLS } from './SettingsPrimitives';
 import { Tip } from './Tip';
@@ -68,7 +70,10 @@ export function SettingsPromptsSection(): JSX.Element {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importingStarters, setImportingStarters] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const draggingIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     void hydrate(false);
@@ -131,6 +136,29 @@ export function SettingsPromptsSection(): JSX.Element {
     [ids[idx], ids[nextIdx]] = [ids[nextIdx]!, ids[idx]!];
     void runRowAction(id, async () => {
       await reorderPinned(ids);
+    });
+  };
+
+  const finishPinnedDrag = (clientY: number): void => {
+    const activeId = draggingIdRef.current;
+    const list = listRef.current;
+    if (!activeId || !list || !canReorderPinned) return;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-prompt-pinned-id]'));
+    const ids = rows.map((row) => row.dataset.promptPinnedId!);
+    const from = ids.indexOf(activeId);
+    if (from < 0) return;
+    // 仅在 drop 时提交，dragover 不换序，因此这些行槽在测量期间不会被过渡位移污染。
+    const slots = rows.map((row) => {
+      const rect = row.getBoundingClientRect();
+      return { top: rect.top, height: rect.height };
+    });
+    const to = resolveVerticalDragTarget(slots, from, clientY);
+    if (to === from) return;
+    const next = [...ids];
+    next.splice(from, 1);
+    next.splice(to, 0, activeId);
+    void runRowAction(activeId, async () => {
+      await reorderPinned(next);
     });
   };
 
@@ -378,7 +406,22 @@ export function SettingsPromptsSection(): JSX.Element {
           {t('promptsNoMatches')}
         </div>
       ) : (
-        <div className="divide-y divide-line/50 overflow-hidden rounded-2xl bg-bg-panel">
+        <div
+          ref={listRef}
+          onDragOver={(e) => {
+            if (!draggingIdRef.current || !canReorderPinned) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={(e) => {
+            if (!draggingIdRef.current) return;
+            e.preventDefault();
+            finishPinnedDrag(e.clientY);
+            draggingIdRef.current = null;
+            setDraggingId(null);
+          }}
+          className="divide-y divide-line/50 overflow-hidden rounded-2xl bg-bg-panel"
+        >
           {filteredItems.map((item) => {
             const snippet = formatPromptSnippet(item);
             const pinIdx = item.pinned ? pinnedOrdered.findIndex((x) => x.id === item.id) : -1;
@@ -386,8 +429,36 @@ export function SettingsPromptsSection(): JSX.Element {
             return (
               <div
                 key={item.id}
-                className="group flex items-start gap-3 px-4 py-3 transition-colors hover:bg-bg-hover/40"
+                data-prompt-pinned-id={item.pinned ? item.id : undefined}
+                className={`group flex items-start gap-3 px-4 py-3 transition-[background-color] hover:bg-bg-hover/40 ${
+                  draggingId === item.id ? 'opacity-45' : ''
+                }`}
               >
+                {canReorderPinned && item.pinned && pinnedOrdered.length > 1 && (
+                  <Tip content={t('promptsDragReorder')}>
+                    <span
+                      draggable={!rowBusy}
+                      data-testid="prompt-drag-handle"
+                      aria-label={t('promptsDragReorder')}
+                      onDragStart={(e) => {
+                        draggingIdRef.current = item.id;
+                        setDraggingId(item.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', item.id);
+                      }}
+                      onDragEnd={() => {
+                        draggingIdRef.current = null;
+                        setDraggingId(null);
+                      }}
+                      className="mt-0.5 flex h-6 w-4 shrink-0 cursor-grab items-center justify-center text-ink-faint transition hover:text-ink active:cursor-grabbing"
+                    >
+                      <GripVertical size={13} />
+                    </span>
+                  </Tip>
+                )}
+                {canReorderPinned && pinnedOrdered.length > 1 && !item.pinned && (
+                  <span aria-hidden="true" className="mt-0.5 h-6 w-4 shrink-0" />
+                )}
                 <Tip content={t(item.pinned ? 'promptsUnpin' : 'promptsPin')}>
                   <button
                     type="button"

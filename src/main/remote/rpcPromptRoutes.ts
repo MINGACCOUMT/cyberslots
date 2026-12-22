@@ -4,7 +4,7 @@
  * 全部动作收口经 `host.apps.prompts`，与桌面 IPC 共享同一份 `prompts.json` 存储。
  */
 
-import { extractPromptErrorCode, type PromptSaveInput } from '@shared/prompts';
+import { extractPromptErrorCode, MAX_PROMPT_REMOTE_FILE_BYTES, type PromptSaveInput } from '@shared/prompts';
 import type { PromptAppService } from '../app/promptApp';
 import { RemoteError } from './deviceRegistry';
 import { defineRpcRoutes, type RpcRouteTable } from './rpcRoutes';
@@ -77,6 +77,51 @@ export function createPromptRoutes(getHost: () => RpcPromptHost): RpcRouteTable 
         const prompts = getHost().apps.prompts;
         const item = prompts.togglePin(id);
         return { item, items: prompts.list() };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    },
+    'prompts.reorderPinned': (params) => {
+      if (!Array.isArray(params.ids) || params.ids.length > 500) {
+        throw new RemoteError(-32602, 'invalid_params: ids');
+      }
+      const ids = params.ids.map((id, index) => str(id, `ids[${index}]`, 128));
+      try {
+        return { items: getHost().apps.prompts.reorderPinned(ids) };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    },
+    'prompts.duplicate': (params) => {
+      const id = str(params.id, 'id', 128);
+      if (params.suffix !== undefined && typeof params.suffix !== 'string') {
+        throw new RemoteError(-32602, 'invalid_params: suffix');
+      }
+      try {
+        const prompts = getHost().apps.prompts;
+        const item = prompts.duplicate(id, params.suffix);
+        return { item, items: prompts.list() };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    },
+    'prompts.import': (params) => {
+      if (params.mode !== 'merge' && params.mode !== 'replace') {
+        throw new RemoteError(-32602, 'invalid_params: mode');
+      }
+      try {
+        return getHost().apps.prompts.importBundle(params.raw, params.mode);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    },
+    'prompts.export': () => {
+      try {
+        const bundle = getHost().apps.prompts.exportBundle();
+        if (Buffer.byteLength(JSON.stringify(bundle), 'utf8') > MAX_PROMPT_REMOTE_FILE_BYTES) {
+          throw new RemoteError(-32000, 'file_too_large');
+        }
+        return bundle;
       } catch (err) {
         rethrowMapped(err);
       }

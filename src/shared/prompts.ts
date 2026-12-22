@@ -19,6 +19,8 @@ export const MAX_PROMPT_TAGS = 12;
 export const MAX_PROMPT_TAG_CHARS = 32;
 /** 磁盘文件与导入 JSON 统一字节上限（64 MiB，覆盖满库 UTF-8 CJK 导出体积）。 */
 export const MAX_PROMPT_FILE_BYTES = 64 * 1024 * 1024;
+/** 手机 RPC 导入导出预算（24 MiB），给 32 MiB 单帧硬闸保留协议与压缩边界余量。 */
+export const MAX_PROMPT_REMOTE_FILE_BYTES = 24 * 1024 * 1024;
 
 export interface PromptItem {
   id: string;
