@@ -31,9 +31,11 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { parseDshJsonUnknown } from './dialect/wireParse';
 
+
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
 import { maskSensitiveInlineText, redactTextUrls } from '../../util/urlRedact';
+import { prepareCliSpawnSpec } from '../../platform/cliExecutable';
 import { spawnParentWatchdog as spawnDshParentWatchdog } from '../../platform/parentWatchdog';
 import { identity as readProcessIdentity } from '../../platform/processIdentity';
 import {
@@ -114,10 +116,14 @@ const followKey = (t: DshFollowTarget): string => (t.kind === 'session' ? t.sess
 /** 事件标签（`normalizeFollowItem` 的 sessionId 位）：子流用 childId，如实归属。 */
 const followLabel = (t: DshFollowTarget): string => (t.kind === 'session' ? t.sessionId : t.childId);
 
+function isDshStderrRootLine(line: string): boolean {
+  return /^\s*(?:Error:|error:|YAMLException)|EACCES|ENOTDIR|failed to (?:parse|read|load|apply) overlay/.test(line);
+}
+
 /** 把 dsh stderr 压成「根因首行 + 末 6 行栈尾」；纯函数，便于单测。 */
 export function formatDshStderrTail(lines: readonly string[]): string {
   const tail = lines.slice(-6);
-  const head = lines.find((line) => /^\s*(?:Error:|error:|YAMLException)|EACCES|ENOTDIR|failed to (?:parse|read) overlay/.test(line));
+  const head = lines.find(isDshStderrRootLine);
   return head && !tail.includes(head) ? [head, ...tail].join('\n') : tail.join('\n');
 }
 
@@ -178,6 +184,39 @@ class DshFatalStartError extends Error {
   }
 }
 
+class DshMcpUnavailableError extends Error {
+  constructor() {
+    super('dsh shared MCP gateway/token unavailable for this spawn attempt');
+    this.name = 'DshMcpUnavailableError';
+  }
+}
+
+class DshReadyStartError extends EngineStartError {
+  constructor(message: string, readonly diagnostic: string) {
+    super(
+      {
+        source: 'engine',
+        cause: 'engine',
+        impact: 'blocking',
+        phase: 'ready',
+        code: 'engine.startup',
+      },
+      message,
+    );
+  }
+}
+
+function isDshOverlayDiagnostic(diagnostic: string): boolean {
+  return /(?:unknown|unrecognized|unexpected|unsupported)[^\n]*--patch\b/i.test(diagnostic)
+    || /\bfailed to (?:parse|read|load|apply)\b[^\n]*\boverlay\b/i.test(diagnostic)
+    || /\bcs-(?:presets|mcp)\.patch\.yml\b/i.test(diagnostic);
+}
+
+function isDshOverlayRejection(err: unknown): boolean {
+  if (!(err instanceof EngineStartError) || err.detail.phase !== 'ready') return false;
+  return isDshOverlayDiagnostic(err instanceof DshReadyStartError ? err.diagnostic : err.fullMessage);
+}
+
 export class DshServerHost {
   private child: ChildProcess | undefined;
   private info: DshServerInfo | undefined;
@@ -192,6 +231,9 @@ export class DshServerHost {
   private registryChild: ChildProcess | undefined;
   private unregisterRegistry: (() => void) | undefined;
   private readonly stderrTail: string[] = [];
+  private stderrPending = '';
+  private stderrRootLine = '';
+  private stderrOverlayLine = '';
   private readonly exitListeners = new Set<() => void>();
   private readonly hostRetiredListeners = new Set<(retiredGen: number) => void>();
   private stopEpoch = 0;
@@ -442,6 +484,7 @@ export class DshServerHost {
    *   1. 优先双 `--patch` 共挂；
    *   2. 双挂失败先摘除 preset patch 保 MCP 桥接（只读 sidechat 仍由 `/permission read-only` 兜底 fail-closed）；
    *   3. MCP 桥接本身失败再回退为仅 preset（或无 patch）启动，明确置 `mcpBridgeReady = false` 不伪称可用。
+   * 仅明确的 --patch / overlay 拒绝记兼容降级；MCP 准备失败只摘除 MCP；普通启动失败直接透出。
    */
   private async spawnWithOverlayFallback(
     patchPath: string | undefined,
@@ -475,10 +518,17 @@ export class DshServerHost {
       } catch (err) {
         if (err instanceof DshHostSupersededError) throw err;
         if (err instanceof DshFatalStartError) throw err.causeError;
-        compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
-        log.warn('dsh.host', 'dsh web failed with preset + MCP overlays; retrying with MCP overlay only', {
-          overlayFailed: true,
-        });
+        if (err instanceof DshMcpUnavailableError) {
+          mcpPatchPath = undefined;
+          this.mcpBridgeReady = false;
+          log.warn('dsh.host', 'dsh MCP bridge unavailable; starting without MCP overlay', { mcpUnavailable: true });
+        } else {
+          if (!isDshOverlayRejection(err)) throw err;
+          compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
+          log.warn('dsh.host', 'dsh web failed with preset + MCP overlays; retrying with MCP overlay only', {
+            overlayFailed: true,
+          });
+        }
       }
     }
     if (mcpPatchPath) {
@@ -488,10 +538,17 @@ export class DshServerHost {
       } catch (err) {
         if (err instanceof DshHostSupersededError) throw err;
         if (err instanceof DshFatalStartError) throw err.causeError;
-        compatAudit.record('dsh', 'rejected-method', 'mcp-bridge-overlay', err instanceof Error ? err.name : 'unknown');
-        log.warn('dsh.host', 'dsh web failed with MCP bridge overlay; retrying without MCP overlay', {
-          mcpOverlayFailed: true,
-        });
+        if (err instanceof DshMcpUnavailableError) {
+          mcpPatchPath = undefined;
+          this.mcpBridgeReady = false;
+          log.warn('dsh.host', 'dsh MCP bridge unavailable; starting without MCP overlay', { mcpUnavailable: true });
+        } else {
+          if (!isDshOverlayRejection(err)) throw err;
+          compatAudit.record('dsh', 'rejected-method', 'mcp-bridge-overlay', err instanceof Error ? err.name : 'unknown');
+          log.warn('dsh.host', 'dsh web failed with MCP bridge overlay; retrying without MCP overlay', {
+            mcpOverlayFailed: true,
+          });
+        }
       }
     }
     if (patchPath) {
@@ -501,6 +558,7 @@ export class DshServerHost {
       } catch (err) {
         if (err instanceof DshHostSupersededError) throw err;
         if (err instanceof DshFatalStartError) throw err.causeError;
+        if (!isDshOverlayRejection(err)) throw err;
         compatAudit.record('dsh', 'rejected-method', 'preset-patch-overlay', err instanceof Error ? err.name : 'unknown');
         log.warn('dsh.host', 'dsh web failed with read-only preset overlay; restarting without patch', {
           overlayFailed: true,
@@ -529,13 +587,18 @@ export class DshServerHost {
         throw new DshHostSupersededError('dsh host stopped before spawn');
       }
       if (expectMcpBridge && this.mcpBridgeProvider) {
-        const prepared = await this.mcpBridgeProvider(attemptGen);
+        let prepared: boolean;
+        try {
+          prepared = await this.mcpBridgeProvider(attemptGen);
+        } catch {
+          throw new DshMcpUnavailableError();
+        }
         if (this.stopEpoch !== attemptStopEpoch) {
           if (prepared) preparedTokenGen = attemptGen;
           throw new DshHostSupersededError('dsh host stopped during MCP bridge preparation');
         }
         if (!prepared) {
-          throw new Error('dsh shared MCP gateway/token unavailable for this spawn attempt');
+          throw new DshMcpUnavailableError();
         }
         preparedTokenGen = attemptGen;
       }
@@ -566,9 +629,10 @@ export class DshServerHost {
       }
       const baseEnv = spec.env ?? process.env;
       const childEnv = expectMcpBridge ? { ...baseEnv, CS_DSH_MCP_HOST_GEN: String(attemptGen) } : baseEnv;
-      const spawned = spawn(spec.command, spec.args, {
-        cwd: spec.cwd,
-        shell: spec.shell ?? false,
+      const spawnSpec = prepareCliSpawnSpec(spec);
+      const spawned = spawn(spawnSpec.command, spawnSpec.args, {
+        cwd: spawnSpec.cwd,
+        shell: spawnSpec.shell ?? false,
         detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -591,16 +655,13 @@ export class DshServerHost {
         this.attachWatchdog(spawned);
       }
       this.stderrTail.length = 0;
+      this.stderrPending = '';
+      this.stderrRootLine = '';
+      this.stderrOverlayLine = '';
       log.info('dsh.host', 'dsh web spawned', { command: spec.label, port, pid: childPid });
 
       spawned.stderr!.setEncoding('utf8');
-      spawned.stderr!.on('data', (d: string) => {
-        for (const line of d.split(/\r?\n/)) {
-          if (!line.trim()) continue;
-          this.stderrTail.push(line);
-          if (this.stderrTail.length > 40) this.stderrTail.shift();
-        }
-      });
+      spawned.stderr!.on('data', (d: string) => this.appendStderrChunk(d));
       spawned.once('error', () => {
         if (childPid) unregisterDarwinManagedChild(childPid);
       });
@@ -623,6 +684,8 @@ export class DshServerHost {
           }
         }
       });
+      const ready = this.waitReadyLine(spawned);
+      void ready.catch(() => undefined);
       if (this.registry && spawned.pid) {
         try {
           const unregister = await this.registry.register(spawned.pid, port);
@@ -645,7 +708,7 @@ export class DshServerHost {
       // 就绪 = stdout 出现 `dsh web: <authenticatedUrl>` 行（官方契约）→ 取 token
       // 换 Cookie。认证落位即就绪（provider 注册滞后由 llm/adapters-updated 信号补）。
       const origin = `http://127.0.0.1:${port}`;
-      const token = await this.waitReadyLine(spawned);
+      const token = await ready;
       if (this.stopEpoch !== attemptStopEpoch) {
         throw new DshHostSupersededError('dsh host stopped while waiting for ready line');
       }
@@ -688,12 +751,36 @@ export class DshServerHost {
     }
   }
 
-  /** 失败正文：保留根因首行 + 末 6 行栈尾，避免长 Node stack 把 `failed to parse overlay` 丢掉。 */
-  private stderrHeadTail(): string {
-    return formatDshStderrTail(this.stderrTail);
+  private appendStderrLine(line: string): void {
+    if (!line.trim()) return;
+    if (!this.stderrRootLine && isDshStderrRootLine(line)) this.stderrRootLine = line;
+    if (!this.stderrOverlayLine && isDshOverlayDiagnostic(line)) this.stderrOverlayLine = line;
+    this.stderrTail.push(line);
+    if (this.stderrTail.length > 40) this.stderrTail.shift();
   }
 
-  /** 等 stdout 就绪行并取 token；提前退出/超时抛可读错误（附 stderr 根因+栈尾）。 */
+  private appendStderrChunk(chunk: string): void {
+    const lines = `${this.stderrPending}${chunk}`.split(/\r?\n/);
+    this.stderrPending = lines.pop() ?? '';
+    for (const line of lines) this.appendStderrLine(line);
+  }
+
+  private flushStderr(): void {
+    const pending = this.stderrPending;
+    this.stderrPending = '';
+    if (pending) this.appendStderrLine(pending);
+  }
+
+  private stderrDiagnosticLines(): string[] {
+    return [...new Set([this.stderrRootLine, this.stderrOverlayLine, ...this.stderrTail].filter(Boolean))];
+  }
+
+  /** 失败正文：保留根因首行 + 末 6 行栈尾，避免长 Node stack 把 `failed to parse overlay` 丢掉。 */
+  private stderrHeadTail(): string {
+    return formatDshStderrTail(this.stderrDiagnosticLines());
+  }
+
+  /** 等 stdout 就绪行并取 token；close 后 stderr 已排空，再构造提前退出错误。 */
   private waitReadyLine(child: ChildProcess): Promise<string> {
     return new Promise((resolve, reject) => {
       const deadline = Date.now() + READY_TIMEOUT_MS;
@@ -707,16 +794,7 @@ export class DshServerHost {
         if (settled) return;
         settled = true;
         clearInterval(timer);
-        reject(new EngineStartError(
-          {
-            source: 'engine',
-            cause: 'engine',
-            impact: 'blocking',
-            phase: 'ready',
-            code: 'engine.startup',
-          },
-          `${msg}\n${this.stderrHeadTail()}`,
-        ));
+        reject(new DshReadyStartError(`${msg}\n${this.stderrHeadTail()}`, this.stderrDiagnosticLines().join('\n')));
       };
       const onError = (err: Error): void => {
         if (settled) return;
@@ -759,7 +837,10 @@ export class DshServerHost {
       };
       child.stdout!.setEncoding('utf8');
       child.stdout!.on('data', onData);
-      child.once('exit', () => fail(L('dsh web 提前退出', 'dsh web exited early')));
+      child.once('close', () => {
+        this.flushStderr();
+        fail(L('dsh web 提前退出', 'dsh web exited early'));
+      });
     });
   }
 

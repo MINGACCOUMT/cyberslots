@@ -24,6 +24,7 @@ export interface CliCommandSpec {
   args: string[];
   label: string;
   shell?: boolean;
+  windowsCmdPassThrough?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -578,6 +579,33 @@ function unwrappablePs1Spec(realPath: string, extraArgs: string[]): ResolvedCliE
   };
 }
 
+const windowsCmdMetaCharacters = /([()\][%!^"`<>&|;, *?])/g;
+const windowsCmdShim = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i;
+
+function escapeWindowsCmdCommand(value: string): string {
+  return value.replace(windowsCmdMetaCharacters, '^$1');
+}
+
+function escapeWindowsCmdArgument(value: string, doubleEscapeMetaCharacters: boolean): string {
+  let escaped = value.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
+  escaped = escaped.replace(/(?=(\\+?)?)\1$/, '$1$1');
+  escaped = `"${escaped}"`.replace(windowsCmdMetaCharacters, '^$1');
+  return doubleEscapeMetaCharacters ? escaped.replace(windowsCmdMetaCharacters, '^$1') : escaped;
+}
+
+export function prepareCliSpawnSpec<
+  T extends { command: string; args: string[]; shell?: boolean; windowsCmdPassThrough?: boolean },
+>(spec: T, platform: NodeJS.Platform = process.platform): T {
+  if (platform !== 'win32' || !spec.shell) return spec;
+  const commandPath = win32.normalize(spec.command);
+  const doubleEscapeMetaCharacters = windowsCmdShim.test(commandPath) || spec.windowsCmdPassThrough === true;
+  const command = [
+    escapeWindowsCmdCommand(commandPath),
+    ...spec.args.map((arg) => escapeWindowsCmdArgument(arg, doubleEscapeMetaCharacters)),
+  ].join(' ');
+  return { ...spec, command, args: [] };
+}
+
 export function resolveCliEntry(
   filePath: string,
   extraArgs: string[],
@@ -632,6 +660,7 @@ export function resolveCliEntry(
       args: extraArgs,
       label: realPath,
       shell: /\.(cmd|bat)$/i.test(realPath),
+      ...(shimText?.includes('%*') ? { windowsCmdPassThrough: true } : {}),
       realPath,
       unwrapped: false,
     };

@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 const dshSpawnMocks = vi.hoisted(() => ({
   spawnOverride: undefined as ((...args: unknown[]) => unknown) | undefined,
   mockResolve: false,
+  mockShell: false,
   isolate: vi.fn(async () => ({ status: 'skipped' as const, reason: 'test-env' as const })),
 }));
 
@@ -34,7 +35,7 @@ vi.mock('./resolveDsh', async (importOriginal) => {
       dshSpawnMocks.mockResolve ? undefined : actual.assertDshProtocolVersion(input as Parameters<typeof actual.assertDshProtocolVersion>[0]),
     resolveDshLaunch: (input: unknown, args: string[]) =>
       dshSpawnMocks.mockResolve
-        ? { command: 'dsh', args, cwd: '.', label: 'dsh', requiresNodeCheck: false }
+        ? { command: 'dsh', args, cwd: '.', label: 'dsh', requiresNodeCheck: false, ...(dshSpawnMocks.mockShell ? { shell: true } : {}) }
         : actual.resolveDshLaunch(input as Parameters<typeof actual.resolveDshLaunch>[0], args),
   };
 });
@@ -68,6 +69,7 @@ vi.mock('../killTree', async (importOriginal) => {
 });
 
 import { MemoryChildProcess } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { compatAudit } from '../compatAudit';
 import { EngineStartError, attributeStartupError } from '../engineError';
 import { DshCatalogService } from './DshCatalog';
 import { DshHostRegistry } from './dshHostRegistry';
@@ -317,7 +319,10 @@ describe('DSH 跨重启回收生命周期', () => {
       kill: vi.fn(() => true),
     });
     dshSpawnMocks.spawnOverride = () => {
-      queueMicrotask(() => fakeChild.emit('exit', 1, null));
+      queueMicrotask(() => {
+        fakeChild.emit('exit', 1, null);
+        fakeChild.emit('close', 1, null);
+      });
       return fakeChild;
     };
     const host = new DshServerHost({}, undefined, { warmProbe: false });
@@ -340,6 +345,7 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
   const dirs: string[] = [];
   afterEach(() => {
     dshSpawnMocks.mockResolve = false;
+    dshSpawnMocks.mockShell = false;
     dshSpawnMocks.spawnOverride = undefined;
     vi.unstubAllGlobals();
     while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
@@ -356,13 +362,191 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
       stderr: new PassThrough(),
       kill: vi.fn(() => {
         child.exitCode = 0;
-        queueMicrotask(() => child.emit('exit', 0, null));
+        queueMicrotask(() => {
+          child.emit('exit', 0, null);
+          child.emit('close', 0, null);
+        });
         return true;
       }),
     });
     queueMicrotask(() => onSpawn(child));
     return child;
   }
+
+  it.each([false, true])('非 overlay 提前退出直接透出错误，不重试且不写兼容降级记录（MCP=%s）', async (withMcp) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-launch-fail-'));
+    dirs.push(dir);
+    dshSpawnMocks.mockResolve = true;
+    let spawnCount = 0;
+    dshSpawnMocks.spawnOverride = () => {
+      spawnCount += 1;
+      return makeLiveChild((c) => {
+        c.emit('exit', 1, null);
+        c.stderr.once('end', () => c.emit('close', 1, null));
+        c.stderr.end("'E:\\AITools\\DeepSeek' is not recognized as an internal or external command\n    at Object.<anonymous> (E:\\overlay\\dsh.js:1:1)\n");
+      });
+    };
+    const auditEvents: string[] = [];
+    const unsubscribe = compatAudit.subscribe((entry) => {
+      if (entry.engine === 'dsh' && entry.kind === 'rejected-method') auditEvents.push(entry.detail);
+    });
+    const host = new DshServerHost({ presetPatchDir: dir }, undefined, { warmProbe: false });
+    if (withMcp) host.setMcpBridgeProvider(async () => true);
+    try {
+      await expect(host.ensure()).rejects.toThrow(/not recognized/);
+      expect(spawnCount).toBe(1);
+      expect(auditEvents).toEqual([]);
+    } finally {
+      host.stop();
+      unsubscribe();
+    }
+  });
+
+  it('Windows shell 启动在 DSH host 边界完成转义', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    dshSpawnMocks.mockResolve = true;
+    dshSpawnMocks.mockShell = true;
+    let command = '';
+    let args: string[] = [];
+    let shell = false;
+    dshSpawnMocks.spawnOverride = (cmd: unknown, spawnArgs: unknown, opts: unknown) => {
+      command = String(cmd);
+      args = spawnArgs as string[];
+      shell = (opts as { shell?: boolean }).shell === true;
+      return makeLiveChild((c) => c.stdout.write('dsh web: http://127.0.0.1:3080/?token=ok\n'));
+    };
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': 'dsh-auth-1=abc; Path=/' } }));
+    const host = new DshServerHost({}, undefined, { warmProbe: false });
+    try {
+      await host.ensure();
+      expect(command).toMatch(/^dsh \^"web\^" \^"--port\^" \^"\d+\^" \^"--no-open\^"$/);
+      expect(args).toEqual([]);
+      expect(shell).toBe(true);
+    } finally {
+      host.stop();
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('身份注册等待期间已 close 的进程仍按提前退出立即结算', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-register-race-'));
+    dirs.push(dir);
+    dshSpawnMocks.mockResolve = true;
+    const registry = new DshHostRegistry(join(dir, 'hosts'));
+    let registerStarted!: () => void;
+    const registerStartedP = new Promise<void>((resolve) => {
+      registerStarted = resolve;
+    });
+    let releaseRegister!: () => void;
+    const registerGate = new Promise<void>((resolve) => {
+      releaseRegister = resolve;
+    });
+    vi.spyOn(registry, 'register').mockImplementation(async () => {
+      registerStarted();
+      await registerGate;
+      return () => undefined;
+    });
+    let spawned!: ReturnType<typeof makeLiveChild>;
+    let spawnCount = 0;
+    dshSpawnMocks.spawnOverride = () => {
+      spawnCount += 1;
+      spawned = makeLiveChild(() => undefined);
+      return spawned;
+    };
+    const host = new DshServerHost({ presetPatchDir: dir }, registry, { warmProbe: false });
+    try {
+      const pending = host.ensure();
+      await registerStartedP;
+      spawned.exitCode = 1;
+      spawned.emit('exit', 1, null);
+      spawned.stderr.once('end', () => spawned.emit('close', 1, null));
+      spawned.stderr.end('command not found\n');
+      releaseRegister();
+      await expect(pending).rejects.toThrow(/exited early|提前退出/);
+      expect(spawnCount).toBe(1);
+    } finally {
+      releaseRegister();
+      host.stop();
+    }
+  });
+
+  it.each([
+    { label: 'overlay 解析', errorLine: 'Error: dsh: failed to parse overlay /tmp/cs-presets.patch.yml: bad yaml' },
+    { label: '补丁文件', errorLine: "Error: ENOENT: no such file or directory, open '/tmp/cs-presets.patch.yml'" },
+  ])('exit 后才排空 $label 错误时仍识别并降级', async ({ errorLine }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-overlay-'));
+    dirs.push(dir);
+    dshSpawnMocks.mockResolve = true;
+    const spawnArgs: string[][] = [];
+    dshSpawnMocks.spawnOverride = (_cmd: unknown, args: unknown) => {
+      const argList = args as string[];
+      spawnArgs.push(argList);
+      if (spawnArgs.length === 1) {
+        return makeLiveChild((c) => {
+          c.emit('exit', 1, null);
+          c.stderr.once('end', () => c.emit('close', 1, null));
+          const splitAt = Math.floor(errorLine.length / 2);
+          const stack = Array.from({ length: 50 }, (_, index) => `    at frame${index} (/tmp/dsh.js:${index + 1}:1)`).join('\n');
+          c.stderr.write(errorLine.slice(0, splitAt));
+          c.stderr.end(`${errorLine.slice(splitAt)}\n${stack}\n`);
+        });
+      }
+      const portIdx = argList.indexOf('--port');
+      const port = portIdx >= 0 ? argList[portIdx + 1] : '3080';
+      return makeLiveChild((c) => c.stdout.write(`dsh web: http://127.0.0.1:${port}/?token=ok\n`));
+    };
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': 'dsh-auth-1=abc; Path=/' } }));
+    const auditEvents: string[] = [];
+    const unsubscribe = compatAudit.subscribe((entry) => {
+      if (entry.engine === 'dsh' && entry.kind === 'rejected-method') auditEvents.push(entry.detail);
+    });
+    const host = new DshServerHost({ presetPatchDir: dir }, undefined, { warmProbe: false });
+    try {
+      await expect(host.ensure()).resolves.toMatchObject({ gen: 1 });
+      expect(spawnArgs).toHaveLength(2);
+      expect(spawnArgs[0]!.filter((arg) => arg === '--patch')).toHaveLength(1);
+      expect(spawnArgs[1]!.includes('--patch')).toBe(false);
+      expect(auditEvents).toEqual(['preset-patch-overlay']);
+    } finally {
+      host.stop();
+      unsubscribe();
+    }
+  });
+
+  it.each(['return-false', 'throw'] as const)('MCP provider %s 时仅摘除 MCP，不阻断 DSH 启动', async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-mcp-unavailable-'));
+    dirs.push(dir);
+    dshSpawnMocks.mockResolve = true;
+    const spawnArgs: string[][] = [];
+    dshSpawnMocks.spawnOverride = (_cmd: unknown, args: unknown) => {
+      const argList = args as string[];
+      spawnArgs.push(argList);
+      const portIdx = argList.indexOf('--port');
+      const port = portIdx >= 0 ? argList[portIdx + 1] : '3080';
+      return makeLiveChild((c) => c.stdout.write(`dsh web: http://127.0.0.1:${port}/?token=ok\n`));
+    };
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': 'dsh-auth-1=abc; Path=/' } }));
+    const auditEvents: string[] = [];
+    const unsubscribe = compatAudit.subscribe((entry) => {
+      if (entry.engine === 'dsh' && entry.kind === 'rejected-method') auditEvents.push(entry.detail);
+    });
+    const host = new DshServerHost({ presetPatchDir: dir }, undefined, { warmProbe: false });
+    host.setMcpBridgeProvider(async () => {
+      if (mode === 'throw') throw new Error('gateway unavailable');
+      return false;
+    });
+    try {
+      await expect(host.ensure()).resolves.toMatchObject({ gen: 1 });
+      expect(spawnArgs).toHaveLength(1);
+      expect(spawnArgs[0]!.filter((arg) => arg === '--patch')).toHaveLength(1);
+      expect(spawnArgs[0]!.some((arg) => arg.endsWith('cs-presets.patch.yml'))).toBe(true);
+      expect(host.isMcpBridgeReady()).toBe(false);
+      expect(auditEvents).toEqual([]);
+    } finally {
+      host.stop();
+      unsubscribe();
+    }
+  });
 
   it('双 --patch 失败先摘除 preset 保 MCP overlay，且 csMcp/health 握手成功后置 isMcpBridgeReady=true；reset 广播 retiredGen', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-mcp-'));
@@ -375,9 +559,13 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
       const argList = args as string[];
       const env = (opts as { env?: Record<string, string> })?.env;
       spawnCalls.push({ args: argList, hostGenEnv: env?.CS_DSH_MCP_HOST_GEN });
-      // 第 1 次双 patch 失败，第 2 次仅 MCP patch 成功
+      // 第 1 次双 patch 明确被引擎拒绝，第 2 次仅 MCP patch 成功
       if (spawnCalls.length === 1) {
-        return makeLiveChild((c) => c.emit('exit', 1, null));
+        return makeLiveChild((c) => {
+          c.emit('exit', 1, null);
+          c.stderr.once('end', () => c.emit('close', 1, null));
+          c.stderr.end("Error: unknown option '--patch'\n");
+        });
       }
       const portIdx = argList.indexOf('--port');
       const port = portIdx >= 0 ? argList[portIdx + 1] : '3080';
@@ -544,12 +732,12 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
     expect(retiredGens).toContain(1);
   });
 
-  it('区分「子进程崩溃退出」与「显式 stop()」：exchangeCookie 途中子进程退出仍走 overlay 降级；waitReadyLine 途中 stop() 绝不拉起多余进程；ensure(newInput) 重启并返回新 Promise', async () => {
+  it('区分「子进程崩溃退出」与「显式 stop()」：exchangeCookie 途中退出不走 overlay 降级；waitReadyLine 途中 stop() 绝不拉起多余进程；ensure(newInput) 重启并返回新 Promise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cs-dsh-host-mcp-exit-'));
     dirs.push(dir);
     dshSpawnMocks.mockResolve = true;
 
-    // 1) 子进程在 exchangeCookie 期间自发退出 → 仍继续 overlay 降级到第 2 次（仅 MCP patch），且未就绪崩溃不递增 gen / 不误触发 onExit
+    // 1) 子进程在 exchangeCookie 期间自发退出 → overlay 已加载，直接报认证握手失败且不重试
     let spawnCount = 0;
     let firstChildExit!: () => void;
     let cookieStarted!: () => void;
@@ -568,7 +756,10 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
       return makeLiveChild((c) => {
         c.stdout.write(`dsh web: http://127.0.0.1:${port}/?token=test-tok\n`);
         if (spawnCount === 1) {
-          firstChildExit = () => c.emit('exit', 1, null);
+          firstChildExit = () => {
+            c.emit('exit', 1, null);
+            c.emit('close', 1, null);
+          };
         }
       });
     };
@@ -605,13 +796,11 @@ describe('DSH MCP 桥接 overlay 降级链、health 握手与 onHostRetired', ()
     await cookieStartedP;
     firstChildExit();
     releaseFirstCookie();
-    const info = await infoP;
-    expect(spawnCount).toBe(2);
-    expect(info.gen).toBe(1);
+    await expect(infoP).rejects.toThrow(/auth (?:exchange aborted|handshake)/);
+    expect(spawnCount).toBe(1);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(host.isMcpBridgeReady()).toBe(true);
+    expect(host.isMcpBridgeReady()).toBe(false);
     host.stop();
-    expect(exitSpy).toHaveBeenCalledTimes(1);
 
     // 2) waitReadyLine 途中调用 stop() → 只 spawn 1 次，退役 token，随后同输入 ensure() 必须重新启动而非加入报废 Promise
     spawnCount = 0;

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { prepareCliSpawnSpec } from '../platform/cliExecutable';
 import { awaitEngineTreeExit, killEngineTree } from './killTree';
 
 /**
@@ -12,6 +13,7 @@ export interface SpawnProbeSpec {
   command: string;
   args: string[];
   shell?: boolean;
+  windowsCmdPassThrough?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -77,10 +79,11 @@ function runProbe(
     return Promise.resolve({ status: null, stdout: '', stderr: '', timedOut: false, aborted: true, stalled: false });
   }
   return new Promise((resolve) => {
-    const child = spawn(spec.command, spec.args, {
-      shell: spec.shell ?? false,
+    const spawnSpec = prepareCliSpawnSpec(spec);
+    const child = spawn(spawnSpec.command, spawnSpec.args, {
+      shell: spawnSpec.shell ?? false,
       windowsHide: true,
-      env: spec.env,
+      env: spawnSpec.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       // POSIX：独立进程组，超时才能连同更新器再 spawn 的孙进程一起杀。
       detached: process.platform !== 'win32',

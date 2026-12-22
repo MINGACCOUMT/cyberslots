@@ -29,6 +29,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
 import type { MetadataProbeScheduler } from '../infra/metadataProbeScheduler';
+import { prepareCliSpawnSpec } from '../platform/cliExecutable';
 import type { SpawnSpec } from './cliSpawnSpec';
 import { spawnProbe } from './spawnProbe';
 
@@ -158,6 +159,7 @@ export function invalidateFailedCliVersionProbes(): number {
 
 /** 一次探测要跑的进程（与共享 `SpawnSpec` 对齐；`label` 对探针可选）。 */
 export interface CliVersionSpawnSpec extends Pick<SpawnSpec, 'command' | 'args' | 'shell'> {
+  windowsCmdPassThrough?: boolean;
   /** 进程 env（claude 需要它的 env 表）；缺省继承（**不建键**）。 */
   env?: NodeJS.ProcessEnv;
 }
@@ -308,13 +310,14 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
     const s = spec.resolve(arg);
     lastResolvedSpec = s;
     const fp = fingerprintOf(arg, s);
-    const res = spawnSync(s.command, s.args, {
-      shell: s.shell ?? false,
+    const spawnSpec = prepareCliSpawnSpec(s);
+    const res = spawnSync(spawnSpec.command, spawnSpec.args, {
+      shell: spawnSpec.shell ?? false,
       windowsHide: true,
       encoding: 'utf8',
       timeout: spec.timeoutMs,
       // 有 env 才建键：其余引擎继承进程 env（与迁移前逐字一致）。
-      ...(s.env ? { env: s.env } : {}),
+      ...(spawnSpec.env ? { env: spawnSpec.env } : {}),
     });
     const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
     if (errCode === 'ETIMEDOUT' || res.signal === 'SIGTERM' || res.signal === 'SIGKILL') {
@@ -384,7 +387,7 @@ export function createCliVersionProbe<Arg>(spec: CliVersionProbeSpec<Arg>): CliV
             lastResolvedSpec = s;
             const fp = fingerprintOf(arg, s);
             const res = await spawnProbe(
-              { command: s.command, args: s.args, shell: s.shell ?? false, env: s.env },
+              { ...s, shell: s.shell ?? false },
               spec.timeoutMs,
               { signal },
             );

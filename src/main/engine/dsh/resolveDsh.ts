@@ -82,6 +82,7 @@ export interface DshLaunchSpec {
   args: string[];
   label: string;
   shell?: boolean;
+  windowsCmdPassThrough?: boolean;
   /** spawn cwd（源码树形态 = 源码根；CLI 形态 = undefined 由调用方定）。 */
   cwd?: string;
   /** 需要注入的环境变量（源码树形态回退 Electron 运行时 = ELECTRON_RUN_AS_NODE）。 */
@@ -229,6 +230,7 @@ function resolveDshEntry(entry: string, extraArgs: string[], opts: CliResolveOpt
     args: resolved.args,
     label: resolved.label,
     shell: resolved.shell,
+    ...(resolved.windowsCmdPassThrough ? { windowsCmdPassThrough: true } : {}),
     ...(resolved.env ? { env: resolved.env } : {}),
     ...(requiresNodeCheck ? { requiresNodeCheck: true } : {}),
   };
@@ -370,7 +372,13 @@ export function dshHome(): string {
 const cliProbe = createCliVersionProbe<DshResolveInput>({
   resolve: (input) => {
     const spec = resolveDshLaunch(input, ['--version']);
-    return { command: spec.command, args: spec.args, shell: spec.shell ?? false, env: spec.env };
+    return {
+      command: spec.command,
+      args: spec.args,
+      shell: spec.shell ?? false,
+      ...(spec.windowsCmdPassThrough ? { windowsCmdPassThrough: true } : {}),
+      env: spec.env,
+    };
   },
   timeoutMs: 8_000,
   parse: (out) => parseCliSemverToken(out),

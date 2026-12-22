@@ -74,7 +74,7 @@ describe('assertDshNodeRuntime · 源码树 Node 下限 = 24.9', () => {
   });
 });
 
-describe('resolveDshCliForUpdate · 升级锚定的形态判定', () => {
+describe('resolveDsh · 启动与升级形态', () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -124,6 +124,19 @@ describe('resolveDshCliForUpdate · 升级锚定的形态判定', () => {
       args: [],
       installType: 'path',
       shell: true,
+    });
+  });
+
+  it('不可解包的 %* shim 将二次转义标记传入 DSH 启动规格', () => {
+    const root = temp();
+    const shim = join(root, 'DeepSeek Harness', 'dsh.cmd');
+    mkdirSync(dirname(shim), { recursive: true });
+    writeFileSync(shim, 'SET CUSTOM=1\r\n"%~dp0\\cli.js" %*\r\n');
+    const launch = resolveDshLaunch({ cliPath: shim }, ['web'], { platform: 'win32' });
+    expect(launch).toMatchObject({
+      command: shim,
+      shell: true,
+      windowsCmdPassThrough: true,
     });
   });
 

@@ -10,7 +10,22 @@
 import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const syncSpawnMocks = vi.hoisted(() => ({
+  override: undefined as ((...args: unknown[]) => unknown) | undefined,
+}));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawnSync: (...args: unknown[]) =>
+      syncSpawnMocks.override
+        ? syncSpawnMocks.override(...args)
+        : (actual.spawnSync as (...a: unknown[]) => unknown)(...args),
+  };
+});
 
 import {
   binaryStatFingerprint,
@@ -49,6 +64,36 @@ describe('cliVersionProbe 状态机', () => {
     // 异步路径吃同一份缓存（迁移前同步探测与快照探测各探一次）
     await expect(probe.versionAsync(undefined)).resolves.toBe('17.1.8');
     expect(calls()).toBe(1);
+  });
+
+  it('win32 shell 同步探测使用解析器传入的二次转义标记', () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    let command = '';
+    let args: string[] = [];
+    syncSpawnMocks.override = (cmd: unknown, spawnArgs: unknown) => {
+      command = String(cmd);
+      args = spawnArgs as string[];
+      return { status: 0, stdout: 'dsh 1.2.3\n', stderr: '', signal: null };
+    };
+    try {
+      const probe = createCliVersionProbe<void>({
+        resolve: () => ({
+          command: 'C:\\Program Files\\dsh\\dsh.cmd',
+          args: ['--version'],
+          shell: true,
+          windowsCmdPassThrough: true,
+        }),
+        timeoutMs: 1_000,
+        parse: (out) => (out.includes('1.2.3') ? '1.2.3' : undefined),
+        fingerprint: () => 'fixed',
+      });
+      expect(probe.version(undefined)).toBe('1.2.3');
+      expect(command).toBe('C:\\Program^ Files\\dsh\\dsh.cmd ^^^"--version^^^"');
+      expect(args).toEqual([]);
+    } finally {
+      syncSpawnMocks.override = undefined;
+      platformSpy.mockRestore();
+    }
   });
 
   it('★ 失败 TTL：认不出 / 退出码非 0 → 按失败缓存，TTL 内不再探', () => {

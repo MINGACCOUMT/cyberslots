@@ -2,7 +2,25 @@
  * spawnProbe 超时契约：超时后必须等子进程真正退出再 resolve，且不能悬挂。
  * 这直接保护长跑更新器（omp 15 分钟）超时后的 `running` 锁不被提前释放。
  */
-import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+
+import { describe, expect, it, vi } from 'vitest';
+
+const probeSpawnMocks = vi.hoisted(() => ({
+  override: undefined as ((...args: unknown[]) => unknown) | undefined,
+}));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (...args: unknown[]) =>
+      probeSpawnMocks.override
+        ? probeSpawnMocks.override(...args)
+        : (actual.spawn as (...a: unknown[]) => unknown)(...args),
+  };
+});
 
 import { spawnProbe, spawnProbeWithProgress } from './spawnProbe';
 
@@ -15,6 +33,36 @@ describe('spawnProbe — 超时与退出', () => {
     expect(res.timedOut).toBe(false);
     expect(res.status).toBe(0);
     expect(res.stdout).toBe('ok');
+  });
+
+  it('win32 shell 探测在 spawn 边界转义命令并清空参数数组', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    let command = '';
+    let args: string[] = [];
+    probeSpawnMocks.override = (cmd: unknown, spawnArgs: unknown) => {
+      command = String(cmd);
+      args = spawnArgs as string[];
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+      });
+      queueMicrotask(() => {
+        child.stdout.end('ok');
+        child.stderr.end();
+        child.emit('close', 0);
+      });
+      return child;
+    };
+    try {
+      const res = await spawnProbe({ command: 'C:\\Program Files\\dsh\\dsh.cmd', args: ['--version'], shell: true }, 1_000);
+      expect(res.status).toBe(0);
+      expect(command).toBe('C:\\Program^ Files\\dsh\\dsh.cmd ^"--version^"');
+      expect(args).toEqual([]);
+    } finally {
+      probeSpawnMocks.override = undefined;
+      platformSpy.mockRestore();
+    }
   });
 
   it('超时：杀掉子进程后才 resolve（不悬挂、不立即放行）', async () => {

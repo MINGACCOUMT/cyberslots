@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasCustomShimEnvironment,
   isRegularFile,
+  prepareCliSpawnSpec,
   resolveCliEntry,
   resolveCommandOnPath,
   resolveExplicitCliTarget,
@@ -606,6 +607,57 @@ describe('unwrapPackageShim / resolveCliEntry', () => {
       kind: 'file',
       path: posixLiteral,
     });
+  });
+});
+
+describe('Windows shell 最终启动参数', () => {
+  it('在 spawn 边界统一转义含空格的 CLI 与参数，保留原始 spec 供业务读取', () => {
+    const args = [
+      'web',
+      '--patch',
+      'C:\\Users\\Alice Smith\\AppData\\Roaming\\CyberSlots\\dsh\\read only.patch.yml',
+      '--append-system-prompt',
+      'a & b',
+    ];
+    const spec = {
+      command: 'E:\\AITools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
+      args,
+      label: 'dsh',
+      shell: true,
+    };
+    const prepared = prepareCliSpawnSpec(spec, 'win32');
+    expect(prepared).toEqual({
+      ...spec,
+      command:
+        'E:\\AITools\\DeepSeek^ Harness\\resources\\runtime\\cli\\bin\\dsh.cmd ^"web^" ^"--patch^" ^"C:\\Users\\Alice^ Smith\\AppData\\Roaming\\CyberSlots\\dsh\\read^ only.patch.yml^" ^"--append-system-prompt^" ^"a^ ^&^ b^"',
+      args: [],
+    });
+    expect(spec).toEqual({
+      command: 'E:\\AITools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
+      args,
+      label: 'dsh',
+      shell: true,
+    });
+    expect(prepareCliSpawnSpec(spec, 'linux')).toBe(spec);
+  });
+
+  it('%* 透传 shim 在规范化路径后做二次转义', () => {
+    const shim = 'E:\\AITools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd';
+    const fileSystem = virtualFileSystem(
+      { [shim]: { text: 'SET CUSTOM=1\r\n"%~dp0\\cli.js" %*\r\n' } },
+      'win32',
+    );
+    const spec = requiredEntry(resolveCliEntry(
+      'E:\\AITools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\..\\bin\\dsh.cmd',
+      ['--patch', 'a & b'],
+      { platform: 'win32', fileSystem },
+    ));
+    expect(spec.windowsCmdPassThrough).toBe(true);
+    const prepared = prepareCliSpawnSpec(spec, 'win32');
+    expect(prepared.command).toBe(
+      'E:\\AITools\\DeepSeek^ Harness\\resources\\runtime\\cli\\bin\\dsh.cmd ^^^"--patch^^^" ^^^"a^^^ ^^^&^^^ b^^^"',
+    );
+    expect(prepared.args).toEqual([]);
   });
 });
 
