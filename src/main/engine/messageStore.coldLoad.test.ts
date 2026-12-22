@@ -49,7 +49,11 @@ describe('MessageStore cold-load telemetry', () => {
       sidecarOffloaded: false,
     }));
     expect(JSON.stringify(warn.mock.calls)).not.toContain('xxxxxxxxxx');
-    const data = warn.mock.calls[0]?.[2] as Record<string, unknown>;
+    // 首建 4MiB 快照在慢机 CI 上也会触发 snapshot 慢写遥测（同走 log.warn），
+    // 必须按文案定位冷加载告警，不能把第一条 warn 当成冷加载。
+    const coldLoadCall = warn.mock.calls.find((call) => call[0] === 'perf.store' && call[1] === 'cold load slow');
+    expect(coldLoadCall).toBeDefined();
+    const data = coldLoadCall?.[2] as Record<string, unknown>;
     expect(Object.keys(data).sort()).toEqual(['asyncOnly', 'bytes', 'ms', 'sessionId', 'sidecarOffloaded'].sort());
   });
 
