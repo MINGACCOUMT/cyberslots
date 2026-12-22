@@ -43,6 +43,7 @@ export interface UseComposerMenusAndHotkeysInput {
   setGoalMode: (v: boolean) => void;
   collapseExpanded: () => void;
   canEscapeCollapse: () => boolean;
+  onOpenPrompts: () => boolean;
   onSend: () => void;
 }
 
@@ -63,10 +64,11 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
     setGoalMode,
     collapseExpanded,
     canEscapeCollapse,
+    onOpenPrompts,
     onSend,
   } = input;
 
-  // 快捷键体系（shortcuts.ts）：注册输入框聚焦/插字能力。
+  // 快捷键体系（shortcuts.ts）：注册输入框聚焦/插字/提示词选择器能力。
   useEffect(() => {
     if (!archived) {
       if (initialCaretOffset !== null && initialCaretOffset !== undefined) {
@@ -78,8 +80,9 @@ export function useComposerMenusAndHotkeys(input: UseComposerMenusAndHotkeysInpu
     return registerComposerHandler({
       focus: () => chipRef.current?.focus(),
       insertText: (s) => chipRef.current?.insertTextAtCaret(s),
+      openPrompts: onOpenPrompts,
     });
-  }, [sessionId, archived, autoFocusOnMount, initialCaretOffset]);
+  }, [sessionId, archived, autoFocusOnMount, initialCaretOffset, onOpenPrompts]);
 
   // Ctrl+Tab / Shift+Tab 全局切 Agent/Plan。
   useEffect(() => {

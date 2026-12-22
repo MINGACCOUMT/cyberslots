@@ -83,6 +83,8 @@ export interface PromptPickerPopoverProps {
   onCreateNew: (initialTitle?: string) => void;
   onEdit: (item: PromptItem) => void;
   onManage: () => void;
+  /** 键盘 Esc 取消时归还输入框焦点；鼠标点外部关闭不调用。 */
+  onCancel?: () => void;
 }
 
 export function PromptPickerPopover({
@@ -93,6 +95,7 @@ export function PromptPickerPopover({
   onCreateNew,
   onEdit,
   onManage,
+  onCancel,
 }: PromptPickerPopoverProps): JSX.Element {
   const t = useT();
   const lang = useLang();
@@ -115,7 +118,11 @@ export function PromptPickerPopover({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dismiss = useCallback(() => onOpenChange(false), [onOpenChange]);
-  useEscClose(open, dismiss);
+  const cancel = useCallback(() => {
+    onCancel?.();
+    dismiss();
+  }, [onCancel, dismiss]);
+  useEscClose(open, cancel);
 
   useEffect(() => {
     if (!open) {
@@ -312,7 +319,7 @@ export function PromptPickerPopover({
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
                       e.stopPropagation();
-                      dismiss();
+                      cancel();
                     }
                   }}
                   placeholder={t('promptsSearchPlaceholder')}
@@ -324,7 +331,6 @@ export function PromptPickerPopover({
                 type="button"
                 onClick={() => {
                   const seed = query.trim();
-                  dismiss();
                   onCreateNew(seed || undefined);
                 }}
                 className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-bg-hover/70 px-2.5 text-[12px] font-medium text-ink transition hover:bg-accent-soft hover:text-accent active:scale-[0.98]"
@@ -417,7 +423,6 @@ export function PromptPickerPopover({
                 <button
                   type="button"
                   onClick={() => {
-                    dismiss();
                     onCreateNew();
                   }}
                   className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-[12.5px] font-medium text-white transition hover:opacity-90 active:scale-[0.98]"
@@ -444,7 +449,6 @@ export function PromptPickerPopover({
                   type="button"
                   onClick={() => {
                     const seed = query.trim();
-                    dismiss();
                     onCreateNew(seed);
                   }}
                   className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-xl bg-bg-hover px-3.5 text-[12px] font-medium text-ink transition hover:bg-accent-soft hover:text-accent"
@@ -520,7 +524,6 @@ export function PromptPickerPopover({
                           type="button"
                           aria-label={t('promptsEdit')}
                           onClick={() => {
-                            dismiss();
                             onEdit(activeItem);
                           }}
                           className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-faint transition hover:bg-bg-hover hover:text-ink"

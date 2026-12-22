@@ -26,6 +26,7 @@ import {
 } from '@shared/composerLayout';
 import type { McpToolSupport, PermissionMode, TowerBranchList } from '@shared/types';
 import { useT, type MsgKey } from '../../i18n';
+import { formatShortcutText } from '../../web/shortcutFormat';
 import { useChatStore } from '../../store/chatStore';
 import { showToast } from '../../store/toastStore';
 import { useLayerTransition } from '../../layers/useLayerTransition';
@@ -926,10 +927,13 @@ export function AddMenuItems({
           onClose();
           onOpenPrompts();
         }}
-        className={item}
+        className={`${item} justify-between`}
       >
-        <Bookmark size={13} className="shrink-0 text-ink-faint" />
-        <span>{t('composerSettingsActionPrompts')}</span>
+        <span className="flex items-center gap-2">
+          <Bookmark size={13} className="shrink-0 text-ink-faint" />
+          <span>{t('composerSettingsActionPrompts')}</span>
+        </span>
+        <kbd className="shrink-0 pl-3 font-mono text-[10px] text-ink-faint">{formatShortcutText('Ctrl+;')}</kbd>
       </button>
     ) : null,
     sessionLink: collapsed.sessionLinkCollapsedVisible ? (

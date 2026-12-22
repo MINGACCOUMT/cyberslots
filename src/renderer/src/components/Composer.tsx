@@ -618,6 +618,11 @@ function Composer({
     if (hostRaceLocked) setPromptPickerOpen(false);
   }, [hostRaceLocked]);
   const promptAnchorRef = barLayout.hidePrompts ? xagentPlusRef : promptTriggerRef;
+  const openPromptPicker = useCallback((): boolean => {
+    if (archived || hostRaceLocked) return false;
+    setPromptPickerOpen(true);
+    return true;
+  }, [archived, hostRaceLocked]);
   const insertPromptAtCaret = useCallback(
     (item: PromptItem): boolean => {
       if (archived || hostRaceLocked) return false;
@@ -686,6 +691,7 @@ function Composer({
     setGoalMode,
     collapseExpanded,
     canEscapeCollapse,
+    onOpenPrompts: openPromptPicker,
     onSend: () => send(),
   });
 
@@ -1032,7 +1038,7 @@ function Composer({
               sessionLinkActive={draftSessionLinks.length > 0}
               sessionLinkCount={draftSessionLinks.length}
               onOpenSessionLink={() => setSessionLinkPickerOpen(true)}
-              onOpenPrompts={() => setPromptPickerOpen(true)}
+              onOpenPrompts={openPromptPicker}
               isPlan={isPlan}
               onTogglePlan={cycleMode}
               planSupported={planSupported}
@@ -1319,6 +1325,7 @@ function Composer({
         onManage={() => {
           useChatStore.getState().openSettings({ category: 'tool-prompts' });
         }}
+        onCancel={() => chipRef.current?.focusRestoringCaret()}
       />
       <PromptEditorDialog
         open={promptEditorState.open}

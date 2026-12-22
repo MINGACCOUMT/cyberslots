@@ -150,7 +150,7 @@ const CATEGORY_SEARCH_TERMS: Partial<Record<Category, readonly MsgKey[]>> = {
   ],
   shortcuts: [
     'shortcutGroupComposer', 'shortcutGroupInput', 'shortcutGroupGlobal', 'shortcutGroupDashboard',
-    'shortcutModeToggle', 'shortcutCycleModel', 'shortcutCycleEffort', 'shortcutSend',
+    'shortcutModeToggle', 'shortcutCycleModel', 'shortcutCycleEffort', 'shortcutOpenPrompts', 'shortcutSend',
     'shortcutPasteImage', 'shortcutNewSidechat', 'shortcutOpenDashboard', 'shortcutNewSession',
     'shortcutToggleSidebar', 'shortcutToggleWorkspaceList', 'shortcutOpenSettings', 'shortcutSaveFile', 'shortcutClose',
     'shortcutCycleSession', 'shortcutJumpSession', 'shortcutFocusComposer', 'shortcutFocusSwitch',
@@ -1883,6 +1883,7 @@ const SHORTCUT_GROUPS: Array<{ titleKey: MsgKey; items: Array<{ keys: string[]; 
       { keys: ['Ctrl+Tab', 'Shift+Tab'], key: 'shortcutModeToggle' },
       { keys: ['Ctrl+M', 'Ctrl+Shift+M'], key: 'shortcutCycleModel' },
       { keys: ['Ctrl+E', 'Ctrl+Shift+E'], key: 'shortcutCycleEffort' },
+      { keys: ['Ctrl+;'], key: 'shortcutOpenPrompts' },
       { keys: ['Ctrl+S'], key: 'shortcutNewSidechat' },
       { keys: ['Ctrl+K'], key: 'shortcutCancelTurn' },
       { keys: ['Ctrl+O'], key: 'shortcutToggleVerboseTranscript' },
@@ -1934,6 +1935,7 @@ const MAC_CMD_SHORTCUTS = new Set([
   'Ctrl+L',
   'Ctrl+K',
   'Ctrl+O',
+  'Ctrl+;',
 ]);
 
 const MAC_CMD_BY_ACTION: Partial<Record<MsgKey, string>> = {

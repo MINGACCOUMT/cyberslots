@@ -577,6 +577,127 @@ describe('快捷键数字审批应答 · planWorktreeIsolate 在途锁定', () =
   });
 });
 
+describe('快捷键 Ctrl/Cmd+; · 打开提示词选择器', () => {
+  function setupPromptShortcut(platform: 'linux' | 'darwin' = 'linux') {
+    const prevCyberslots = window.cyberslots;
+    const prevChat = useChatStore.getState();
+    const prevRace = useRaceStore.getState();
+    window.cyberslots = { ...(prevCyberslots ?? {}), platform } as typeof window.cyberslots;
+    useChatStore.setState({
+      sessions: [meta('s-prompt-shortcut')],
+      activeSessionId: 's-prompt-shortcut',
+      settingsOpen: false,
+      usageOpen: false,
+      cronOpen: false,
+      archivedOpen: false,
+      onboardingOpen: false,
+      sidebarSearchOpen: false,
+      missionZoomSessionId: null,
+    });
+    useRaceStore.setState({ activeRaceId: null, setupOpen: false, tuneOpen: false });
+
+    const openPrompts = vi.fn(() => true);
+    const insertText = vi.fn();
+    const unregister = registerComposerHandler({ focus: vi.fn(), insertText, openPrompts });
+    const composer = document.createElement('div');
+    composer.dataset.composerInput = '';
+    const input = document.createElement('textarea');
+    composer.appendChild(input);
+    const outside = document.createElement('textarea');
+    const terminal = document.createElement('div');
+    terminal.className = 'xterm';
+    const codeMirror = document.createElement('div');
+    codeMirror.className = 'cm-editor';
+    document.body.append(composer, outside, terminal, codeMirror);
+    const uninstall = installGlobalShortcuts();
+
+    return {
+      openPrompts,
+      insertText,
+      input,
+      outside,
+      terminal,
+      codeMirror,
+      cleanup: () => {
+        uninstall();
+        unregister();
+        composer.remove();
+        outside.remove();
+        terminal.remove();
+        codeMirror.remove();
+        window.cyberslots = prevCyberslots;
+        useChatStore.setState(prevChat);
+        useRaceStore.setState(prevRace);
+      },
+    };
+  }
+
+  it('Ctrl+; 仅在输入框内唤起，并屏蔽重复、IME、其他编辑区与覆盖层', () => {
+    const ctx = setupPromptShortcut();
+    try {
+      const dispatch = (target: Element, init: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent('keydown', {
+          key: ';',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        target.dispatchEvent(event);
+        return event;
+      };
+
+      const openedEvent = dispatch(ctx.input);
+      expect(openedEvent.defaultPrevented).toBe(true);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(1);
+      expect(ctx.insertText).not.toHaveBeenCalled();
+
+      dispatch(ctx.input, { repeat: true });
+      dispatch(ctx.input, { isComposing: true });
+      dispatch(ctx.outside);
+      dispatch(ctx.terminal);
+      dispatch(ctx.codeMirror);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(1);
+
+      useChatStore.setState({ settingsOpen: true });
+      dispatch(ctx.input);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(1);
+
+      useChatStore.setState({ settingsOpen: false });
+      ctx.openPrompts.mockReturnValue(false);
+      const lockedEvent = new KeyboardEvent('keydown', {
+        key: ';', ctrlKey: true, bubbles: true, cancelable: true,
+      });
+      ctx.input.dispatchEvent(lockedEvent);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(2);
+      expect(lockedEvent.defaultPrevented).toBe(false);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('macOS 使用 Cmd+;，不把输入框内的 Ctrl+; 当成提示词快捷键', () => {
+    const ctx = setupPromptShortcut('darwin');
+    try {
+      const cmdEvent = new KeyboardEvent('keydown', {
+        key: ';', metaKey: true, bubbles: true, cancelable: true,
+      });
+      ctx.input.dispatchEvent(cmdEvent);
+      expect(cmdEvent.defaultPrevented).toBe(true);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(1);
+
+      const ctrlEvent = new KeyboardEvent('keydown', {
+        key: ';', ctrlKey: true, bubbles: true, cancelable: true,
+      });
+      ctx.input.dispatchEvent(ctrlEvent);
+      expect(ctrlEvent.defaultPrevented).toBe(false);
+      expect(ctx.openPrompts).toHaveBeenCalledTimes(1);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});
+
 describe('快捷键 Ctrl/Cmd+O · 详细过程（CLI 风格）临时切换', () => {
   const TOGGLE_SID = 's-verbose';
 

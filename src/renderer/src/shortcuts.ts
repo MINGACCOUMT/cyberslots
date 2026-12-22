@@ -2,7 +2,7 @@
  * shortcuts.ts — 全局快捷键统一注册点（渲染进程）。
  *
  * 覆盖「脱离鼠标」高频场景：会话切换（Alt+↑/↓、Alt+1-9）、聚焦输入框
- *（Ctrl+L / 打字即聚焦）、审批应答（1-9 选项 / Esc 稍后决定）、Esc 焦点乒乓
+ *（Ctrl+L / 打字即聚焦）、提示词选择器（Ctrl/Cmd+;）、审批应答（1-9 选项 / Esc 稍后决定）、Esc 焦点乒乓
  *（输入框 ⇄ 消息滚动区）、中止回答（Ctrl+K）。既有快捷键（App.tsx 的 Ctrl+D/N/`/,/F、
  * Composer 的 Ctrl+Tab/M/E、ChatView 的 Ctrl+S）保持原位不动。
  *
@@ -56,6 +56,8 @@ export const inCodeMirror = (el: EventTarget | null): boolean =>
 export interface ComposerKeyHandler {
   focus(): void;
   insertText(s: string): void;
+  /** 从当前输入框打开提示词选择器；返回 false 表示宿主归档、锁定或不可用。 */
+  openPrompts?(): boolean;
 }
 
 let composerHandler: ComposerKeyHandler | null = null;
@@ -293,6 +295,18 @@ export function installGlobalShortcuts(): () => void {
       if (useChatStore.getState().activeSessionId ? anyOverlayOpen() : anyNonZoomOverlayOpen()) return;
       e.preventDefault();
       focusComposer();
+      return;
+    }
+
+    // Ctrl/Cmd+;：仅在对话输入框内打开提示词选择器，保留原光标/选区供插入或 Esc 归还。
+    if (isPrimaryMod(e) && !e.shiftKey && !e.altKey && e.key === ';') {
+      if (e.repeat || e.isComposing || inTerminal(target) || inCodeMirror(target)) return;
+      if (!target?.closest('[data-composer-input]')) return;
+      const targetId = resolveShortcutSessionId();
+      if (!targetId) return;
+      if (useChatStore.getState().activeSessionId ? anyOverlayOpen() : anyNonZoomOverlayOpen()) return;
+      if (!composerHandler?.openPrompts?.()) return;
+      e.preventDefault();
       return;
     }
 
