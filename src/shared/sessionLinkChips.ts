@@ -180,15 +180,30 @@ export function pruneAndExpandSessionLinkText(
   return links?.length ? expandSessionLinkDisplayText(clean, links) : clean;
 }
 
-/** 将物化后的参考上下文前缀拼装到最终载荷，并在需要时保留斜杠命令的首字节前导 `/`。 */
+/** 将物化后的参考上下文前缀拼装到最终载荷，并在需要时保留斜杠命令的首字节前导 `/`。
+ *  `ensureSpaceAfterBareSlash` 供 `/skill:<name>` 等按空格切分技能名的引擎在无参命令后补 ASCII 空格。 */
 export function attachSessionLinkPrefix(
   body: string,
   linkPrefix: string,
   trailAfterLeadingSlash = false,
+  ensureSpaceAfterBareSlash = false,
 ): string {
   if (!linkPrefix) return body;
-  if (trailAfterLeadingSlash && body.startsWith('/')) {
-    return `${body}\n\n${linkPrefix}`;
+  if (trailAfterLeadingSlash) {
+    const trimmedStart = body.trimStart();
+    if (trimmedStart.startsWith('/')) {
+      const bodyTrimmed = trimmedStart.trimEnd();
+      const normalized = ensureSpaceAfterBareSlash
+        ? (() => {
+            const m = /^(\/[^\s]+)(\s*)([\s\S]*)$/.exec(bodyTrimmed);
+            if (!m) return bodyTrimmed;
+            const [, token, ws = '', rest = ''] = m;
+            if (ws.startsWith(' ')) return bodyTrimmed;
+            return `${token} ${ws}${rest}`;
+          })()
+        : bodyTrimmed;
+      return `${normalized}\n\n${linkPrefix}`;
+    }
   }
   return body ? `${linkPrefix}\n\n${body}` : linkPrefix;
 }

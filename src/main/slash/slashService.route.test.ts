@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { listSlashItems, planPromptDispatch, routeSlashPrompt } from './slashService';
+import { buildSkillExpansionText, listSlashItems, planPromptDispatch, routeSlashPrompt } from './slashService';
 
 // slashService 顶层 import electron 的 app（托管根/内置缓存路径）。测试不触碰
 // 这两条路径，给个最小桩即可（与 slashService.multiRoot.test.ts 同款）。
@@ -28,6 +28,9 @@ const home = vi.hoisted(() => ({ dir: '' }));
 vi.mock('node:os', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:os')>()), homedir: () => home.dir }));
 
 let FX = '';
+let prevCodexHome: string | undefined;
+let prevClaudeConfigDir: string | undefined;
+let prevKimiCodeHome: string | undefined;
 
 /** 注册表命令名取不可能与真实本地文件撞名的样本。 */
 const FEEDBACK = { name: 'u1feedback', description: 'Send feedback' };
@@ -38,9 +41,21 @@ beforeAll(() => {
   home.dir = join(FX, 'home');
   mkdirSync(join(FX, 'cwd', '.git'), { recursive: true });
   mkdirSync(home.dir, { recursive: true });
+  prevCodexHome = process.env.CODEX_HOME;
+  prevClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  prevKimiCodeHome = process.env.KIMI_CODE_HOME;
+  process.env.CODEX_HOME = join(home.dir, '.codex');
+  process.env.CLAUDE_CONFIG_DIR = join(home.dir, '.claude');
+  process.env.KIMI_CODE_HOME = join(home.dir, '.kimi-code');
 });
 
 afterAll(() => {
+  if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = prevCodexHome;
+  if (prevClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
+  if (prevKimiCodeHome === undefined) delete process.env.KIMI_CODE_HOME;
+  else process.env.KIMI_CODE_HOME = prevKimiCodeHome;
   if (FX) rmSync(FX, { recursive: true, force: true });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -253,7 +268,6 @@ describe('routeSlashPrompt · 本地文件型命令优先于同名注册表项�
 describe('routeSlashPrompt · 能力面逐引擎行为钉死', () => {
   /** 本组自建的同名样本（不依赖其它 describe 的 fixture，避免执行顺序耦合）。 */
   const OC_LOCAL = 'u1ocface';
-  let prevCodexHome: string | undefined;
 
   beforeAll(() => {
     // ① opencode 本地文件型命令（项目级 `.opencode/commands/<name>.md`）。
@@ -265,21 +279,13 @@ describe('routeSlashPrompt · 能力面逐引擎行为钉死', () => {
       '---\ndescription: local opencode command\n---\nLOCAL $ARGUMENTS\n',
       'utf8',
     );
-    // ② codex 的全局技能根 = `$CODEX_HOME/skills`（缺省 ~/.codex）；钉到 fixture 家目录，
-    // 防真实家目录里的同名技能让用例因果不可证。
-    prevCodexHome = process.env.CODEX_HOME;
-    process.env.CODEX_HOME = join(home.dir, '.codex');
+    // ② codex 的全局技能根已于顶层 beforeAll 钉到 fixture 家目录（`$CODEX_HOME/skills`）。
     mkdirSync(join(home.dir, '.codex', 'skills', 'u1codeskill'), { recursive: true });
     writeFileSync(
       join(home.dir, '.codex', 'skills', 'u1codeskill', 'SKILL.md'),
       '---\nname: u1codeskill\ndescription: codex native skill\n---\nbody\n',
       'utf8',
     );
-  });
-
-  afterAll(() => {
-    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
-    else process.env.CODEX_HOME = prevCodexHome;
   });
 
   it('★ opencode：本地文件型命令无注册表项时仍走 nativeSlashCommand 面派发（带 path）', async () => {
@@ -384,13 +390,12 @@ describe('routeSlashPrompt · Pi 应用扫描项 vs 引擎自有命令', () => {
  *  1. 「有事实或待投递 seed 时技能与本地模板命令必须客户端**全文**展开」——
  *     seed 是下一条消息的上下文，原生 args 承载不了；不展开则该轮既无技能正文、
  *     也没有 seed 可投递（`/app-skill` 对 claude/kimi 是引擎不认识的裸文本）。
- *  2. 「原生斜杠（claude/kimi/omp）不得加任何前缀」—— 指**事实块**不得前置到
+ *  2. 「原生斜杠（claude/kimi/omp/antigravity/pi）不得加任何前缀」—— 指**事实块**不得前置到
  *     引擎自有命令之前（该轮无事实登记为已知 gap），不是禁止技能展开。
  *
- * 因此本组钉死：**引擎推送目录里的命令**即便有 seed 仍透传（引擎展开）；**应用扫描项**
- * （引擎自己没加载、推送目录里也没有）有 seed 时改为客户端全文展开，seed 随同一条
- * 载荷投递。无 seed 时应用项仍透传 —— 能力面 unsupported（claude/kimi 无 promptSkill
- * / command 通道），既有行为不变。
+ * 因此本组钉死：文件型技能/命令在需要携带上下文时统一全文展开，包括注册表已推送项；
+ * 常规注册表命令、跨引擎同名文件与无本地正文的内建项仍透传并保留 seed。无 seed 时
+ * 应用项仍透传 —— 能力面 unsupported（claude/kimi 无 promptSkill / command 通道），既有行为不变。
  */
 describe('routeSlashPrompt · native 斜杠 + 待投递 seed（契约 471 的技能全文展开）', () => {
   let CC_CWD = '';
@@ -451,13 +456,34 @@ describe('routeSlashPrompt · native 斜杠 + 待投递 seed（契约 471 的技
     expect((route as { text: string }).text).toContain('KIMI_SKILL_BODY_MARKER');
   });
 
-  it('★ 引擎推送目录里的命令即便有 seed 仍透传（引擎自己展开，客户端不抢）', async () => {
-    for (const engine of ['claude', 'kimi'] as const) {
-      expect(
-        await routeSlashPrompt(CC_CWD, engine, `/${CC_SKILL} hi`, [{ name: CC_SKILL }], { expandForFacts: true }),
-        engine,
-      ).toBeNull();
-    }
+  it('★ 注册表已推送的文件型技能有 seed 时同样全文展开', async () => {
+    const claudeSkillPath = join(CC_CWD, '.claude', 'skills', CC_SKILL, 'SKILL.md');
+    const claudeRoute = await routeSlashPrompt(CC_CWD, 'claude', `/${CC_SKILL} hi`, [{ name: CC_SKILL }], {
+      expandForFacts: true,
+    });
+    expect(claudeRoute).toEqual({
+      type: 'text',
+      text: buildSkillExpansionText(claudeSkillPath, 'CC_SKILL_BODY_MARKER', 'hi'),
+    });
+
+    const kimiSkillPath = join(CC_CWD, '.agents', 'skills', KIMI_SKILL, 'SKILL.md');
+    const kimiRoute = await routeSlashPrompt(CC_CWD, 'kimi', `/${KIMI_SKILL} hi`, [{ name: KIMI_SKILL }], {
+      expandForFacts: true,
+    });
+    expect(kimiRoute).toEqual({
+      type: 'text',
+      text: buildSkillExpansionText(kimiSkillPath, 'KIMI_SKILL_BODY_MARKER', 'hi'),
+    });
+  });
+
+  it('★ 常规注册表命令、跨引擎同名文件与无本地正文内建项不抢原生通道', async () => {
+    expect(
+      await routeSlashPrompt(CC_CWD, 'claude', `/${CC_SKILL} hi`, [{ name: CC_SKILL, source: 'command' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    expect(await routeSlashPrompt(CC_CWD, 'kimi', `/${CC_SKILL} hi`, [{ name: CC_SKILL }], { expandForFacts: true })).toBeNull();
+    expect(await routeSlashPrompt(CC_CWD, 'claude', '/engine-only hi', [{ name: 'engine-only' }], { expandForFacts: true })).toBeNull();
   });
 
   it('★ planPromptDispatch：text 路由 + nativeSlash + seed → seed 随展开文本同条投递', () => {
@@ -481,5 +507,52 @@ describe('routeSlashPrompt · native 斜杠 + 待投递 seed（契约 471 的技
     });
     expect(passthrough.seedAttached).toBe(false);
     expect(passthrough.engineText).toBe('/engine-only hi');
+  });
+
+  it('★ Claude 内置缓存：本轮推送覆盖陈旧缓存，且隐藏 generic 技能不阻止真实内置项落盘缓存', async () => {
+    const cacheDir = join(FX, 'cache-userdata');
+    const cachePath = join(cacheDir, 'claude-slash-cache.json');
+    const cacheCwd = join(FX, 'cache-cwd');
+    const hiddenGenericDir = join(cacheCwd, '.agents', 'skills', 'hidden-gen-cmd');
+    mkdirSync(join(cacheCwd, '.git'), { recursive: true });
+    mkdirSync(hiddenGenericDir, { recursive: true });
+    writeFileSync(join(hiddenGenericDir, 'SKILL.md'), '---\nname: hidden-gen-cmd\n---\nHIDDEN\n', 'utf8');
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      cachePath,
+      JSON.stringify([
+        {
+          name: 'fresh-pushed',
+          description: 'stale cached desc',
+          kind: 'builtin',
+          scope: 'global',
+          engine: 'claude',
+          path: '',
+        },
+      ]),
+      'utf8',
+    );
+    // 不放本地 .claude/skills/fresh-pushed，确保命中来自「appendEnrichedPushed 先于 claudeBuiltinFallback」而非本地扫描。
+    const prevDir = state.dir;
+    state.dir = cacheDir;
+    try {
+      vi.resetModules();
+      const fresh = await import('./slashService');
+      const items = await fresh.listSlashItems(cacheCwd, 'claude', [
+        { name: 'fresh-pushed', description: 'fresh pushed desc', source: 'skill' },
+        { name: 'hidden-gen-cmd', description: 'claude builtin', source: 'non-skill' },
+      ]);
+      // ① 本轮推送优先于磁盘陈旧缓存（仅 1 条且保留本轮描述）
+      expect(items.filter((i) => i.name === 'fresh-pushed')).toHaveLength(1);
+      expect(items.find((i) => i.name === 'fresh-pushed')?.description).toBe('fresh pushed desc');
+      // ② 同名 .agents/skills 对 claude 不可见，不得阻止 claude 内置项写入缓存（直杀 cacheClaudeBuiltins(visibleAll, pushed)）
+      const cached = JSON.parse(readFileSync(cachePath, 'utf8')) as Array<{ name: string; kind: string }>;
+      expect(cached.some((i) => i.name === 'hidden-gen-cmd' && i.kind === 'builtin')).toBe(true);
+    } finally {
+      state.dir = prevDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+      rmSync(cacheCwd, { recursive: true, force: true });
+      vi.resetModules();
+    }
   });
 });

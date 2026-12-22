@@ -225,14 +225,47 @@ describe('ClaudeSystemRouter', () => {
       subtype: 'init',
       model: 'claude-sonnet-4-6',
       capabilities: ['msg_lifecycle_v1'],
-      slash_commands: ['clear', 'color', '__internal', 'effort'],
+      slash_commands: ['clear', 'color', 'COLOR', '__internal', 'effort'],
       skills: ['review'],
     });
     systemRouter.handleSystem(init.system, init.sessionId);
     expect(getResolvedModel()).toBe('claude-sonnet-4-6');
     expect(getCaps().has('msg_lifecycle_v1')).toBe(true);
     const cmds = events.find((e) => e.type === 'commands.update');
-    expect(cmds && 'commands' in cmds ? cmds.commands.map((c) => c.name) : []).toEqual(['clear', 'effort', 'review']);
+    expect(cmds && 'commands' in cmds ? cmds.commands : []).toEqual([
+      { name: 'clear', source: 'non-skill' },
+      { name: 'effort', source: 'non-skill' },
+      { name: 'review', source: 'skill' },
+    ]);
+
+    // 大小写冲突时优先保留 ev.skills 的权威拼写（'review' 胜过 'Review'）。
+    const evCountBefore = events.length;
+    const initDup = decodeSystem({
+      type: 'system',
+      subtype: 'init',
+      slash_commands: ['Review', 'effort'],
+      skills: ['review'],
+    });
+    systemRouter.handleSystem(initDup.system, initDup.sessionId);
+    const dupCmds = events.slice(evCountBefore).find((e) => e.type === 'commands.update');
+    expect(dupCmds && 'commands' in dupCmds ? dupCmds.commands : []).toEqual([
+      { name: 'review', source: 'skill' },
+      { name: 'effort', source: 'non-skill' },
+    ]);
+
+    // 旧 CLI/残帧缺省 skills 字段时，不得把 slash_commands 误标成 non-skill（省略 source）。
+    const evCountNoSkills = events.length;
+    const initNoSkills = decodeSystem({
+      type: 'system',
+      subtype: 'init',
+      slash_commands: ['my-skill', 'clear'],
+    });
+    systemRouter.handleSystem(initNoSkills.system, initNoSkills.sessionId);
+    const noSkillCmds = events.slice(evCountNoSkills).find((e) => e.type === 'commands.update');
+    const noSkillRows = noSkillCmds && 'commands' in noSkillCmds ? noSkillCmds.commands : [];
+    expect(noSkillRows).toEqual([{ name: 'my-skill' }, { name: 'clear' }]);
+    expect('source' in noSkillRows[0]!).toBe(false);
+    expect('source' in noSkillRows[1]!).toBe(false);
 
     systemRouter.compactPromptActive = true;
     const cb = decodeSystem({

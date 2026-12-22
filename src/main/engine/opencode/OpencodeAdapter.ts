@@ -922,11 +922,14 @@ export class OpencodeAdapter
     if (!Array.isArray(rawRows)) return;
     const commands = rawRows
       .filter((c): c is Json => typeof c === 'object' && c !== null && !Array.isArray(c))
-      .map((c) => ({
-        name: String(c.name ?? ''),
-        description: c.description == null ? undefined : String(c.description),
-        source: typeof c.source === 'string' ? c.source : undefined,
-      }))
+      .map((c) => {
+        const source = typeof c.source === 'string' ? c.source.trim() : '';
+        return {
+          name: String(c.name ?? ''),
+          description: c.description == null ? undefined : String(c.description),
+          ...(source.length > 0 ? { source } : {}),
+        };
+      })
       .filter((c) => c.name);
     this.serverCommands = new Map(commands.map((c) => [c.name.toLowerCase(), c.name]));
     if (commands.length) this.kernel.applyIntent({ kind: 'commands.update', commands });

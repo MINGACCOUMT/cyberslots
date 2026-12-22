@@ -363,14 +363,30 @@ export class ClaudeSystemRouter {
     this.host.clearOwnSessionId();
     if (ev.model) this.host.setResolvedModel(ev.model);
     this.host.agentInit.reportMcpStatus(ev.mcpFailedServers, ev.mcpInvalidErrors);
-    const cmds = [...ev.slashCommands, ...ev.skills].filter(
-      (n) => !TUI_ONLY_COMMANDS.has(n) && !n.startsWith('__'),
-    );
-    const unique = [...new Set(cmds)];
-    if (unique.length) {
+    const isVisibleCmd = (n: string): boolean =>
+      !TUI_ONLY_COMMANDS.has(n) && !TUI_ONLY_COMMANDS.has(n.toLowerCase()) && !n.startsWith('__');
+    const hasSkillsField = Array.isArray(ev.skills);
+    const visibleSkills = hasSkillsField ? ev.skills!.filter(isVisibleCmd) : [];
+    const exactSkillSet = new Set(visibleSkills);
+    const lowerSkillSet = new Set(visibleSkills.map((n) => n.toLowerCase()));
+    const byLower = new Map<string, { name: string; exactSkill: boolean; isSkill: boolean }>();
+    for (const raw of [...ev.slashCommands, ...visibleSkills]) {
+      if (!isVisibleCmd(raw)) continue;
+      const key = raw.toLowerCase();
+      const exactSkill = exactSkillSet.has(raw);
+      const isSkill = lowerSkillSet.has(key);
+      const prev = byLower.get(key);
+      // 同名大小写冲突时优先保留 ev.skills 权威拼写。
+      if (!prev || (!prev.exactSkill && exactSkill)) {
+        byLower.set(key, { name: raw, exactSkill, isSkill });
+      }
+    }
+    if (byLower.size) {
       this.host.emitFrame({
         kind: 'commands.update',
-        commands: unique.map((name) => ({ name })),
+        commands: [...byLower.values()].map(({ name, isSkill }) =>
+          hasSkillsField ? { name, source: isSkill ? 'skill' : 'non-skill' } : { name },
+        ),
       });
     }
   }

@@ -1172,6 +1172,9 @@ export interface SlashCommandInfo {
   name: string;
   description?: string;
   hint?: string;
+  /** 命令类别来源（如 `skill` / `builtin` / `extension` / `file` / `prompt` / `command` / `non-skill`；勿填 `project`/`user` 等位置枚举）：
+   *  透传给发送侧路由以区分文件型技能与常规内建/扩展命令（Claude 对 `slash_commands \ skills` 标 `non-skill`），避免同名本地技能顶替引擎命令。 */
+  source?: string;
   /** 该命令是否声明接受附件（dsh 描述符 `input.attachments === true`）。
    *  **缺省/false = 不接受**（引擎侧会把带附件的调用结算成错误结果）——
    *  派发前据此拒绝带附件的调用并如实报错，而不是白读一遍图再被引擎拒。

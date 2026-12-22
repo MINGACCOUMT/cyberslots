@@ -15,21 +15,24 @@
  *     （用户现场正是「模型读不到 / 找不到」）。
  */
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { setMainLang } from '../i18n';
+import { log } from '../log/logger';
 
 import {
   buildSkillExpansionText,
   isNativeSlashText,
   listAllGlobalSkills,
+  listSlashItems,
   parsesSlashTextNatively,
   planPromptDispatch,
   routeSlashPrompt,
   skillReadInstruction,
+  substituteArgs,
 } from './slashService';
 import type { SlashRoute } from './slashService';
 
@@ -51,24 +54,33 @@ const PROBE_SKILL_BODY = `${PROBE_SKILL_BODY_MARKER}\n步骤一：先自证路�
 
 let FX = '';
 let CWD = '';
+let EXTRA_ROOT = '';
 let SKILL_PATH = '';
 let CMD_PATH = '';
+let CLAUDE_SKILL_PATH = '';
+let FOREIGN_SKILL_PATH = '';
 let prevCodexHome: string | undefined;
+let prevClaudeConfigDir: string | undefined;
+let prevKimiCodeHome: string | undefined;
 
 beforeAll(() => {
   FX = mkdtempSync(join(tmpdir(), 'slash-facts-'));
   state.dir = join(FX, 'userdata');
   home.dir = join(FX, 'home');
   mkdirSync(home.dir, { recursive: true });
-  // codex 的全局技能根 = `$CODEX_HOME/skills`（缺省 ~/.codex）：钉进 fixture，避免宿主机
-  // 环境变量把真实技能带进扫描结果。
+  // 隔离全部依赖环境变量覆盖 homedir() 的全局配置根，避免宿主机真实技能污染扫描结果。
   prevCodexHome = process.env.CODEX_HOME;
+  prevClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  prevKimiCodeHome = process.env.KIMI_CODE_HOME;
   process.env.CODEX_HOME = join(home.dir, '.codex');
+  process.env.CLAUDE_CONFIG_DIR = join(home.dir, '.claude');
+  process.env.KIMI_CODE_HOME = join(home.dir, '.kimi-code');
 
   CWD = join(FX, 'cwd');
+  EXTRA_ROOT = join(FX, 'extra-root');
   mkdirSync(join(CWD, '.git'), { recursive: true });
-  // 通用技能（.agents/skills）：对 codex/opencode/dsh 均可见（claude/kimi 的
-  // 可见性收窄与本次无关，不在此覆盖）。
+  mkdirSync(EXTRA_ROOT, { recursive: true });
+  // 通用技能（.agents/skills）：对 codex/opencode/dsh/kimi/omp/pi/antigravity 可见。
   mkdirSync(join(CWD, '.agents', 'skills', 'probe-skill'), { recursive: true });
   SKILL_PATH = join(CWD, '.agents', 'skills', 'probe-skill', 'SKILL.md');
   writeFileSync(
@@ -80,11 +92,68 @@ beforeAll(() => {
   mkdirSync(join(CWD, '.opencode', 'commands'), { recursive: true });
   CMD_PATH = join(CWD, '.opencode', 'commands', 'probe-cmd.md');
   writeFileSync(CMD_PATH, '---\ndescription: probe local command\n---\nLOCAL $ARGUMENTS\n', 'utf8');
+  writeFileSync(join(CWD, '.opencode', 'commands', 'foreign-cmd.md'), '---\ndescription: foreign command\n---\nFOREIGN $ARGUMENTS\n', 'utf8');
+  mkdirSync(join(CWD, '.claude', 'skills', 'foreign-skill'), { recursive: true });
+  FOREIGN_SKILL_PATH = join(CWD, '.claude', 'skills', 'foreign-skill', 'SKILL.md');
+  writeFileSync(FOREIGN_SKILL_PATH, '---\nname: foreign-skill\n---\nFOREIGN_SKILL\n', 'utf8');
+  mkdirSync(join(CWD, '.agents', 'skills', 'generic-hidden-skill'), { recursive: true });
+  writeFileSync(
+    join(CWD, '.agents', 'skills', 'generic-hidden-skill', 'SKILL.md'),
+    '---\nname: generic-hidden-skill\n---\nGENERIC_HIDDEN_SKILL\n',
+    'utf8',
+  );
+  mkdirSync(join(CWD, '.agents', 'skills', 'compact'), { recursive: true });
+  writeFileSync(join(CWD, '.agents', 'skills', 'compact', 'SKILL.md'), '---\nname: compact\n---\nCOMPACT_SKILL\n', 'utf8');
+  mkdirSync(join(CWD, '.claude', 'skills', 'probe-skill'), { recursive: true });
+  CLAUDE_SKILL_PATH = join(CWD, '.claude', 'skills', 'probe-skill', 'SKILL.md');
+  writeFileSync(
+    CLAUDE_SKILL_PATH,
+    `---\nname: probe-skill\ndescription: probe skill for workspace facts\n---\n${PROBE_SKILL_BODY}\n`,
+    'utf8',
+  );
+  mkdirSync(join(CWD, '.claude', 'commands'), { recursive: true });
+  writeFileSync(join(CWD, '.claude', 'commands', 'probe-cmd.md'), '---\ndescription: probe local command\n---\nLOCAL $ARGUMENTS\n', 'utf8');
+  mkdirSync(join(CWD, '.claude', 'commands', 'ns'), { recursive: true });
+  writeFileSync(join(CWD, '.claude', 'commands', 'ns', 'cmd.md'), '---\ndescription: namespaced\n---\nNS_CMD $ARGUMENTS\n', 'utf8');
+  writeFileSync(join(CWD, '.claude', 'commands', 'empty-cmd.md'), '---\ndescription: empty body\n---\n', 'utf8');
+  writeFileSync(join(CWD, '.claude', 'commands', 'omp-file-cmd.md'), '---\ndescription: omp file cmd\n---\nOMP_FILE $ARGUMENTS\n', 'utf8');
+  mkdirSync(join(CWD, '.codex', 'prompts'), { recursive: true });
+  writeFileSync(join(CWD, '.codex', 'prompts', 'probe-cmd.md'), '---\ndescription: codex prompt\n---\nCODEX_LOCAL $ARGUMENTS\n', 'utf8');
+  // Unicode / 下划线技能名
+  mkdirSync(join(CWD, '.agents', 'skills', '提交文档'), { recursive: true });
+  writeFileSync(join(CWD, '.agents', 'skills', '提交文档', 'SKILL.md'), '---\nname: 提交文档\n---\nCN_SKILL_BODY\n', 'utf8');
+  mkdirSync(join(CWD, '.agents', 'skills', '_draft'), { recursive: true });
+  writeFileSync(join(CWD, '.agents', 'skills', '_draft', 'SKILL.md'), '---\nname: _draft\n---\nUNDERSCORE_SKILL_BODY\n', 'utf8');
+  // kimi 专属扫描布局（顶层平铺 .md + 中间子目录 generic 不可见）
+  mkdirSync(join(CWD, '.kimi-code', 'skills'), { recursive: true });
+  writeFileSync(join(CWD, '.kimi-code', 'skills', 'flat-kimi.md'), '---\nname: flat-kimi\n---\nFLAT_KIMI_BODY\n', 'utf8');
+  mkdirSync(join(CWD, 'nested', '.agents', 'skills', 'mid-only'), { recursive: true });
+  writeFileSync(join(CWD, 'nested', '.agents', 'skills', 'mid-only', 'SKILL.md'), '---\nname: mid-only\n---\nMID_ONLY_BODY\n', 'utf8');
+  // scope 优先级回归（项目 .claude/skills 必须胜过全局 ~/.agents/skills）
+  mkdirSync(join(CWD, '.claude', 'skills', 'scope-race'), { recursive: true });
+  writeFileSync(join(CWD, '.claude', 'skills', 'scope-race', 'SKILL.md'), '---\nname: scope-race\n---\nPROJECT_CLAUDE_BODY\n', 'utf8');
+  mkdirSync(join(home.dir, '.agents', 'skills', 'scope-race'), { recursive: true });
+  writeFileSync(join(home.dir, '.agents', 'skills', 'scope-race', 'SKILL.md'), '---\nname: scope-race\n---\nGLOBAL_GENERIC_BODY\n', 'utf8');
+  // 同项目同名 skill 与 command 共存（项目 command vs 全局 skill，检验 pushed.source 按 kind 精准匹配）
+  writeFileSync(join(CWD, '.claude', 'commands', 'dual-item.md'), '---\ndescription: proj cmd\n---\nDUAL_CMD\n', 'utf8');
+  mkdirSync(join(home.dir, '.claude', 'skills', 'dual-item'), { recursive: true });
+  writeFileSync(join(home.dir, '.claude', 'skills', 'dual-item', 'SKILL.md'), '---\nname: dual-item\n---\nDUAL_SKILL_BODY\n', 'utf8');
+  // Claude 额外工作区根技能
+  mkdirSync(join(EXTRA_ROOT, '.claude', 'skills', 'extra-only-skill'), { recursive: true });
+  writeFileSync(
+    join(EXTRA_ROOT, '.claude', 'skills', 'extra-only-skill', 'SKILL.md'),
+    '---\nname: extra-only-skill\n---\nEXTRA_ROOT_SKILL_BODY\n',
+    'utf8',
+  );
 });
 
 afterAll(() => {
   if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = prevCodexHome;
+  if (prevClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
+  if (prevKimiCodeHome === undefined) delete process.env.KIMI_CODE_HOME;
+  else process.env.KIMI_CODE_HOME = prevKimiCodeHome;
   if (FX) rmSync(FX, { recursive: true, force: true });
 });
 
@@ -223,6 +292,718 @@ describe('Pi planPromptDispatch · /skill:<name> 后置携带 seed（ASCII 空�
         text,
       ).toEqual({ seedAttached: false, engineText: text, route: null, expanded: false });
     }
+  });
+});
+
+describe('全引擎文件型技能交接矩阵 · 技能语义与 seed 同轮交付', () => {
+  const expandEngines = ['claude', 'kimi', 'omp', 'codex', 'opencode', 'dsh'] as const;
+
+  it.each(expandEngines)('%s：注册表已推送的文件型技能统一全文展开并携带 seed', async (engine) => {
+    const skillName = engine === 'omp' ? 'skill:probe-skill' : 'probe-skill';
+    const command = `/${skillName} hi`;
+    const pushed = [
+      { name: skillName, description: 'Probe skill', ...(engine === 'opencode' || engine === 'dsh' ? { source: 'skill' } : {}) },
+    ];
+    const expanded = buildSkillExpansionText(engine === 'claude' ? CLAUDE_SKILL_PATH : SKILL_PATH, PROBE_SKILL_BODY, 'hi');
+    const route = await routeSlashPrompt(CWD, engine, command, pushed, { expandForFacts: true });
+    expect(route).toEqual({ type: 'text', text: expanded });
+
+    const plan = planPromptDispatch({ engine, seed: 'SEED', route, text: command, nativeSlash: isNativeSlashText(engine, command, pushed) });
+    expect(plan).toEqual({ seedAttached: true, engineText: `SEED\n\n${expanded}`, route: null, expanded: true });
+  });
+
+  it('antigravity / pi：保留已实测的原生后置通道', async () => {
+    for (const { engine, command, expected } of [
+      { engine: 'antigravity', command: '/probe-skill hi', expected: '/probe-skill hi\n\nSEED' },
+      { engine: 'pi', command: '/skill:probe-skill', expected: '/skill:probe-skill \n\nSEED' },
+    ] as const) {
+      const pushed = [{ name: command.slice(1).split(' ')[0]!, description: 'Probe skill' }];
+      const route = await routeSlashPrompt(CWD, engine, command, pushed, { expandForFacts: true });
+      expect(route).toBeNull();
+      const plan = planPromptDispatch({ engine, seed: 'SEED', route, text: command, nativeSlash: true });
+      expect(plan).toEqual({ seedAttached: true, engineText: expected, route: null, expanded: false });
+    }
+  });
+
+  it('claude：本引擎目录的文件型命令同样全文展开', async () => {
+    const pushed = [{ name: 'probe-cmd', description: 'Probe command' }];
+    const route = await routeSlashPrompt(CWD, 'claude', '/probe-cmd hi', pushed, { expandForFacts: true });
+    expect(route).toEqual({ type: 'text', text: 'LOCAL hi' });
+    const plan = planPromptDispatch({ engine: 'claude', seed: 'SEED', route, text: '/probe-cmd hi', nativeSlash: true });
+    expect(plan).toEqual({ seedAttached: true, engineText: 'SEED\n\nLOCAL hi', route: null, expanded: true });
+  });
+
+  it('source 缺省或常规注册表命令不得被跨引擎同名文件或非技能来源顶替', async () => {
+    for (const engine of ['claude', 'kimi'] as const) {
+      expect(await routeSlashPrompt(CWD, engine, '/foreign-cmd hi', [{ name: 'foreign-cmd' }], { expandForFacts: true })).toBeNull();
+    }
+    // 真实命中 source 拦截出口：claude 对可见的 /probe-cmd 与 kimi 对可见的 /probe-skill 传 source:'command' 均须拒展开。
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/probe-cmd hi', [{ name: 'probe-cmd', source: 'command' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    expect(
+      await routeSlashPrompt(CWD, 'kimi', '/probe-skill hi', [{ name: 'probe-skill', source: 'command' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    // 反向出口：本地文件型命令遇到 source:'skill' 也不得展开。
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/probe-cmd hi', [{ name: 'probe-cmd', source: 'skill' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    // OMP 无 source 的裸名命令不得被跨引擎命令或同名通用技能劫持。
+    expect(await routeSlashPrompt(CWD, 'omp', '/probe-cmd hi', [{ name: 'probe-cmd' }], { expandForFacts: true })).toBeNull();
+    expect(await routeSlashPrompt(CWD, 'omp', '/probe-skill hi', [{ name: 'probe-skill' }], { expandForFacts: true })).toBeNull();
+    expect(
+      await routeSlashPrompt(CWD, 'omp', '/probe-skill hi', [{ name: 'probe-skill', source: 'builtin' }], { expandForFacts: true }),
+    ).toBeNull();
+    expect(
+      await routeSlashPrompt(CWD, 'omp', '/probe-skill hi', [{ name: 'probe-skill', source: 'extension' }], { expandForFacts: true }),
+    ).toBeNull();
+    // Pi 推送的扩展/模板或无 source 裸名命令不得被同名通用技能劫持。
+    for (const pushed of [
+      [{ name: 'probe-skill', source: 'extension' }],
+      [{ name: 'probe-skill', source: 'prompt' }],
+      [{ name: 'probe-skill' }],
+    ]) {
+      expect(await routeSlashPrompt(CWD, 'pi', '/probe-skill hi', pushed, { expandForFacts: true })).toBeNull();
+    }
+  });
+
+  it('OMP：聚合跨目录技能（.claude/skills）可展开；外来 source:file 与内建/扩展/未知来源均不展开且正确标 builtin', async () => {
+    const agg = await routeSlashPrompt(CWD, 'omp', '/skill:foreign-skill hi', [{ name: 'skill:foreign-skill', source: 'skill' }], {
+      expandForFacts: true,
+    });
+    expect(agg).toEqual({ type: 'text', text: buildSkillExpansionText(FOREIGN_SKILL_PATH, 'FOREIGN_SKILL', 'hi') });
+
+    // OMP 尚未扫描自身命令目录，外来 .claude/commands 不得顶替 source:file
+    expect(
+      await routeSlashPrompt(CWD, 'omp', '/omp-file-cmd hi', [{ name: 'omp-file-cmd', source: 'file' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+
+    const menu = await listSlashItems(CWD, 'omp', [
+      { name: 'probe-cmd', description: 'Builtin cmd', source: 'builtin' },
+      { name: 'omp-file-cmd', description: 'Ext cmd', source: 'extension' },
+      { name: 'foreign-cmd', description: 'Mcp cmd', source: 'mcp' },
+      // 同名 builtin 与 skill 共存不得互相吞掉；foo(skill) + skill:foo(skill) 需去重；前导 / 需归一化
+      { name: 'scope-race', description: 'Builtin race', source: 'builtin' },
+      { name: '/scope-race', description: 'Skill race', source: 'skill' },
+      { name: 'skill:scope-race', description: 'Skill race dup', source: 'skill' },
+    ]);
+    expect(menu.find((i) => i.name === 'probe-cmd')?.kind).toBe('builtin');
+    expect(menu.find((i) => i.name === 'omp-file-cmd')?.kind).toBe('builtin');
+    expect(menu.find((i) => i.name === 'foreign-cmd')?.kind).toBe('builtin');
+    const raceItems = menu
+      .filter((i) => i.name === 'scope-race' || i.name === 'skill:scope-race')
+      .map(({ name, kind }) => ({ name, kind }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    expect(raceItems).toEqual([
+      { name: 'scope-race', kind: 'builtin' },
+      { name: 'skill:scope-race', kind: 'skill' },
+    ]);
+  });
+
+  it('非聚合引擎 appendEnrichedPushed 按 visible() 过滤：Claude bundled skill 与 Pi prompt 不得错贴外来文件', async () => {
+    const claudeMenu = await listSlashItems(CWD, 'claude', [
+      { name: 'generic-hidden-skill', description: 'Claude bundled', source: 'skill' },
+    ]);
+    expect(claudeMenu.find((i) => i.name === 'generic-hidden-skill')).toMatchObject({
+      kind: 'builtin',
+      engine: 'claude',
+      path: '',
+    });
+
+    const piMenu = await listSlashItems(CWD, 'pi', [
+      { name: 'probe-cmd', description: 'Pi prompt', source: 'prompt' },
+    ]);
+    expect(piMenu.find((i) => i.name === 'probe-cmd')).toMatchObject({
+      kind: 'builtin',
+      engine: 'pi',
+      path: '',
+    });
+  });
+
+  it('原生 POSIX 根目录保护：未推送或仅 skill: 反向命中的 /dev 本地技能均按路径跳过，精确推送则正常路由', async () => {
+    const devDir = join(CWD, '.agents', 'skills', 'dev');
+    mkdirSync(devDir, { recursive: true });
+    writeFileSync(join(devDir, 'SKILL.md'), '---\nname: dev\n---\nDEV_SKILL_BODY\n', 'utf8');
+    try {
+      expect(await routeSlashPrompt(CWD, 'kimi', '/dev', undefined, { expandForFacts: true })).toBeNull();
+      expect(
+        await routeSlashPrompt(CWD, 'kimi', '/dev', [{ name: 'skill:dev', source: 'skill' }], { expandForFacts: true }),
+      ).toBeNull();
+      expect(textOf(await routeSlashPrompt(CWD, 'kimi', '/dev', [{ name: 'dev' }], { expandForFacts: true }))).toContain(
+        'DEV_SKILL_BODY',
+      );
+    } finally {
+      rmSync(devDir, { recursive: true, force: true });
+    }
+  });
+
+  it('非原生 routeSlashPrompt 缺省 source 保持项目级优先于全局旧命令（codex）', async () => {
+    const globalPromptDir = join(process.env.CODEX_HOME!, 'prompts');
+    mkdirSync(globalPromptDir, { recursive: true });
+    writeFileSync(join(globalPromptDir, 'probe-skill.md'), '---\ndescription: stale global\n---\nSTALE_GLOBAL_PROMPT\n', 'utf8');
+    try {
+      expect(await routeSlashPrompt(CWD, 'codex', '/probe-skill hi')).toEqual({
+        type: 'skill',
+        name: 'probe-skill',
+        path: SKILL_PATH,
+        args: 'hi',
+      });
+    } finally {
+      rmSync(join(globalPromptDir, 'probe-skill.md'), { force: true });
+    }
+  });
+
+  it('原生 pushed 双向匹配、精确优先与无 seed skill-prefix 回归保护', async () => {
+    // ① antigravity：裸名 /probe-skill 精确命中 [{ name: 'skill:probe-skill', source: 'skill' }] 走原生后置（null）；
+    //    若删掉 bare -> skill: 反向别名分支，会误当未推送而返回 expanded text。
+    expect(
+      await routeSlashPrompt(CWD, 'antigravity', '/probe-skill hi', [{ name: 'skill:probe-skill', source: 'skill' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    // ② pi（skill-prefix）：无 seed 时裸名 /probe-skill 不得因反向匹配 skill:probe-skill 而短路成 null（必须走 promptSkill 发 /skill:probe-skill）。
+    expect(
+      await routeSlashPrompt(CWD, 'pi', '/probe-skill hi', [{ name: 'skill:probe-skill', source: 'skill' }]),
+    ).toEqual({ type: 'skill', name: 'probe-skill', path: SKILL_PATH, args: 'hi' });
+    // ③ kimi：仅传 [{ name: 'probe-skill', source: 'command' }] 时，/skill:probe-skill 必须拒配该非技能命令并展开本地技能（删 source 守卫即变 null）。
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'kimi', '/skill:probe-skill hi', [{ name: 'probe-skill', source: 'command' }], {
+          expandForFacts: true,
+        }),
+      ),
+    ).toContain(PROBE_SKILL_BODY_MARKER);
+    // ④ kimi：精确 { name: 'skill:probe-skill', source: 'command' } 优先于无 source 裸名 { name: 'probe-skill' }（删精确优先即误展开为 text）。
+    expect(
+      await routeSlashPrompt(
+        CWD,
+        'kimi',
+        '/skill:probe-skill hi',
+        [
+          { name: 'probe-skill' },
+          { name: 'skill:probe-skill', source: 'command' },
+        ],
+        { expandForFacts: true },
+      ),
+    ).toBeNull();
+    // ⑤ antigravity：bare -> skill: 反向别名拒配 source:'command'，应展开本地技能（删 else 支 source 守卫即变 null）。
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'antigravity', '/probe-skill hi', [{ name: 'skill:probe-skill', source: 'command' }], {
+          expandForFacts: true,
+        }),
+      ),
+    ).toContain(PROBE_SKILL_BODY_MARKER);
+    // ⑥ pi（expandForFacts:false）：skill 在前、builtin 在后时 aliasPushed 仍走 pickRegistryEntry 选 builtin 并回落本地 promptSkill（改回 .find 即变 null）；
+    //    单独无 source 裸名 { name: 'probe-skill' } 也不得在 skill-prefix 引擎上短路 `/skill:probe-skill`。
+    expect(
+      await routeSlashPrompt(
+        CWD,
+        'pi',
+        '/skill:probe-skill hi',
+        [
+          { name: 'probe-skill', source: 'skill' },
+          { name: 'probe-skill', source: 'builtin' },
+        ],
+      ),
+    ).toEqual({ type: 'skill', name: 'probe-skill', path: SKILL_PATH, args: 'hi' });
+    expect(
+      await routeSlashPrompt(CWD, 'pi', '/skill:probe-skill hi', [{ name: 'probe-skill' }]),
+    ).toEqual({ type: 'skill', name: 'probe-skill', path: SKILL_PATH, args: 'hi' });
+    // ⑥b antigravity（bare -> skill: else 分支冲突）：skill:probe-skill(skill) 在前、skill:probe-skill(command) 在后仍走 pickRegistryEntry 展开本地技能
+    expect(
+      textOf(
+        await routeSlashPrompt(
+          CWD,
+          'antigravity',
+          '/probe-skill hi',
+          [
+            { name: 'skill:probe-skill', source: 'skill' },
+            { name: 'skill:probe-skill', source: 'command' },
+          ],
+          { expandForFacts: true },
+        ),
+      ),
+    ).toContain(PROBE_SKILL_BODY_MARKER);
+    // ⑦ pickRegistryEntry 顺序无关与全等级验证：
+    //    rank 0(builtin/command) < 1(non-skill) < 2(file) < 3(untyped) < 4(skill)，涵盖原生与非原生分支。
+    for (const pushed of [
+      [{ name: 'probe-skill' }, { name: 'probe-skill', source: 'builtin' }],
+      [{ name: 'probe-skill', source: 'builtin' }, { name: 'probe-skill' }],
+      [{ name: 'probe-skill' }, { name: 'probe-skill', source: 'non-skill' }],
+      [{ name: 'probe-skill', source: 'non-skill' }, { name: 'probe-skill' }],
+      [{ name: 'probe-skill' }, { name: 'probe-skill', source: 'file' }],
+      [{ name: 'probe-skill', source: 'file' }, { name: 'probe-skill' }],
+      [{ name: 'probe-skill', source: 'skill' }, { name: 'probe-skill', source: 'command' }],
+      [{ name: 'probe-skill', source: 'command' }, { name: 'probe-skill', source: 'skill' }],
+    ]) {
+      expect(await routeSlashPrompt(CWD, 'kimi', '/probe-skill hi', pushed, { expandForFacts: true }), JSON.stringify(pushed)).toBeNull();
+    }
+    for (const pushed of [
+      [{ name: 'probe-cmd', source: 'file' }, { name: 'probe-cmd', source: 'command' }],
+      [{ name: 'probe-cmd', source: 'command' }, { name: 'probe-cmd', source: 'file' }],
+      [{ name: 'probe-cmd', source: 'non-skill' }, { name: 'probe-cmd', source: 'command' }],
+      [{ name: 'probe-cmd', source: 'command' }, { name: 'probe-cmd', source: 'non-skill' }],
+    ]) {
+      expect(await routeSlashPrompt(CWD, 'claude', '/probe-cmd hi', pushed, { expandForFacts: true }), JSON.stringify(pushed)).toBeNull();
+      expect(
+        await routeSlashPrompt(CWD, 'opencode', '/probe-cmd hi', pushed, { expandForFacts: true }),
+        `opencode:${JSON.stringify(pushed)}`,
+      ).toEqual({ type: 'command', name: 'probe-cmd', args: 'hi' });
+    }
+    for (const pushed of [
+      [{ name: 'probe-skill', source: 'skill' }, { name: 'probe-skill', source: 'command' }],
+      [{ name: 'probe-skill', source: 'command' }, { name: 'probe-skill', source: 'skill' }],
+    ]) {
+      expect(
+        await routeSlashPrompt(CWD, 'opencode', '/probe-skill hi', pushed, { expandForFacts: true }),
+        `opencode-skill:${JSON.stringify(pushed)}`,
+      ).toEqual({ type: 'command', name: 'probe-skill', args: 'hi' });
+    }
+    // rank 1(non-skill) < 4(skill)：dual-item 同时收到 skill 与 non-skill 时稳定选 command 展开
+    for (const pushed of [
+      [{ name: 'dual-item', source: 'skill' }, { name: 'dual-item', source: 'non-skill' }],
+      [{ name: 'dual-item', source: 'non-skill' }, { name: 'dual-item', source: 'skill' }],
+    ]) {
+      expect(
+        await routeSlashPrompt(CWD, 'claude', '/dual-item hi', pushed, { expandForFacts: true }),
+        `dual:${JSON.stringify(pushed)}`,
+      ).toEqual({ type: 'text', text: 'DUAL_CMD\n\nhi' });
+    }
+    // ⑧ claude `source: 'non-skill'`：拦截被遮蔽的本地 SKILL.md，同时放行合法 `.claude/commands/*.md` 展开。
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/dual-item hi', [{ name: 'dual-item', source: 'non-skill' }], {
+        expandForFacts: true,
+      }),
+    ).toEqual({ type: 'text', text: 'DUAL_CMD\n\nhi' });
+    const claudeShadowedDir = join(CWD, '.claude', 'skills', 'shadowed-builtin');
+    mkdirSync(claudeShadowedDir, { recursive: true });
+    writeFileSync(join(claudeShadowedDir, 'SKILL.md'), '---\nname: shadowed-builtin\n---\nSHADOWED_SKILL_BODY\n', 'utf8');
+    try {
+      expect(
+        await routeSlashPrompt(CWD, 'claude', '/shadowed-builtin hi', [{ name: 'shadowed-builtin', source: 'non-skill' }], {
+          expandForFacts: true,
+        }),
+      ).toBeNull();
+    } finally {
+      rmSync(claudeShadowedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('appendEnrichedPushed：顺序无关去重、builtin 坍缩去重、前导空白/斜杠归一化与同 scope sourceRank', async () => {
+    // ① omp：无 source 与裸 skill 在前、skill: 在后：聚合引擎仅执行 /skill:<name>，最终必须保留 skill:scope-race
+    const untypedFirst = await listSlashItems(CWD, 'omp', [
+      { name: 'scope-race', description: 'Untyped' },
+      { name: ' /scope-race', description: 'Typed skill', source: 'skill' },
+      { name: 'skill:scope-race', description: 'Alias untyped' },
+    ]);
+    const untypedMatches = untypedFirst.filter((i) => i.name.toLowerCase().includes('scope-race'));
+    expect(untypedMatches).toHaveLength(1);
+    expect(untypedMatches[0]).toMatchObject({ name: 'skill:scope-race', kind: 'skill', scope: 'project', engine: 'claude' });
+
+    // ② omp：untyped skill:X 在 typed bare X(skill) 之前：仍保留可执行形式 skill:scope-race（逆序同样一致）
+    const aliasFirst = await listSlashItems(CWD, 'omp', [
+      { name: 'skill:scope-race', description: 'Alias untyped' },
+      { name: 'scope-race', description: 'Typed skill', source: 'skill' },
+    ]);
+    const aliasMatches = aliasFirst.filter((i) => i.name.toLowerCase().includes('scope-race'));
+    expect(aliasMatches).toHaveLength(1);
+    expect(aliasMatches[0]).toMatchObject({ name: 'skill:scope-race', kind: 'skill', scope: 'project', engine: 'claude' });
+
+    // ②b 非聚合引擎（kimi）+ 非本地幽灵技能：untyped skill:ghost 在 typed bare ghost(skill) 之前，必须保留 typed bare ghost（直杀 pre-scan 守卫）
+    const nonAggAliasFirst = await listSlashItems(CWD, 'kimi', [
+      { name: 'skill:ghost-skill', description: 'Alias untyped' },
+      { name: 'ghost-skill', description: 'Typed skill', source: 'skill' },
+    ]);
+    const ghostMatches = nonAggAliasFirst.filter((i) => i.name.toLowerCase().includes('ghost-skill'));
+    expect(ghostMatches).toHaveLength(1);
+    expect(ghostMatches[0]).toMatchObject({ name: 'ghost-skill', kind: 'builtin' });
+
+    // ②c appendEnrichedPushed 对带空白/纯空白 source 做 trim（含预扫 src 与主循环 srcKind）
+    const paddedMenu = await listSlashItems(CWD, 'omp', [
+      { name: 'skill:probe-skill', description: 'Padded skill', source: ' skill ' },
+      { name: 'skill:scope-race', description: 'Ws skill', source: '   ' },
+    ]);
+    expect(paddedMenu.find((i) => i.name === 'skill:probe-skill')?.kind).toBe('skill');
+    expect(paddedMenu.find((i) => i.name === 'skill:scope-race')?.kind).toBe('skill');
+    // 预扫 .trim()：非聚合引擎（kimi）非本地幽灵项遇到带空白 ' skill ' 仍压制无 source skill: 别名
+    const paddedPreScan = await listSlashItems(CWD, 'kimi', [
+      { name: 'skill:ghost-pad' },
+      { name: 'ghost-pad', source: ' skill ' },
+    ]);
+    expect(paddedPreScan.filter((i) => i.name.includes('ghost-pad')).map((i) => i.name)).toEqual(['ghost-pad']);
+
+    // ②d omp：非技能的 skill:foo（builtin / extension）不得压制真实的 bare { name: 'foo', source: 'skill' }（含 3 条混合重复）
+    for (const nonSkillSrc of ['builtin', 'extension'] as const) {
+      const mixed = await listSlashItems(CWD, 'omp', [
+        { name: 'skill:probe-skill', description: 'Non-skill prefixed', source: nonSkillSrc },
+        { name: 'skill:probe-skill', description: 'Shadowed untyped dup' },
+        { name: 'probe-skill', description: 'Real bare skill', source: 'skill' },
+      ]);
+      expect(mixed.find((i) => i.name === 'skill:probe-skill')?.kind, nonSkillSrc).toBe('builtin');
+      expect(mixed.find((i) => i.name === 'probe-skill')?.kind, nonSkillSrc).toBe('skill');
+      expect(
+        textOf(
+          await routeSlashPrompt(
+            CWD,
+            'omp',
+            '/probe-skill hi',
+            [
+              { name: 'skill:probe-skill', description: 'Non-skill prefixed', source: nonSkillSrc },
+              { name: 'skill:probe-skill', description: 'Shadowed untyped dup' },
+              { name: 'probe-skill', description: 'Real bare skill', source: 'skill' },
+            ],
+            { expandForFacts: true },
+          ),
+        ),
+        nonSkillSrc,
+      ).toContain(PROBE_SKILL_BODY_MARKER);
+    }
+
+    // ②e pi（skill-prefix）：非本地混合推送时同样优先保留可执行形式 skill:ghost-pi
+    const piPrefixed = await listSlashItems(CWD, 'pi', [
+      { name: 'skill:ghost-pi' },
+      { name: 'ghost-pi', source: 'skill' },
+    ]);
+    expect(piPrefixed.filter((i) => i.name.includes('ghost-pi')).map(({ name, kind }) => ({ name, kind }))).toEqual([
+      { name: 'skill:ghost-pi', kind: 'builtin' },
+    ]);
+
+    // ③ claude：验证 extraRoots 扫描优先 + shownSkillBare 对 skill: 别名去重
+    const extraDedup = await listSlashItems(
+      CWD,
+      'claude',
+      [
+        { name: 'extra-only-skill', description: 'Untyped' },
+        { name: 'skill:extra-only-skill', description: 'Typed skill', source: 'skill' },
+      ],
+      undefined,
+      [EXTRA_ROOT],
+    );
+    const extraMatches = extraDedup.filter((i) => i.name.toLowerCase().includes('extra-only-skill'));
+    expect(extraMatches).toHaveLength(1);
+    expect(extraMatches[0]).toMatchObject({ name: 'extra-only-skill', kind: 'skill', scope: 'project', engine: 'claude' });
+
+    // ④ 两种非技能来源坍缩成 builtin 时，按最终归类去重（杜绝重复 React key builtin:dup-b）
+    const collapsed = await listSlashItems(CWD, 'omp', [
+      { name: 'dup-b', description: 'Ext', source: 'extension' },
+      { name: 'dup-b', description: 'Cmd', source: 'command' },
+    ]);
+    expect(collapsed.filter((i) => i.name === 'dup-b')).toHaveLength(1);
+    expect(collapsed.find((i) => i.name === 'dup-b')?.kind).toBe('builtin');
+
+    // ⑤ 同 scope 内 sourceRank：global generic 必须胜过 global cross-engine（删 sourceRank 比较即红）
+    const globalForeignDir = join(process.env.CLAUDE_CONFIG_DIR!, 'skills', 'rank-race');
+    const globalGenericDir = join(home.dir, '.agents', 'skills', 'rank-race');
+    mkdirSync(globalForeignDir, { recursive: true });
+    mkdirSync(globalGenericDir, { recursive: true });
+    writeFileSync(join(globalForeignDir, 'SKILL.md'), '---\nname: rank-race\n---\nGLOBAL_FOREIGN_BODY\n', 'utf8');
+    writeFileSync(join(globalGenericDir, 'SKILL.md'), '---\nname: rank-race\n---\nGLOBAL_GENERIC_RANK_BODY\n', 'utf8');
+    try {
+      const rankRoute = await routeSlashPrompt(CWD, 'omp', '/skill:rank-race hi', [{ name: 'skill:rank-race', source: 'skill' }], {
+        expandForFacts: true,
+      });
+      expect(textOf(rankRoute)).toContain('GLOBAL_GENERIC_RANK_BODY');
+      expect(textOf(rankRoute)).not.toContain('GLOBAL_FOREIGN_BODY');
+    } finally {
+      rmSync(globalForeignDir, { recursive: true, force: true });
+      rmSync(globalGenericDir, { recursive: true, force: true });
+    }
+  });
+
+  it('空文件与带空白 source：pi/antigravity/opencode/codex 边界及 dual-item 空白归一化', async () => {
+    const emptySkillDir = join(CWD, '.agents', 'skills', 'empty-skill');
+    const emptyCmdPath = join(CWD, '.codex', 'prompts', 'empty-local-cmd.md');
+    mkdirSync(emptySkillDir, { recursive: true });
+    mkdirSync(join(CWD, '.codex', 'prompts'), { recursive: true });
+    writeFileSync(join(emptySkillDir, 'SKILL.md'), '---\nname: empty-skill\n---\n', 'utf8');
+    writeFileSync(emptyCmdPath, '---\ndescription: empty local cmd\n---\n', 'utf8');
+    try {
+      expect(await routeSlashPrompt(CWD, 'pi', '/empty-skill hi', undefined, { expandForFacts: true })).toBeNull();
+      // antigravity 未推送空本地技能返回 null，并经 non-control 策略保留/后置 seed
+      const agyEmptyRoute = await routeSlashPrompt(CWD, 'antigravity', '/empty-skill hi', undefined, { expandForFacts: true });
+      expect(agyEmptyRoute).toBeNull();
+      expect(planPromptDispatch({ engine: 'antigravity', seed: 'SEED', route: agyEmptyRoute, text: '/empty-skill hi', nativeSlash: true })).toEqual({
+        seedAttached: true,
+        engineText: '/empty-skill hi\n\nSEED',
+        route: null,
+        expanded: false,
+      });
+      // opencode 注册表存在 source:'skill' 但本地 SKILL.md 为空时，必须回落服务端 command（不得返回 null 消费 seed）
+      expect(
+        await routeSlashPrompt(CWD, 'opencode', '/empty-skill hi', [{ name: 'empty-skill', source: 'skill' }], {
+          expandForFacts: true,
+        }),
+      ).toEqual({ type: 'command', name: 'empty-skill', args: 'hi' });
+      // 非原生 expandForFacts:false 时空本地命令返回 null（不发空正文）
+      expect(await routeSlashPrompt(CWD, 'codex', '/empty-local-cmd hi')).toBeNull();
+    } finally {
+      rmSync(emptySkillDir, { recursive: true, force: true });
+      rmSync(emptyCmdPath, { force: true });
+    }
+    // 含前导/尾随空白的 source 同样必须归一化后准入/分流（dual-item 检验 pushedSrc / registrySrc trim）。
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'omp', '/skill:probe-skill hi', [{ name: 'skill:probe-skill', source: ' skill ' }], {
+          expandForFacts: true,
+        }),
+      ),
+    ).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'claude', '/dual-item hi', [{ name: 'dual-item', source: ' skill ' }], {
+          expandForFacts: true,
+        }),
+      ),
+    ).toContain('DUAL_SKILL_BODY');
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/dual-item hi', [{ name: 'dual-item', source: ' non-skill ' }], {
+        expandForFacts: true,
+      }),
+    ).toEqual({ type: 'text', text: 'DUAL_CMD\n\nhi' });
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/probe-cmd hi', [{ name: 'probe-cmd', source: ' command ' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    expect(
+      await routeSlashPrompt(CWD, 'opencode', '/probe-cmd hi', [{ name: 'probe-cmd', source: ' file ' }], {
+        expandForFacts: true,
+      }),
+    ).toEqual({ type: 'text', text: 'LOCAL hi' });
+    expect(
+      await routeSlashPrompt(CWD, 'opencode', '/probe-cmd hi', [{ name: 'probe-cmd', source: '   ' }], {
+        expandForFacts: true,
+      }),
+    ).toEqual({ type: 'text', text: 'LOCAL hi' });
+    // 非原生 opencode：项目 command 与全局 skill 同名（command 排在 skill 之前），带空白 source:' skill ' 仍精准选 skill 展开（直杀 registrySrc .trim()）
+    const ocCmdPath = join(CWD, '.opencode', 'commands', 'dual-oc.md');
+    const ocSkillDir = join(home.dir, '.config', 'opencode', 'skills', 'dual-oc');
+    mkdirSync(ocSkillDir, { recursive: true });
+    writeFileSync(ocCmdPath, '---\ndescription: oc cmd\n---\nOC_DUAL_CMD\n', 'utf8');
+    writeFileSync(join(ocSkillDir, 'SKILL.md'), '---\nname: dual-oc\n---\nOC_DUAL_SKILL_BODY\n', 'utf8');
+    try {
+      expect(
+        textOf(
+          await routeSlashPrompt(CWD, 'opencode', '/dual-oc hi', [{ name: 'dual-oc', source: ' skill ' }], {
+            expandForFacts: true,
+          }),
+        ),
+      ).toContain('OC_DUAL_SKILL_BODY');
+    } finally {
+      rmSync(ocCmdPath, { force: true });
+      rmSync(ocSkillDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'opencode 注册表命中但真实 .md 命令文件不可读（chmod 000）：仍回落原生 command 并记录警告，保留 seed',
+    async () => {
+      const brokenCmdPath = join(CWD, '.opencode', 'commands', 'unreadable-cmd.md');
+      writeFileSync(brokenCmdPath, '---\ndescription: unreadable\n---\nSECRET_BODY\n', 'utf8');
+      chmodSync(brokenCmdPath, 0o000);
+      const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+      try {
+        // 前提：该文件真实进入了 scanCommands（避免空目录占位假绿）
+        const scanned = await listSlashItems(CWD, 'opencode');
+        expect(scanned.find((i) => i.name === 'unreadable-cmd')).toMatchObject({ kind: 'command', path: brokenCmdPath });
+
+        expect(
+          await routeSlashPrompt(CWD, 'opencode', '/unreadable-cmd hi', [{ name: 'unreadable-cmd', source: 'file' }], {
+            expandForFacts: true,
+          }),
+        ).toEqual({ type: 'command', name: 'unreadable-cmd', args: 'hi' });
+        expect(warnSpy).toHaveBeenCalledWith(
+          'slash',
+          'failed to read command/skill body for expansion',
+          expect.objectContaining({ path: brokenCmdPath }),
+        );
+      } finally {
+        warnSpy.mockRestore();
+        chmodSync(brokenCmdPath, 0o644);
+        rmSync(brokenCmdPath, { force: true });
+      }
+    },
+  );
+
+  it('OMP / appendEnrichedPushed：项目级恒优先于全局级（不得被全局 generic 覆盖）', async () => {
+    const items = await listSlashItems(CWD, 'omp', [{ name: 'skill:scope-race', source: 'skill' }]);
+    const item = items.find((i) => i.name === 'skill:scope-race');
+    expect(item).toMatchObject({ kind: 'skill', scope: 'project', engine: 'claude' });
+
+    const route = await routeSlashPrompt(CWD, 'omp', '/skill:scope-race hi', [{ name: 'skill:scope-race', source: 'skill' }], {
+      expandForFacts: true,
+    });
+    expect(textOf(route)).toContain('PROJECT_CLAUDE_BODY');
+    expect(textOf(route)).not.toContain('GLOBAL_GENERIC_BODY');
+  });
+
+  it('source: skill 也不能让跨引擎或当前引擎不可见的技能正文准入', async () => {
+    expect(
+      await routeSlashPrompt(CWD, 'kimi', '/foreign-skill hi', [{ name: 'foreign-skill', source: 'skill' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    expect(
+      await routeSlashPrompt(CWD, 'claude', '/generic-hidden-skill hi', [{ name: 'generic-hidden-skill', source: 'skill' }], {
+        expandForFacts: true,
+      }),
+    ).toBeNull();
+    // opencode 的 listSlashItems 可见性隔离保证跨引擎 .claude/skills 不会进入候选，仍走 U1 原生 command。
+    expect(
+      await routeSlashPrompt(CWD, 'opencode', '/foreign-skill hi', [{ name: 'foreign-skill', source: 'skill' }], {
+        expandForFacts: true,
+      }),
+    ).toEqual({ type: 'command', name: 'foreign-skill', args: 'hi' });
+  });
+
+  it('opencode：source: command 的本地同名命令仍走原生 command（不附带 path）并保留 seed；无 source 暖目录仍展开', async () => {
+    const pushed = [{ name: 'probe-cmd', source: 'command' }];
+    const route = await routeSlashPrompt(CWD, 'opencode', '/probe-cmd hi', pushed, { expandForFacts: true });
+    expect(route).toEqual({ type: 'command', name: 'probe-cmd', args: 'hi' });
+    const plan = planPromptDispatch({ engine: 'opencode', seed: 'SEED', route, text: '/probe-cmd hi', nativeSlash: false });
+    expect(plan.seedAttached).toBe(false);
+    expect(plan.route).toEqual(route);
+
+    // opencode v2.1.3 真实暖目录无 source 时，本地命令模板仍按客户端展开
+    expect(await routeSlashPrompt(CWD, 'opencode', '/probe-cmd hi', [{ name: 'probe-cmd' }], { expandForFacts: true })).toEqual({
+      type: 'text',
+      text: 'LOCAL hi',
+    });
+  });
+
+  it('opencode / dsh 真实 wire（注册表仅含无关命令）下本地技能仍全文展开', async () => {
+    const expanded = buildSkillExpansionText(SKILL_PATH, PROBE_SKILL_BODY, 'hi');
+    for (const engine of ['opencode', 'dsh'] as const) {
+      expect(
+        await routeSlashPrompt(CWD, engine, '/probe-skill hi', [{ name: 'unrelated-cmd' }], { expandForFacts: true }),
+        engine,
+      ).toEqual({ type: 'text', text: expanded });
+    }
+  });
+
+  it('codex：commandCatalog/nativeSlashCommand unsupported 时忽略注册表，仍展开本地 prompt 模板', async () => {
+    expect(
+      await routeSlashPrompt(CWD, 'codex', '/probe-cmd hi', [{ name: 'probe-cmd', source: 'command' }], { expandForFacts: true }),
+    ).toEqual({ type: 'text', text: 'CODEX_LOCAL hi' });
+  });
+
+  it('全部 5 个原生引擎：未推送的控制命令同名本地技能（/compact）永不劫持且保留 seed', async () => {
+    for (const engine of ['antigravity', 'kimi', 'pi', 'claude', 'omp'] as const) {
+      const route = await routeSlashPrompt(CWD, engine, '/compact', undefined, { expandForFacts: true });
+      expect(route, engine).toBeNull();
+      const plan = planPromptDispatch({ engine, seed: 'SEED', route, text: '/compact', nativeSlash: true });
+      expect(plan, engine).toEqual({ seedAttached: false, engineText: '/compact', route: null, expanded: false });
+    }
+  });
+
+  it('antigravity：/skill:compact 不得误配内建 { name: compact }，有本地技能时走用户前置展开', async () => {
+    const route = await routeSlashPrompt(CWD, 'antigravity', '/skill:compact', [{ name: 'compact' }], { expandForFacts: true });
+    expect(textOf(route)).toContain('COMPACT_SKILL');
+    const plan = planPromptDispatch({ engine: 'antigravity', seed: 'SEED', route, text: '/skill:compact', nativeSlash: true });
+    expect(plan.seedAttached).toBe(true);
+    expect(plan.engineText.endsWith('\n\nSEED')).toBe(true);
+  });
+
+  it('Unicode 中文名与下划线开头技能（/提交文档、/_draft）同样全文展开', async () => {
+    expect(textOf(await routeSlashPrompt(CWD, 'kimi', '/提交文档 补充', [{ name: '提交文档' }], { expandForFacts: true }))).toContain(
+      'CN_SKILL_BODY',
+    );
+    expect(textOf(await routeSlashPrompt(CWD, 'kimi', '/_draft', [{ name: '_draft' }], { expandForFacts: true }))).toContain(
+      'UNDERSCORE_SKILL_BODY',
+    );
+  });
+
+  it('kimi：专属顶层平铺 .md 技能展开；中间子目录 generic 受 narrowProjectGenericToGitRoot 拦截', async () => {
+    expect(textOf(await routeSlashPrompt(CWD, 'kimi', '/flat-kimi hi', [{ name: 'flat-kimi' }], { expandForFacts: true }))).toContain(
+      'FLAT_KIMI_BODY',
+    );
+    expect(
+      await routeSlashPrompt(join(CWD, 'nested'), 'kimi', '/mid-only hi', [{ name: 'mid-only' }], { expandForFacts: true }),
+    ).toBeNull();
+  });
+
+  it('pi：未推送 /skill:probe-skill 与裸名 /probe-skill 在 expandForFacts 时均全文展开', async () => {
+    const expanded = buildSkillExpansionText(SKILL_PATH, PROBE_SKILL_BODY, 'hi');
+    expect(await routeSlashPrompt(CWD, 'pi', '/skill:probe-skill hi', undefined, { expandForFacts: true })).toEqual({
+      type: 'text',
+      text: expanded,
+    });
+    expect(await routeSlashPrompt(CWD, 'pi', '/probe-skill hi', undefined, { expandForFacts: true })).toEqual({
+      type: 'text',
+      text: expanded,
+    });
+  });
+
+  it('claude：冒号命名空间命令、额外工作区根技能、同名 skill/command 精准匹配与空正文保护', async () => {
+    expect(await routeSlashPrompt(CWD, 'claude', '/ns:cmd hi', [{ name: 'ns:cmd' }], { expandForFacts: true })).toEqual({
+      type: 'text',
+      text: 'NS_CMD hi',
+    });
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'claude', '/extra-only-skill hi', [{ name: 'extra-only-skill', source: 'skill' }], {
+          expandForFacts: true,
+          extraRoots: [EXTRA_ROOT],
+        }),
+      ),
+    ).toContain('EXTRA_ROOT_SKILL_BODY');
+    expect(
+      textOf(
+        await routeSlashPrompt(CWD, 'claude', '/dual-item hi', [{ name: 'dual-item', source: 'skill' }], {
+          expandForFacts: true,
+        }),
+      ),
+    ).toContain('DUAL_SKILL_BODY');
+    // 空正文无参或带参命令均不得返回空/残缺 text 并误消费 seed
+    expect(await routeSlashPrompt(CWD, 'claude', '/empty-cmd', [{ name: 'empty-cmd' }], { expandForFacts: true })).toBeNull();
+    expect(await routeSlashPrompt(CWD, 'claude', '/empty-cmd hi', [{ name: 'empty-cmd' }], { expandForFacts: true })).toBeNull();
+    expect(substituteArgs('', 'hi')).toBe('hi');
+  });
+
+  it('substituteArgs：单遍替换防止用户输入里的 $1 被二次篡改', () => {
+    expect(substituteArgs('LOCAL $ARGUMENTS', 'fix $100 bug')).toBe('LOCAL fix $100 bug');
+    expect(substituteArgs('$1 -> $2 ($ARGUMENTS)', 'a b')).toBe('a -> b (a b)');
+  });
+
+  it('kimi：/skill:<name> 别名与裸名共用同一全文展开', async () => {
+    const pushed = [{ name: 'probe-skill', description: 'Probe skill' }];
+    const route = await routeSlashPrompt(CWD, 'kimi', '/skill:probe-skill hi', pushed, { expandForFacts: true });
+    const expanded = buildSkillExpansionText(SKILL_PATH, PROBE_SKILL_BODY, 'hi');
+    expect(route).toEqual({ type: 'text', text: expanded });
+    const plan = planPromptDispatch({ engine: 'kimi', seed: 'SEED', route, text: '/skill:probe-skill hi', nativeSlash: true });
+    expect(plan).toEqual({ seedAttached: true, engineText: `SEED\n\n${expanded}`, route: null, expanded: true });
+  });
+
+  it('antigravity：未推送的本地文件型技能走客户端展开，且当前任务前置（SEED_USER_FIRST）', async () => {
+    const route = await routeSlashPrompt(CWD, 'antigravity', '/probe-skill hi', undefined, { expandForFacts: true });
+    const expanded = buildSkillExpansionText(SKILL_PATH, PROBE_SKILL_BODY, 'hi');
+    expect(route).toEqual({ type: 'text', text: expanded });
+    const plan = planPromptDispatch({ engine: 'antigravity', seed: 'SEED', route, text: '/probe-skill hi', nativeSlash: true });
+    expect(plan).toEqual({ seedAttached: true, engineText: `${expanded}\n\nSEED`, route: null, expanded: true });
+  });
+
+  it.each(['claude', 'kimi', 'omp', 'antigravity', 'pi'] as const)('%s：无 seed 时原生注册表技能仍逐字透传', async (engine) => {
+    const skillName = engine === 'omp' || engine === 'pi' ? 'skill:probe-skill' : 'probe-skill';
+    const route = await routeSlashPrompt(CWD, engine, `/${skillName} hi`, [{ name: skillName, description: 'Probe skill' }]);
+    expect(route).toBeNull();
+  });
+
+  it.each(['claude', 'kimi', 'omp', 'antigravity', 'pi'] as const)('%s：控制命令保留 seed', async (engine) => {
+    const route = await routeSlashPrompt(CWD, engine, '/compact', [{ name: 'compact', description: 'Compact' }], {
+      expandForFacts: true,
+    });
+    expect(route).toBeNull();
+    const plan = planPromptDispatch({ engine, seed: 'SEED', route, text: '/compact', nativeSlash: true });
+    expect(plan).toEqual({ seedAttached: false, engineText: '/compact', route: null, expanded: false });
   });
 });
 

@@ -12,6 +12,7 @@ import {
   pruneOrphanSessionLinkMarkers,
 } from '@shared/sessionLinkChips';
 import { capabilityOf } from '@shared/engineCapabilities';
+import { ENGINE_MANIFESTS, type SlashEnginePolicy } from '@shared/engines';
 import {
   isAutomatedPromptOrigin,
   isKnownEngineId,
@@ -30,8 +31,9 @@ import {
 import { L, mainLang } from '../../i18n';
 import { log } from '../../log/logger';
 import { goalHasPendingWork } from '../../quitGuard';
-import { isNativeSlashText, planPromptDispatch, routeSlashPrompt, skillReadInstruction } from '../../slash/slashService';
+import { isNativeSlashText, planPromptDispatch, routeSlashPrompt, skillReadInstruction, type SlashRoute } from '../../slash/slashService';
 import { throwIfAborted } from '../../util/async';
+import { isSamePath } from '../../util/pathFlavor';
 import {
   isAntigravityModelUnavailableError,
   type SessionAccountRecovery,
@@ -873,25 +875,50 @@ export class SessionPromptCoordinator {
       }
       throwIfAborted(signal);
     }
-    const initialContextSeed = s.meta.contextSeed;
     let runtime = this.abortable(signal, this.host.ensureRuntime(s, { unattendedAuto }));
-    const nativeSlash = isNativeSlashText(s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands);
     const wt = s.meta.worktree;
     const roots = this.host.effectiveWorkspaceRoots(s.meta);
     const mapped = wt?.entries?.length ? roots.map((r) => this.host.mapRootToWorktree(wt, r)) : roots;
-    let facts = nativeSlash ? undefined : workspaceFactsText(s.meta, mapped, s.meta.contextSeed);
-    const expandForFacts = !!s.meta.contextSeed || !!facts;
-    const routePromise = text.startsWith('/')
-      ? routeSlashPrompt(s.meta.cwd, s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands, { expandForFacts }).catch(() => null)
-      : Promise.resolve(null);
-    let route = await this.abortable(signal, routePromise);
+    const extraRoots =
+      !s.meta.cwd || (wt && (!s.meta.workspaceRoots?.length || !wt.entries?.length))
+        ? []
+        : mapped.filter((r) => r && !isSamePath(r, s.meta.cwd));
+    const spaceAfterBareSlash =
+      (ENGINE_MANIFESTS[s.meta.engine].slashPolicy as SlashEnginePolicy).nativeSlashTrailingSeed === 'skill-prefix';
+    const isSlashInput = text.trimStart().startsWith('/');
+    let nativeSlash = false;
+    let facts: string | undefined;
+    let expandForFacts = false;
+    let routedExpandForFacts = false;
+    const recomputeSlashContext = (): void => {
+      nativeSlash = isNativeSlashText(s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands);
+      facts = nativeSlash ? undefined : workspaceFactsText(s.meta, mapped, s.meta.contextSeed);
+      expandForFacts = !!s.meta.contextSeed || !!facts;
+    };
+    const nextExpandForFacts = (): boolean => {
+      const nextNative = isNativeSlashText(s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands);
+      const nextFacts = nextNative ? undefined : workspaceFactsText(s.meta, mapped, s.meta.contextSeed);
+      return !!s.meta.contextSeed || !!nextFacts;
+    };
+    const routeCurrentSlash = (): Promise<SlashRoute | null> => {
+      routedExpandForFacts = expandForFacts;
+      return isSlashInput
+        ? routeSlashPrompt(
+            s.meta.cwd,
+            s.meta.engine,
+            text,
+            this.host.runtimeSnaps.get(sessionId)?.commands,
+            { expandForFacts, extraRoots },
+          ).catch(() => null)
+        : Promise.resolve(null);
+    };
+    recomputeSlashContext();
+    let route = await this.abortable(signal, routeCurrentSlash());
     const registryFace = capabilityOf(s.meta.engine, 'commandCatalog')?.state !== 'unsupported';
-    if (text.startsWith('/') && (!route || (registryFace && route.type !== 'command'))) {
+    if (isSlashInput && (!route || (registryFace && route.type !== 'command'))) {
       await this.abortable(signal, awaitFirstCommandCatalog(runtime, s)).catch(() => undefined);
-      route = await this.abortable(
-        signal,
-        routeSlashPrompt(s.meta.cwd, s.meta.engine, text, this.host.runtimeSnaps.get(sessionId)?.commands, { expandForFacts }).catch(() => null),
-      );
+      recomputeSlashContext();
+      route = await this.abortable(signal, routeCurrentSlash());
     }
     assertReadOnlyPromptNotSlash(s.meta, Boolean(route) || nativeSlash);
     const expandedEngineBase = pruneAndExpandSessionLinkText(text, userMsgExtras?.sessionLinks);
@@ -913,7 +940,14 @@ export class SessionPromptCoordinator {
     const combinedLinkPrefix = [dispatchNotice, userMsgExtras?.dispatchContext, linkPrefix]
       .filter(Boolean)
       .join('\n\n');
-    let engineText = attachSessionLinkPrefix(expandedEngineBase, combinedLinkPrefix, nativeSlash && !route);
+    const attachLinks = (body: string, trail = false): string =>
+      attachSessionLinkPrefix(
+        body,
+        combinedLinkPrefix,
+        trail,
+        trail && spaceAfterBareSlash && /^\/skill:[^\s]/i.test(body.trimStart()),
+      );
+    let engineText = attachLinks(expandedEngineBase, nativeSlash && !route);
     let seedAttached = false;
     const prepareAttachments = async (baseText: string): Promise<{ text: string; attachments?: string[] } | null> => {
       if (!attachments?.length) return null;
@@ -931,56 +965,67 @@ export class SessionPromptCoordinator {
       const remaining = this.withoutForcedExtractedDocuments(attachments, plan.forcedExtractExtensions);
       return { text: doc.text, attachments: remaining };
     };
-    const pendingSeedWrite = this.host.seedInflight.get(s.meta.id);
-    if (pendingSeedWrite) await pendingSeedWrite;
-    if (s.meta.contextSeed) {
-      if (!this.host.handoverReceipts.has(s.meta.id) && s.meta.contextSeedIsHandover !== true) {
-        const budgetNow = this.host.replaySeedBudgetForSync(s.meta.id);
-        if (s.meta.contextSeed.length > budgetNow) {
-          const shrinkSource =
-            typeof this.host.messageStore?.getHydratedSync === 'function'
-              ? this.host.messageStore.getHydratedSync(s.meta.id, (m) => isUnfinishedSubagentCard(m))
-              : this.host.getMessages(s.meta.id);
-          const shrunkHistory = (await prepareHandoverDocuments(shrinkSource, new Set())).messages;
-          const shrunk = serializeHandoverHistory(shrunkHistory, budgetNow);
-          log.warn('session', 'contextSeed exceeds current window budget — regenerating narrower', {
-            sessionId: s.meta.id,
-            seedChars: s.meta.contextSeed.length,
-            budget: budgetNow,
-          });
-          const prevSeedTokens = estimateSeedTokens(s.meta.contextSeed);
-          const prevSeedChars = s.meta.contextSeed.length;
-          s.meta.contextSeed = shrunk.text;
-          if (s.meta.branchSeedTokens !== undefined) {
-            const prevBranch = s.meta.branchSeedTokens;
-            // 兼容升级前按 1:1 字符数落盘的旧 branchSeedTokens：避免把 `prevSeedChars - prevSeedTokens` 误当原生增量；
-            // 同时保留 imported-unverified 等无 engineSessionId 但携带原生 E+S 上界的 E 部分（不乐观下调）。
-            const basePrevSeed = prevBranch === prevSeedChars ? prevSeedChars : prevSeedTokens;
-            const nativePart = Math.max(0, prevBranch - basePrevSeed);
-            s.meta.branchSeedTokens = nativePart + estimateSeedTokens(shrunk.text);
-            this.host.usageSeedCache.delete(s.meta.id);
-            const snap = this.host.lastUsageSnapshot.get(s.meta.id);
-            if (snap && snap.used === prevBranch) {
-              const size = s.meta.contextWindow && s.meta.contextWindow > 0 ? s.meta.contextWindow : snap.size;
-              this.host.lastUsageSnapshot.set(s.meta.id, { used: s.meta.branchSeedTokens, size });
-              if (size > 0) {
-                this.host.forward(s.meta.id, {
-                  type: 'usage.update',
-                  used: s.meta.branchSeedTokens,
-                  size,
-                  origin: 'resume-seed',
-                });
-              }
-            }
+    const shrinkContextSeedIfNeeded = async (): Promise<void> => {
+      if (!s.meta.contextSeed) return;
+      if (this.host.handoverReceipts.has(s.meta.id) || s.meta.contextSeedIsHandover === true) return;
+      const budgetNow = this.host.replaySeedBudgetForSync(s.meta.id);
+      if (s.meta.contextSeed.length <= budgetNow) return;
+      const shrinkSource =
+        typeof this.host.messageStore?.getHydratedSync === 'function'
+          ? this.host.messageStore.getHydratedSync(s.meta.id, (m) => isUnfinishedSubagentCard(m))
+          : this.host.getMessages(s.meta.id);
+      const shrunkHistory = (await this.abortable(signal, prepareHandoverDocuments(shrinkSource, new Set()))).messages;
+      throwIfAborted(signal);
+      const shrunk = serializeHandoverHistory(shrunkHistory, budgetNow);
+      log.warn('session', 'contextSeed exceeds current window budget — regenerating narrower', {
+        sessionId: s.meta.id,
+        seedChars: s.meta.contextSeed.length,
+        budget: budgetNow,
+      });
+      const prevSeedTokens = estimateSeedTokens(s.meta.contextSeed);
+      const prevSeedChars = s.meta.contextSeed.length;
+      s.meta.contextSeed = shrunk.text;
+      if (s.meta.branchSeedTokens !== undefined) {
+        const prevBranch = s.meta.branchSeedTokens;
+        // 兼容升级前按 1:1 字符数落盘的旧 branchSeedTokens：避免把 `prevSeedChars - prevSeedTokens` 误当原生增量；
+        // 同时保留 imported-unverified 等无 engineSessionId 但携带原生 E+S 上界的 E 部分（不乐观下调）。
+        const basePrevSeed = prevBranch === prevSeedChars ? prevSeedChars : prevSeedTokens;
+        const nativePart = Math.max(0, prevBranch - basePrevSeed);
+        s.meta.branchSeedTokens = nativePart + estimateSeedTokens(shrunk.text);
+        this.host.usageSeedCache.delete(s.meta.id);
+        const snap = this.host.lastUsageSnapshot.get(s.meta.id);
+        if (snap && snap.used === prevBranch) {
+          const size = s.meta.contextWindow && s.meta.contextWindow > 0 ? s.meta.contextWindow : snap.size;
+          this.host.lastUsageSnapshot.set(s.meta.id, { used: s.meta.branchSeedTokens, size });
+          if (size > 0) {
+            this.host.forward(s.meta.id, {
+              type: 'usage.update',
+              used: s.meta.branchSeedTokens,
+              size,
+              origin: 'resume-seed',
+            });
           }
-          this.host.persistMetas();
         }
       }
+      this.host.persistMetas();
+    };
+    const pendingSeedWrite = this.host.seedInflight.get(s.meta.id);
+    if (pendingSeedWrite) {
+      await this.abortable(signal, pendingSeedWrite);
+      throwIfAborted(signal);
     }
-    const initialRoute = route;
+    await shrinkContextSeedIfNeeded();
+    if (isSlashInput && nextExpandForFacts() !== routedExpandForFacts) {
+      recomputeSlashContext();
+      route = await this.abortable(signal, routeCurrentSlash());
+      assertReadOnlyPromptNotSlash(s.meta, Boolean(route) || nativeSlash);
+    }
+    let initialRoute = route;
+    let lastAppliedSeed = s.meta.contextSeed;
     let promptFallbackMode: 'command' | 'skill' | undefined;
     let slashCommandExpanded = false;
     const applyDispatchPlan = (seed: string | undefined): void => {
+      lastAppliedSeed = seed;
       const planned = planPromptDispatch({
         engine: s.meta.engine,
         seed,
@@ -991,22 +1036,23 @@ export class SessionPromptCoordinator {
       seedAttached = planned.seedAttached;
       slashCommandExpanded = planned.expanded;
       route = planned.route;
+      facts = nativeSlash && !slashCommandExpanded ? undefined : workspaceFactsText(s.meta, mapped, seed);
       if (!planned.route) {
         const body = initialRoute
           ? pruneAndExpandSessionLinkText(planned.engineText, userMsgExtras?.sessionLinks)
           : planned.engineText;
-        engineText = attachSessionLinkPrefix(body, combinedLinkPrefix, nativeSlash);
+        engineText = attachLinks(body, nativeSlash && !planned.expanded);
         return;
       }
       if (planned.route.type === 'command' && (promptFallbackMode === 'command' || !asCommandCatalogAware(s.adapter)?.command)) {
-        engineText = attachSessionLinkPrefix(expandedEngineBase, combinedLinkPrefix, nativeSlash);
+        engineText = attachLinks(expandedEngineBase, nativeSlash);
         return;
       }
       if (planned.route.type === 'skill' && (promptFallbackMode === 'skill' || !asSkillPromptable(s.adapter))) {
         const cleanSkillArgs = planned.route.args
           ? pruneAndExpandSessionLinkText(planned.route.args, userMsgExtras?.sessionLinks)
           : '';
-        engineText = attachSessionLinkPrefix(skillReadInstruction(planned.route.path, cleanSkillArgs), combinedLinkPrefix);
+        engineText = attachLinks(skillReadInstruction(planned.route.path, cleanSkillArgs));
         return;
       }
       engineText = planned.engineText;
@@ -1015,6 +1061,7 @@ export class SessionPromptCoordinator {
     const prepareToken = randomUUID();
     let prepareStarted = false;
     let handedOffToAdapter = false;
+    let turnPrepared = false;
     const runPreparePrompt = async (): Promise<void> => {
       const preparable = asPromptPreparable(s.adapter);
       if (!preparable) return;
@@ -1029,6 +1076,7 @@ export class SessionPromptCoordinator {
       prepareStarted = false;
     };
     const ensurePreparedForTurn = async (): Promise<void> => {
+      if (turnPrepared) return;
       for (let attempt = 0; ; attempt += 1) {
         try {
           await runtime;
@@ -1058,18 +1106,29 @@ export class SessionPromptCoordinator {
           throw err;
         }
       }
-      if (s.meta.contextSeed !== initialContextSeed) {
+      turnPrepared = true;
+      const latePendingSeed = this.host.seedInflight.get(s.meta.id);
+      if (latePendingSeed) {
+        await this.abortable(signal, latePendingSeed);
+        throwIfAborted(signal);
+      }
+      if (s.meta.contextSeed !== lastAppliedSeed) {
+        await shrinkContextSeedIfNeeded();
+        if (isSlashInput && nextExpandForFacts() !== routedExpandForFacts) {
+          recomputeSlashContext();
+          initialRoute = await this.abortable(signal, routeCurrentSlash());
+          assertReadOnlyPromptNotSlash(s.meta, Boolean(initialRoute) || nativeSlash);
+        }
         applyDispatchPlan(s.meta.contextSeed);
-        facts = nativeSlash ? undefined : workspaceFactsText(s.meta, mapped, s.meta.contextSeed);
       }
     };
-    try {
-      if (route) {
-        if (route.type === 'command') {
-          await runtime;
-          const cmdAware = asCommandCatalogAware(s.adapter);
-          if (cmdAware?.command) {
-            await ensurePreparedForTurn();
+    const tryDispatchStructuredRoute = async (): Promise<boolean> => {
+      if (route?.type === 'command') {
+        await runtime;
+        const cmdAware = asCommandCatalogAware(s.adapter);
+        if (cmdAware?.command) {
+          await ensurePreparedForTurn();
+          if (route?.type === 'command') {
             const commandArgs = attachSessionLinkPrefix(
               pruneAndExpandSessionLinkText(route.args, userMsgExtras?.sessionLinks),
               combinedLinkPrefix,
@@ -1092,19 +1151,22 @@ export class SessionPromptCoordinator {
               effort,
             );
             this.host.touch(s.meta);
-            return;
+            return true;
           }
+        } else {
           promptFallbackMode = 'command';
-          engineText = attachSessionLinkPrefix(expandedEngineBase, combinedLinkPrefix, nativeSlash);
+          engineText = attachLinks(expandedEngineBase, nativeSlash);
         }
-        if (route.type === 'skill') {
-          await runtime;
-          const skillPromptable = asSkillPromptable(s.adapter);
-          const cleanSkillArgs = route.args
-            ? pruneAndExpandSessionLinkText(route.args, userMsgExtras?.sessionLinks)
-            : undefined;
-          if (skillPromptable) {
-            await ensurePreparedForTurn();
+      }
+      if (route?.type === 'skill') {
+        await runtime;
+        const skillPromptable = asSkillPromptable(s.adapter);
+        if (skillPromptable) {
+          await ensurePreparedForTurn();
+          if (route?.type === 'skill') {
+            const cleanSkillArgs = route.args
+              ? pruneAndExpandSessionLinkText(route.args, userMsgExtras?.sessionLinks)
+              : undefined;
             const skillPayload = attachSessionLinkPrefix(cleanSkillArgs ?? '', combinedLinkPrefix);
             const prepared = await prepareAttachments(skillPayload);
             throwIfAborted(signal);
@@ -1117,14 +1179,24 @@ export class SessionPromptCoordinator {
             handedOffToAdapter = true;
             await skillPromptable.promptSkill(route.name, route.path, prepared?.text ?? skillPayload);
             this.host.touch(s.meta);
-            return;
+            return true;
           }
+        } else {
+          const cleanSkillArgs = route.args
+            ? pruneAndExpandSessionLinkText(route.args, userMsgExtras?.sessionLinks)
+            : undefined;
           promptFallbackMode = 'skill';
           engineText = attachSessionLinkPrefix(skillReadInstruction(route.path, cleanSkillArgs ?? ''), combinedLinkPrefix);
         }
       }
+      return false;
+    };
+    try {
+      if (await tryDispatchStructuredRoute()) return;
       let engineAttachments = attachments;
       await ensurePreparedForTurn();
+      // 若 ensurePreparedForTurn 内收窄种子导致 route 从 null 重算为 command/skill，复用同一派发出口。
+      if (await tryDispatchStructuredRoute()) return;
       if (attachments?.length) {
         const prepared = await prepareAttachments(engineText);
         throwIfAborted(signal);
@@ -1421,7 +1493,7 @@ export class SessionPromptCoordinator {
     if (this.host.userStopPending.has(sessionId) || this.host.isCancelling?.(sessionId) === true) {
       return false;
     }
-    assertReadOnlyPromptNotSlash(s.meta, text.startsWith('/'));
+    assertReadOnlyPromptNotSlash(s.meta, text.trimStart().startsWith('/'));
     await this.abortable(signal, attestReadOnlySession(s, 'steer'));
     const steerable = asSteerable(s.adapter);
     if (!steerable) return false;

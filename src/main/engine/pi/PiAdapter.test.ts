@@ -129,7 +129,39 @@ describe('PiAdapter · 启动与注册面', () => {
     );
     expect(of(h.events, 'models.update').at(-1)?.current).toBe('anthropic/claude-sonnet-4');
     expect(of(h.events, 'thinking.update').at(-1)?.available).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-    expect(of(h.events, 'commands.update').at(-1)?.commands.map((c) => c.name)).toEqual(['review', 'skill:deploy']);
+    expect(of(h.events, 'commands.update').at(-1)?.commands.map((c) => ({ name: c.name, source: c.source }))).toEqual([
+      { name: 'review', source: 'prompt' },
+      { name: 'skill:deploy', source: 'skill' },
+    ]);
+    // 空串 / 纯空白 / 非字符串 source 须省略，带空白 source 须 trim。
+    h.channel.responder = (cmd) =>
+      cmd.type === 'get_commands'
+        ? {
+            success: true,
+            data: {
+              commands: [
+                { name: 'empty-src', source: '' },
+                { name: 'ws-src', source: '   ' },
+                { name: 'pad-src', source: ' skill ' },
+                { name: 'num-src', source: 42 },
+              ],
+            },
+          }
+        : undefined;
+    const refreshDone = h.adapter.promptSkill('missing', '/tmp/missing/SKILL.md', '');
+    await waitFor(() => h.channel.last('prompt') !== undefined);
+    h.channel.emit({ type: 'agent_settled', aborted: false });
+    await refreshDone;
+    const refreshed = of(h.events, 'commands.update').at(-1)?.commands ?? [];
+    expect(refreshed).toEqual([
+      { name: 'empty-src' },
+      { name: 'ws-src' },
+      { name: 'pad-src', source: 'skill' },
+      { name: 'num-src' },
+    ]);
+    expect('source' in refreshed[0]!).toBe(false);
+    expect('source' in refreshed[1]!).toBe(false);
+    expect('source' in refreshed[3]!).toBe(false);
     expect(of(h.events, 'usage.update').at(-1)).toMatchObject({ used: 1_200, size: 200_000 });
     expect(of(h.events, 'session.status').at(-1)?.status).toBe('idle');
     // 用户口径「默认 max」：未给档位时 spawn 参数即 --thinking max（Pi 按模型 clamp）。

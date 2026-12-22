@@ -35,6 +35,7 @@ import {
   AVAILABLE_MODES,
   asyncJobOf,
   batchTaskOf,
+  commandInfoFrom,
   goalInfoFrom,
   isRecord,
   mapOmpTodoPhases,
@@ -442,10 +443,8 @@ export function decodeOmpWireRecord(
       const commands: SlashCommandInfo[] = [];
       for (const item of frame.commands) {
         if (!isRecord(item)) continue;
-        const name = str(item.name);
-        if (!name) continue;
-        const desc = str(item.description);
-        commands.push({ name, description: desc ?? '' });
+        const info = commandInfoFrom(item);
+        if (info) commands.push(info);
       }
       return [{ kind: 'commands.update', commands }];
     }

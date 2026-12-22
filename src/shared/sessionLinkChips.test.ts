@@ -113,11 +113,16 @@ describe('sessionLinkChips · 隐式指令与派发校验', () => {
 });
 
 describe('sessionLinkChips · 载荷拼装与展示', () => {
-  it('attachSessionLinkPrefix：空前缀原样，斜杠命令后置，普通正文前置', () => {
+  it('attachSessionLinkPrefix：空前缀原样，斜杠命令后置（含前导空白与 skill-prefix 空格），普通正文前置', () => {
     expect(attachSessionLinkPrefix('body', '')).toBe('body');
     expect(attachSessionLinkPrefix('body', 'prefix')).toBe('prefix\n\nbody');
     expect(attachSessionLinkPrefix('', 'prefix')).toBe('prefix');
     expect(attachSessionLinkPrefix('/compact', 'prefix', true)).toBe('/compact\n\nprefix');
+    expect(attachSessionLinkPrefix('  /compact', 'prefix', true)).toBe('/compact\n\nprefix');
+    expect(attachSessionLinkPrefix('/skill:deploy', 'prefix', true, true)).toBe('/skill:deploy \n\nprefix');
+    expect(attachSessionLinkPrefix('/skill:deploy\n', 'prefix', true, true)).toBe('/skill:deploy \n\nprefix');
+    expect(attachSessionLinkPrefix('  /skill:deploy\n补充', 'prefix', true, true)).toBe('/skill:deploy \n补充\n\nprefix');
+    expect(attachSessionLinkPrefix('/skill:deploy hi', 'prefix', true, true)).toBe('/skill:deploy hi\n\nprefix');
     expect(attachSessionLinkPrefix('body', 'prefix', true)).toBe('prefix\n\nbody');
   });
 

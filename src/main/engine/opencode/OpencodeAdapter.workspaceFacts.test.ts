@@ -58,7 +58,7 @@ afterAll(() => {
 });
 
 /** 构造并启动适配器 + 捕获出站请求（v2 的 `api()` 走 text 再判 HTML）。 */
-async function makeAdapter(opts?: { serverCommands?: Array<{ name: string; description?: string; source?: string }> }): Promise<{
+async function makeAdapter(opts?: { serverCommands?: Array<{ name: string; description?: string; source?: unknown }> }): Promise<{
   adapter: OpencodeAdapter;
   session: FakeOpencodeSession;
   calls: OutboundCall[];
@@ -198,6 +198,11 @@ describe('O4 服务端命令清单 · source 必须原样带到 commands.update�
         { name: 'probe-skill', description: 'aggregated skill', source: 'skill' },
         // 常规命令（v2.1.3 真实形态：没有 source）→ 不得推断成 skill。
         { name: 'commit', description: 'regular command' },
+        // 空串 / 纯空白 source → 同无 source 一样省略键；带空白 source 做 trim。
+        { name: 'empty-src', description: 'empty source', source: '' },
+        { name: 'ws-src', description: 'ws source', source: '   ' },
+        { name: 'pad-src', description: 'pad source', source: ' skill ' },
+        { name: 'num-src', description: 'num source', source: 42 },
         // 显式非 skill 来源 → 原样保留。
         { name: 'review', description: 'regular with source', source: 'command' },
       ],
@@ -212,9 +217,21 @@ describe('O4 服务端命令清单 · source 必须原样带到 commands.update�
     expect(update, 'refreshCommands 必须发出 commands.update').toBeDefined();
     expect(update && 'commands' in update ? update.commands : undefined).toEqual([
       { name: 'probe-skill', description: 'aggregated skill', source: 'skill' },
-      { name: 'commit', description: 'regular command', source: undefined },
+      { name: 'commit', description: 'regular command' },
+      { name: 'empty-src', description: 'empty source' },
+      { name: 'ws-src', description: 'ws source' },
+      { name: 'pad-src', description: 'pad source', source: 'skill' },
+      { name: 'num-src', description: 'num source' },
       { name: 'review', description: 'regular with source', source: 'command' },
     ]);
+    const commitRow = update && 'commands' in update ? update.commands[1] : undefined;
+    const emptySrcRow = update && 'commands' in update ? update.commands[2] : undefined;
+    const wsSrcRow = update && 'commands' in update ? update.commands[3] : undefined;
+    const numSrcRow = update && 'commands' in update ? update.commands[5] : undefined;
+    expect(commitRow && 'source' in commitRow).toBe(false);
+    expect(emptySrcRow && 'source' in emptySrcRow).toBe(false);
+    expect(wsSrcRow && 'source' in wsSrcRow).toBe(false);
+    expect(numSrcRow && 'source' in numSrcRow).toBe(false);
     await a.adapter.dispose();
   });
 });

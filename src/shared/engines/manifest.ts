@@ -64,10 +64,11 @@ export interface SlashEnginePolicy {
   readonly commandSeparator: ':' | '/';
   /** 原生斜杠透传（`nativeSlash && !route`）遇待投递 `contextSeed` 时是否允许将 seed
    *  追加到斜杠命令之后（保持 `/` 在行首，避免切号/转 worktree/跨引擎后首条任务指令失忆）：
-   *  - `'non-control'`：除会话控制/维护命令（`/compact`、`/clear` 等）外均追加 `\n\n${seed}`；
-   *  - `'skill-prefix'`：仅 `/skill:<name>` 后置追加并在缺空格时补 ASCII 空格；
-   *  - 缺省：来源准入的文件型技能/命令由路由层展开并折入 seed；无本地正文的
-   *    内建命令与控制/维护命令保留 seed 到下一条非斜杠消息。 */
+   *  - `'non-control'`：非控制/维护命令且未转由路由层展开（已推送项、未知命令，或空/不可读未推送本地文件）追加 `\n\n${seed}`；
+   *  - `'skill-prefix'`：仅未转由路由层展开的 `/skill:<name>` 后置追加并在缺空格时补 ASCII 空格；
+   *  - 缺省：来源准入且有非空本地正文的文件型技能/命令由路由层展开并折入 seed（聚合引擎 `hideAllScanned`
+   *    允许跨目录显式技能但拒收所有命令文件）；控制命令、常规注册表命令（`command` 仅接受缺省/`'file'`/`'non-skill'`）、
+   *    跨引擎不可见文件、无本地正文内建命令及空/不可读未推送原生文件保留 seed 到下一条非斜杠消息。 */
   readonly nativeSlashTrailingSeed?: NativeSlashTrailingSeedMode;
 }
 

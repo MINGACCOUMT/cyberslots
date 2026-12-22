@@ -11,6 +11,7 @@
 import type {
   EngineEvent,
   PermissionMode,
+  SlashCommandInfo,
   ToolCallContent,
   ToolCallStatus,
   UsageInfo,
@@ -171,7 +172,7 @@ export function decodePiUsageFrame(
 }
 
 export function decodePiCommandsFrame(
-  commands: Array<{ name: string; description?: string; argumentHint?: string }>,
+  commands: SlashCommandInfo[],
 ): CanonicalFrame {
   return { kind: 'commands.update', commands };
 }

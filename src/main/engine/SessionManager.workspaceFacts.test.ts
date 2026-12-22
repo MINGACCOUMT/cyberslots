@@ -1,5 +1,5 @@
 /**
- * SessionManager × 工作区事实（Workspace Facts）集成锚点 —— 权威方案 §8.2 C（S1-S32）。
+ * SessionManager × 工作区事实（Workspace Facts）集成锚点 —— 权威方案 §8.2 C（S1-S32；S33-S49 原生斜杠与技能交接）。
  *
  * 钉死的因果（不是「跑通」而是「改坏必红」）：
  *  · **每发可见**：事实块在 `promptInner` 的**视觉转写/历史补注之后**前置，所有落到
@@ -27,7 +27,27 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ dir: '' }));
+const routeHook = vi.hoisted(() => ({
+  calls: 0,
+  afterCall: undefined as ((callIndex: number, result: unknown) => void | Promise<void>) | undefined,
+}));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => join(state.dir, 'home'),
+}));
+vi.mock('../slash/slashService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../slash/slashService')>();
+  return {
+    ...actual,
+    routeSlashPrompt: async (...args: Parameters<typeof actual.routeSlashPrompt>) => {
+      const idx = ++routeHook.calls;
+      const res = await actual.routeSlashPrompt(...args);
+      await routeHook.afterCall?.(idx, res);
+      return res;
+    },
+  };
+});
 // 目录解析不可用（本文件不考窗口目录）：恒 0 = 走持久化/地板预算，无网络与 2.5s 等待。
 vi.mock('./modelContextWindow', () => ({ resolveModelContextWindow: async () => 0 }));
 // S31：`prompt dispatched` 是唯一能证明「折叠技能记 slashCommand:true + chars 含事实」的观测面。
@@ -67,14 +87,32 @@ const FACTS_HEADER = '【会话工作区事实】';
 
 const dirs: string[] = [];
 const managers: SessionManager[] = [];
+let prevCodexHome: string | undefined;
+let prevClaudeConfigDir: string | undefined;
+let prevKimiCodeHome: string | undefined;
 
 beforeEach(() => {
   state.dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'sm-wsfacts-')));
   dirs.push(state.dir);
+  mkdirSync(join(state.dir, 'home'), { recursive: true });
+  prevCodexHome = process.env.CODEX_HOME;
+  prevClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  prevKimiCodeHome = process.env.KIMI_CODE_HOME;
+  process.env.CODEX_HOME = join(state.dir, 'home', '.codex');
+  process.env.CLAUDE_CONFIG_DIR = join(state.dir, 'home', '.claude');
+  process.env.KIMI_CODE_HOME = join(state.dir, 'home', '.kimi-code');
+  routeHook.calls = 0;
+  routeHook.afterCall = undefined;
   logState.info.length = 0;
 });
 
 afterEach(async () => {
+  if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = prevCodexHome;
+  if (prevClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
+  if (prevKimiCodeHome === undefined) delete process.env.KIMI_CODE_HOME;
+  else process.env.KIMI_CODE_HOME = prevKimiCodeHome;
   for (const sm of managers.splice(0)) {
     // 200ms 防抖落盘定时器：目录删掉后迟到写盘会刷 ENOENT 噪音（与断言无关）。
     sessionManagerSeam(sm).clearPersistTimers();
@@ -152,9 +190,9 @@ function mkDir(...segments: string[]): string {
   return p;
 }
 
-/** 在 root 下写通用技能（codex/kimi/opencode/omp/dsh 都可见 generic）。 */
-function writeProbeSkill(root: string): string {
-  const dir = join(root, '.agents', 'skills', PROBE_SKILL_NAME);
+/** 在 root 下写技能；缺省为通用 .agents，也可指定本引擎目录。 */
+function writeProbeSkill(root: string, brandDir = '.agents'): string {
+  const dir = join(root, brandDir, 'skills', PROBE_SKILL_NAME);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, 'SKILL.md');
   writeFileSync(
@@ -1390,9 +1428,9 @@ describe('S31-S32：日志语义与远程/队列同路径；I12 事实不落盘'
   });
 });
 
-// ------------------------------------------------------------------ S33-S36 原生斜杠后置 seed 交接
+// ------------------------------------------------------------------ S33-S49 原生斜杠与文件型技能交接
 
-describe('S33-S36：切号/转 worktree 后首条原生斜杠任务命令（如 Antigravity /swarm）携带 contextSeed', () => {
+describe('S33-S49：切号/转 worktree 后首条原生斜杠或文件型技能携带 contextSeed', () => {
   it('S33 antigravity 多根 + pending contextSeed + /swarm 实施：行首保持 /、后置附带 seed、成功后消费 seed 与回执', async () => {
     const sm = makeSM();
     const a = mkDir('s33-a');
@@ -1537,5 +1575,537 @@ describe('S33-S36：切号/转 worktree 后首条原生斜杠任务命令（如 
     await expect(sm.prompt('s36', `/skill:${PROBE_SKILL_NAME}`)).resolves.toEqual({ delivered: true });
     expect(calls.prompt).toEqual(['/my-ext hi', `/skill:${PROBE_SKILL_NAME} \n\n${seed}`]);
     expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it.each(['claude', 'kimi', 'omp'] as const)('S37 %s：注册表文件型技能与 seed 经同一普通 prompt 投递并消费', async (engine) => {
+    const sm = makeSM();
+    const a = mkDir(`s37-${engine}`);
+    mkdirSync(join(a, '.git'), { recursive: true });
+    const skillDir = engine === 'claude' ? '.claude' : '.agents';
+    writeProbeSkill(a, skillDir);
+    const { adapter, calls } = fakeAdapter();
+    const seed = `SEED-${engine}-handover`;
+    const id = `s37-${engine}`;
+    const live = injectSession(sm, metaOf(id, { engine, cwd: a, workspaceRoots: [a], contextSeed: seed }), adapter);
+    const skillName = engine === 'omp' ? `skill:${PROBE_SKILL_NAME}` : PROBE_SKILL_NAME;
+    sessionManagerSeam(sm).onEngineEvent(id, {
+      type: 'commands.update',
+      commands: [{ name: skillName, description: 'Probe skill', source: 'skill' }],
+    });
+
+    await expect(sm.prompt(id, `/${skillName}`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]!.startsWith(`${seed}\n\n`)).toBe(true);
+    expect(calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(calls.prompt[0]).toContain(join(a, skillDir, 'skills', PROBE_SKILL_NAME, 'SKILL.md'));
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S38 首轮路由后、pendingSeedWrite 阶段晚到 contextSeed：重算斜杠展开并同轮消费 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s38-kimi');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    writeProbeSkill(a);
+    const seed = 'SEED-late-pending';
+    let live!: LiveSession;
+    let seedSeenInPrepare: string | undefined;
+    const seam = sessionManagerSeam(sm);
+    const calls = { prompt: [] as string[] };
+    const adapter = makeFakeEngineAdapter({
+      preparePrompt: async () => {
+        seedSeenInPrepare = live.meta.contextSeed;
+      },
+      prompt: async (text: string) => {
+        calls.prompt.push(text);
+      },
+      snapshotInFlightUsage: () => null,
+    });
+    live = injectSession(sm, metaOf('s38', { engine: 'kimi', cwd: a, workspaceRoots: [a] }), adapter);
+    seam.onEngineEvent('s38', {
+      type: 'commands.update',
+      commands: [{ name: PROBE_SKILL_NAME, description: 'Probe skill' }],
+    });
+    // 严格在第 2 次 routeSlashPrompt 返回之后（awaitFirstCommandCatalog 已结束、pendingSeedWrite 即将读取之前）注入 seedInflight。
+    routeHook.afterCall = (idx) => {
+      if (idx === 2) {
+        seam.seedInflight.set(
+          's38',
+          Promise.resolve().then(() => {
+            live.meta.contextSeed = seed;
+          }),
+        );
+      }
+    };
+
+    await expect(sm.prompt('s38', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(routeHook.calls).toBe(3);
+    expect(seedSeenInPrepare).toBe(seed);
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]!.startsWith(`${seed}\n\n`)).toBe(true);
+    expect(calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S38b ensurePreparedForTurn 阶段晚到 seedInflight（codex 初始 skill 路由）：改走全文展开并消费 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s38b-codex');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    writeProbeSkill(a);
+    const seed = 'SEED-late-prepare-codex';
+    const seam = sessionManagerSeam(sm);
+    const calls = { prompt: [] as string[], promptSkill: [] as unknown[][], preparePrompt: 0 };
+    let live!: LiveSession;
+    const adapter = makeFakeEngineAdapter({
+      preparePrompt: async () => {
+        calls.preparePrompt += 1;
+        // 此时 applyDispatchPlan(undefined) 已按初始 { type: 'skill' } 完成，确定性击中 ensurePreparedForTurn 的 latePendingSeed。
+        seam.seedInflight.set(
+          's38b',
+          Promise.resolve().then(() => {
+            live.meta.contextSeed = seed;
+          }),
+        );
+      },
+      prompt: async (text: string) => {
+        calls.prompt.push(text);
+      },
+      promptSkill: async (...args: unknown[]) => {
+        calls.promptSkill.push(args);
+      },
+      snapshotInFlightUsage: () => null,
+    });
+    live = injectSession(sm, metaOf('s38b', { engine: 'codex', cwd: a, workspaceRoots: [a] }), adapter);
+
+    await expect(sm.prompt('s38b', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.preparePrompt).toBe(1);
+    expect(calls.promptSkill).toHaveLength(0);
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]!.startsWith(`${seed}\n\n`)).toBe(true);
+    expect(calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S39 前导空格原生技能斜杠仍走 routeSlashPrompt 展开并消费 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s39-kimi');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    writeProbeSkill(a);
+    const { adapter, calls } = fakeAdapter();
+    const seed = 'SEED-leading-space';
+    const live = injectSession(sm, metaOf('s39', { engine: 'kimi', cwd: a, workspaceRoots: [a], contextSeed: seed }), adapter);
+    sessionManagerSeam(sm).onEngineEvent('s39', {
+      type: 'commands.update',
+      commands: [{ name: PROBE_SKILL_NAME, description: 'Probe skill' }],
+    });
+
+    await expect(sm.prompt('s39', `  /${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]!.startsWith(`${seed}\n\n`)).toBe(true);
+    expect(calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S40 claude 多根会话：额外工作区根中的技能展开后同轮携带工作区事实与 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s40-a');
+    const b = mkDir('s40-b');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    writeProbeSkill(b, '.claude');
+    const { adapter, calls } = fakeAdapter();
+    const seed = 'SEED-claude-extra-root';
+    const live = injectSession(
+      sm,
+      metaOf('s40', { engine: 'claude', cwd: a, workspaceRoots: [a, b], contextSeed: seed }),
+      adapter,
+    );
+    sessionManagerSeam(sm).onEngineEvent('s40', {
+      type: 'commands.update',
+      commands: [{ name: PROBE_SKILL_NAME, description: 'Extra root skill', source: 'skill' }],
+    });
+
+    await expect(sm.prompt('s40', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toHaveLength(1);
+    const delivered = calls.prompt[0]!;
+    expect(delivered.startsWith(FACTS_HEADER)).toBe(true);
+    expect(delivered).toContain(seed);
+    expect(delivered).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(delivered).toContain(join(b, '.claude', 'skills', PROBE_SKILL_NAME, 'SKILL.md'));
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S41 冷目录复核窗口：omp 等 commandsReady 后命中技能展开；antigravity 等 commandsReady 后切回原生后置 seed', async () => {
+    const sm = makeSM();
+    const aOmp = mkDir('s41-omp');
+    mkdirSync(join(aOmp, '.git'), { recursive: true });
+    writeProbeSkill(aOmp);
+    let releaseOmp!: () => void;
+    const ompGate = new Promise<void>((resolve) => {
+      releaseOmp = resolve;
+    });
+    routeHook.afterCall = (idx) => {
+      if (idx === 1) releaseOmp();
+    };
+    const ompReady = fakeAdapter({
+      commandsReady: ompGate.then(() => {
+        sessionManagerSeam(sm).onEngineEvent('s41-omp', {
+          type: 'commands.update',
+          commands: [{ name: `skill:${PROBE_SKILL_NAME}`, description: 'Probe skill', source: 'skill' }],
+        });
+      }),
+    });
+    const ompLive = injectSession(
+      sm,
+      metaOf('s41-omp', { engine: 'omp', cwd: aOmp, workspaceRoots: [aOmp], contextSeed: 'SEED-omp-cold' }),
+      ompReady.adapter,
+    );
+    await expect(sm.prompt('s41-omp', `/skill:${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+    expect(routeHook.calls).toBe(2);
+    expect(ompReady.calls.prompt).toHaveLength(1);
+    expect(ompReady.calls.prompt[0]!.startsWith('SEED-omp-cold\n\n')).toBe(true);
+    expect(ompReady.calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(ompLive.meta.contextSeed).toBeUndefined();
+
+    routeHook.calls = 0;
+    let releaseAgy!: () => void;
+    const agyGate = new Promise<void>((resolve) => {
+      releaseAgy = resolve;
+    });
+    routeHook.afterCall = (idx) => {
+      if (idx === 1) releaseAgy();
+    };
+    const aAgy = mkDir('s41-agy');
+    mkdirSync(join(aAgy, '.git'), { recursive: true });
+    writeProbeSkill(aAgy);
+    const agyReady = fakeAdapter({
+      commandsReady: agyGate.then(() => {
+        sessionManagerSeam(sm).onEngineEvent('s41-agy', {
+          type: 'commands.update',
+          commands: [{ name: PROBE_SKILL_NAME, description: 'Probe skill' }],
+        });
+      }),
+    });
+    const agyLive = injectSession(
+      sm,
+      metaOf('s41-agy', { engine: 'antigravity', cwd: aAgy, workspaceRoots: [aAgy], contextSeed: 'SEED-agy-cold' }),
+      agyReady.adapter,
+    );
+    await expect(sm.prompt('s41-agy', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+    expect(routeHook.calls).toBe(2);
+    expect(agyReady.calls.prompt).toEqual([`/${PROBE_SKILL_NAME} hi\n\nSEED-agy-cold`]);
+    expect(agyLive.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S42 codex 懒启动 resume 预检降级补种：严格在首轮路由后落种，首条 /probe-skill 改走全文展开并消费 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s42-codex');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    writeProbeSkill(a);
+    let releaseBuild!: () => void;
+    const buildGate = new Promise<void>((resolve) => {
+      releaseBuild = resolve;
+    });
+    routeHook.afterCall = (idx) => {
+      if (idx === 1) releaseBuild();
+    };
+    const { adapter, calls } = fakeAdapter({ startEngineSessionId: 'new-codex-session' });
+    sessionManagerSeam(sm).setBuildAdapter(async () => {
+      await buildGate;
+      return adapter;
+    });
+    const live = injectSession(
+      sm,
+      metaOf('s42', {
+        engine: 'codex',
+        cwd: a,
+        workspaceRoots: [a],
+        engineSessionId: 'stale-codex-session',
+        status: 'closed',
+      }),
+      undefined,
+      [userMsg('u1', 1, '降级前的codex提问'), textMsg('t1', 1, '降级前的codex答复')],
+    );
+
+    await expect(sm.prompt('s42', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(live.meta.engineSessionId).toBe('new-codex-session');
+    expect(calls.promptSkill).toHaveLength(0);
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]).toContain('降级前的codex提问');
+    expect(calls.prompt[0]).toContain(PROBE_SKILL_BODY_MARKER);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S43 冷启动 POSIX 根同名命令（/dev）：等 commandsReady 到达后重算 nativeSlash，不前置事实破坏行首 /', async () => {
+    const sm = makeSM();
+    const a = mkDir('s43-a');
+    const b = mkDir('s43-b');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    let releaseCatalog!: () => void;
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    routeHook.afterCall = (idx) => {
+      if (idx === 1) releaseCatalog();
+    };
+    const { adapter, calls } = fakeAdapter({
+      commandsReady: catalogGate.then(() => {
+        sessionManagerSeam(sm).onEngineEvent('s43', {
+          type: 'commands.update',
+          commands: [{ name: 'dev', description: 'Dev workflow command' }],
+        });
+      }),
+    });
+    injectSession(sm, metaOf('s43', { engine: 'claude', cwd: a, workspaceRoots: [a, b] }), adapter);
+
+    await expect(sm.prompt('s43', '/dev status')).resolves.toEqual({ delivered: true });
+
+    expect(routeHook.calls).toBe(2);
+    expect(calls.prompt).toEqual(['/dev status']);
+  });
+
+  it('S44 脏 worktree 元数据（entries 为空）：claude 隔离会话不得把源仓额外根技能扫入展开，并保留 seed', async () => {
+    const sm = makeSM();
+    const srcRepo = mkDir('s44-src');
+    const wtDir = mkDir('s44-wt');
+    mkdirSync(join(wtDir, '.git'), { recursive: true });
+    writeProbeSkill(srcRepo, '.claude');
+    const { adapter, calls } = fakeAdapter();
+    const live = injectSession(
+      sm,
+      metaOf('s44', {
+        engine: 'claude',
+        cwd: wtDir,
+        workspaceRoots: [wtDir, srcRepo],
+        contextSeed: 'SEED-wt-dirty',
+        worktree: {
+          branch: 'cs/dirty',
+          entries: [],
+        },
+      }),
+      adapter,
+    );
+    sessionManagerSeam(sm).onEngineEvent('s44', {
+      type: 'commands.update',
+      commands: [{ name: PROBE_SKILL_NAME, description: 'Source repo skill', source: 'skill' }],
+    });
+
+    await expect(sm.prompt('s44', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toEqual([`/${PROBE_SKILL_NAME} hi`]);
+    expect(live.meta.contextSeed).toBe('SEED-wt-dirty');
+  });
+
+  it('S44b 脏 worktree 元数据（workspaceRoots 为空但 entries 非空）：同样清空 extraRoots，不从映射路径扫入技能', async () => {
+    const sm = makeSM();
+    const wtDir = mkDir('s44b-wt');
+    const mappedDir = mkDir('s44b-mapped');
+    mkdirSync(join(wtDir, '.git'), { recursive: true });
+    writeProbeSkill(mappedDir, '.claude');
+    const { adapter, calls } = fakeAdapter();
+    const live = injectSession(
+      sm,
+      metaOf('s44b', {
+        engine: 'claude',
+        cwd: wtDir,
+        workspaceRoots: [],
+        contextSeed: 'SEED-wt-empty-roots',
+        worktree: {
+          branch: 'cs/empty-roots',
+          entries: [
+            {
+              sourceRepo: wtDir,
+              repoRoot: wtDir,
+              branch: 'cs/empty-roots',
+              path: mappedDir,
+              managed: true,
+              baseCommit: 'abc',
+            },
+          ],
+        },
+      }),
+      adapter,
+    );
+    sessionManagerSeam(sm).onEngineEvent('s44b', {
+      type: 'commands.update',
+      commands: [{ name: PROBE_SKILL_NAME, description: 'Mapped skill', source: 'skill' }],
+    });
+
+    await expect(sm.prompt('s44b', `/${PROBE_SKILL_NAME} hi`)).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toEqual([`/${PROBE_SKILL_NAME} hi`]);
+    expect(live.meta.contextSeed).toBe('SEED-wt-empty-roots');
+  });
+
+  it('S45 前导空白控制命令与无参 pi /skill: 搭配 dispatchContext：保持行首 / 并仅对 /skill: 补 ASCII 空格', async () => {
+    const sm = makeSM();
+    const a = mkDir('s45-a');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    const seam = sessionManagerSeam(sm);
+    const extras = { dispatchContext: 'LINK_CTX' };
+
+    const claude = fakeAdapter();
+    injectSession(sm, metaOf('s45-claude', { engine: 'claude', cwd: a, workspaceRoots: [a] }), claude.adapter);
+    await expect(sm.prompt('s45-claude', '  /compact', undefined, undefined, undefined, 'user', extras)).resolves.toEqual({
+      delivered: true,
+    });
+    expect(claude.calls.prompt).toEqual(['/compact\n\nLINK_CTX']);
+
+    const pi = fakeAdapter();
+    injectSession(sm, metaOf('s45-pi', { engine: 'pi', cwd: a, workspaceRoots: [a] }), pi.adapter);
+    seam.onEngineEvent('s45-pi', {
+      type: 'commands.update',
+      commands: [
+        { name: `skill:${PROBE_SKILL_NAME}`, description: 'Pi skill', source: 'skill' },
+        { name: 'my-ext', description: 'Pi extension', source: 'extension' },
+      ],
+    });
+    await expect(
+      sm.prompt('s45-pi', `/skill:${PROBE_SKILL_NAME}`, undefined, undefined, undefined, 'user', extras),
+    ).resolves.toEqual({ delivered: true });
+    await expect(
+      sm.prompt('s45-pi', '/my-ext', undefined, undefined, undefined, 'user', extras),
+    ).resolves.toEqual({ delivered: true });
+    expect(pi.calls.prompt).toEqual([`/skill:${PROBE_SKILL_NAME} \n\nLINK_CTX`, '/my-ext\n\nLINK_CTX']);
+  });
+
+  it('S46 opencode 初始 command 路由在 ensurePreparedForTurn 遇 latePendingSeed：改走全文展开并消费 seed', async () => {
+    const sm = makeSM();
+    const a = mkDir('s46-oc');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    mkdirSync(join(a, '.opencode', 'commands'), { recursive: true });
+    writeFileSync(join(a, '.opencode', 'commands', 'late-cmd.md'), '---\ndescription: late\n---\nLATE_OC_CMD $ARGUMENTS\n', 'utf8');
+    const seed = 'SEED-oc-late-cmd';
+    const seam = sessionManagerSeam(sm);
+    const calls = { prompt: [] as string[], command: [] as unknown[][], preparePrompt: 0 };
+    let live!: LiveSession;
+    const adapter = makeFakeEngineAdapter({
+      preparePrompt: async () => {
+        calls.preparePrompt += 1;
+        seam.seedInflight.set(
+          's46',
+          Promise.resolve().then(() => {
+            live.meta.contextSeed = seed;
+          }),
+        );
+      },
+      command: async (...args: unknown[]) => {
+        calls.command.push(args);
+      },
+      prompt: async (text: string) => {
+        calls.prompt.push(text);
+      },
+      snapshotInFlightUsage: () => null,
+    });
+    live = injectSession(sm, metaOf('s46', { engine: 'opencode', cwd: a, workspaceRoots: [a] }), adapter);
+
+    await expect(sm.prompt('s46', '/late-cmd hi')).resolves.toEqual({ delivered: true });
+
+    expect(calls.preparePrompt).toBe(1);
+    expect(calls.command).toHaveLength(0);
+    expect(calls.prompt).toEqual([`${seed}\n\nLATE_OC_CMD hi`]);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S47 ensurePreparedForTurn 内种子清零后 route 从 null 重算为 command：仍走 adapter.command 而非裸文本 prompt', async () => {
+    const sm = makeSM();
+    const a = mkDir('s47-oc');
+    mkdirSync(join(a, '.git'), { recursive: true });
+    mkdirSync(join(a, '.opencode', 'commands'), { recursive: true });
+    const cmdPath = join(a, '.opencode', 'commands', 'shrink-cmd.md');
+    writeFileSync(cmdPath, '---\ndescription: empty body\n---\n', 'utf8');
+    const seam = sessionManagerSeam(sm);
+    const calls = { prompt: [] as string[], command: [] as unknown[][], preparePrompt: 0 };
+    let live!: LiveSession;
+    const adapter = makeFakeEngineAdapter({
+      preparePrompt: async () => {
+        calls.preparePrompt += 1;
+        // 模拟并发回合消费或收窄清零 contextSeed：nextExpandForFacts() 从 true 转为 false，route 从 null 变为 command。
+        seam.seedInflight.set(
+          's47',
+          Promise.resolve().then(() => {
+            live.meta.contextSeed = undefined;
+          }),
+        );
+      },
+      command: async (...args: unknown[]) => {
+        calls.command.push(args);
+      },
+      prompt: async (text: string) => {
+        calls.prompt.push(text);
+      },
+      snapshotInFlightUsage: () => null,
+    });
+    live = injectSession(
+      sm,
+      metaOf('s47', {
+        engine: 'opencode',
+        cwd: a,
+        workspaceRoots: [a],
+        contextSeed: 'SMALL_SEED',
+      }),
+      adapter,
+    );
+
+    await expect(sm.prompt('s47', '/shrink-cmd hi')).resolves.toEqual({ delivered: true });
+
+    expect(calls.preparePrompt).toBe(1);
+    expect(calls.prompt).toHaveLength(0);
+    expect(calls.command).toEqual([['shrink-cmd', 'hi', undefined, cmdPath, undefined, undefined]]);
+  });
+
+  it('S48 ensurePreparedForTurn 阶段晚到超预算非交接 seed：收窄至窗口地板后再投递', async () => {
+    const sm = makeSM();
+    const a = mkDir('s48-a');
+    const seam = sessionManagerSeam(sm);
+    const oversizedSeed = '旧'.repeat(55_000);
+    const history: UnifiedMessage[] = [];
+    for (let i = 1; i <= 10; i++) {
+      history.push(userMsg(`s48-u${i}`, i, `提问 ${i}`));
+      history.push(textMsg(`s48-t${i}`, i, '答'.repeat(4_500)));
+    }
+    const calls = { prompt: [] as string[] };
+    let live!: LiveSession;
+    const adapter = makeFakeEngineAdapter({
+      preparePrompt: async () => {
+        seam.seedInflight.set(
+          's48',
+          Promise.resolve().then(() => {
+            live.meta.contextSeed = oversizedSeed;
+          }),
+        );
+      },
+      prompt: async (text: string) => {
+        calls.prompt.push(text);
+      },
+      snapshotInFlightUsage: () => null,
+    });
+    live = injectSession(sm, metaOf('s48', { engine: 'codex', cwd: a, workspaceRoots: [a] }), adapter, history);
+
+    await expect(sm.prompt('s48', '继续')).resolves.toEqual({ delivered: true });
+
+    expect(calls.prompt).toHaveLength(1);
+    expect(calls.prompt[0]!.length).toBeLessThan(oversizedSeed.length);
+    expect(calls.prompt[0]).not.toContain(oversizedSeed);
+    expect(live.meta.contextSeed).toBeUndefined();
+  });
+
+  it('S49 只读 sidechat steer：前导空白斜杠命令同样被 assertReadOnlyPromptNotSlash 拦截', async () => {
+    const sm = makeSM();
+    const a = mkDir('s49-a');
+    const { adapter } = fakeAdapter();
+    injectSession(
+      sm,
+      metaOf('s49', { engine: 'claude', cwd: a, workspaceRoots: [a], parentId: 'host', sidechat: true }),
+      adapter,
+    );
+    await expect(sm.steer('s49', '  /compact')).rejects.toMatchObject({
+      code: 'sidechat-guard',
+      data: { action: 'slash-command' },
+    });
   });
 });

@@ -13,13 +13,17 @@
  *    登记在途 promise，promptInner 拼种子前 await。
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ dir: '', window: 0, resolveDelayMs: 0 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => join(state.dir, 'home'),
+}));
 vi.mock('./modelContextWindow', () => ({
   resolveModelContextWindow: async () => {
     if (state.resolveDelayMs) await new Promise((r) => setTimeout(r, state.resolveDelayMs));
@@ -44,12 +48,28 @@ import {
 } from '../../../test/helpers/engineCompatibility/adapterTestSeams';
 
 const dirs: string[] = [];
+let prevCodexHome: string | undefined;
+let prevClaudeConfigDir: string | undefined;
+let prevKimiCodeHome: string | undefined;
 afterEach(() => {
+  if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = prevCodexHome;
+  if (prevClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
+  if (prevKimiCodeHome === undefined) delete process.env.KIMI_CODE_HOME;
+  else process.env.KIMI_CODE_HOME = prevKimiCodeHome;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 beforeEach(() => {
   state.dir = mkdtempSync(join(tmpdir(), 'sm-gate-'));
   dirs.push(state.dir);
+  mkdirSync(join(state.dir, 'home'), { recursive: true });
+  prevCodexHome = process.env.CODEX_HOME;
+  prevClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  prevKimiCodeHome = process.env.KIMI_CODE_HOME;
+  process.env.CODEX_HOME = join(state.dir, 'home', '.codex');
+  process.env.CLAUDE_CONFIG_DIR = join(state.dir, 'home', '.claude');
+  process.env.KIMI_CODE_HOME = join(state.dir, 'home', '.kimi-code');
   state.window = 0;
   state.resolveDelayMs = 0;
 });
@@ -109,6 +129,40 @@ describe('B1 预投递闸门不得砍「切引擎交接」种子', () => {
     await sm.prompt(created.id, '接着干');
     // 投递文本 = 种子 + 用户消息；种子必须**没被砍**（旧实现会砍到 35k 左右）
     expect(texts[0]!.length).toBeGreaterThanOrEqual(seedBefore);
+  });
+
+  it('★ fork 后首条 /commit-then-doc：技能全文与完整种子同轮送达并消费（过 40k 地板闸门）', async () => {
+    const sm = makeSM({ kimi: { modelId: 'kimi-k2' } });
+    state.window = 200_000;
+    const repoCwd = join(state.dir, 'repo');
+    const skillPath = join(repoCwd, '.agents', 'skills', 'commit-then-doc', 'SKILL.md');
+    mkdirSync(join(repoCwd, '.git'), { recursive: true });
+    mkdirSync(join(repoCwd, '.agents', 'skills', 'commit-then-doc'), { recursive: true });
+    writeFileSync(
+      skillPath,
+      '---\nname: commit-then-doc\ndescription: fixture skill\n---\n# Commit Then Doc\nfixture body\n',
+      'utf8',
+    );
+    const it = inject(sm, baseMeta('s1', { cwd: repoCwd }), bigHistory());
+    const created = await sm.forkToEngine('s1', 'kimi', { handover: { mode: 'full' } });
+    const seedBefore = created.contextSeed;
+    expect(seedBefore).toBeDefined();
+    expect(seedBefore!.length).toBeGreaterThan(40_000);
+
+    const texts: string[] = [];
+    attachFakeAdapter(it, created.id, texts);
+    it.onEngineEvent(created.id, {
+      type: 'commands.update',
+      commands: [{ name: 'commit-then-doc', description: 'Commit code, then write docs' }],
+    });
+    await sm.prompt(created.id, '/commit-then-doc');
+
+    expect(texts).toHaveLength(1);
+    expect(texts[0]!.startsWith(`${seedBefore}\n\n`)).toBe(true);
+    expect(texts[0]).toContain(skillPath);
+    expect(texts[0]).toContain('# Commit Then Doc');
+    expect(it.sessions.get(created.id)!.meta.contextSeed).toBeUndefined();
+    expect(it.sessions.get(created.id)!.meta.contextSeedIsHandover).toBeUndefined();
   });
 
   it('★ 重启残余：fork 后**首发前重启**（回执已丢），种子仍不得被砍', async () => {

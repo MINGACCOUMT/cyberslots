@@ -133,7 +133,7 @@ export type ClaudeDecodedSystemEvent =
       readonly mcpFailedServers: readonly string[];
       readonly mcpInvalidErrors: readonly string[];
       readonly slashCommands: readonly string[];
-      readonly skills: readonly string[];
+      readonly skills?: readonly string[];
       readonly userMessageUuids?: readonly string[];
     }
   | {
@@ -489,7 +489,7 @@ function decodeSystemEvent(
         mcpFailedServers,
         mcpInvalidErrors,
         slashCommands: (Array.isArray(ev.slash_commands) ? ev.slash_commands : []).map((c) => String(c)),
-        skills: (Array.isArray(ev.skills) ? ev.skills : []).map((c) => String(c)),
+        ...(Array.isArray(ev.skills) ? { skills: ev.skills.map((c) => String(c)) } : {}),
         ...(userMessageUuids.length > 0 ? { userMessageUuids } : {}),
       };
     }

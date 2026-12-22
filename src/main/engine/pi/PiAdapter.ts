@@ -1454,7 +1454,14 @@ export class PiAdapter
       }
       const list = commands
         .filter((c) => typeof c?.name === 'string' && c.name.length > 0)
-        .map((c) => ({ name: c.name as string, description: typeof c.description === 'string' ? c.description : undefined }));
+        .map((c) => {
+          const source = typeof c.source === 'string' ? c.source.trim() : '';
+          return {
+            name: c.name as string,
+            description: typeof c.description === 'string' ? c.description : undefined,
+            ...(source.length > 0 ? { source } : {}),
+          };
+        });
       this.kernel.applyIntent(decodePiCommandsFrame(list));
       return list.map((c) => c.name);
     } finally {

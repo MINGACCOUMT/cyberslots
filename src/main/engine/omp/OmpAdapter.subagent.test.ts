@@ -479,7 +479,10 @@ describe('OmpAdapter goal / 命令 / steer', () => {
     const names = upd!.type === 'commands.update' ? upd!.commands.map((c) => c.name) : [];
     expect(names).toEqual(['model', 'skill:probe2a-hello']);
     const model = upd!.type === 'commands.update' ? upd!.commands[0] : undefined;
+    const skill = upd!.type === 'commands.update' ? upd!.commands[1] : undefined;
     expect(model?.hint).toBe('[model]');
+    expect(model?.source).toBe('builtin');
+    expect(skill?.source).toBe('skill');
     void adapter.dispose();
   });
 

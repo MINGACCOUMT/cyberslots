@@ -46,14 +46,22 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { app } from 'electron';
 
 import type { SlashItem } from '@shared/ipc';
 import type { EngineId, SlashCommandInfo } from '@shared/types';
-import { ENGINE_IDS, ENGINE_MANIFESTS, engineManifest, type EngineManifest, type SlashEnginePolicy } from '@shared/engines';
+import {
+  ENGINE_IDS,
+  ENGINE_MANIFESTS,
+  engineManifest,
+  type EngineManifest,
+  type NativeSlashTrailingSeedMode,
+  type SlashEnginePolicy,
+} from '@shared/engines';
 import { capabilityOf } from '@shared/engineCapabilities';
 import { claudeConfigDir, codexHomeDir, kimiHomeDir } from '../config/engineConfigs';
+import { log } from '../log/logger';
 import { writeJsonAtomicSync } from '../util/atomicFile';
 import { isSamePath } from '../util/pathFlavor';
 import { isPathWithinIdentity } from '../util/pathIdentity';
@@ -101,12 +109,17 @@ function saveClaudeBuiltinCache(items: SlashItem[]): void {
   }
 }
 
+/** 归一化命令名：先去首尾空白，再剥除可选前导 `/`。 */
+function normCommandName(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^\//, '');
+}
+
 /** 从引擎推送的 Claude 命令里提取“本地扫描找不到”的内置项，并落盘缓存。 */
-function cacheClaudeBuiltins(all: SlashItem[], pushed: SlashCommandInfo[]): void {
-  const local = new Set(all.map((i) => i.name.toLowerCase()));
+function cacheClaudeBuiltins(visibleLocal: SlashItem[], pushed: SlashCommandInfo[]): void {
+  const local = new Set(visibleLocal.map((i) => i.name.toLowerCase()));
   const builtins: SlashItem[] = [];
   for (const c of pushed) {
-    const name = (c.name ?? '').trim();
+    const name = normCommandName(c.name);
     if (!name) continue;
     const bare = name.replace(/^skill:/i, '');
     if (local.has(name.toLowerCase()) || local.has(bare.toLowerCase())) continue;
@@ -268,7 +281,8 @@ function visible(item: SlashItem, engine: EngineId, gitRoot?: string): boolean {
   if (item.engine === 'generic') {
     if (policy.hideGenericSkills) return false;
     if (policy.narrowProjectGenericToGitRoot && item.scope === 'project' && gitRoot) {
-      return item.path.startsWith(join(gitRoot, '.agents', 'skills'));
+      const genericRoot = join(gitRoot, '.agents', 'skills');
+      return item.path === genericRoot || item.path.startsWith(genericRoot + sep);
     }
     return true;
   }
@@ -287,19 +301,20 @@ export async function listSlashItems(
   const dirs = cwd ? projectDirs(cwd) : [];
   const gitRoot = dirs[dirs.length - 1];
   // 可见展示列表：本会话引擎 + generic；同名同类去重（项目级覆盖全局）。
+  const visibleAll = all.filter((item) => visible(item, engine, gitRoot));
   const seen = new Set<string>();
   const out: SlashItem[] = [];
-  for (const item of all) {
-    if (!visible(item, engine, gitRoot)) continue;
+  for (const item of visibleAll) {
     const key = `${item.kind}:${item.name.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);
   }
-  // Claude 内置斜杠能力的动态 fallback：真实 init 推送后缓存，
-  // 本地扫描项或引擎推送同名项优先。
+  // 引擎推送的命令：先于内置 fallback 合并（本地扫描项与本轮真实推送优先，陈旧缓存不得压制）。
+  if (pushed?.length) appendEnrichedPushed(out, all, pushed, engine, gitRoot);
+  // Claude 内置斜杠能力的动态 fallback：真实 init 推送后缓存，仅补齐未出现在本地或本轮推送的条目。
   if ((ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy).usesBuiltinFallbackCache) {
-    if (pushed?.length) cacheClaudeBuiltins(all, pushed);
+    if (pushed?.length) cacheClaudeBuiltins(visibleAll, pushed);
     if (!claudeBuiltinFallback.length) claudeBuiltinFallback = loadClaudeBuiltinCache();
     const shownNames = new Set(out.map((i) => i.name.toLowerCase()));
     for (const item of claudeBuiltinFallback) {
@@ -308,8 +323,6 @@ export async function listSlashItems(
       out.push(item);
     }
   }
-  // 引擎推送的命令：用全生态扫描索引回贴来源后并入（未命中保留 builtin）。
-  if (pushed?.length) appendEnrichedPushed(out, all, pushed, engine);
   // 统一扩展管理：投影进引擎目录的托管 skill（realpath 解析进 managedRoot）
   // 叠加 managed 标记 —— 菜单可据此给「受管」徽标。未投影的托管 skill 不在
   // 引擎目录里，天然不出现（禁用 = 移除投影的真禁用，无菜单黑名单假象）。
@@ -374,32 +387,111 @@ function appendEnrichedPushed(
   all: SlashItem[],
   pushed: SlashCommandInfo[],
   engine: EngineId,
+  gitRoot?: string,
 ): void {
-  const shown = new Set(out.map((i) => i.name.toLowerCase()));
-  // 已展示技能 X 同时覆盖推送别名 skill:X（同源去重，防双入口）。
+  const shownBare = new Set<string>();
+  const shownSkillBare = new Set<string>();
+  const shownEmitted = new Set<string>();
   for (const i of out) {
-    if (i.kind === 'skill') shown.add(`skill:${i.name.toLowerCase()}`);
+    const k = i.name.toLowerCase();
+    shownBare.add(k);
+    shownEmitted.add(`${i.kind}:${k}`);
+    if (i.kind === 'skill') shownSkillBare.add(k);
   }
-  // 全生态名字索引（技能 / 命令分表）—all 已项目先排序，first-seen 即项目优先。
+  const policy = ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy;
+  const hideAllScanned = policy.hideAllScanned === true;
+  // 聚合引擎（OMP）与 skill-prefix 引擎（Pi）只执行 `/skill:<name>`，同批同时出现裸名与 `skill:` 时保留后者。
+  const preferSkillPrefix = hideAllScanned || policy.nativeSlashTrailingSeed === 'skill-prefix';
+  // 技能 / 命令索引：项目级恒优先于全局级，同级内按本引擎 > generic > 其他引擎排序；
+  // 非聚合型引擎仅索引 visible() 通过的条目，避免 bundled/跨引擎命令错贴外来描述与路径。
   const skillIdx = new Map<string, SlashItem>();
   const cmdIdx = new Map<string, SlashItem>();
+  const scopeRank = (item: SlashItem): number => (item.scope === 'project' ? 0 : 1);
+  const sourceRank = (item: SlashItem): number => (item.engine === engine ? 0 : item.engine === 'generic' ? 1 : 2);
+  const isBetterSource = (candidate: SlashItem, current: SlashItem): boolean => {
+    const sc = scopeRank(candidate) - scopeRank(current);
+    if (sc !== 0) return sc < 0;
+    return sourceRank(candidate) < sourceRank(current);
+  };
   for (const it of all) {
+    if (!hideAllScanned && !visible(it, engine, gitRoot)) continue;
     const k = it.name.toLowerCase();
     const idx = it.kind === 'skill' ? skillIdx : cmdIdx;
-    if (!idx.has(k)) idx.set(k, it);
+    const current = idx.get(k);
+    if (!current || isBetterSource(it, current)) idx.set(k, it);
+  }
+  // 预扫显式 source 条目与 `skill:` 前缀条目，确保去重与输入顺序无关（无 source 条目不遮蔽带 source 条目；
+  // 仅未受显式非技能条目遮蔽的 `skill:<name>` 才能压制裸名技能）。
+  const typedBareNames = new Set<string>();
+  const typedSkillNames = new Set<string>();
+  const prefixedSkillNames = new Set<string>();
+  const untypedPrefixed: Array<[normLower: string, bareLower: string]> = [];
+  for (const c of pushed) {
+    const name = normCommandName(c.name);
+    if (!name) continue;
+    const normLower = name.toLowerCase();
+    const skillPrefix = /^skill:(.+)$/i.exec(name);
+    const bareLower = skillPrefix ? skillPrefix[1]!.toLowerCase() : '';
+    const src = c.source?.trim().toLowerCase();
+    if (!src) {
+      if (skillPrefix) untypedPrefixed.push([normLower, bareLower]);
+      continue;
+    }
+    typedBareNames.add(normLower);
+    if (src === 'skill') {
+      const key = skillPrefix ? bareLower : normLower;
+      typedSkillNames.add(key);
+      if (skillPrefix) prefixedSkillNames.add(bareLower);
+    }
+  }
+  for (const [normLower, bareLower] of untypedPrefixed) {
+    if (!typedBareNames.has(normLower)) prefixedSkillNames.add(bareLower);
   }
   for (const c of pushed) {
-    const name = (c.name ?? '').trim();
-    if (!name || shown.has(name.toLowerCase())) continue;
-    shown.add(name.toLowerCase());
+    const name = normCommandName(c.name);
+    if (!name) continue;
+    const normLower = name.toLowerCase();
     const skillPrefix = /^skill:(.+)$/i.exec(name);
-    const src = skillPrefix
-      ? skillIdx.get(skillPrefix[1]!.toLowerCase())
-      : (cmdIdx.get(name.toLowerCase()) ?? skillIdx.get(name.toLowerCase()));
+    const lookupKey = (skillPrefix ? skillPrefix[1]! : name).toLowerCase();
+    const srcKind = c.source?.trim().toLowerCase();
+    const isSkillSrc = srcKind === 'skill';
+    const isCommandSrc = srcKind === 'command' || srcKind === 'file' || srcKind === 'prompt' || srcKind === 'non-skill';
+    if (!srcKind && (typedBareNames.has(normLower) || (!preferSkillPrefix && skillPrefix && typedSkillNames.has(lookupKey)))) {
+      continue;
+    }
+    // 聚合型 / `skill-prefix` 引擎仅执行 `/skill:<name>`；同批同时出现裸名与有效 `skill:` 技能时保留后者。
+    if (preferSkillPrefix && isSkillSrc && !skillPrefix && prefixedSkillNames.has(lookupKey)) {
+      continue;
+    }
+
+    let src: SlashItem | undefined;
+    if (isSkillSrc) {
+      src = skillIdx.get(lookupKey);
+    } else if (isCommandSrc) {
+      // 聚合型引擎（如 OMP）未扫描自身命令目录，不得用其他生态命令目录错贴 `file`/`command`/`prompt`。
+      src = hideAllScanned ? undefined : cmdIdx.get(lookupKey);
+    } else if (!srcKind) {
+      if (skillPrefix) {
+        src = skillIdx.get(lookupKey);
+      } else if (!hideAllScanned) {
+        src = cmdIdx.get(lookupKey) ?? skillIdx.get(lookupKey);
+      }
+    }
+
+    const resolvedKind: SlashItem['kind'] = src?.kind ?? 'builtin';
+    // 按最终归类去重，杜绝不同来源坍缩到 builtin 产生重复 React key；skill:X 与裸名技能同源去重。
+    if (resolvedKind === 'skill' && shownSkillBare.has(lookupKey)) continue;
+    if (!srcKind && shownBare.has(normLower)) continue;
+    const emitKey = `${resolvedKind}:${normLower}`;
+    if (shownEmitted.has(emitKey)) continue;
+    shownEmitted.add(emitKey);
+    shownBare.add(normLower);
+    if (resolvedKind === 'skill') shownSkillBare.add(lookupKey);
+
     out.push(
       src
         ? {
-            name, // 保留推送原名，引擎按此解析
+            name, // 保留推送原名（剥离前导 /），引擎按此解析
             description: src.description || c.description || c.hint || '',
             kind: src.kind,
             scope: src.scope,
@@ -426,16 +518,13 @@ export type SlashRoute =
   | { type: 'command'; name: string; args: string; path?: string; skill?: boolean }
   | { type: 'skill'; name: string; path: string; args: string };
 
-/** 注册表条目的 wire 扩展：`source` 只在部分引擎 wire 里出现（opencode v2 的
- *  `Command.Info` 目前没有），共享 `SlashCommandInfo` 不为单个可选字段扩面；
- *  发送侧按**条目**读取（`source === 'skill'`）判定本地技能是否优先。 */
-export type RegistryCommandInfo = SlashCommandInfo & { source?: string };
+/** 注册表命令条目（透传协议自报的 `source`，供发送侧按条目区分技能与常规命令）。 */
+export type RegistryCommandInfo = SlashCommandInfo;
 
-/** 引擎自带斜杠文本解析的通道 — 透传即可：claude CLI 原生解析（2.1.220
- *  实测 stream-json 下命令模板展开 / 技能激活均生效）；kimi ACP（内置命令
- *  + skill:name 引擎侧解析）与 KAP（适配器拦截走 :activate）；
- *  **omp**（`available_commands_update` 推送命令目录即自解析的证据）——
- *  同样透传，不得让客户端展开。 */
+/** 引擎自带斜杠文本解析的通道（claude / kimi / omp / antigravity / pi）：
+ *  默认保持 `/` 行首透传；遇到待投递 `contextSeed`（`expandForFacts`）时，优先走
+ *  manifest 声明的 `nativeSlashTrailingSeed` 后置通道，其余来源准入的文件型技能/命令
+ *  由路由层展开正文并折入 seed，控制/内建与常规注册表命令保留 seed。 */
 const NATIVE_SLASH_ENGINES = new Set<EngineId>(['claude', 'kimi', 'omp', 'antigravity', 'pi']);
 // 豁免说明：本集合 = 引擎自解析斜杠文本的**透传短路**，与能力表的
 // `nativeSlashCommand` / `nativeSkillPrompt` 面正交；membership 由
@@ -443,12 +532,9 @@ const NATIVE_SLASH_ENGINES = new Set<EngineId>(['claude', 'kimi', 'omp', 'antigr
 // （避免第三份名单真源）。
 
 /**
- * 不变量：`MULTI_ROOT_SKILL_SUBDIRS` 登记的引擎必须是 `NATIVE_SLASH_ENGINES` 的
- * **子集**。因为 `routeSlashPrompt`（发送侧路由）不接额外根、只按 cwd 展开，
- * 它靠「本引擎原生透传」提前 return null 来规避。若将来把某个**非原生**引擎
- * （codex/opencode/dsh —— 客户端展开模板者）登记进来，菜单会扫出
- * 额外根条目、点击后 `routeSlashPrompt` 却按 cwd 找不到 → 菜单能选、发送即
- * 失败的分裂。届时必须同步给 `routeSlashPrompt` 传额外根。
+ * 不变量：`EngineManifest.multiRootSkillSubdirs` 登记的引擎必须是 `NATIVE_SLASH_ENGINES` 的
+ * **子集**。`routeSlashPrompt` 通过 `SlashRouteOptions.extraRoots` 接收额外工作区根以支持
+ * 多根交接展开；若将来把**非原生**引擎登记进来，需同步校验其多根技能/命令加载路径。
  *
  * 导出供 probe-slash 断言（不在此抛错：模块加载期抛异常会连累整个主进程）。
  */
@@ -460,8 +546,8 @@ export function multiRootWhitelistViolations(): EngineId[] {
 
 // ------------------------------- 发送侧组合决策（纯决策；命令形状仅一次根目录探针）
 
-/** 引擎是否**自解析**斜杠文本（claude/kimi/omp）—— 发送侧必须保持 `/` 在行首，
- *  不得加任何前缀（seed / 工作区事实前置都会让引擎不再把它当命令）。 */
+/** 引擎是否**自解析**斜杠文本（claude / kimi / omp / antigravity / pi）—— 透传态必须
+ *  保持 `/` 在行首，不得加任何前缀（seed / 工作区事实前置都会让引擎不再把它当命令）。 */
 export function parsesSlashTextNatively(engine: EngineId): boolean {
   return NATIVE_SLASH_ENGINES.has(engine);
 }
@@ -489,28 +575,48 @@ const NATIVE_SLASH_CONTROL_COMMANDS = new Set([
   'auto-mode-setup', 'update-config', 'fewer-permission-prompts',
 ]);
 
+type NativeSlashSeedDelivery =
+  | { kind: 'trailing'; mode: NativeSlashTrailingSeedMode }
+  | { kind: 'expand' }
+  | { kind: 'defer' };
+
+/** 原生斜杠与一次性 seed 的唯一分派：已声明的后置通道优先；无通道的文件型命令
+ *  由路由层展开正文；控制命令与无法判定语义的内建命令保留 seed。 */
+function nativeSlashSeedDeliveryFor(engine: EngineId, text: string): NativeSlashSeedDelivery {
+  const mode = (ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy).nativeSlashTrailingSeed;
+  const m = NATIVE_SLASH_CMD_RE.exec(text.trimStart());
+  if (!m) return { kind: 'defer' };
+  const cmdName = m[1]!.toLowerCase();
+  if (NATIVE_SLASH_CONTROL_COMMANDS.has(cmdName)) return { kind: 'defer' };
+  if (!mode) return { kind: 'expand' };
+  if (mode === 'non-control') return { kind: 'trailing', mode };
+  return cmdName.startsWith('skill:') && cmdName.length > 'skill:'.length
+    ? { kind: 'trailing', mode }
+    : { kind: 'expand' };
+}
+
 /** 原生斜杠透传遇待投递 `contextSeed` 时，按引擎 manifest 声明的后置策略附着 seed
  *  （保持 `/` 在行首，避免切号/转 worktree/跨引擎后首条 `/swarm` 等任务指令失忆）。
- *  返回 `null` 表示本条不附着、seed 保留到下一条非斜杠消息。 */
+ *  返回 `null` 表示本条不附着，由路由层展开或保留下一条。 */
 function attachTrailingSeedToNativeSlash(engine: EngineId, text: string, seed: string): string | null {
-  const mode = (ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy).nativeSlashTrailingSeed;
-  if (!mode) return null;
+  const delivery = nativeSlashSeedDeliveryFor(engine, text);
+  if (delivery.kind !== 'trailing') return null;
   const trimmedStart = text.trimStart();
-  const m = NATIVE_SLASH_CMD_RE.exec(trimmedStart);
-  if (!m) return null;
-  const cmdName = m[1]!.toLowerCase();
+  const m = NATIVE_SLASH_CMD_RE.exec(trimmedStart)!;
   const body = trimmedStart.trimEnd();
-  if (mode === 'non-control') {
-    if (NATIVE_SLASH_CONTROL_COMMANDS.has(cmdName)) return null;
-    return `${body}\n\n${seed}`;
+  switch (delivery.mode) {
+    case 'non-control':
+      return `${body}\n\n${seed}`;
+    case 'skill-prefix': {
+      // Pi `_expandSkillCommand` 按 `indexOf(' ')` 切分技能名，紧接 `\n` 会破坏名解析。
+      const token = m[0];
+      const rest = body.slice(token.length);
+      const normalized = rest.startsWith(' ') ? body : rest ? `${token} ${rest}` : `${token} `;
+      return `${normalized}\n\n${seed}`;
+    }
   }
-  // mode === 'skill-prefix'：仅 `/skill:<name>` 技能调用后置追加，且命令名后确保有 ASCII 空格
-  // （Pi `_expandSkillCommand` 按 `indexOf(' ')` 切分技能名，紧接 `\n` 会破坏名解析）。
-  if (!cmdName.startsWith('skill:') || cmdName.length <= 'skill:'.length) return null;
-  const token = m[0];
-  const rest = body.slice(token.length);
-  const normalized = rest.startsWith(' ') ? body : rest ? `${token} ${rest}` : `${token} `;
-  return `${normalized}\n\n${seed}`;
+  const exhaustive: never = delivery.mode;
+  return exhaustive;
 }
 
 /** 本条文本是否「引擎自解析的斜杠命令」：必须是**命令形状**，不能只看 `startsWith('/')`。
@@ -533,7 +639,7 @@ export function isNativeSlashText(
   const m = NATIVE_SLASH_CMD_RE.exec(text.trimStart());
   if (!m) return false;
   const lower = m[1]!.toLowerCase();
-  if (knownCommands?.some((c) => (c.name ?? '').replace(/^\//, '').trim().toLowerCase() === lower)) {
+  if (knownCommands?.some((c) => normCommandName(c.name).toLowerCase() === lower)) {
     return true;
   }
   return !POSIX_ROOT_DIR_NAMES.has(lower);
@@ -572,10 +678,12 @@ export function skillReadInstruction(path: string, args: string): string {
 }
 
 /** `routeSlashPrompt` 的发送侧选项。
- *  `expandForFacts`：本条有工作区事实 / 待投递 seed 时为 true —— 原生 args 承载不了上下文，
- *  技能与本地模板命令改客户端**全文**展开成普通 prompt（冻结引擎恒忽略，见实现）。 */
+ *  - `expandForFacts`：本条有工作区事实 / 待投递 seed 时为 true —— 原生 args 承载不了上下文，
+ *    来源准入的文件型技能与本地模板命令改客户端**全文**展开成普通 prompt；
+ *  - `extraRoots`：多根会话的额外工作区根（供声明 `multiRootSkillSubdirs` 的引擎扫描）。 */
 export interface SlashRouteOptions {
   expandForFacts?: boolean;
+  extraRoots?: readonly string[];
 }
 
 /** 发送侧组合决策的结果（供 SessionManager 直接消费，主文件零新增分支）。 */
@@ -590,9 +698,10 @@ const SEED_USER_FIRST_ENGINES: ReadonlySet<EngineId> = new Set(['antigravity']);
 
 /**
  * 一次投递的「seed × 斜杠路由 × 原生斜杠」取舍（决策表单一直源）：
- * - 原生斜杠：保持 `/` 在行首；若引擎声明 `nativeSlashTrailingSeed` 且命令非控制类，
- *   则后置追加 seed（本条消费），否则原文透传、seed **保留**到下一条；
- * - text 路由：seed 折进同一载荷（本条消费）；
+ * - 原生斜杠：保持 `/` 在行首；若引擎声明 `nativeSlashTrailingSeed` 且命令满足对应策略
+ *   （`non-control`：非控制类；`skill-prefix`：仅 `/skill:<name>`），则后置追加 seed（本条消费），
+ *   否则原文透传、seed **保留**到下一条；
+ * - text 路由：seed 折进同一载荷（本条消费；`SEED_USER_FIRST_ENGINES` 如 agy 将展开正文置于 seed 之前）；
  * - command/skill 路由：保持 route、seed 保留（原生 args 不能承载上下文）；
  * - 普通文本：seed 前置（agy 当前用户消息前置）。
  */
@@ -609,7 +718,11 @@ export function planPromptDispatch(input: {
   if (route?.type === 'text') {
     return {
       seedAttached: !!seed,
-      engineText: seed ? `${seed}\n\n${route.text}` : route.text,
+      engineText: seed
+        ? SEED_USER_FIRST_ENGINES.has(input.engine)
+          ? `${route.text}\n\n${seed}`
+          : `${seed}\n\n${route.text}`
+        : route.text,
       route: null,
       expanded: true,
     };
@@ -637,8 +750,92 @@ export function planPromptDispatch(input: {
   };
 }
 
+/** 推送条目是否显式表明其为技能（`source === 'skill'`，或无 `source` 且以 `skill:` 前缀推送）。 */
+function isExplicitSkillPushed(pushed: RegistryCommandInfo | undefined): boolean {
+  if (!pushed) return false;
+  if (pushed.source?.trim().toLowerCase() === 'skill') return true;
+  return !pushed.source?.trim() && /^skill:.+/i.test(normCommandName(pushed.name));
+}
+
+/** 判定本地文件型技能/命令能否由客户端展开正文：
+ *  - 显式 `pushed.source` 按类别严格准入：`skill` 仅接受 `source === 'skill'`（或无 `source`）；
+ *    `command` 仅接受 `source === 'file'` / `'non-skill'`（或无 `source`），`builtin`/`extension`/`command`/`mcp`/`prompt`/`skill` 一律拒绝；
+ *  - `skill-prefix` 引擎（Pi）：已推送但既非 `skill:` 前缀也非 `source === 'skill'` 的裸名项属扩展/模板命令，
+ *    不得被同名 `.agents/skills` 顶替；
+ *  - 聚合型引擎（`hideAllScanned`，如 OMP）：聚合跨目录技能，仅在推送条目确认是技能（`source === 'skill'` 或 `skill:` 前缀）
+ *    时放行其回贴文件；因尚未扫描自身命令目录，不展开外来 `command` 文件（含 `source === 'file'`）；
+ *  - 其余引擎：正文必须来自本引擎或 `generic` 且通过 `visible()` 可见性检查。 */
+function registrySourceRank(entry: RegistryCommandInfo): number {
+  const src = entry.source?.trim().toLowerCase();
+  if (!src) return 3;
+  if (src === 'skill') return 4;
+  if (src === 'file') return 2;
+  if (src === 'non-skill') return 1;
+  return 0;
+}
+
+function pickRegistryEntry(
+  entries: readonly RegistryCommandInfo[] | undefined,
+  predicate: (entry: RegistryCommandInfo, normLower: string) => boolean,
+): RegistryCommandInfo | undefined {
+  if (!entries?.length) return undefined;
+  let best: RegistryCommandInfo | undefined;
+  let bestRank = Infinity;
+  for (const entry of entries) {
+    const normLower = normCommandName(entry.name).toLowerCase();
+    if (!normLower || !predicate(entry, normLower)) continue;
+    // 同名冲突按确定性等级择优：显式非 file/non-skill > non-skill > file > 无 source > skill（与输入顺序无关）。
+    const rank = registrySourceRank(entry);
+    if (rank < bestRank) {
+      best = entry;
+      bestRank = rank;
+      if (bestRank === 0) return best;
+    }
+  }
+  return best;
+}
+
+function localFileExpansionAllowed(
+  item: SlashItem,
+  engine: EngineId,
+  cwd: string,
+  pushed: RegistryCommandInfo | undefined,
+): boolean {
+  const policy = ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy;
+  const src = pushed?.source?.trim().toLowerCase();
+  if (item.kind === 'skill') {
+    if (src && src !== 'skill') return false;
+    if (pushed && policy.nativeSlashTrailingSeed === 'skill-prefix' && !isExplicitSkillPushed(pushed)) {
+      return false;
+    }
+  } else if (item.kind === 'command') {
+    if (src && src !== 'file' && src !== 'non-skill') return false;
+  } else {
+    return false;
+  }
+  if (policy.hideAllScanned) {
+    return item.kind === 'skill' && isExplicitSkillPushed(pushed);
+  }
+  if (item.engine !== engine && item.engine !== 'generic') return false;
+  const dirs = cwd ? projectDirs(cwd) : [];
+  return visible(item, engine, dirs[dirs.length - 1]);
+}
+
+async function safeReadCommandBody(path: string): Promise<string | undefined> {
+  try {
+    return await readCommandBody(path);
+  } catch (err) {
+    log.warn('slash', 'failed to read command/skill body for expansion', {
+      path,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return undefined;
+  }
+}
+
 /**
- * 发送侧斜杠路由 — 引擎侧不解析斜杠文本时由客户端补齐执行语义：
+ * 发送侧斜杠路由 — 引擎侧不解析斜杠文本、或需要随同轮交付工作区事实 / 待投递 `contextSeed` 时，
+ * 由客户端补齐执行语义：
  * - opencode command → 原生 POST /session/{id}/command（调用方走 adapter.command）；
  * - opencode skill → 同样走 command 端点（opencode 把技能聚合为服务端命令，
  *   模板 = 技能全文 + base dir 提示，且有权限门 — 优于客户端文本展开）；
@@ -655,14 +852,15 @@ export function planPromptDispatch(input: {
  * **同名的抢占次序（U1 收口）**：引擎注册表命中**优先于同名通用技能**（`visible()`
  * 对 dsh/… 放行 `engine==='generic'`，故 `~/.agents/skills/feedback/SKILL.md` 存在时
  * 旧次序会把 `/feedback` 路由成「读技能文件」文本，永远进不了 `commands/execute`）。
- * **唯一例外（条目级、前向兼容）**：有工作区事实 / 待投递 seed（`expandForFacts`）时，
- * 命中的注册表条目**自身被标注为技能**（`source === 'skill'`）才让本地技能条目优先 ——
- * 原生 command 的 args 承载不了上下文，否则该轮既无事实也无技能正文。opencode v2.1.3
- * 实测 `GET /api/command` 的 `Command.Info` 只有 name/description（无 `source`；技能在
- * 独立 `/api/skill`），故真实 wire 上不命中；常规命令/内置命令（`source` 缺省，如 dsh 的
- * `/feedback`）一律继续抢占，不得被同名通用技能降级成文本。
+ * **例外（条目级）**：有工作区事实 / 待投递 seed（`expandForFacts`）时：
+ *   · **非原生技能分支**：要求注册表条目显式标注 `source === 'skill'` **且** 本地技能通过
+ *     `listSlashItems` 可见性准入，才让本地技能全文优先；常规命令（`source` 缺省或非 `'skill'`，
+ *     如 dsh 的 `/feedback`、opencode v2.1.3 常规命令）一律继续 U1 抢占；
+ *   · **原生分支与非原生本地命令分支**：允许未上报 `source` 的旧 wire，但明示不匹配 `source`
+ *     （如 `builtin`/`extension`/`command`/`mcp`/`prompt`）、`hideAllScanned`/`skill-prefix`
+ *     引擎的裸名推送项以及未通过可见性准入的跨引擎文件一律拒绝展开，确保常规命令不被顶替。
  * 本地**文件型命令**（`kind==='command'`）：无事实/seed 时保持原有「带 `path` 返回
- * command」语义（服务端清单缺项时由 opencode 客户端展开兜底）；有事实/seed 时改客户端
+ * command」语义（服务端清单缺项时由 opencode 客户端展开兜底）；有事实/seed 且来源准入时改客户端
  * 模板展开 —— 原生 args 同样承载不了上下文。两个能力面各管一段，判据全部走能力面单一真源
  * （契约 311：禁止按引擎名硬编码；契约 282：「无此能力」不得靠猜）：
  *   · `commandCatalog`     —— 有没有**可读的命令目录**（探针面：本端确实读到了引擎注册表）；
@@ -672,9 +870,8 @@ export function planPromptDispatch(input: {
  *
  * @param engineCommands 该会话最近一次 `commands.update` 的引擎命令清单（主进程
  *   `runtimeSnaps.commands`）。缺省 = 本端尚未拿到注册表 → 回落「原样透传」。
- * @param opts 发送侧选项（`expandForFacts`）：有工作区事实 / 待投递 seed 时把技能与
- *   本地模板命令改成**客户端全文展开**（原生 args 承载不了上下文）；注册表条目自身
- *   是技能时让本地技能优先。缺省 = 既有形态逐字不变。
+ * @param opts 发送侧选项（`expandForFacts` / `extraRoots`）：有工作区事实 / 待投递 seed 时
+ *   把来源准入的文件型技能与本地模板命令改成**客户端全文展开**。缺省 = 既有形态逐字不变。
  */
 export async function routeSlashPrompt(
   cwd: string,
@@ -685,33 +882,85 @@ export async function routeSlashPrompt(
 ): Promise<SlashRoute | null> {
   // 原生 args 不能承载工作区上下文：有事实/seed 时改客户端全文展开。
   const expandForFacts = opts?.expandForFacts === true;
-  // 名字字符类含 '/'（opencode 子路径命令 sub/cmd）与 ':'（claude 命名空间）。
-  const m = /^\/([A-Za-z0-9][\w:./-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const extraRoots = opts?.extraRoots?.length ? [...opts.extraRoots] : [];
+  // 名字字符类支持 Unicode + 下划线（与 NATIVE_SLASH_CMD_RE 同源），并含 '/'（opencode 子路径）与 ':'（claude 命名空间）。
+  const m = /^\/([\p{L}\p{N}_][\p{L}\p{N}_:./-]*)(?:\s+([\s\S]*))?$/u.exec(text.trim());
   if (!m) return null;
   const name = m[1]!.toLowerCase();
   const args = (m[2] ?? '').trim();
   if (NATIVE_SLASH_ENGINES.has(engine)) {
-    // 引擎自解析斜杠：**引擎自己的命令**（推送目录/本引擎目录）透传；应用扫描项
-    // （generic 等引擎原生不保证加载的项）走客户端原生通道。判据 = 是否在引擎命令
-    // 目录里 + 能力面是否提供对应原生方法（不按引擎名硬编码）。
-    const nativeItems = await listSlashItems(cwd, engine, engineCommands ? [...engineCommands] : undefined);
-    const nativeItem = nativeItems.find((it) => it.name.toLowerCase() === name);
-    if (!nativeItem || nativeItem.kind === 'builtin') return null;
-    const pushed = engineCommands?.some((c) => (c.name ?? '').replace(/^\//, '').trim().toLowerCase() === name);
-    if (pushed) return null; // 引擎自己的命令 → 原样透传（引擎展开）
-    if (nativeItem.kind === 'skill') {
-      if (expandForFacts) {
-        return { type: 'text', text: buildSkillExpansionText(nativeItem.path, await readCommandBody(nativeItem.path), args) };
+    const delivery = nativeSlashSeedDeliveryFor(engine, text);
+    // 控制/维护命令（如 /compact、/clear）或非原生命令形状（如多段 POSIX 路径）永不走客户端技能/命令展开。
+    if (delivery.kind === 'defer') return null;
+    const isSkillPrefixEngine =
+      (ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy).nativeSlashTrailingSeed === 'skill-prefix';
+    // 精确匹配优先于 `skill:` 双向别名（避免裸名 `{ name: 'foo' }` 抢先遮蔽 `{ name: 'skill:foo', source: 'skill' }`）。
+    const exactPushed = pickRegistryEntry(engineCommands, (_c, normLower) => normLower === name);
+    let aliasPushed: RegistryCommandInfo | undefined;
+    if (!exactPushed && engineCommands?.length) {
+      if (name.startsWith('skill:')) {
+        // 统一走 pickRegistryEntry（禁止被无 source 同名项抢先遮蔽 builtin/command；并禁止内建控制命令误配 /skill:compact）。
+        const candidate = pickRegistryEntry(
+          engineCommands,
+          (_c, pushedName) => `skill:${pushedName}` === name && !NATIVE_SLASH_CONTROL_COMMANDS.has(pushedName),
+        );
+        const src = candidate?.source?.trim().toLowerCase();
+        // `skill-prefix` 引擎（如 Pi）的裸名无 source 条目不是 `/skill:<name>` 技能，不得短路成原生透传。
+        if (candidate && (src === 'skill' || (!src && !isSkillPrefixEngine))) aliasPushed = candidate;
+      } else {
+        const candidate = pickRegistryEntry(engineCommands, (_c, pushedName) => pushedName === `skill:${name}`);
+        const src = candidate?.source?.trim().toLowerCase();
+        if (candidate && (!src || src === 'skill')) aliasPushed = candidate;
       }
+    }
+    // 与 isNativeSlashText 对齐：POSIX 根目录名仅在精确命中注册表时按命令处理。
+    if (POSIX_ROOT_DIR_NAMES.has(name) && !exactPushed) return null;
+    // `skill-prefix` 引擎（如 Pi）只认 `/skill:<name>`，裸名反向命中不得短路成原生透传（否则无 seed 时裸 `/foo` 被当普通文本）。
+    const pushed = exactPushed ?? (aliasPushed && (name.startsWith('skill:') || !isSkillPrefixEngine) ? aliasPushed : undefined);
+    const pushedForGate = exactPushed ?? aliasPushed;
+    // 命中原生后置策略的已推送命令继续透传；其余来源准入且有非空正文的文件型技能/命令统一展开。
+    const nativeItems = await listSlashItems(
+      cwd,
+      engine,
+      engineCommands ? [...engineCommands] : undefined,
+      undefined,
+      extraRoots,
+    );
+    const pushedSrc = pushedForGate?.source?.trim().toLowerCase();
+    const matchExact = (predicate?: (it: SlashItem) => boolean): SlashItem | undefined =>
+      nativeItems.find((it) => it.name.toLowerCase() === name && (!predicate || predicate(it)));
+    const matchSkillAlias = (): SlashItem | undefined =>
+      nativeItems.find((it) => it.kind === 'skill' && `skill:${it.name.toLowerCase()}` === name);
+    const nativeItem =
+      pushedSrc === 'skill'
+        ? (matchExact((it) => it.kind === 'skill') ?? matchSkillAlias() ?? matchExact())
+        : pushedSrc === 'file' || pushedSrc === 'command' || pushedSrc === 'prompt' || pushedSrc === 'non-skill'
+          ? (matchExact((it) => it.kind === 'command') ?? matchExact())
+          : (matchExact() ?? matchSkillAlias());
+    if (!nativeItem || nativeItem.kind === 'builtin') return null;
+    const expandNativeFile =
+      expandForFacts &&
+      (delivery.kind === 'expand' || !pushed) &&
+      localFileExpansionAllowed(nativeItem, engine, cwd, pushedForGate);
+    if (nativeItem.kind === 'skill') {
+      if (expandNativeFile) {
+        const body = await safeReadCommandBody(nativeItem.path);
+        if (body) return { type: 'text', text: buildSkillExpansionText(nativeItem.path, body, args) };
+        if (!pushed) return null;
+      }
+      if (pushed) return null;
       if (capabilityOf(engine, 'nativeSkillPrompt')?.state === 'native') {
         return { type: 'skill', name: nativeItem.name, path: nativeItem.path, args };
       }
       return null;
     }
     if (nativeItem.kind === 'command') {
-      if (expandForFacts && nativeItem.path) {
-        return { type: 'text', text: substituteArgs(await readCommandBody(nativeItem.path), args) };
+      if (expandNativeFile && nativeItem.path) {
+        const body = await safeReadCommandBody(nativeItem.path);
+        if (body) return { type: 'text', text: substituteArgs(body, args) };
+        if (!pushed) return null;
       }
+      if (pushed) return null;
       if (capabilityOf(engine, 'nativeSlashCommand')?.state === 'native') {
         return { type: 'command', name: nativeItem.name, args, path: nativeItem.path };
       }
@@ -719,43 +968,61 @@ export async function routeSlashPrompt(
     }
     return null;
   }
-  const items = await listSlashItems(cwd, engine);
-  const item = items.find((it) => it.name.toLowerCase() === name);
-  // 注册表抢占：只在「本地没有同名**文件型命令**」时生效（见函数头抢占次序）。
-  // **条目级例外（前向兼容，生产当前不可达）**：只有命中的注册表条目自身被标注为技能
-  // （`source === 'skill'`）时，才让本地技能优先 —— 该轮既要有工作区事实又要有技能正文，
-  // 而原生 command 的 args 承载不了上下文。opencode v2.1.3 实测 `GET /api/command` 的
-  // `Command.Info` 只有 name/description（无 `source`；技能在独立 `/api/skill`），故真实
-  // wire 上不会命中此分支；常规命令/内置命令（`source` 缺省，如 dsh 的 `/feedback`）一律
-  // 继续 U1 抢占 —— 否则同名通用技能会把真实命令永远挡在 `commands/execute` 之外。
-  const registryHit =
-    (!item || item.kind !== 'command') &&
-    engineCommands?.length &&
+  const items = await listSlashItems(cwd, engine, undefined, undefined, extraRoots);
+  const canDispatchRegistryCommand =
     capabilityOf(engine, 'commandCatalog')?.state !== 'unsupported' &&
-    capabilityOf(engine, 'nativeSlashCommand')?.state === 'native'
-      ? engineCommands.find((c) => (c.name ?? '').replace(/^\//, '').trim().toLowerCase() === name)
-      : undefined;
-  const registrySkillHit = expandForFacts && item?.kind === 'skill' && registryHit?.source === 'skill';
+    capabilityOf(engine, 'nativeSlashCommand')?.state === 'native';
+  const registryEntry = canDispatchRegistryCommand
+    ? pickRegistryEntry(engineCommands, (_c, normLower) => normLower === name)
+    : undefined;
+  const registrySrc = registryEntry?.source?.trim().toLowerCase();
+  const item =
+    registrySrc === 'skill'
+      ? (items.find((it) => it.name.toLowerCase() === name && it.kind === 'skill') ??
+        items.find((it) => it.name.toLowerCase() === name))
+      : registrySrc === 'command' || registrySrc === 'file' || registrySrc === 'prompt' || registrySrc === 'non-skill'
+        ? (items.find((it) => it.name.toLowerCase() === name && it.kind === 'command') ??
+          items.find((it) => it.name.toLowerCase() === name))
+        : items.find((it) => it.name.toLowerCase() === name);
+  // 注册表抢占：只在「本地没有同名**文件型命令**」时生效（见函数头抢占次序）。
+  // **条目级例外**：`source === 'skill'` 且本地技能已通过 `listSlashItems` 可见性准入才让位；
+  // 常规命令（`source` 缺省或非 `'skill'`）继续 U1 抢占，防止真实命令被本地正文劫持。
+  const registryHit = !item || item.kind !== 'command' ? registryEntry : undefined;
+  const registrySkillHit =
+    expandForFacts && item?.kind === 'skill' && registryHit?.source?.trim().toLowerCase() === 'skill';
   if (registryHit && !registrySkillHit) {
-    return { type: 'command', name: registryHit.name.replace(/^\//, '').trim(), args };
+    return { type: 'command', name: normCommandName(registryHit.name), args };
   }
   if (item) {
     if (item.kind === 'command') {
-      // 有事实/seed：模板客户端全文展开（原生 args 承载不了上下文，与文本兜底同一实现）。
-      if (expandForFacts && item.path) {
-        return { type: 'text', text: substituteArgs(await readCommandBody(item.path), args) };
+      // 有事实/seed 且来源准入：模板客户端全文展开；常规注册表命令不被同名文件顶替。
+      if (expandForFacts) {
+        if (item.path && localFileExpansionAllowed(item, engine, cwd, registryEntry)) {
+          const body = await safeReadCommandBody(item.path);
+          if (body) return { type: 'text', text: substituteArgs(body, args) };
+        }
+        if (registryEntry) {
+          return { type: 'command', name: normCommandName(registryEntry.name), args };
+        }
+        return null;
       }
       // native 集 {opencode,dsh}；dsh 无本地 prompts/commands 扫描根，此分支对其不可达。
       if (capabilityOf(engine, 'nativeSlashCommand')?.state === 'native') {
         return { type: 'command', name: item.name, args, path: item.path };
       }
-      return { type: 'text', text: substituteArgs(await readCommandBody(item.path), args) };
+      const body = await safeReadCommandBody(item.path);
+      return body ? { type: 'text', text: substituteArgs(body, args) } : null;
     }
     if (item.kind !== 'skill') return null;
     // 有事实/seed：技能内联**全文**（原生 promptSkill / 服务端 command 的 args 承载不了
     // 上下文；只发「读文件」指针又会让模型多一跳，用户现场正是「模型读不到」）。
     if (expandForFacts) {
-      return { type: 'text', text: buildSkillExpansionText(item.path, await readCommandBody(item.path), args) };
+      const body = await safeReadCommandBody(item.path);
+      if (body) return { type: 'text', text: buildSkillExpansionText(item.path, body, args) };
+      if (registryEntry) {
+        return { type: 'command', name: normCommandName(registryEntry.name), args };
+      }
+      return null;
     }
     if ((ENGINE_MANIFESTS[engine].slashPolicy as SlashEnginePolicy).skillCommandDispatch) {
       return { type: 'command', name: item.name, args, path: item.path, skill: true };
@@ -780,20 +1047,17 @@ export async function readCommandBody(path: string): Promise<string> {
   return (fm ? raw.slice(fm[0].length) : raw).trim();
 }
 
-/** 参数代入：$ARGUMENTS 整串、$1..$9 空白分词；模板无占位符且带参时追加到末尾。
- *  导出给 OpencodeAdapter 的服务端缺项兜底展开共用。 */
+/** 参数代入：$ARGUMENTS 整串、$1..$9 空白分词（单遍扫描，防用户输入中的 `$1` 被二次替换）；
+ *  模板无占位符且带参时追加到末尾。导出给 OpencodeAdapter 的服务端缺项兜底展开共用。 */
 export function substituteArgs(body: string, args: string): string {
   const words = args ? args.split(/\s+/) : [];
   let used = false;
-  let out = body.replace(/\$ARGUMENTS/g, () => {
+  let out = body.replace(/\$ARGUMENTS|\$([1-9])/g, (match, d?: string) => {
     used = true;
-    return args;
-  });
-  out = out.replace(/\$([1-9])/g, (_, d: string) => {
-    used = true;
+    if (match === '$ARGUMENTS') return args;
     return words[Number(d) - 1] ?? '';
   });
-  if (!used && args) out += `\n\n${args}`;
+  if (!used && args) out = out ? `${out}\n\n${args}` : args;
   return out;
 }
 

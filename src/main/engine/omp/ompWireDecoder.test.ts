@@ -118,6 +118,42 @@ describe('ompWireDecoder (pure wire -> CanonicalFrame)', () => {
     }
   });
 
+  it('decodes available_commands_update via commandInfoFrom (blacklist, hint, description omission, and source)', () => {
+    const frames = decodeOmpWireRecord(
+      {
+        type: 'available_commands_update',
+        commands: [
+          { name: 'model', description: 'Switch model', input: { hint: '[model]' }, source: 'builtin' },
+          { name: 'share', description: 'Blacklisted', source: 'builtin' },
+          { name: 'skill:deploy', input: { hint: 'env' }, source: 'skill' },
+          { name: 'padded-src', source: ' skill ' },
+          { name: 'ws-only-src', source: '   ' },
+          { name: 'num-src', source: 42 },
+          { name: 'bare-empty', source: '' },
+        ],
+      },
+      { turnId: 1 },
+    );
+    expect(frames).toEqual([
+      {
+        kind: 'commands.update',
+        commands: [
+          { name: 'model', description: 'Switch model', hint: '[model]', source: 'builtin' },
+          { name: 'skill:deploy', hint: 'env', source: 'skill' },
+          { name: 'padded-src', source: 'skill' },
+          { name: 'ws-only-src' },
+          { name: 'num-src' },
+          { name: 'bare-empty' },
+        ],
+      },
+    ]);
+    const decodedCmds = frames[0]?.kind === 'commands.update' ? frames[0].commands : [];
+    expect('source' in decodedCmds[3]!).toBe(false);
+    expect('source' in decodedCmds[4]!).toBe(false);
+    expect('source' in decodedCmds[5]!).toBe(false);
+    expect(validateCanonicalFrame(frames[0]!)).toEqual({ ok: true });
+  });
+
   it('decodes all real recorded omp wire.jsonl fixtures into schema-valid CanonicalFrames', () => {
     expect(existsSync(OMP_SNAPSHOT_ROOT)).toBe(true);
     const scenarios = readdirSync(OMP_SNAPSHOT_ROOT, { withFileTypes: true })

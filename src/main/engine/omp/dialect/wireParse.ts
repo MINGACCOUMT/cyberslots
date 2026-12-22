@@ -232,10 +232,13 @@ export function commandInfoFrom(item: Record<string, unknown>): SlashCommandInfo
   const description = str(item.description);
   const input = isRecord(item.input) ? item.input : undefined;
   const hint = input ? str(input.hint) : undefined;
+  const rawSource = str(item.source)?.trim();
+  const source = rawSource ? rawSource : undefined;
   return {
     name,
     ...(description !== undefined ? { description } : {}),
     ...(hint !== undefined ? { hint } : {}),
+    ...(source !== undefined ? { source } : {}),
   };
 }
 
