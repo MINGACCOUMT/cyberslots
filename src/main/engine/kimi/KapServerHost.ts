@@ -272,8 +272,9 @@ export class KapServerHost {
    *   ② 远端目录水合（`rpcHandler` 的 `models.labels` 与思考档位兜底 ——
    *      手机端不持引擎目录，见契约 260）。
    *  失败返回上一次成功值（无则空表）：调用方按「引擎未声明」处理，绝不猜值。
+   *  `throwOnError=true` 时改为上抛，供设置管理面进入失败重试而非误判真实空目录。
    *  force = true 绕过 60s TTL（全局目录变更/重连），并发请求 single-flight。 */
-  async fetchModelCatalog(force = false): Promise<KimiCatalogModel[]> {
+  async fetchModelCatalog(force = false, throwOnError = false): Promise<KimiCatalogModel[]> {
     // force = 全局目录变更/重连：绕过 60s TTL。并发 force 调用（N 个适配器收到
     // 同一 __global__ 帧）由 single-flight 合并成一次 GET。
     if (!force && this.catalogCache && Date.now() - this.catalogCache.at < CATALOG_TTL_MS) {
@@ -293,6 +294,9 @@ export class KapServerHost {
     if (force) this.catalogForceInFlight = request;
     try {
       return await request;
+    } catch (err) {
+      if (throwOnError) throw err;
+      return this.catalogCache?.entries ?? [];
     } finally {
       if (this.catalogInFlight === request) this.catalogInFlight = undefined;
       if (this.catalogForceInFlight === request) this.catalogForceInFlight = undefined;
@@ -306,27 +310,20 @@ export class KapServerHost {
         headers: { Authorization: `Bearer ${info.token}` },
         signal: AbortSignal.timeout(10_000),
       });
+      if (!res.ok) throw new Error(`Kimi model catalog request failed (${res.status})`);
       // 裸数组回包（无信封）：直接交给解析（parseCatalogItems 两形态都收）。
-      if (res.ok) {
-        const body = (await res.json()) as unknown[] | { code?: number; data?: unknown };
-        const entries = Array.isArray(body)
-          ? parseCatalogItems(body)
-          : body.code === 0
-            ? parseCatalogItems(body.data)
-            : [];
-        // 代次守卫（同 OpencodeServerHost.getCatalog 的 catalogCache.gen）：fetch
-        // 在途期间 host 可能换代（空闲 stop/换 home/子进程退出）—— 旧 server 的
-        // 目录不得写进新代次缓存（新 CLI/供应商的档位与展示名会错挂），也不得
-        // 凭旧响应刷新 TTL。换代后 invalidateCatalog 已清缓存，此处返回空表即
-        // 「引擎未声明」，下一次调用对新 server 重新拉。
-        if (info !== this.info) return [];
-        this.catalogCache = { at: Date.now(), entries };
-        return entries;
+      const body = (await res.json()) as unknown[] | { code?: number; data?: unknown };
+      if (!Array.isArray(body) && body.code !== 0) {
+        throw new Error(`Kimi model catalog returned code ${String(body.code)}`);
       }
-      return this.catalogCache?.entries ?? [];
+      const entries = Array.isArray(body) ? parseCatalogItems(body) : parseCatalogItems(body.data);
+      // 代次守卫：在途期间 host 换代后，旧 server 的目录不得写进新代次缓存。
+      if (info !== this.info) throw new Error('Kimi model catalog request superseded by host restart');
+      this.catalogCache = { at: Date.now(), entries };
+      return entries;
     } catch (err) {
       log.warn('host.kap', 'model catalog fetch failed', { detail: err instanceof Error ? err.message : String(err) });
-      return this.catalogCache?.entries ?? [];
+      throw err;
     }
   }
 

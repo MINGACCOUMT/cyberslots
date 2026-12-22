@@ -8,7 +8,7 @@
 import type { EngineCliPlanReading } from '../engineCliReadings';
 import type { EngineTier } from '../engineTiers';
 import type { ToolTerminalSemantics, SubagentTranscriptFileLayout } from '../engineCapabilities';
-import type { HiddenModelField, ModelVisibilitySpec } from '../modelCatalog';
+import type { ModelVisibilitySpec } from '../modelCatalog';
 import type { ModelSwitchEffect } from '../modelSwitchEffect';
 import type { PermissionSwitchEffect } from '../permissionSwitchEffect';
 import type { RaceRoleMode } from '../race';
@@ -66,7 +66,8 @@ export interface SlashEnginePolicy {
    *  追加到斜杠命令之后（保持 `/` 在行首，避免切号/转 worktree/跨引擎后首条任务指令失忆）：
    *  - `'non-control'`：除会话控制/维护命令（`/compact`、`/clear` 等）外均追加 `\n\n${seed}`；
    *  - `'skill-prefix'`：仅 `/skill:<name>` 后置追加并在缺空格时补 ASCII 空格；
-   *  - 缺省：保留 seed 到下一条非斜杠消息。 */
+   *  - 缺省：来源准入的文件型技能/命令由路由层展开并折入 seed；无本地正文的
+   *    内建命令与控制/维护命令保留 seed 到下一条非斜杠消息。 */
   readonly nativeSlashTrailingSeed?: NativeSlashTrailingSeedMode;
 }
 
@@ -167,7 +168,6 @@ export interface EngineManifest<Id extends EngineId = EngineId> {
   readonly antigravityAccountPool?: boolean;
   readonly stripsModelPrefix: boolean;
   readonly canonicalizesModelId: boolean;
-  readonly hiddenModelField?: HiddenModelField;
   readonly modelVisibilitySpec?: ModelVisibilitySpec;
 
   // 子代理 / 侧聊 / 赛马 / UI / CLI 规格

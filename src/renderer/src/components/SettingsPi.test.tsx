@@ -21,6 +21,7 @@ import { resetPiCatalogLoaderForTest } from '../store/piCatalogLoader';
 import { resetPiCatalogRevision } from '../store/piCatalogRevision';
 import { zh } from '../i18n/domains/settings';
 import { PiConfigCard } from './SettingsPi';
+import { EngineModelVisibility } from './SettingsModelVisibility';
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -88,7 +89,7 @@ function ConfigHarness({
       }
     });
   }, [refreshTracked, onApplied]);
-  return <PiConfigCard snap={snap.pi} onSnap={setSnap} />;
+  return <><PiConfigCard snap={snap.pi} onSnap={setSnap} /><EngineModelVisibility engine="pi" /></>;
 }
 
 const snapWithModels: PiConfigSnapshot = {
@@ -124,8 +125,9 @@ describe('PiConfigCard', () => {
   }
 
   it('★ 展示安装版本、CLI 路径与模型目录计数', async () => {
+    useChatStore.setState({ piModels: snapWithModels.models as never });
     await act(async () => {
-      root.render(<PiConfigCard snap={snapWithModels} />);
+      root.render(<><PiConfigCard snap={snapWithModels} /><EngineModelVisibility engine="pi" /></>);
     });
     await expandGroup('anthropic');
     const text = container.textContent ?? '';
@@ -334,7 +336,7 @@ describe('PiConfigCard', () => {
       vi.fn().mockResolvedValue({ models: [], error: 'new path probe failed' });
     useChatStore.setState({ piModels: snapWithModels.models as never });
     await act(async () => {
-      root.render(<PiConfigCard snap={{ installed: true, version: '1.4.0' }} />);
+      root.render(<><PiConfigCard snap={{ installed: true, version: '1.4.0' }} /><EngineModelVisibility engine="pi" /></>);
     });
     // 挂载时的非 force 加载会因已有缓存短路；这里走显式刷新（force）制造本次失败。
     const refresh = container.querySelector('button[aria-label="刷新模型目录"]') as HTMLButtonElement;
@@ -350,7 +352,7 @@ describe('PiConfigCard', () => {
     expect(text).toContain('new path probe failed');
   });
 
-  it('★ 模型展示管理：提示用 piHideHint，点眼睛发 piHiddenModelsDelta 增量，隐藏项仍在列表里', async () => {
+  it('★ 模型展示管理：共享提示，点眼睛发 piHiddenModelsDelta 增量，隐藏项仍在列表里', async () => {
     const saveSettings = vi.fn().mockResolvedValue(undefined);
     const twoModels: PiConfigSnapshot = {
       ...snapWithModels,
@@ -368,13 +370,14 @@ describe('PiConfigCard', () => {
     };
     useChatStore.setState({
       settings: { language: 'zh', piCliPath: '', piHiddenModels: ['anthropic/claude-sonnet-4'] } as never,
+      piModels: twoModels.models,
       saveSettings,
     } as never);
     await act(async () => {
-      root.render(<PiConfigCard snap={twoModels} />);
+      root.render(<EngineModelVisibility engine="pi" />);
     });
     const text = container.textContent ?? '';
-    expect(text).toContain(zh.piHideHint);
+    expect(text).toContain(zh.mvHint);
     expect(text).toContain(zh.mvShown.replace('{a}', '1').replace('{b}', '2'));
 
     await expandGroup('anthropic');

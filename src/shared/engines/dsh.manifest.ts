@@ -27,6 +27,7 @@ export const DSH_MANIFEST = {
   usesDshCatalog: true,
   stripsModelPrefix: true,
   canonicalizesModelId: false,
+  modelVisibilitySpec: { field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },
   subagentModelSyntax: 'default',
   readOnlySpec: { enforcement: 'os-sandbox', guarantee: 'hard', requiresTurnGuard: true, disclosures: ['windows-partial'] },
   raceReadOnlyMode: { permissionMode: 'auto', planMode: false },

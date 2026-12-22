@@ -507,10 +507,10 @@ export class SessionManager implements SessionPort {
   }
 
   /** kimi KAP 目录（server 级共享缓存，见 `KapServerHost.fetchModelCatalog`）。
-   *  目录水合**一次调用**同时取展示名与思考档位（手机端不持引擎目录）；
-   *  桌面侧不经过这里 —— 它消费会话事件里的 `models.update.catalog` 载荷。 */
-  kimiCatalog(): Promise<KimiCatalogModel[]> {
-    return fetchKimiCatalog(this.kapHost);
+   *  目录水合同时取展示名与思考档位；会话优先消费 `models.update.catalog`，
+   *  双端设置页经本方法读取同一份 server 目录。`throwOnError=true` 用于管理面失败重试。 */
+  kimiCatalog(force = false, throwOnError = false): Promise<KimiCatalogModel[]> {
+    return fetchKimiCatalog(this.kapHost, force, throwOnError);
   }
 
   /** 引擎运行时目录 → 指定模型的思考档位值域与默认档（远程手机端选择器

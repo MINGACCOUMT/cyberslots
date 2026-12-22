@@ -438,6 +438,16 @@ export function registerEngineIpc({
     }
     return cat;
   });
+  // Kimi KAP 运行时目录：config 未声明的模型也由主进程补齐；失败交给渲染层保留重试态。
+  handle(IPC.kimiCatalogGet, async (_e, force?: boolean) => {
+    const models = await sessions.kimiCatalog(!!force, true);
+    const labels: Record<string, string> = {};
+    for (const m of models) {
+      if (m.model && m.displayName) labels[m.model] = m.displayName;
+    }
+    if (Object.keys(labels).length > 0) persistBootstrapDisplayEntry('kimi', engineConfigProbeOpts(settings.get()), labels);
+    return models;
+  });
   // omp 模型目录 — 主进程代理 `omp models --json`，进程级缓存（force = 重拉）。
   // 注意：fast 路径（--no-extensions）只含静态模型，会丢 codebuddy 等运行时扩展。
   // 如果 renderer 端发现"已知运行时 provider 缺失"，应 force=true 重拉一次 full 路径。

@@ -632,9 +632,7 @@ export interface MobileOnlyTranslations {
   mvEntryLabel: string;
   mvReadOnly: string;
   mvCurrentModelNote: string;
-  ocHideHint: string;
-  ompHideHint: string;
-  piHideHint: string;
+  mvHint: string;
   ocSearchModel: string;
   ocNoMatch: string;
   /** 清空搜索框（**不可**复用 `close`：同屏两个「关闭」会让读屏用户无法分辨）。 */

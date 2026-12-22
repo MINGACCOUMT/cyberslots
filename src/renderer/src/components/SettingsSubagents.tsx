@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pencil, Plus, RotateCcw, Settings2, X } from 'lucide-react';
 
-import { ENGINE_LABELS, type CodexCatalogModel, type EngineConfigsSnapshot, type EngineId, type KimiConfigModel, type OmpCatalog, type OpencodeCatalog, type SubagentRole } from '@shared/types';
+import { ENGINE_LABELS, type CodexCatalogModel, type EngineConfigsSnapshot, type EngineId, type KimiCatalogModel, type KimiConfigModel, type OmpCatalog, type OpencodeCatalog, type SubagentRole } from '@shared/types';
 import { engineSubagentModelCatalog, type SubagentModelCatalogKind } from '@shared/engines';
 import { isValidSubagentModel, subagentCapability } from '@shared/subagentCapabilities';
 import {
@@ -20,6 +20,7 @@ import {
   type ModelOption,
 } from '@shared/modelCatalog';
 import { useChatStore } from '../store/chatStore';
+import { useKimiRuntimeCatalog } from '../hooks/useEngineCatalogs';
 import OverlaySurface from './OverlaySurface';
 import { Tip } from './Tip';
 import { SettingInfoTip } from './SettingRow';
@@ -64,6 +65,7 @@ function buildSubagentEffectiveOptions(
     hidden: readonly string[];
     current: string;
     inheritLabel: string;
+    kimiCatalog?: readonly KimiCatalogModel[];
     kimiProviders?: readonly { id: string; models: readonly KimiConfigModel[] }[];
   },
 ): ModelOption[] {
@@ -78,6 +80,7 @@ function buildSubagentEffectiveOptions(
     dshCatalog: null,
     piModels: [],
     antigravityModels: [],
+    kimiCatalog: ctx.kimiCatalog,
     settings: undefined,
     lang: ctx.lang,
   }).filter((o) => o.value !== 'inherit' && isValidSubagentModel(engine, o.value));
@@ -85,6 +88,7 @@ function buildSubagentEffectiveOptions(
     engine,
     ompCatalog: ctx.ompCatalog ?? null,
     opencodeCatalog: ctx.ocCatalog ?? null,
+    kimiCatalog: ctx.kimiCatalog,
     kimiProviders: ctx.kimiProviders,
   });
   return buildEffectiveModelOptions({
@@ -100,6 +104,8 @@ function buildSubagentEffectiveOptions(
           codexCatalog: ctx.codexCatalog ?? undefined,
           ompCatalog: ctx.ompCatalog,
           opencodeCatalog: ctx.ocCatalog,
+          kimiCatalog: ctx.kimiCatalog ? [...ctx.kimiCatalog] : undefined,
+          kimiModels: ctx.kimiProviders?.flatMap((p) => p.models),
           claudeLabels: ctx.claudeLabels,
           lang: ctx.lang,
         }),
@@ -317,14 +323,15 @@ export function SubagentRolesCard({ engine }: { engine: EngineId }): JSX.Element
 }
 
 /** kimi KAP 统一子代理模型卡：全局作用域，force 与 models 互斥。
- *  `snap` 由设置页 `EnginePane` 传入（本页刚读到的引擎配置快照）—— kimi 的模型 id 是
- *  config.toml 的用户别名（可无 `/`，如 `GLM 5.3`），provider 只能来自 `[providers.<id>]`
- *  分组；没有快照就只能平铺别名（与对话内模型列表分叉，2026-10-28 用户实测报告）。 */
+ *  `snap` 由设置页 `EnginePane` 传入（本页刚读到的引擎配置快照）。Kimi 候选合并
+ *  config.toml 用户别名与 KAP 运行时目录；provider 来自 config 分组或 KAP 权威字段，
+ *  config 别名展示语义优先，隐藏过滤与当前值保留走同一共享实现。 */
 export function KimiSubagentCard({ snap }: { snap?: EngineConfigsSnapshot | null } = {}): JSX.Element {
   const t = useT();
   const settings = useChatStore((s) => s.settings);
   const saveSettings = useChatStore((s) => s.saveSettings);
   const kimiModels = useChatStore((s) => s.kimiModels);
+  const kimiCatalog = useKimiRuntimeCatalog();
   const lang = useChatStore((s) => s.settings?.language ?? 'zh');
   const applyPending = useChatStore((s) => s.subagentApply.kimi ?? 0);
   const applyDegraded = useChatStore((s) => s.subagentApplyDegraded.kimi);
@@ -335,9 +342,10 @@ export function KimiSubagentCard({ snap }: { snap?: EngineConfigsSnapshot | null
     ompCatalog: undefined,
     claudeLabels: undefined,
     lang,
-    hidden: [],
+    hidden: hiddenModelSlugs(settings, 'kimi'),
     current: cfg.model,
     inheritLabel: t('subagentFollowMain'),
+    kimiCatalog,
     kimiProviders: snap?.kimi.providers?.length
       ? snap.kimi.providers
       : kimiModels.length

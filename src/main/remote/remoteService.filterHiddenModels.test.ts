@@ -117,8 +117,12 @@ describe('RemoteService filterHiddenModels — omp 黑名单过滤（buildRuntim
   });
 });
 
-describe('RemoteService filterHiddenModels — 三引擎各取各自的黑名单（参数化）', () => {
+describe('RemoteService filterHiddenModels — 各引擎只取自己的黑名单（参数化）', () => {
   const CASES: Array<{ engine: EngineId; key: string }> = [
+    { engine: 'kimi', key: 'kimiHiddenModels' },
+    { engine: 'dsh', key: 'dshHiddenModels' },
+    { engine: 'codex', key: 'codexHiddenModels' },
+    { engine: 'antigravity', key: 'antigravityHiddenModels' },
     { engine: 'opencode', key: 'opencodeHiddenModels' },
     { engine: 'omp', key: 'ompHiddenModels' },
     { engine: 'pi', key: 'piHiddenModels' },
@@ -129,7 +133,7 @@ describe('RemoteService filterHiddenModels — 三引擎各取各自的黑名单
       const meta = metaOf(engine, 'c/a');
       // 自己那栏生效。
       expect(availableAfter(meta, { [key]: ['c/b'] }, ['c/a', 'c/b'])).toEqual(['c/a']);
-      // 另两栏对它无效（三引擎全部键名交叉）。
+      // 其它引擎的黑名单对它无效（全部键名交叉）。
       const others = CASES.filter((c) => c.engine !== engine);
       const foreign: Record<string, unknown> = {};
       for (const o of others) foreign[o.key] = ['c/b'];

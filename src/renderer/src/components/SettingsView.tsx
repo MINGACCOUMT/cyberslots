@@ -59,6 +59,7 @@ import { PricingPane } from './SettingsPricingPane';
 import { AboutPane } from './SettingsAboutPane';
 import { DataDirCard, StorageUsageCard, FsGuardSection } from './SettingsStorageCards';
 import { CodexConfigCard, KimiConfigCard, OpencodeConfigCard, OmpConfigCard, ClaudeConfigCard, DshConfigCard, CompatAuditCard, LogsCard } from './SettingsEngineCards';
+import { EngineModelVisibility } from './SettingsModelVisibility';
 
 type MainCategory = 'general' | 'permissions' | 'race' | 'notifications' | 'shortcuts' | 'storage' | 'pricing' | 'about';
 
@@ -1678,6 +1679,7 @@ function EnginePane({ engine }: { engine: EngineId }): JSX.Element {
         <>
           {catalogSource ? SNAPSHOT_CONFIG_CARDS[catalogSource]?.(snap) : null}
           {catalogSource ? ENGINE_CONFIG_CARDS[catalogSource]?.(snap, () => undefined) : null}
+          <EngineModelVisibility engine={engine} />
         </>
       )}
       <CompatAuditCard engine={engine} />

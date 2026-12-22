@@ -173,6 +173,7 @@ export type ChatCatalogInitActions = Pick<
   | 'loadOpencodeCatalog'
   | 'loadOpencodeIntegrations'
   | 'loadOmpCatalog'
+  | 'loadKimiCatalog'
   | 'loadDshCatalog'
   | 'loadPiCatalog'
   | 'loadAntigravityCatalog'
@@ -323,6 +324,20 @@ export function createChatCatalogInitActions(
         set({ ompCatalog: { models: [], error: err instanceof Error ? err.message : String(err) } });
       } finally {
         chatRuntimeFlags.ompCatalogLoading = false;
+      }
+    },
+
+    async loadKimiCatalog(force) {
+      const cached = get().kimiCatalog ?? [];
+      if (!force && (cached.length > 0 || get().kimiCatalogLoading)) return;
+      set({ kimiCatalogLoading: true, kimiCatalogError: undefined });
+      try {
+        const kimiCatalog = await window.cyberslots.kimiCatalogGet(force);
+        set({ kimiCatalog });
+      } catch (err) {
+        set({ kimiCatalogError: err instanceof Error ? err.message : String(err) });
+      } finally {
+        set({ kimiCatalogLoading: false });
       }
     },
 

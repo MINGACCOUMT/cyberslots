@@ -315,6 +315,53 @@ describe('AntigravityWarmup (mobile)', () => {
     expect(document.body.querySelector('[role="dialog"][aria-label="预热结果"]')).toBeNull();
   });
 
+  it('模型展示黑名单过滤预热候选，当前已配置模型仍保留', async () => {
+    useI18nStore.setState({ locale: 'zh' });
+    useRemoteStore.setState({
+      settings: baseSettings({
+        antigravityWarmup: {
+          enabled: true,
+          slots: [1],
+          prompt: '',
+          channels: {
+            thirdParty: { enabled: true, modelId: 'claude-sonnet-4-6' },
+            gemini: { enabled: true, modelId: 'gemini-4-argon' },
+          },
+        },
+      }),
+      antigravityWarmupStatus: null,
+    });
+    callMock.mockResolvedValue({ running: false, activeSlots: [1], accounts: [] });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const models = [...sampleModels, { value: 'claude-opus-4-6', label: 'Claude Opus 4.6', efforts: ['low'] }];
+    await act(async () => {
+      root.render(
+        <AntigravityWarmup
+          pool={multiPool}
+          models={models}
+          hiddenSlugs={['claude-sonnet-4-6', 'gemini-3-flash']}
+          commit={vi.fn()}
+        />,
+      );
+    });
+    await flush();
+
+    const optionsFor = async (currentLabel: string): Promise<string[]> => {
+      const trigger = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent?.includes(currentLabel));
+      expect(trigger, container.textContent ?? '').toBeTruthy();
+      await act(async () => trigger?.click());
+      const list = [...document.body.querySelectorAll('[data-model-list]')].at(-1);
+      expect(list).toBeTruthy();
+      return [...list!.querySelectorAll('[data-model-option]')].map((node) => node.getAttribute('data-value') ?? '');
+    };
+    expect(await optionsFor('claude-sonnet-4-6')).toEqual(['', 'claude-sonnet-4-6', 'claude-opus-4-6']);
+    expect(await optionsFor('Gemini 4 Argon')).toEqual(['', 'gemini-4-argon']);
+  });
+
   it('单账号平台隐藏多账号选择卡，并响应实时 antigravity.warmup 状态推送', async () => {
     useI18nStore.setState({ locale: 'zh' });
     useRemoteStore.setState({ settings: baseSettings(), antigravityWarmupStatus: null });

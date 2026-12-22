@@ -11,6 +11,7 @@ import { join } from 'node:path';
 
 import type { AppSettings, EngineId, RaceRoleDefaultSetting, RemoteDeviceRecord } from '@shared/types';
 import { LEGACY_ENGINE_ID_OMP_RPC, LEGACY_OMP_RPC_HIDDEN_MODELS_KEY, coerceEngineId } from '@shared/types';
+import { MODEL_VISIBILITY_SPEC_LIST, type HiddenModelField } from '@shared/modelCatalog';
 import { defaultSTTSettings } from '@shared/stt';
 import { DEFAULT_DEVICE_MONITOR_CONFIG, sanitizeDeviceThresholds } from '@shared/deviceMetrics';
 import { sanitizeFsGuardRules } from '@shared/fsGuard';
@@ -62,6 +63,20 @@ export { sanitizeBuiltinAgentSwitches, sanitizeBuiltinAgentTakeovers, sanitizeKi
 // 一致：新引擎一律**追加到末尾**（老用户 sanitizeEngineOrder 也是补到末尾）。
 const ENGINE_IDS: EngineId[] = ['codex', 'opencode', 'kimi', 'claude', 'dsh', 'omp', 'pi', 'antigravity'];
 
+function hiddenModelDefaults(): Record<HiddenModelField, string[]> {
+  const out = {} as Record<HiddenModelField, string[]>;
+  for (const spec of MODEL_VISIBILITY_SPEC_LIST) out[spec.field] = [];
+  return out;
+}
+
+function sanitizeHiddenModels(s: Record<string, unknown>): Record<HiddenModelField, string[]> {
+  const out = {} as Record<HiddenModelField, string[]>;
+  for (const spec of MODEL_VISIBILITY_SPEC_LIST) {
+    const raw = s[spec.field];
+    out[spec.field] = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  }
+  return out;
+}
 
 const DEFAULTS: AppSettings = {
   // 全新安装默认深色（与手机端 remote.mobileTheme 缺省 dark 同口径）。
@@ -90,9 +105,7 @@ const DEFAULTS: AppSettings = {
   },
   titleGen: { mode: 'program', baseUrl: '', apiKey: '', model: '' },
   workspaces: [],
-  opencodeHiddenModels: [],
-  ompHiddenModels: [],
-  piHiddenModels: [],
+  ...hiddenModelDefaults(),
   engineOrder: [...ENGINE_IDS],
   engineTurnTimeoutMin: 30,
   engineWireRuntime: false,
@@ -368,15 +381,7 @@ function migrate(stored: Record<string, unknown>): AppSettings {
     errorRetry: sanitizeErrorRetry(s.errorRetry, DEFAULTS.errorRetry),
     titleGen: { ...DEFAULTS.titleGen, ...(s.titleGen ?? {}) },
     workspaces: s.workspaces ?? [],
-    opencodeHiddenModels: Array.isArray(s.opencodeHiddenModels)
-      ? s.opencodeHiddenModels.filter((x): x is string => typeof x === 'string')
-      : [],
-    ompHiddenModels: Array.isArray(s.ompHiddenModels)
-      ? s.ompHiddenModels.filter((x): x is string => typeof x === 'string')
-      : [],
-    piHiddenModels: Array.isArray(s.piHiddenModels)
-      ? s.piHiddenModels.filter((x): x is string => typeof x === 'string')
-      : [],
+    ...sanitizeHiddenModels(s),
     engineOrder: sanitizeEngineOrder(s.engineOrder, ENGINE_IDS),
       subagentRoles: sanitizeSubagentRoles(s.subagentRoles, ENGINE_IDS),
       // 引擎内置代理开关（进程级 env 注入集）：非法条目丢弃，空表 = 不注入。
@@ -535,8 +540,8 @@ function normalizeLegacyEngineIdsInPatch(patch: SettingsWritePatch): SettingsWri
   const legacyHidden = raw[LEGACY_OMP_RPC_HIDDEN_MODELS_KEY];
   if (Array.isArray(legacyHidden)) {
     const legacyList = legacyHidden.filter((x): x is string => typeof x === 'string');
-    const cur = Array.isArray(out.ompHiddenModels) ? out.ompHiddenModels : [];
-    out.ompHiddenModels = [...new Set([...cur, ...legacyList])];
+    const cur = Array.isArray(raw.ompHiddenModels) ? raw.ompHiddenModels : [];
+    raw.ompHiddenModels = [...new Set([...cur, ...legacyList])];
     delete raw[LEGACY_OMP_RPC_HIDDEN_MODELS_KEY];
   }
 

@@ -6,7 +6,7 @@
 import { matchCatalogModelEntry, resolveEngineTargetDefaults } from '@shared/engineTargetDefaults';
 import { DEFAULT_XAGENT_SETTINGS } from '@shared/xagent';
 import type { XAgentEngineSnapshot } from '@shared/xagentResolve';
-import type { EngineEvent, EngineId, SessionMeta, SessionStatus, UsageInfo } from '@shared/types';
+import type { EngineEvent, EngineId, KimiCatalogModel, SessionMeta, SessionStatus, UsageInfo } from '@shared/types';
 import type { SettingsStore } from '../config/settings';
 import type { DshCatalogService } from '../engine/dsh/DshCatalog';
 import { getEngineSettingsCatalog, listAvailableEngines, type WarmAntigravityFn } from '../engine/engineCatalogFacade';
@@ -197,6 +197,7 @@ export function createXAgentCatalogPort(
   extras?: {
     opencodeHost?: OpencodeServerHost;
     dshCatalog?: DshCatalogService;
+    kimiCatalog?: () => Promise<readonly KimiCatalogModel[]>;
     warmAntigravity?: WarmAntigravityFn;
     onOcProviderNames?: (names: Record<string, string>) => void;
   },
@@ -209,6 +210,7 @@ export function createXAgentCatalogPort(
           settings,
           opencodeHost: extras?.opencodeHost,
           dshCatalog: extras?.dshCatalog,
+          kimiCatalog: extras?.kimiCatalog,
           warmAntigravity: extras?.warmAntigravity,
           onOcProviderNames: extras?.onOcProviderNames,
         }).catch(() => undefined),

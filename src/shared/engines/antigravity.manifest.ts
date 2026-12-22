@@ -27,6 +27,7 @@ export const ANTIGRAVITY_MANIFEST = {
   antigravityAccountPool: true,
   stripsModelPrefix: true,
   canonicalizesModelId: true,
+  modelVisibilitySpec: { field: 'antigravityHiddenModels', deltaField: 'antigravityHiddenModelsDelta' },
   subagentModelSyntax: 'default',
   subagentTranscriptFileLayout: 'antigravity-brain',
   readOnlySpec: { enforcement: 'approval-veto', guarantee: 'best-effort', requiresTurnGuard: true, disclosures: ['acp-plan-artifacts'] },

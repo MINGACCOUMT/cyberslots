@@ -18,8 +18,10 @@ import {
   engineModelDefault,
   engineModelDefaultEffort,
   engineModelEfforts,
+  engineModelKnown,
   engineModelProviderPrefixFallback,
   enumerateEngineModelOptions,
+  enumerateEngineVisibilityRows,
   enumerateRawEngineModelOptions,
   mergeKimiProviderMap,
   modelDisplayLabel,
@@ -276,6 +278,125 @@ describe('engineModelDefault · 默认模型', () => {
     expect(engineModelDefault('dsh', source({
       dshCatalog: { ...dshCatalog, defaultSelection: { provider: 'missing', model: 'x' } },
     }))).toBe('p/first');
+  });
+});
+
+describe('Kimi Code / DSH / Codex / Antigravity 黑名单与完整管理目录', () => {
+  it('codex：隐藏配置默认后落到目录默认，管理行保留窗口与完整目录', () => {
+    const src = source({
+      settings: { codexHiddenModels: ['gpt-hidden'] } as never,
+      snap: {
+        codex: {
+          model: 'gpt-hidden',
+          catalogModels: [
+            { slug: 'gpt-hidden', displayName: 'Hidden', contextWindow: 128_000 },
+            { slug: 'gpt-visible', displayName: 'Visible', isDefault: true },
+          ],
+        },
+      } as unknown as EngineConfigsSnapshot,
+    });
+    expect(enumerateEngineModelOptions('codex', src).map((o) => o.value)).toEqual(['gpt-visible']);
+    expect(engineModelDefault('codex', src)).toBe('gpt-visible');
+    expect(engineModelKnown('codex', 'gpt-hidden', src)).toBe(false);
+    expect(engineModelKnown('codex', 'gpt-visible', src)).toBe(true);
+    expect(enumerateEngineVisibilityRows('codex', src)).toEqual([
+      { slug: 'gpt-hidden', providerID: '', providerName: '', label: 'Hidden', contextWindow: 128_000 },
+      { slug: 'gpt-visible', providerID: '', providerName: '', label: 'Visible' },
+    ]);
+  });
+
+  it('kimi：隐藏 config 默认别名后落到下一可见别名，管理行保留 provider', () => {
+    const src = source({
+      settings: { kimiHiddenModels: ['alias-hidden'] } as never,
+      snap: {
+        kimi: {
+          defaultModel: 'alias-hidden',
+          providers: [{
+            id: 'custom',
+            models: [
+              { alias: 'alias-hidden', model: 'upstream-hidden', maxContextSize: 64_000 },
+              { alias: 'alias-visible', model: 'upstream-visible' },
+            ],
+          }],
+        },
+      } as unknown as EngineConfigsSnapshot,
+    });
+    expect(enumerateEngineModelOptions('kimi', src).map((o) => o.value)).toEqual(['alias-visible']);
+    expect(engineModelDefault('kimi', src)).toBe('alias-visible');
+    expect(enumerateEngineVisibilityRows('kimi', src)).toMatchObject([
+      { slug: 'alias-hidden', providerID: 'custom', label: 'alias-hidden', contextWindow: 64_000 },
+      { slug: 'alias-visible', providerID: 'custom', label: 'alias-visible' },
+    ]);
+  });
+
+  it('kimi：KAP 补充 config 未声明模型，别名展示优先且运行时元数据生效', () => {
+    const src = source({
+      snap: {
+        kimi: {
+          providers: [{ id: 'config-provider', models: [{ alias: 'config-alias', model: 'upstream' }] }],
+        },
+      } as unknown as EngineConfigsSnapshot,
+      kimiCatalog: [
+        { model: 'config-alias', displayName: 'Runtime Name', provider: 'runtime-provider', efforts: ['off', 'high'], defaultEffort: 'high', maxContextSize: 96_000 },
+        { model: 'kap-only', displayName: 'KAP Only', provider: 'kap-provider', efforts: ['off', 'max'], defaultEffort: 'max', maxContextSize: 128_000 },
+      ],
+    });
+    expect(enumerateRawEngineModelOptions('kimi', src)).toMatchObject([
+      { value: 'config-alias', label: 'config-alias', group: 'runtime-provider' },
+      { value: 'kap-only', label: 'KAP Only', group: 'kap-provider' },
+    ]);
+    expect(enumerateEngineVisibilityRows('kimi', src)).toMatchObject([
+      { slug: 'config-alias', label: 'config-alias', contextWindow: 96_000 },
+      { slug: 'kap-only', label: 'KAP Only', contextWindow: 128_000 },
+    ]);
+    expect(engineModelEfforts('kimi', 'kap-only', src)).toEqual(['off', 'max']);
+    expect(engineModelDefaultEffort('kimi', 'kap-only', src)).toBe('max');
+    expect(engineModelKnown('kimi', 'kap-only', src)).toBe(true);
+  });
+
+  it('kimi：KAP 未声明 efforts 时按字段回落 config 档位', () => {
+    const src = source({
+      snap: {
+        kimi: {
+          providers: [{ id: 'config-provider', models: [{ alias: 'config-alias', model: 'upstream', efforts: ['off', 'low'], defaultEffort: 'low' }] }],
+        },
+      } as unknown as EngineConfigsSnapshot,
+      kimiCatalog: [{ model: 'config-alias', displayName: 'Runtime Alias', provider: 'runtime-provider' }],
+    });
+    expect(engineModelEfforts('kimi', 'config-alias', src)).toEqual(['off', 'low']);
+    expect(engineModelDefaultEffort('kimi', 'config-alias', src)).toBe('low');
+  });
+
+  it('dsh：隐藏 defaultSelection 后落到下一可见项，管理行不被过滤', () => {
+    const src = source({
+      settings: { dshHiddenModels: ['p/hidden'] } as never,
+      dshCatalog: {
+        models: [
+          { slug: 'p/hidden', provider: 'p', model: 'hidden', contextWindow: 32_000 },
+          { slug: 'p/visible', provider: 'p', model: 'visible' },
+        ],
+        presets: [],
+        defaultSelection: { provider: 'p', model: 'hidden' },
+      },
+    });
+    expect(enumerateEngineModelOptions('dsh', src).map((o) => o.value)).toEqual(['p/visible']);
+    expect(engineModelDefault('dsh', src)).toBe('p/visible');
+    expect(enumerateEngineVisibilityRows('dsh', src).map((r) => r.slug)).toEqual(['p/hidden', 'p/visible']);
+  });
+
+  it('antigravity：隐藏首项后选择面与默认模型同步让位，管理面仍含两项', () => {
+    const src = source({
+      settings: { antigravityHiddenModels: ['gemini-hidden'] } as never,
+      antigravityModels: [
+        { slug: 'gemini-hidden', displayName: 'Hidden', efforts: [], contextWindow: 1_000_000 },
+        { slug: 'gemini-visible', displayName: 'Visible', efforts: [] },
+      ],
+    });
+    expect(enumerateEngineModelOptions('antigravity', src).map((o) => o.value)).toEqual(['gemini-visible']);
+    expect(engineModelDefault('antigravity', src)).toBe('gemini-visible');
+    expect(engineModelKnown('antigravity', 'gemini-hidden-high', src)).toBe(false);
+    expect(engineModelKnown('antigravity', 'gemini-visible', src)).toBe(true);
+    expect(enumerateEngineVisibilityRows('antigravity', src).map((r) => r.slug)).toEqual(['gemini-hidden', 'gemini-visible']);
   });
 });
 

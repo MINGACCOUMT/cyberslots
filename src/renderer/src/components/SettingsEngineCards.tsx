@@ -16,7 +16,7 @@ import { useT, type MsgKey } from '../i18n';
 import { ENGINE_LABELS } from './EngineIcon';
 import { BrandSpinner } from './brand';
 import { fmtCtxWindow } from '@shared/format';
-import { filterModelOptions, groupModelOptions } from '@shared/modelCatalog';
+import { filterModelOptions, groupModelOptions, type WireVisibilityRow } from '@shared/modelCatalog';
 import { IconButton } from './IconButton';
 import { SettingInfoTip } from './SettingRow';
 import { type PaneProps, Toggle } from './SettingsPrimitives';
@@ -332,7 +332,6 @@ export function OpencodeConfigCard({ snap }: { snap: OpencodeConfigSnapshot }): 
                 {catalog.settled === false && (
                   <div className="text-[11px] text-ink-faint">{t('ocCatalogPartial')}</div>
                 )}
-                <OpencodeModelVisibility catalog={catalog} />
               </>
             )
           ) : (
@@ -427,7 +426,6 @@ export function OmpConfigCard({ snap }: { snap: OmpConfigSnapshot }): JSX.Elemen
                     {t('ompRefetch')}
                   </button>
                 </div>
-                <OmpModelVisibility catalog={catalog} />
               </>
             )
           ) : (
@@ -1073,68 +1071,8 @@ export function LogsCard({ settings, commit }: PaneProps): JSX.Element {
   );
 }
 
-/** 模型展示管理的归一化行 — opencode/omp 目录各自映射后交给 ModelVisibility 渲染。 */
-export interface VisibilityRow {
-  slug: string;
-  providerID: string;
-  providerName: string;
-  label: string;
-  contextWindow?: number;
-}
-
-export function OpencodeModelVisibility({ catalog }: { catalog: OpencodeCatalog }): JSX.Element {
-  const t = useT();
-  const hiddenList = useChatStore((s) => s.settings?.opencodeHiddenModels);
-  const saveSettings = useChatStore((s) => s.saveSettings);
-  const rows = useMemo(
-    () =>
-      catalog.models.map((m) => ({
-        slug: m.slug,
-        providerID: m.providerID,
-        providerName: m.providerName,
-        label: m.displayName ?? m.modelID,
-        contextWindow: m.contextWindow,
-      })),
-    [catalog],
-  );
-  return (
-    <ModelVisibility
-      rows={rows}
-      hiddenList={hiddenList}
-      hint={t('ocHideHint')}
-      onPersist={(delta) => void saveSettings({ opencodeHiddenModelsDelta: delta })}
-    />
-  );
-}
-
-/** omp 的模型展示管理 — 与 opencode 同款 UI；黑名单为 `ompHiddenModels`。
- *  只影响本程序内的选择器/赛马配置，不限制引擎实际可用模型。
- *
- *  导出供单测。 */
-export function OmpModelVisibility({ catalog }: { catalog: OmpCatalog }): JSX.Element {
-  const t = useT();
-  const hiddenList = useChatStore((s) => s.settings?.ompHiddenModels);
-  const saveSettings = useChatStore((s) => s.saveSettings);
-  const rows = useMemo(
-    () =>
-      catalog.models.map((m) => ({
-        slug: m.slug,
-        providerID: m.provider,
-        providerName: m.providerName ?? m.provider,
-        label: m.displayName ?? m.modelID,
-        contextWindow: m.contextWindow,
-      })),
-    [catalog],
-  );
-  return (
-    <ModelVisibility
-      rows={rows}
-      hiddenList={hiddenList}
-      hint={t('ompHideHint')}
-      onPersist={(delta) => void saveSettings({ ompHiddenModelsDelta: delta })}
-    />
-  );
-}
+/** 模型展示管理行，与 `@shared/engineModelCatalog` 的完整目录投影同形。 */
+export type VisibilityRow = WireVisibilityRow;
 
 /** 模型展示管理 — provider 可折叠分组，每行一个眼睛开关（隐藏行半透明
  *  保留在列表里可随时恢复），搭配 provider 级批量隐藏/显示与搜索过滤。
@@ -1149,11 +1087,13 @@ export function ModelVisibility({
   rows,
   hiddenList,
   hint,
+  groupFallbackLabel,
   onPersist,
 }: {
   rows: VisibilityRow[];
   hiddenList: string[] | undefined;
   hint: string;
+  groupFallbackLabel?: string;
   onPersist: (delta: HiddenModelsDelta) => void;
 }): JSX.Element {
   const t = useT();
@@ -1163,8 +1103,13 @@ export function ModelVisibility({
   const hidden = useMemo(() => new Set(hiddenList ?? []), [hiddenList]);
   const q = query.trim().toLowerCase();
   const optionRows = useMemo(
-    () => rows.map((m) => ({ ...m, value: m.slug, group: m.providerID, groupLabel: m.providerName })),
-    [rows],
+    () => rows.map((m) => ({
+      ...m,
+      value: m.slug,
+      group: m.providerID,
+      groupLabel: m.providerName || groupFallbackLabel || m.providerID,
+    })),
+    [rows, groupFallbackLabel],
   );
   const matched = useMemo(() => filterModelOptions(optionRows, query), [optionRows, query]);
   /** provider 分组（保持目录顺序）。 */

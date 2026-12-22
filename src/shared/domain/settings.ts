@@ -247,17 +247,14 @@ export interface AppSettings {
   workspaces: WorkspaceInfo[];
   /** 赛马默认配置（各角色引擎/模型/思考档 + 第三选手开关）。 */
   race: RaceSettings;
-  /** opencode 隐藏模型黑名单（slug = providerID/modelID）。默认全显示，
-   *  只影响本程序内的选择器/赛马配置展示 — 不写 opencode 配置文件。 */
+  /** 各引擎隐藏模型黑名单。只影响本程序内的模型选择面，不修改引擎配置；
+   *  `[]` = 一个都不隐藏，与「未配置」不同。引擎 → 字段映射由 manifest 声明。 */
+  kimiHiddenModels: string[];
+  dshHiddenModels: string[];
+  codexHiddenModels: string[];
+  antigravityHiddenModels: string[];
   opencodeHiddenModels: string[];
-  /** omp（「Oh My Pi」）隐藏模型黑名单（slug = provider/modelID）。
-   *  默认全显示，只影响本程序内的选择器/赛马配置展示 — 不写 ~/.omp。
-   *
-   *  **两态语义**：`[]` = 「一个都不隐藏」≠「未配置」（与相邻 `builtinAgentSwitches`
-   *  的「空 = 不注入」三态字段刻意相反，见 `@shared/remote` 的 `mergeHiddenModelsDelta`）。 */
   ompHiddenModels: string[];
-  /** Pi 隐藏模型黑名单（slug = provider/modelID）。默认全显示，
-   *  只影响本程序内的选择器/赛马配置展示 — 不写 ~/.pi。 */
   piHiddenModels: string[];
   /** 引擎选择列表的展示顺序（新建会话、侧栏快捷创建、切换引擎、
    *  赛马角色下拉统一生效）。缺失/非法项由读取端剔除并补全到末尾。 */

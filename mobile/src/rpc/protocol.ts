@@ -20,6 +20,7 @@ import type {
   RemoteCronAttachment,
   RemoteEngineModelOption,
   RemoteVisibilityRow,
+  HiddenModelsCarrier,
   PublicEngineDefaults,
   RemoteGoalView,
 } from '@shared/remote';
@@ -473,7 +474,7 @@ export type RemoteEngineSettingsCatalog = Partial<
   >
 >;
 
-export interface PublicSettings {
+export interface PublicSettings extends HiddenModelsCarrier {
   perfLogEnabled?: boolean;
   themeMode: string;
   language: string;
@@ -516,9 +517,6 @@ export interface PublicSettings {
   errorRetry?: { enabled: boolean; maxAttempts: number; rateLimitPolicy?: ErrorRetryRateLimitPolicy };
   workspaceAutoTrust?: boolean;
   cronParallelConcurrency?: number;
-  opencodeHiddenModels?: string[];
-  ompHiddenModels?: string[];
-  piHiddenModels?: string[];
   composerLayout?: ComposerLayout;
   xagent?: XAgentSettings;
   xagentDispatchVersion?: number;

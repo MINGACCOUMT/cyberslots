@@ -362,6 +362,148 @@ describe('engineCatalogFacade', () => {
     ]);
   });
 
+  it('filters codex and kimi selection models while projecting full visibility rows', async () => {
+    const { getEngineSettingsCatalog } = await import('./engineCatalogFacade');
+    const snap = makeSnapshot();
+    snap.codex.catalogModels = [
+      { slug: 'gpt-hidden', displayName: 'Hidden Codex', contextWindow: 128_000 },
+      { slug: 'gpt-visible', displayName: 'Visible Codex', isDefault: true },
+    ];
+    snap.kimi.defaultModel = 'alias-hidden';
+    snap.kimi.kap = { installed: true, running: false };
+    snap.kimi.providers = [{
+      ...snap.kimi.providers[0]!,
+      models: [
+        { alias: 'alias-hidden', model: 'upstream-hidden', maxContextSize: 64_000 },
+        { alias: 'alias-visible', model: 'upstream-visible' },
+      ],
+    }];
+    mockReadEngineConfigs.mockResolvedValueOnce(snap);
+    const settings = makeSettingsStore({
+      codexHiddenModels: ['gpt-hidden'],
+      kimiHiddenModels: ['alias-hidden'],
+    });
+
+    const catalog = await getEngineSettingsCatalog({
+      settings,
+      kimiCatalog: async () => [
+        { model: 'alias-hidden', displayName: 'Runtime Alias', provider: 'runtime-provider', maxContextSize: 96_000 },
+        { model: 'kap-only', displayName: 'KAP Only', provider: 'kap-provider', efforts: ['off', 'max'], defaultEffort: 'max', maxContextSize: 128_000 },
+      ],
+    }, { force: true });
+    expect(catalog.codex?.models.map((m) => m.value)).toEqual(['gpt-visible']);
+    expect(catalog.codex?.visibility?.rows.map((r) => r.slug)).toEqual(['gpt-hidden', 'gpt-visible']);
+    expect(catalog.codex?.visibility?.rows[0]?.contextWindow).toBe(128_000);
+    expect(catalog.kimi?.models.map((m) => m.value)).toEqual(['alias-visible', 'kap-only']);
+    expect(catalog.kimi?.visibility?.rows.map((r) => r.slug)).toEqual(['alias-hidden', 'alias-visible', 'kap-only']);
+    expect(catalog.kimi?.visibility?.rows[0]).toMatchObject({ label: 'alias-hidden', contextWindow: 96_000 });
+    expect(catalog.kimi?.visibility?.rows[2]).toMatchObject({ label: 'KAP Only', contextWindow: 128_000 });
+    expect(catalog.kimi?.models[1]).toMatchObject({ value: 'kap-only', defaultEffort: 'max' });
+    expect(catalog.kimi?.defaultModelId).toBe('alias-visible');
+  });
+
+  it('filters dsh selection models while preserving its presets and full visibility rows', async () => {
+    const { getEngineSettingsCatalog } = await import('./engineCatalogFacade');
+    const settings = makeSettingsStore({ dshHiddenModels: ['p/hidden'] });
+    const dshCatalog = createFakeDshCatalogService();
+    vi.spyOn(dshCatalog, 'get').mockResolvedValueOnce({
+      models: [
+        { slug: 'p/hidden', provider: 'p', model: 'hidden', contextWindow: 32_000 },
+        { slug: 'p/visible', provider: 'p', model: 'visible' },
+      ],
+      presets: [{ id: 'standard', isDefault: true }],
+      defaultSelection: { provider: 'p', model: 'hidden' },
+    });
+
+    const catalog = await getEngineSettingsCatalog({ settings, dshCatalog }, { force: true });
+    expect(catalog.dsh?.models.map((m) => m.value)).toEqual(['p/visible']);
+    expect(catalog.dsh?.visibility?.rows.map((r) => r.slug)).toEqual(['p/hidden', 'p/visible']);
+    expect(catalog.dsh?.presets).toEqual([{ id: 'standard', isDefault: true }]);
+    expect(catalog.dsh?.defaultModelId).toBe('p/visible');
+  });
+
+  it('omits unknown codex/kimi segments and dsh visibility on catalog error while retaining presets', async () => {
+    const { getEngineSettingsCatalog } = await import('./engineCatalogFacade');
+    const snap = makeSnapshot();
+    snap.codex.probeState = 'unknown';
+    snap.kimi.probeState = 'unknown';
+    mockReadEngineConfigs.mockResolvedValueOnce(snap);
+    const dshCatalog = createFakeDshCatalogService();
+    vi.spyOn(dshCatalog, 'get').mockResolvedValueOnce({
+      models: [{ slug: 'p/stale', provider: 'p', model: 'stale' }],
+      presets: [{ id: 'standard', isDefault: true }],
+      error: 'catalog timeout',
+    });
+
+    const catalog = await getEngineSettingsCatalog({ settings: makeSettingsStore(), dshCatalog }, { force: true });
+    expect(catalog.codex).toBeUndefined();
+    expect(catalog.kimi).toBeUndefined();
+    expect(catalog.dsh?.presets).toEqual([{ id: 'standard', isDefault: true }]);
+    expect(catalog.dsh?.visibility).toBeUndefined();
+
+    const parseFailed = makeSnapshot();
+    parseFailed.codex.error = 'invalid config';
+    parseFailed.kimi.error = 'invalid config';
+    mockReadEngineConfigs.mockResolvedValueOnce(parseFailed);
+    const failed = await getEngineSettingsCatalog({ settings: makeSettingsStore() }, { force: true });
+    expect(failed.codex).toBeUndefined();
+    expect(failed.kimi).toBeUndefined();
+
+    const kapSnap = makeSnapshot();
+    kapSnap.kimi.kap = { installed: true, running: false };
+    mockReadEngineConfigs.mockResolvedValueOnce(kapSnap);
+    const degraded = await getEngineSettingsCatalog({
+      settings: makeSettingsStore(),
+      kimiCatalog: async () => { throw new Error('kap unavailable'); },
+    }, { force: true });
+    expect(degraded.kimi?.models.map((m) => m.value)).toEqual(['kimi-k2']);
+    expect(degraded.kimi?.visibility).toBeUndefined();
+    expect(degraded.codex?.visibility).toBeDefined();
+  });
+
+  it('marks KAP budget timeout as unavailable without hiding other engines visibility', async () => {
+    vi.useFakeTimers();
+    const { getEngineSettingsCatalog, KIMI_CATALOG_BUDGET_MS } = await import('./engineCatalogFacade');
+    const snap = makeSnapshot();
+    snap.kimi.kap = { installed: true, running: false };
+    snap.kimi.providers = [];
+    mockReadEngineConfigs.mockResolvedValueOnce(snap);
+    const deferred = Promise.withResolvers<never[]>();
+
+    const pending = getEngineSettingsCatalog({
+      settings: makeSettingsStore(),
+      kimiCatalog: () => deferred.promise,
+    });
+    await vi.advanceTimersByTimeAsync(KIMI_CATALOG_BUDGET_MS);
+    const catalog = await pending;
+    expect(catalog.kimi?.models).toEqual([]);
+    expect(catalog.kimi?.visibility).toBeUndefined();
+    expect(catalog.codex?.visibility).toBeDefined();
+  });
+
+  it('filters antigravity selection models while keeping full visibility rows and context metadata', async () => {
+    const { getEngineSettingsCatalog } = await import('./engineCatalogFacade');
+    const snap = createFakeEngineConfigsSnapshot({ ...makeSnapshot(), antigravity: { installed: true } });
+    mockReadEngineConfigs.mockResolvedValueOnce(snap);
+    const settings = makeSettingsStore({ antigravityHiddenModels: ['gemini-hidden'] });
+    const agyCatalog = {
+      models: [
+        { slug: 'gemini-hidden', displayName: 'Hidden Gemini', efforts: [], contextWindow: 1_000_000 },
+        { slug: 'gemini-visible', displayName: 'Visible Gemini', efforts: [] },
+      ],
+    };
+    const warmAntigravity = vi.fn(() => ({
+      raw: Promise.resolve(agyCatalog),
+      settled: Promise.resolve(agyCatalog),
+    }));
+
+    const catalog = await getEngineSettingsCatalog({ settings, warmAntigravity }, { force: true });
+    expect(catalog.antigravity?.models.map((m) => m.value)).toEqual(['gemini-visible']);
+    expect(catalog.antigravity?.visibility?.rows.map((r) => r.slug)).toEqual(['gemini-hidden', 'gemini-visible']);
+    expect(catalog.antigravity?.visibility?.rows[0]?.contextWindow).toBe(1_000_000);
+    expect(catalog.antigravity?.defaultModelId).toBe('gemini-visible');
+  });
+
   it('isolates in-flight engine snapshot loads across invalidateEngineSettingsCatalog so post-invalidation reads never join stale snaps', async () => {
     const { invalidateEngineSettingsCatalog, loadEngineConfigsSnap } = await import('./engineCatalogFacade');
     const settings = makeSettingsStore();

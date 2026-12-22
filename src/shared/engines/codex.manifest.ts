@@ -53,6 +53,7 @@ export const CODEX_MANIFEST = {
   defaultEfforts: ['low', 'medium', 'high', 'xhigh'],
   stripsModelPrefix: false,
   canonicalizesModelId: false,
+  modelVisibilitySpec: { field: 'codexHiddenModels', deltaField: 'codexHiddenModelsDelta' },
   subagentCapability: { level: 'per-role', scope: 'session', restartScope: 'session' },
   subagentModelCatalog: 'codex',
   subagentModelSyntax: 'default',

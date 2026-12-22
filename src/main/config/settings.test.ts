@@ -578,6 +578,31 @@ describe('folderPickerStart 平台默认与消毒', () => {
   });
 });
 
+describe('模型展示黑名单设置', () => {
+  it('四新增引擎旧存档缺省回填 []，显式字符串保留、脏项丢弃', () => {
+    const missing = new SettingsStore(rawDir({})).get();
+    expect(missing).toMatchObject({
+      kimiHiddenModels: [],
+      dshHiddenModels: [],
+      codexHiddenModels: [],
+      antigravityHiddenModels: [],
+    });
+
+    const explicit = new SettingsStore(rawDir({
+      kimiHiddenModels: ['kimi-x', 42],
+      dshHiddenModels: ['dsh/x', null],
+      codexHiddenModels: ['codex-x'],
+      antigravityHiddenModels: ['agy-x'],
+    })).get();
+    expect(explicit).toMatchObject({
+      kimiHiddenModels: ['kimi-x'],
+      dshHiddenModels: ['dsh/x'],
+      codexHiddenModels: ['codex-x'],
+      antigravityHiddenModels: ['agy-x'],
+    });
+  });
+});
+
 describe('引擎正名 omp-rpc → omp 迁移（幂等）', () => {
   const role = (slug: string, displayName: string) => ({ slug, displayName, description: 'd', prompt: '', model: 'inherit' });
 

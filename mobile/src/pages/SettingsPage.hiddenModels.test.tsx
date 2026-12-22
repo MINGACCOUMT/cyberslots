@@ -377,6 +377,19 @@ describe('SettingsPage 模型展示管理', () => {
     expect(sheetButtonsIn('重试').length, '段缺失必须在抽屉内可重试').toBeGreaterThan(0);
   });
 
+  it('★ 段在但管理面缺失（目录降级）→ 失败可重试，不显示真实空目录', async () => {
+    callSpy.mockImplementation(async (method: string) =>
+      method === 'engine.settingsCatalog'
+        ? { opencode: { models: OC_MODELS, defaultEfforts: [] } }
+        : {},
+    );
+    await openEngines();
+    await openSheet();
+    expect(document.body.textContent).toContain('模型目录加载失败');
+    expect(document.body.textContent).not.toContain('该引擎目录里没有可管理的模型');
+    expect(sheetButtonsIn('重试').length).toBeGreaterThan(0);
+  });
+
   it('★ 真实空目录（段在、models 为空）才走空态且不给重试', async () => {
     callSpy.mockImplementation(async (method: string) =>
       method === 'engine.settingsCatalog'
@@ -442,13 +455,13 @@ describe('SettingsPage 模型展示管理', () => {
     expect('ompHiddenModelsDelta' in local).toBe(false);
   });
 
-  it('★ omp 抽屉 hint 用 ompHideHint（旧 ACP 键已移除）', async () => {
+  it('★ omp 抽屉使用全引擎共享 hint', async () => {
     useRemoteStore.setState({ settings: baseSettings({ engineOrder: ['omp'], ompHiddenModels: [] }) });
     ompCatalog();
     await openEngines();
     await openSheet();
     const body = sheet()?.textContent ?? '';
-    expect(body).toContain(mobileZh.ompHideHint);
+    expect(body).toContain(mobileZh.mvHint);
   });
 
   it('★ omp 桌面推送 settings.updated → 行态实时翻转（无需重挂载）', async () => {
@@ -510,12 +523,12 @@ describe('SettingsPage 模型展示管理', () => {
     expect(updateSettings).toHaveBeenLastCalledWith({ piHiddenModelsDelta: { remove: ['prov/x'] } });
   });
 
-  it('★ pi 抽屉 hint 用 piHideHint；settings.updated 推送实时翻转行态', async () => {
+  it('★ pi 抽屉使用共享 hint；settings.updated 推送实时翻转行态', async () => {
     useRemoteStore.setState({ settings: baseSettings({ engineOrder: ['pi'], piHiddenModels: [] }) });
     piCatalog();
     await openEngines();
     await openSheet();
-    expect(sheet()?.textContent ?? '').toContain(mobileZh.piHideHint);
+    expect(sheet()?.textContent ?? '').toContain(mobileZh.mvHint);
 
     const before = rowButtons().find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Model X'));
     expect(before?.getAttribute('aria-pressed')).toBe('false');
@@ -529,6 +542,68 @@ describe('SettingsPage 模型展示管理', () => {
     await flush();
     const after = rowButtons().find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Model X'));
     expect(after?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  const NEW_ENGINES = [
+    { engine: 'kimi', group: 'Kimi Code', field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },
+    { engine: 'dsh', group: 'Prov', field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },
+    { engine: 'codex', group: 'Codex', field: 'codexHiddenModels', deltaField: 'codexHiddenModelsDelta' },
+    { engine: 'antigravity', group: 'Antigravity', field: 'antigravityHiddenModels', deltaField: 'antigravityHiddenModelsDelta' },
+  ] as const;
+
+  it.each(NEW_ENGINES)('★ $engine：入口、完整管理行、增量写与本地乐观投影全链同源', async ({ engine, group, field, deltaField }) => {
+    useRemoteStore.setState({
+      settings: baseSettings({
+        engineOrder: [engine],
+        engineDefaults: { [engine]: { modelId: 'outside/current' } },
+        [field]: ['prov/x'],
+      }),
+    });
+    const rows = engine === 'codex' || engine === 'antigravity'
+      ? OC_ROWS.map((row) => ({ ...row, providerID: '', providerName: '' }))
+      : OC_ROWS;
+    let serverHidden = ['prov/x'];
+    updateSettings.mockImplementation(async (patch: Record<string, unknown>) => {
+      const delta = patch[deltaField] as { add?: string[]; remove?: string[] };
+      serverHidden = mergeHiddenModelsDelta(serverHidden, delta);
+    });
+    callSpy.mockImplementation(async (method: string) => {
+      if (method === 'engine.settingsCatalog') {
+        const models = OC_MODELS.filter((model) => !serverHidden.includes(model.value));
+        return { [engine]: { models, defaultEfforts: [], visibility: { rows } } };
+      }
+      if (method === 'antigravity.accounts') return { activeSlot: 1, accounts: [], queriedAt: Date.now() };
+      return {};
+    });
+    await openEngines();
+    expect(host.textContent).toContain('显示 1 / 2');
+    await openSheet();
+    expect(sheet()?.textContent ?? '').toContain(mobileZh.mvHint);
+    expect(sheet()?.textContent ?? '').toContain(group);
+
+    const rowY = rowButtons().find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Model Y'));
+    await click(rowY);
+    expect(updateSettings).toHaveBeenLastCalledWith({ [deltaField]: { add: ['prov/y'] } });
+    const local = useRemoteStore.getState().settings as unknown as Record<string, unknown>;
+    expect(local[field]).toEqual(mergeHiddenModelsDelta(['prov/x'], { add: ['prov/y'] }));
+    expect(deltaField in local).toBe(false);
+
+    const rowX = rowButtons().find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Model X'));
+    expect(rowX).toBeTruthy();
+    await click(rowX);
+    expect(updateSettings).toHaveBeenLastCalledWith({ [deltaField]: { remove: ['prov/x'] } });
+
+    await vi.waitFor(() => {
+      const catalogCalls = callSpy.mock.calls.filter((call) => call[0] === 'engine.settingsCatalog');
+      expect(catalogCalls.length).toBeGreaterThanOrEqual(3);
+    });
+    await click(sheet()?.querySelector('button[aria-label="关闭"]'));
+    const modelTrigger = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('outside/current'));
+    await click(modelTrigger);
+    const optionValues = Array.from(document.body.querySelectorAll('[data-model-option]'))
+      .map((el) => el.getAttribute('data-value'));
+    expect(optionValues).toEqual(['', 'outside/current', 'prov/x']);
+    expect(optionValues).not.toContain('prov/y');
   });
 
 });

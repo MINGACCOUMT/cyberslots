@@ -432,6 +432,49 @@ describe('KapServerHost 模型目录（/models）', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('throwOnError=true 把目录失败显式上抛，默认路径仍回退空表', async () => {
+    state.spawn.mockImplementation(() => fakeChild(58645, 'tok-c5'));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/api/v1/models')) return { ok: false, status: 503, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: {} }) };
+    });
+    const host = new KapServerHost();
+
+    await expect(host.fetchModelCatalog(false, true)).rejects.toThrow('503');
+    await expect(host.fetchModelCatalog()).resolves.toEqual([]);
+  });
+
+  it('HTTP 200 但业务 code 非零时严格上抛且不写成功缓存', async () => {
+    state.spawn.mockImplementation(() => fakeChild(58646, 'tok-c6'));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/api/v1/models')) return { ok: true, status: 200, json: async () => ({ code: 500, data: {} }) };
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: {} }) };
+    });
+    const host = new KapServerHost();
+
+    await expect(host.fetchModelCatalog(false, true)).rejects.toThrow('500');
+    await expect(host.fetchModelCatalog()).resolves.toEqual([]);
+  });
+
+  it('严格调用合流非严格在途请求时仍 reject，非严格调用独立回退', async () => {
+    state.spawn.mockImplementation(() => fakeChild(58647, 'tok-c7'));
+    let rejectFetch!: (error: Error) => void;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/api/v1/models')) {
+        return new Promise((_resolve, reject) => { rejectFetch = reject; });
+      }
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: {} }) };
+    });
+    const host = new KapServerHost();
+    const fallback = host.fetchModelCatalog();
+    const strict = host.fetchModelCatalog(false, true);
+    await vi.waitFor(() => expect(rejectFetch).toBeTypeOf('function'));
+    rejectFetch(new Error('kap boom'));
+
+    await expect(strict).rejects.toThrow('kap boom');
+    await expect(fallback).resolves.toEqual([]);
+  });
+
   it('force=true 绕过 60s 缓存；并发 force 合并为一次请求', async () => {
     state.spawn.mockImplementation(() => fakeChild(58644, 'tok-c4'));
     withCatalog();

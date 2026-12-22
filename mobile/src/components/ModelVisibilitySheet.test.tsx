@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ModelVisibilitySheet } from './ModelVisibilitySheet';
+import { buildVisibilityGroups, filterVisibilityRows, ModelVisibilitySheet } from './ModelVisibilitySheet';
 import { useI18nStore } from '../i18n';
 import type { RemoteVisibilityRow } from '../rpc/protocol';
 
@@ -289,6 +289,15 @@ describe('ModelVisibilitySheet', () => {
     });
     const expanded = Array.from(document.querySelectorAll('button[aria-expanded="true"]'));
     expect(expanded.length, '两次点击都必须生效').toBe(2);
+  });
+
+  it('无 provider 的 Codex 行用引擎名作组头，并可按引擎名搜索', async () => {
+    const codexRows: RemoteVisibilityRow[] = [{ slug: 'gpt-5', providerID: '', providerName: '', label: 'GPT-5' }];
+    expect(buildVisibilityGroups(codexRows, 'Codex')[0]?.name).toBe('Codex');
+    expect(filterVisibilityRows(codexRows, 'codex', 'Codex')).toHaveLength(1);
+    await render({ engineLabel: 'Codex', rows: codexRows });
+    expect(document.body.textContent).toContain('Codex');
+    expect(rows()).toHaveLength(1);
   });
 
   it('关闭时复位搜索与展开态（下次打开是干净态）', async () => {

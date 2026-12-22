@@ -13,18 +13,16 @@
  *     （`EngineCliVersionSection`）承载。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileLock2, RefreshCw } from 'lucide-react';
 
 import { engineManifest, type EngineModelCatalogSource } from '@shared/engines';
-import { modelProviderLabel } from '@shared/modelCatalog';
-import type { EngineConfigsSnapshot, EngineId, PiConfigModelView, PiConfigSnapshot } from '@shared/types';
+import type { EngineConfigsSnapshot, EngineId, PiConfigSnapshot } from '@shared/types';
 import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
 import { resetPiCatalogRevision } from '../store/piCatalogRevision';
 import { BrandSpinner } from './brand';
 import { AntigravityConfigCard } from './SettingsAntigravity';
-import { ModelVisibility } from './SettingsEngineCards';
 
 export function PiConfigCard({
   snap,
@@ -133,39 +131,9 @@ export function PiConfigCard({
           {catalogError && (
             <div className="pl-[88px] text-[10.5px] leading-4 text-warn">{catalogError}</div>
           )}
-          {models.length > 0 && <PiModelVisibility models={models} />}
         </div>
       )}
     </div>
-  );
-}
-
-/** Pi 的模型展示管理 — 与 opencode / omp 同款 UI；黑名单为 `piHiddenModels`。
- *  只影响本程序内的选择器/赛马配置，不修改 ~/.pi。
- *
- *  导出供单测。 */
-export function PiModelVisibility({ models }: { models: readonly PiConfigModelView[] }): JSX.Element {
-  const t = useT();
-  const hiddenList = useChatStore((s) => s.settings?.piHiddenModels);
-  const saveSettings = useChatStore((s) => s.saveSettings);
-  const rows = useMemo(
-    () =>
-      models.map((m) => ({
-        slug: m.slug,
-        providerID: m.provider,
-        providerName: modelProviderLabel(m.provider),
-        label: m.displayName ?? m.modelID,
-        contextWindow: m.contextWindow,
-      })),
-    [models],
-  );
-  return (
-    <ModelVisibility
-      rows={rows}
-      hiddenList={hiddenList}
-      hint={t('piHideHint')}
-      onPersist={(delta) => void saveSettings({ piHiddenModelsDelta: delta })}
-    />
   );
 }
 
@@ -193,6 +161,7 @@ export function useEngineCatalogReload(engine: EngineId): (force: boolean) => Pr
   const loadOmpCatalog = useChatStore((s) => s.loadOmpCatalog);
   const loadOpencodeCatalog = useChatStore((s) => s.loadOpencodeCatalog);
   const loadDshCatalog = useChatStore((s) => s.loadDshCatalog);
+  const loadKimiCatalog = useChatStore((s) => s.loadKimiCatalog);
   const loadPiCatalog = useChatStore((s) => s.loadPiCatalog);
   const loadAntigravityCatalog = useChatStore((s) => s.loadAntigravityCatalog);
   return useCallback(
@@ -202,13 +171,14 @@ export function useEngineCatalogReload(engine: EngineId): (force: boolean) => Pr
         'omp-catalog': loadOmpCatalog,
         'opencode-catalog': loadOpencodeCatalog,
         'dsh-catalog': loadDshCatalog,
+        'kimi-catalog': loadKimiCatalog,
         'pi-probe': (force) => loadPiCatalog(force).then(() => undefined),
         'antigravity-probe': (force) => loadAntigravityCatalog(force).then(() => undefined),
       };
       const source = engineManifest(engine)?.modelCatalogSource;
       return (source ? loaders[source]?.(true) : undefined) ?? Promise.resolve();
     },
-    [engine, loadOmpCatalog, loadOpencodeCatalog, loadDshCatalog, loadPiCatalog, loadAntigravityCatalog],
+    [engine, loadOmpCatalog, loadOpencodeCatalog, loadDshCatalog, loadKimiCatalog, loadPiCatalog, loadAntigravityCatalog],
   );
 }
 

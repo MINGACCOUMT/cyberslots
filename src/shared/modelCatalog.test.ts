@@ -189,23 +189,42 @@ describe('withCurrent', () => {
 
 describe('隐藏黑名单', () => {
   const settings = {
+    kimiHiddenModels: ['kimi-hidden'],
+    dshHiddenModels: ['dsh/hidden'],
+    codexHiddenModels: ['codex-hidden'],
+    antigravityHiddenModels: ['agy-hidden'],
     opencodeHiddenModels: ['oc/hidden'],
     ompHiddenModels: ['omp/hidden'],
     piHiddenModels: ['pi/hidden'],
   } as unknown as AppSettings;
 
   it('引擎 → 字段表命中；未知/缺设置 → []', () => {
-    expect(HIDDEN_MODEL_FIELDS.opencode).toBe('opencodeHiddenModels');
-    expect(HIDDEN_MODEL_FIELDS.pi).toBe('piHiddenModels');
+    expect(HIDDEN_MODEL_FIELDS).toMatchObject({
+      kimi: 'kimiHiddenModels',
+      dsh: 'dshHiddenModels',
+      codex: 'codexHiddenModels',
+      antigravity: 'antigravityHiddenModels',
+      opencode: 'opencodeHiddenModels',
+      omp: 'ompHiddenModels',
+      pi: 'piHiddenModels',
+    });
+    expect(hiddenModelSlugs(settings, 'kimi')).toEqual(['kimi-hidden']);
+    expect(hiddenModelSlugs(settings, 'dsh')).toEqual(['dsh/hidden']);
+    expect(hiddenModelSlugs(settings, 'codex')).toEqual(['codex-hidden']);
+    expect(hiddenModelSlugs(settings, 'antigravity')).toEqual(['agy-hidden']);
     expect(hiddenModelSlugs(settings, 'opencode')).toEqual(['oc/hidden']);
     expect(hiddenModelSlugs(settings, 'omp')).toEqual(['omp/hidden']);
     expect(hiddenModelSlugs(settings, 'pi')).toEqual(['pi/hidden']);
     expect(modelVisibilitySpec('pi')).toEqual({
       field: 'piHiddenModels',
       deltaField: 'piHiddenModelsDelta',
-      hintKey: 'piHideHint',
     });
-    expect(hiddenModelSlugs(settings, 'codex')).toEqual([]);
+    expect(modelVisibilitySpec('codex')).toEqual({
+      field: 'codexHiddenModels',
+      deltaField: 'codexHiddenModelsDelta',
+    });
+    expect(modelVisibilitySpec('claude')).toBeUndefined();
+    expect(hiddenModelSlugs(settings, 'claude')).toEqual([]);
     expect(hiddenModelSlugs(null, 'omp')).toEqual([]);
     expect(hiddenModelSlugs(settings, undefined)).toEqual([]);
   });

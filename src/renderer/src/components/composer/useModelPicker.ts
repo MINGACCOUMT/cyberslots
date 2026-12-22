@@ -14,7 +14,7 @@ import {
   resolveComposerShowProviderHost,
 } from '@shared/composerLayout';
 import { fmtCtxWindow } from '@shared/format';
-import { createEngineModelGroupResolver, modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
+import { createEngineModelGroupResolver, enumerateRawEngineModelOptions, modelDisplayLabel, engineUsesDshCatalog } from '@shared/engineModelCatalog';
 import { engineUsesOmpCatalog, engineUsesOpencodeCatalog } from '@shared/engines';
 import { buildEffectiveModelOptions, type ModelOption } from '@shared/modelCatalog';
 import { isSettingEffectBusy } from '@shared/settingSwitchEffect';
@@ -387,11 +387,20 @@ export function useModelPickerState(sessionId: string) {
   };
 
   const kimiSubagentModelOptions = useMemo(() => {
-    const base = kimiModels
-      .filter((m) => (subagentEngine ? isValidSubagentModel(subagentEngine, m.alias) : false))
-      .map((m) => subagentModelOptionOf(m.alias));
+    const base = enumerateRawEngineModelOptions('kimi', {
+      snap: engineSnap,
+      ocCatalog,
+      ompCatalog,
+      dshCatalog,
+      piModels,
+      antigravityModels: [],
+      kimiCatalog: uiModels?.catalog,
+      settings,
+      lang,
+    }).filter((option) => subagentEngine && isValidSubagentModel(subagentEngine, option.value));
     return buildEffectiveModelOptions({
       fullOptions: base,
+      hidden: hiddenModelSlugs(settings, 'kimi'),
       current: kimiUnified?.model,
       sentinel: { value: 'inherit', label: t('subagentFollowMain') },
       makeGhost: subagentModelOptionOf,
@@ -399,6 +408,8 @@ export function useModelPickerState(sessionId: string) {
   }, [
     kimiModels,
     kimiUnified?.model,
+    settings,
+    engineSnap,
     subagentEngine,
     subagentGroupOf,
     t,

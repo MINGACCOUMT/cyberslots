@@ -179,6 +179,42 @@ describe('设置页子代理卡片：作用域与生效状态', () => {
     expect(shownModel()).toBe('引擎默认');
     expect(await openModelOptions()).toEqual(['inherit', 'k3']);
   });
+
+  it('kimi 卡：隐藏模型从候选过滤，当前已选隐藏模型仍保留', async () => {
+    useChatStore.setState({
+      settings: {
+        language: 'zh',
+        subagentRoles: {},
+        kimiSubagentModel: { model: 'k3', force: false },
+        kimiHiddenModels: ['k3'],
+      } as never,
+      kimiModels: [{ alias: 'k3', model: 'k3' }, { alias: 'm3', model: 'm3' }] as never,
+    });
+    renderCard(<KimiSubagentCard />);
+    expect(await openModelOptions()).toEqual(['inherit', 'k3', 'm3']);
+
+    useChatStore.setState({
+      settings: {
+        language: 'zh',
+        subagentRoles: {},
+        kimiSubagentModel: { model: 'm3', force: false },
+        kimiHiddenModels: ['k3'],
+      } as never,
+    });
+    renderCard(<KimiSubagentCard />);
+    expect(await openModelOptions()).toEqual(['inherit', 'm3']);
+  });
+
+  it('kimi 卡：KAP-only 模型进入候选并使用运行时展示名', async () => {
+    useChatStore.setState({
+      settings: { language: 'zh', subagentRoles: {}, kimiSubagentModel: { model: 'kap-only', force: false } } as never,
+      kimiModels: [],
+      kimiCatalog: [{ model: 'kap-only', displayName: 'KAP Only', provider: 'kimi', efforts: ['off', 'high'], defaultEffort: 'high' }],
+    });
+    renderCard(<KimiSubagentCard />);
+    expect(shownModel()).toBe('KAP Only');
+    expect(await openModelOptions()).toEqual(['inherit', 'kap-only']);
+  });
 });
 
   it('同名接管：无「深度探索」角色时禁用并点名缺谁', () => {

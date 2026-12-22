@@ -316,6 +316,50 @@ describe('AntigravityWarmupSection (Desktop)', () => {
     );
   });
 
+  it('模型展示黑名单过滤预热候选，当前已配置模型仍保留', async () => {
+    useChatStore.setState({
+      settings: {
+        language: 'zh',
+        antigravityWarmup: {
+          enabled: true,
+          slots: [1],
+          prompt: '',
+          channels: {
+            thirdParty: { enabled: true, modelId: 'claude-sonnet-4-6' },
+            gemini: { enabled: true, modelId: 'gemini-4-argon' },
+          },
+        },
+      } as never,
+    });
+    mockDesktopApi();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const models = [...sampleModels, { slug: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', efforts: ['low'], defaultEffort: 'low' }];
+    await act(async () => {
+      root.render(
+        <AntigravityWarmupSection
+          pool={multiPool}
+          activeModels={models}
+          hiddenSlugs={['claude-sonnet-4-6', 'gemini-3-flash']}
+        />,
+      );
+    });
+    await flush();
+
+    const optionsFor = async (channel: string): Promise<string[]> => {
+      const trigger = container.querySelector(`[aria-label="${channel} · 模型"]`) as HTMLButtonElement;
+      expect(trigger).toBeTruthy();
+      await act(async () => trigger.click());
+      const list = [...document.body.querySelectorAll('[data-model-list]')].at(-1);
+      expect(list).toBeTruthy();
+      return [...list!.querySelectorAll('[data-model-option]')].map((node) => node.getAttribute('data-value') ?? '');
+    };
+    expect(await optionsFor('Claude / GPT')).toEqual(['', 'claude-sonnet-4-6', 'claude-opus-4-6']);
+    expect(await optionsFor('Gemini')).toEqual(['', 'gemini-4-argon']);
+  });
+
   it('当前账号缺桶时不主动跨号补采备用槽目录，且对当前目录严格按桶过滤 <Select> 模型与思考深度', async () => {
     const saveSettings = vi.fn().mockResolvedValue(undefined);
     useChatStore.setState({ settings: { language: 'zh' } as never, saveSettings });

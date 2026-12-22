@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   antigravityMultiAccountSupported,
   type AntigravityAccountPoolSnapshot,
 } from '@shared/antigravity';
 import { antigravityPoolCatalogSignature } from '@shared/antigravityPoolCache';
+import { hiddenModelSlugs } from '@shared/modelCatalog';
 import type { EngineConfigsSnapshot } from '@shared/types';
 
 import { useT } from '../i18n';
@@ -27,6 +28,8 @@ export function AntigravityConfigCard({
   const refreshEngineConfigsTracked = useChatStore((s) => s.refreshEngineConfigsTracked);
   const loadCatalog = useChatStore((s) => s.loadAntigravityCatalog);
   const models = useChatStore((s) => s.antigravityModels);
+  const settings = useChatStore((s) => s.settings);
+  const hiddenSlugs = useMemo(() => hiddenModelSlugs(settings, 'antigravity'), [settings]);
   const [cliDraft, setCliDraft] = useState(cliPath);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -122,7 +125,7 @@ export function AntigravityConfigCard({
       </div>
 
       <AntigravityAccountsCard onPoolChange={setPool} />
-      <AntigravityWarmupSection pool={pool} activeModels={models} activeCatalogLoading={catalogLoading} />
+      <AntigravityWarmupSection pool={pool} activeModels={models} activeCatalogLoading={catalogLoading} hiddenSlugs={hiddenSlugs} />
     </div>
   );
 }

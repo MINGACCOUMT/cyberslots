@@ -1,14 +1,15 @@
 /**
  * rpcSettingsPatch — 手机端设置补丁白名单消毒与字段校验。
  */
-import { type AppSettings, type EngineId, LEGACY_OMP_RPC_HIDDEN_MODELS_DELTA_KEY } from '@shared/types';
+import { type AppSettings, type EngineId } from '@shared/types';
 import { REMOTE_ENGINE_IDS } from './rpcShared';
 import { validateAndMergeWarmupPatch } from './antigravityWarmupRpc';
 import { sanitizeRemoteSttPatch } from './sttPatch';
 import { sanitizeXAgentPublicPatch } from './xagentRpc';
 import { sanitizeSessionLinkSettings } from '@shared/sessionLink';
 import { sanitizeDeviceThresholds } from '@shared/deviceMetrics';
-import type { SettingsWritePatch } from '@shared/remote';
+import type { HiddenModelsDelta, SettingsWritePatch } from '@shared/remote';
+import { MODEL_VISIBILITY_SPEC_LIST } from '@shared/modelCatalog';
 import { sanitizeComposerLayoutPatch } from '@shared/composerLayout';
 import { sanitizeVerboseTranscriptMap } from '@shared/transcriptFold';
 import { mergeEngineDefaultsPatch } from '@shared/engineDefaults';
@@ -231,7 +232,7 @@ export function sanitizeRemotePublicPatch(raw: unknown, current: AppSettings): S
     if (!Array.isArray(p.builtinAgentSwitches) || p.builtinAgentSwitches.some((v) => typeof v !== 'string')) return null;
     patch.builtinAgentSwitches = p.builtinAgentSwitches as string[];
   }
-  // 模型展示黑名单（opencode / omp）：**逐 slug 增量**写，主进程对权威当前值合并。
+  // 模型展示黑名单：**逐 slug 增量**写，主进程对权威当前值合并。
   //
   // 为什么不是整表（这是跨端同步正确性的关键，勿改回整表）：用户的动作是「点某一行
   // 的眼睛」，他从未检视数组里另外那几百项；整表写入等于替他没看过的每一项都做断言，
@@ -252,9 +253,10 @@ export function sanitizeRemotePublicPatch(raw: unknown, current: AppSettings): S
   // **不在这里合并** —— 合并真源是 @shared/remote 的 `resolveHiddenModelsDeltaPatch`
   //（与桌面 IPC.settingsSet 同一份实现），由调用方对**权威当前值**应用；
   // sanitize 里看不到「合并基准」，预合并一次会让两处实现分叉。
-  for (const key of ['opencodeHiddenModelsDelta', 'ompHiddenModelsDelta', 'piHiddenModelsDelta'] as const) {
-    // 退役 id 兼容：旧手机端仍发 `ompRpcHiddenModelsDelta` → 就地归一。
-    const raw = p[key] ?? (key === 'ompHiddenModelsDelta' ? p[LEGACY_OMP_RPC_HIDDEN_MODELS_DELTA_KEY] : undefined);
+  for (const spec of MODEL_VISIBILITY_SPEC_LIST) {
+    const key = spec.deltaField;
+    // 退役 id 兼容键由同一 manifest 声明，归一后绝不落盘。
+    const raw = p[key] ?? (spec.legacyDeltaField ? p[spec.legacyDeltaField] : undefined);
     if (raw === undefined) continue;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const d = raw as Record<string, unknown>;
@@ -264,7 +266,7 @@ export function sanitizeRemotePublicPatch(raw: unknown, current: AppSettings): S
       if (!Array.isArray(v) || v.some((s) => typeof s !== 'string')) return null;
     }
     // 形状合法 → 原样透传命令字段（值域裁剪与合并由 resolveHiddenModelsDeltaPatch 做）。
-    patch[key] = d as never;
+    patch[key] = d as HiddenModelsDelta;
   }
   if (p.subagentRoles !== undefined) {
     // 只做类型粗筛：逐引擎合并的唯一真源在 SettingsStore.set（mergeSubagentRolesPatch）。

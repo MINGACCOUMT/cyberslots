@@ -1491,6 +1491,7 @@ function startApp(): void {
       catalog: createXAgentCatalogPort(settings, {
         opencodeHost,
         dshCatalog,
+        kimiCatalog: () => sessions!.kimiCatalog(false, true),
         warmAntigravity: warmAntigravityAccountCatalog,
       }),
       settings: xagentSettings,

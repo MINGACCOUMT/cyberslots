@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   hiddenModelsChanged,
   hiddenModelsDeltaForToggle,
+  hiddenModelsDeltaWrite,
   mergeHiddenModelsDelta,
   resolveHiddenModelsDeltaPatch,
 } from './remote';
@@ -134,6 +135,20 @@ describe('resolveHiddenModelsDeltaPatch — 命令字段落盘收口', () => {
     expect('opencodeHiddenModels' in out).toBe(false);
   });
 
+  it('整表黑名单字段被剥离，不能绕过 delta 覆盖权威值', () => {
+    const direct = resolveHiddenModelsDeltaPatch(
+      { kimiHiddenModels: ['keep/x'] },
+      { kimiHiddenModels: ['replace/all'] },
+    );
+    expect('kimiHiddenModels' in direct).toBe(false);
+
+    const withDelta = resolveHiddenModelsDeltaPatch(
+      { kimiHiddenModels: ['keep/x'] },
+      { kimiHiddenModels: ['replace/all'], kimiHiddenModelsDelta: { add: ['new/y'] } },
+    );
+    expect(withDelta.kimiHiddenModels).toEqual(['keep/x', 'new/y']);
+  });
+
   it('删空如实落 []（不是 undefined），保证「全部显示」真的生效', () => {
     const out = resolveHiddenModelsDeltaPatch(
       { opencodeHiddenModels: ['only/one'] },
@@ -177,6 +192,30 @@ describe('omp 黑名单', () => {
     expect(out.ompHiddenModels).toEqual([]);
     // opencode 栏**不出现在结果里**（未提供 = 保留旧值），一个字节都没被碰。
     expect('opencodeHiddenModels' in out).toBe(false);
+  });
+});
+
+const NEW_VISIBILITY_CASES = [
+  { engine: 'kimi', field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },
+  { engine: 'dsh', field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },
+  { engine: 'codex', field: 'codexHiddenModels', deltaField: 'codexHiddenModelsDelta' },
+  { engine: 'antigravity', field: 'antigravityHiddenModels', deltaField: 'antigravityHiddenModelsDelta' },
+] as const;
+
+describe('Kimi Code / DSH / Codex / Antigravity 黑名单（manifest 表驱动）', () => {
+  it.each(NEW_VISIBILITY_CASES)('$engine：delta 构造、权威合并、剥离与变更检测同链成立', ({ field, deltaField }) => {
+    const patch = hiddenModelsDeltaWrite(deltaField, { add: ['new/y'] });
+    expect(patch).toEqual({ [deltaField]: { add: ['new/y'] } });
+
+    const before = { [field]: ['keep/x'] };
+    const out = resolveHiddenModelsDeltaPatch(before, patch);
+    expect(out[field]).toEqual(['keep/x', 'new/y']);
+    expect(deltaField in out).toBe(false);
+    expect(hiddenModelsChanged(before, { [field]: ['keep/x', 'new/y'] })).toBe(true);
+    expect(hiddenModelsChanged(before, { [field]: ['keep/x'] })).toBe(false);
+
+    const cleared = resolveHiddenModelsDeltaPatch(out, hiddenModelsDeltaWrite(deltaField, { remove: ['keep/x', 'new/y'] }));
+    expect(cleared[field]).toEqual([]);
   });
 });
 

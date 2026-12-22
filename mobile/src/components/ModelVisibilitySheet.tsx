@@ -50,19 +50,19 @@ export interface VisibilityGroup {
  *  对话内模型列表同一份实现），行渲染仍是本组件自有（眼睛开关 / 折叠 / 批量语义不同）。 */
 type VisibilityRowOption = RemoteVisibilityRow & ModelOption;
 
-function toVisibilityOption(r: RemoteVisibilityRow): VisibilityRowOption {
+function toVisibilityOption(r: RemoteVisibilityRow, engineLabel = ''): VisibilityRowOption {
   return {
     ...r,
     value: r.slug,
     label: r.label,
     group: r.providerID,
-    groupLabel: r.providerName || r.providerID,
+    groupLabel: r.providerName || r.providerID || engineLabel,
   };
 }
 
 /** provider 分组，保持目录顺序（首次出现序）—— 分组真源在 `groupModelOptions`。 */
-export function buildVisibilityGroups(rows: RemoteVisibilityRow[]): VisibilityGroup[] {
-  return groupModelOptions(rows.map(toVisibilityOption)).map((g) => ({
+export function buildVisibilityGroups(rows: RemoteVisibilityRow[], engineLabel = ''): VisibilityGroup[] {
+  return groupModelOptions(rows.map((row) => toVisibilityOption(row, engineLabel))).map((g) => ({
     providerID: g.group,
     name: g.groupLabel,
     rows: g.items,
@@ -70,8 +70,8 @@ export function buildVisibilityGroups(rows: RemoteVisibilityRow[]): VisibilityGr
 }
 
 /** 命中 slug / 展示名 / provider 名三处（`filterModelOptions` 的三字段口径）。 */
-export function filterVisibilityRows(rows: RemoteVisibilityRow[], query: string): RemoteVisibilityRow[] {
-  return filterModelOptions(rows.map(toVisibilityOption), query);
+export function filterVisibilityRows(rows: RemoteVisibilityRow[], query: string, engineLabel = ''): RemoteVisibilityRow[] {
+  return filterModelOptions(rows.map((row) => toVisibilityOption(row, engineLabel)), query);
 }
 
 export function ModelVisibilitySheet({
@@ -121,8 +121,8 @@ export function ModelVisibilitySheet({
 
   const hidden = useMemo(() => new Set(hiddenList ?? []), [hiddenList]);
   const readOnly = hiddenList === undefined;
-  const matched = useMemo(() => filterVisibilityRows(rows, query), [rows, query]);
-  const groups = useMemo(() => buildVisibilityGroups(matched), [matched]);
+  const matched = useMemo(() => filterVisibilityRows(rows, query, engineLabel), [rows, query, engineLabel]);
+  const groups = useMemo(() => buildVisibilityGroups(matched, engineLabel), [matched, engineLabel]);
   const q = query.trim();
 
   // 打开时若**只有一个分组**则默认展开它：此时折叠控件不携带任何信息，白白多一次点击。

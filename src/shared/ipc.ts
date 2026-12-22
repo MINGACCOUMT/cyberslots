@@ -47,6 +47,7 @@ import type {
   EngineSwitchPlan,
   GoalControlAction,
   HolidayCalendarStatus,
+  KimiCatalogModel,
   OpencodeCatalog,
   OpencodeIntegrationsSnapshot,
   OmpCatalog,
@@ -322,6 +323,7 @@ export const IPC = {
   ompCatalogGet: 'omp:catalog-get',
   dshCatalogGet: 'dsh:catalog-get',
   dshCatalogUpdated: 'dsh:catalog-updated',
+  kimiCatalogGet: 'kimi:catalog-get',
   /** Pi 模型目录：无活会话时主进程起一次性 RPC 探针（懒调用，不在启动预热）。 */
   piCatalogGet: 'pi:catalog-get',
   /** 按指定 Codex Provider ID 发现可用模型目录（只读发现态，不改动会话状态）。 */
@@ -2375,6 +2377,8 @@ export interface CyberSlotsApi {
   ompCatalogGet(force?: boolean): Promise<OmpCatalog>;
   /** dsh 模型目录（主进程代理 `session/modelCatalog`，按 server 代次缓存 + 失效信号重拉）。 */
   dshCatalogGet(force?: boolean): Promise<DshCatalog>;
+  /** Kimi KAP 运行时模型目录；config 未声明的模型也由主进程补充。 */
+  kimiCatalogGet(force?: boolean): Promise<KimiCatalogModel[]>;
   /** Pi 模型目录：主进程缓存命中直接返回；无活会话时起一次性只读 RPC 探针
    *  （临时 cwd、no-session/no-extensions/no-mcp/no-tools）。force = 显式刷新。 */
   piCatalogGet(force?: boolean): Promise<PiCatalogSnapshot>;

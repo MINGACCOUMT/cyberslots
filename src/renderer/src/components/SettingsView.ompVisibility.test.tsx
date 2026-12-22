@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * 桌面 omp「模型展示」回归（`OmpConfigCard` / `OmpModelVisibility`）。
+ * 桌面 omp「模型展示」回归（`OmpConfigCard` / `EngineModelVisibility`）。
  *
  * 标题与黑名单必须落在 omp 自己的那份数据上（引擎已无 ACP 壳）。错读成已移除的
  * omp 键会静默丢配置；主进程才是唯一真源，任何「比对两端快照」的验收同样抓不到。
@@ -26,6 +26,7 @@ vi.mock('../store/chatStore', () => ({
 }));
 
 import { OmpConfigCard } from './SettingsView';
+import { EngineModelVisibility } from './SettingsModelVisibility';
 import { ENGINE_LABELS } from './EngineIcon';
 import { zh as zhSettings } from '../i18n/domains/settings';
 
@@ -45,13 +46,13 @@ const SNAP = {
 
 import { setI18nLang } from '../i18nLang';
 
-describe('OmpConfigCard / OmpModelVisibility 单栏口径', () => {
+describe('OmpConfigCard / EngineModelVisibility 单栏口径', () => {
   let host: HTMLDivElement;
   let root: Root;
 
   const render = async (): Promise<void> => {
     await act(async () => {
-      root.render(<OmpConfigCard snap={SNAP} />);
+      root.render(<><OmpConfigCard snap={SNAP} /><EngineModelVisibility engine="omp" /></>);
     });
   };
   /** 卡片标题：卡内第一个 `text-[13px] font-semibold` 的 span（`mvTitle` 在它之后）。 */
@@ -106,9 +107,9 @@ describe('OmpConfigCard / OmpModelVisibility 单栏口径', () => {
     expect(cardTitle()).toBe('Oh My Pi');
   });
 
-  it('★ omp 卡内模型展示提示用 ompHideHint', async () => {
+  it('★ omp 模型展示使用全引擎共享提示', async () => {
     await render();
-    expect(hintText()).toBe(zhSettings.ompHideHint);
+    expect(hintText()).toBe(zhSettings.mvHint);
   });
 
   it('★ omp 卡点一行眼睛 → saveSettings 只带 ompHiddenModelsDelta', async () => {

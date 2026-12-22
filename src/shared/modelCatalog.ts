@@ -459,29 +459,39 @@ export function withCurrent<T extends ModelOption>(
 /** 隐藏黑名单字段（`AppSettings` 的键；手机 `PublicSettings` 投影同形同值域）。 */
 export type HiddenModelField = Extract<
   keyof AppSettings,
-  'opencodeHiddenModels' | 'ompHiddenModels' | 'piHiddenModels'
+  | 'kimiHiddenModels'
+  | 'dshHiddenModels'
+  | 'codexHiddenModels'
+  | 'antigravityHiddenModels'
+  | 'opencodeHiddenModels'
+  | 'ompHiddenModels'
+  | 'piHiddenModels'
 >;
+
+export type HiddenModelsDeltaField = `${HiddenModelField}Delta`;
 
 /** 黑名单的**可读字段面**：桌面 `AppSettings` 与手机 `PublicSettings` 都结构满足
  *  （两边各持有同名字段），无需任何断言桥接。 */
 export type HiddenModelSettings = Readonly<Partial<Record<HiddenModelField, readonly string[]>>>;
 
-/** 引擎 → `AppSettings` 隐藏黑名单字段（**读**语义单一真源）。
- *  写语义仍由 `@shared/remote` 的 `HiddenModelsCarrier`（opencode/omp/pi 增量）承担。 */
+/** 引擎 → `AppSettings` 隐藏黑名单字段（读写映射同一份 manifest 声明）。 */
 export const HIDDEN_MODEL_FIELDS: Readonly<PartialEngineMap<HiddenModelField>> = mapPartialEngineManifests(
-  (m) => m.hiddenModelField,
+  (m) => m.modelVisibilitySpec?.field,
 );
 
-/** 手机端「模型展示管理」抽屉的引擎规格（读字段 / 增量写字段 / 提示文案键）。 */
+/** 「模型展示管理」的引擎规格（读字段 / 增量写字段）。 */
 export interface ModelVisibilitySpec {
   field: HiddenModelField;
-  deltaField: 'opencodeHiddenModelsDelta' | 'ompHiddenModelsDelta' | 'piHiddenModelsDelta';
-  hintKey: 'ocHideHint' | 'ompHideHint' | 'piHideHint';
+  deltaField: HiddenModelsDeltaField;
+  legacyDeltaField?: 'ompRpcHiddenModelsDelta';
 }
 
 export const MODEL_VISIBILITY_SPECS: Readonly<PartialEngineMap<ModelVisibilitySpec>> = mapPartialEngineManifests(
   (m) => m.modelVisibilitySpec,
 );
+
+/** 传输与持久化适配层统一遍历此表，新增引擎只需登记 manifest。 */
+export const MODEL_VISIBILITY_SPEC_LIST: readonly ModelVisibilitySpec[] = Object.values(MODEL_VISIBILITY_SPECS);
 
 /** 查询支持模型黑名单管理的引擎规格；不支持则返回 undefined。 */
 export function modelVisibilitySpec(engine: string | undefined): ModelVisibilitySpec | undefined {
@@ -543,6 +553,7 @@ export interface WireVisibilityRow {
   providerID: string;
   providerName: string;
   label: string;
+  contextWindow?: number;
 }
 
 /** 手机侧唯一派生入口：wire 长名 → 短名 + group + groupLabel，再隐藏过滤 + 当前值兜底。

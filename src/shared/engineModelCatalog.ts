@@ -46,6 +46,7 @@ import {
   modelProviderLabel,
   modelProviderOf,
   type ModelOption,
+  type WireVisibilityRow,
 } from './modelCatalog';
 import { CLAUDE_LABELS, CLAUDE_MODELS, claudeModelLabel } from './claudeModelLabels';
 
@@ -90,6 +91,8 @@ export interface EngineModelSource {
   dshCatalog: DshCatalog | null;
   piModels: readonly PiConfigModelView[];
   antigravityModels: readonly AntigravityCatalogModelView[];
+  /** Kimi KAP 运行时目录；与 config 别名合并，config 的显示语义优先。 */
+  kimiCatalog?: readonly KimiCatalogModel[];
   /** 设置快照：隐藏黑名单经共享 `hiddenModelSlugs` 读取（引擎→字段判断走共享表）。 */
   settings: AppSettings | null | undefined;
   lang: 'zh' | 'en';
@@ -128,17 +131,19 @@ export function enumerateRawEngineModelOptions(engine: EngineId, src: EngineMode
   const readers: Record<EngineModelCatalogSource, () => ModelOption[]> = {
     'codex-config': () => (snap?.codex.catalogModels ?? []).map((m) => ({ value: m.slug, label: m.displayName ?? m.slug })),
     'kimi-catalog': () => {
-      const providerOf = mergeKimiProviderMap(undefined, snap?.kimi.providers);
+      const providerOf = mergeKimiProviderMap(src.kimiCatalog, snap?.kimi.providers);
       const seen = new Set<string>();
       const out: ModelOption[] = [];
+      const push = (value: string, label: string): void => {
+        if (seen.has(value)) return;
+        seen.add(value);
+        const group = providerOf.get(value);
+        out.push({ value, label, ...(group ? { group, groupLabel: modelProviderLabel(group) } : {}) });
+      };
       for (const p of snap?.kimi.providers ?? []) {
-        for (const m of p.models) {
-          if (seen.has(m.alias)) continue;
-          seen.add(m.alias);
-          const group = providerOf.get(m.alias);
-          out.push({ value: m.alias, label: m.alias, ...(group ? { group, groupLabel: modelProviderLabel(group) } : {}) });
-        }
+        for (const m of p.models) push(m.alias, m.alias);
       }
+      for (const m of src.kimiCatalog ?? []) push(m.model, m.displayName || m.model);
       return out;
     },
     'omp-catalog': () => {
@@ -176,6 +181,37 @@ export function enumerateRawEngineModelOptions(engine: EngineId, src: EngineMode
   return readers[source]();
 }
 
+function modelContextWindow(engine: EngineId, modelId: string, src: EngineModelSource): number | undefined {
+  const source = engineManifest(engine)?.modelCatalogSource;
+  if (!source) return undefined;
+  const readers: Record<EngineModelCatalogSource, () => number | undefined> = {
+    'codex-config': () => src.snap?.codex.catalogModels?.find((m) => m.slug === modelId)?.contextWindow,
+    'kimi-catalog': () => src.kimiCatalog?.find((m) => m.model === modelId)?.maxContextSize
+      ?? src.snap?.kimi.providers.flatMap((p) => p.models).find((m) => m.alias === modelId)?.maxContextSize,
+    'omp-catalog': () => src.ompCatalog?.models.find((m) => m.slug === modelId)?.contextWindow,
+    'claude-aliases': () => undefined,
+    'dsh-catalog': () => src.dshCatalog?.models.find((m) => m.slug === modelId)?.contextWindow,
+    'pi-probe': () => src.piModels.find((m) => m.slug === modelId)?.contextWindow,
+    'antigravity-probe': () => src.antigravityModels.find((m) => m.slug === modelId)?.contextWindow,
+    'opencode-catalog': () => src.ocCatalog?.models.find((m) => m.slug === modelId)?.contextWindow,
+  };
+  return readers[source]();
+}
+
+/** 管理面的完整目录行：与选择面共用短名和 provider 分组，但不应用黑名单过滤。 */
+export function enumerateEngineVisibilityRows(engine: EngineId, src: EngineModelSource): WireVisibilityRow[] {
+  return enumerateRawEngineModelOptions(engine, src).map((option) => {
+    const contextWindow = modelContextWindow(engine, option.value, src);
+    return {
+      slug: option.value,
+      providerID: option.group ?? '',
+      providerName: option.groupLabel ?? '',
+      label: option.label,
+      ...(contextWindow ? { contextWindow } : {}),
+    };
+  });
+}
+
 /** 引擎 → 模型选择项（短名 + provider 分组 + 隐藏过滤）的**唯一枚举入口**。
  *  纯函数：不读 store、不碰 DOM，数据全部由 `src` 注入。 */
 export function enumerateEngineModelOptions(engine: EngineId, src: EngineModelSource): ModelOption[] {
@@ -188,30 +224,40 @@ export function engineModelDefault(engine: EngineId, src: EngineModelSource): st
   const source = engineManifest(engine)?.modelCatalogSource;
   if (!source) return '';
   const defaults: Record<EngineModelCatalogSource, () => string> = {
-    'codex-config': () =>
-      snap?.codex.model ||
-      snap?.codex.catalogModels?.find((m) => m.isDefault)?.slug ||
-      snap?.codex.catalogModels?.[0]?.slug ||
-      '',
-    'kimi-catalog': () => snap?.kimi.defaultModel ?? enumerateEngineModelOptions(engine, src)[0]?.value ?? '',
+    'codex-config': () => {
+      const configured = snap?.codex.model;
+      const hidden = new Set(hiddenModelSlugs(src.settings, engine));
+      if (configured && !hidden.has(configured)) return configured;
+      const visible = enumerateEngineModelOptions(engine, src);
+      return visible.find((option) => snap?.codex.catalogModels?.find((m) => m.slug === option.value)?.isDefault)?.value
+        ?? visible[0]?.value
+        ?? '';
+    },
+    'kimi-catalog': () => {
+      const configured = snap?.kimi.defaultModel;
+      const hidden = new Set(hiddenModelSlugs(src.settings, engine));
+      if (configured && !hidden.has(configured)) return configured;
+      return enumerateEngineModelOptions(engine, src)[0]?.value ?? '';
+    },
     'omp-catalog': () => {
       const hidden = new Set(hiddenModelSlugs(src.settings, engine));
       return (ompCatalog?.models ?? []).find((m) => !hidden.has(m.slug))?.slug ?? '';
     },
     'claude-aliases': () => 'default',
     'dsh-catalog': () => {
+      const visible = enumerateEngineModelOptions(engine, src);
       const def = dshCatalog?.defaultSelection;
       if (def) {
         const slug = `${def.provider}/${def.model}`;
-        if (dshCatalog?.models.some((m) => m.slug === slug)) return slug;
+        if (visible.some((option) => option.value === slug)) return slug;
       }
-      return dshCatalog?.models[0]?.slug ?? '';
+      return visible[0]?.value ?? '';
     },
     'pi-probe': () => {
       const hidden = new Set(hiddenModelSlugs(src.settings, engine));
       return piModels.find((m) => !hidden.has(m.slug))?.slug ?? '';
     },
-    'antigravity-probe': () => antigravityModels[0]?.slug ?? '',
+    'antigravity-probe': () => enumerateEngineModelOptions(engine, src)[0]?.value ?? '',
     'opencode-catalog': () => {
       if (!ocCatalog) return '';
       const hidden = new Set(hiddenModelSlugs(src.settings, engine));
@@ -237,8 +283,10 @@ export function engineModelEfforts(engine: EngineId, modelId: string, src: Engin
       return entry?.efforts?.length ? entry.efforts : CODEX_FALLBACK_EFFORTS;
     },
     'kimi-catalog': () => {
-      const entry = (snap?.kimi.providers ?? []).flatMap((p) => p.models).find((m) => m.alias === modelId);
-      return entry?.efforts?.length && entry.efforts.length >= 2 ? entry.efforts : [];
+      const runtime = src.kimiCatalog?.find((m) => m.model === modelId);
+      if (runtime?.efforts?.length && runtime.efforts.length >= 2) return runtime.efforts;
+      const config = (snap?.kimi.providers ?? []).flatMap((p) => p.models).find((m) => m.alias === modelId);
+      return config?.efforts?.length && config.efforts.length >= 2 ? config.efforts : [];
     },
     'opencode-catalog': () => ocCatalog?.models.find((m) => m.slug === modelId)?.efforts,
     'dsh-catalog': () => dshCatalog?.models.find((m) => m.slug === modelId)?.efforts,
@@ -277,12 +325,14 @@ export function engineModelDefaultEffort(engine: EngineId, modelId: string, src:
     },
     'claude-aliases': () => 'high',
     'kimi-catalog': () => {
-      const entry = (snap?.kimi.providers ?? []).flatMap((p) => p.models).find((m) => m.alias === modelId);
-      const efforts = entry?.efforts?.length && entry.efforts.length >= 2 ? entry.efforts : [];
+      const runtime = src.kimiCatalog?.find((m) => m.model === modelId);
+      const config = (snap?.kimi.providers ?? []).flatMap((p) => p.models).find((m) => m.alias === modelId);
+      const runtimeEfforts = runtime?.efforts?.length && runtime.efforts.length >= 2 ? runtime.efforts : undefined;
+      const configEfforts = config?.efforts?.length && config.efforts.length >= 2 ? config.efforts : undefined;
+      const efforts = runtimeEfforts ?? configEfforts ?? [];
       if (!efforts.length) return undefined;
-      return entry?.defaultEffort && efforts.includes(entry.defaultEffort)
-        ? entry.defaultEffort
-        : efforts[efforts.length - 1];
+      const defaultEffort = runtime?.defaultEffort ?? config?.defaultEffort;
+      return defaultEffort && efforts.includes(defaultEffort) ? defaultEffort : efforts[efforts.length - 1];
     },
     'omp-catalog': () => {
       const entry = ompCatalog?.models.find((m) => m.slug === modelId);
@@ -619,7 +669,7 @@ export function engineModelCatalogKnown(engine: EngineId, src: EngineModelSource
   const knownBySource: Record<EngineModelCatalogSource, () => boolean> = {
     'claude-aliases': () => true,
     'codex-config': () => (src.snap?.codex.catalogModels?.length ?? 0) > 0,
-    'kimi-catalog': () => Boolean(src.snap?.kimi.providers?.some((p) => p.models.length > 0)),
+    'kimi-catalog': () => Boolean((src.kimiCatalog?.length ?? 0) > 0 || src.snap?.kimi.providers?.some((p) => p.models.length > 0)),
     'opencode-catalog': () => (src.ocCatalog?.models.length ?? 0) > 0,
     'omp-catalog': () => (src.ompCatalog?.models.length ?? 0) > 0,
     'dsh-catalog': () => (src.dshCatalog?.models.length ?? 0) > 0,
@@ -636,18 +686,22 @@ export function engineModelKnown(engine: EngineId, modelId: string, src: EngineM
   const { snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels } = src;
   const source = engineManifest(engine)?.modelCatalogSource;
   if (!source) return false;
+  const canonical = source === 'antigravity-probe'
+    ? antigravityCanonicalModelId(trimmed, antigravityModels.map((m) => m.slug))
+    : trimmed;
+  if (hiddenModelSlugs(src.settings, engine).includes(canonical)) return false;
   const knownBySource: Record<EngineModelCatalogSource, () => boolean> = {
     'claude-aliases': () => true,
     'codex-config': () => Boolean(snap?.codex.catalogModels?.some((m) => m.slug === trimmed)),
-    'kimi-catalog': () => Boolean((snap?.kimi.providers ?? []).some((p) => p.models.some((m) => m.alias === trimmed))),
+    'kimi-catalog': () => Boolean(
+      src.kimiCatalog?.some((m) => m.model === trimmed)
+      || (snap?.kimi.providers ?? []).some((p) => p.models.some((m) => m.alias === trimmed)),
+    ),
     'opencode-catalog': () => Boolean(ocCatalog?.models.some((m) => m.slug === trimmed)),
     'omp-catalog': () => Boolean(ompCatalog?.models.some((m) => m.slug === trimmed)),
     'dsh-catalog': () => Boolean(dshCatalog?.models.some((m) => m.slug === trimmed)),
     'pi-probe': () => piModels.some((m) => m.slug === trimmed),
-    'antigravity-probe': () => {
-      const canonical = antigravityCanonicalModelId(trimmed, antigravityModels.map((m) => m.slug));
-      return antigravityModels.some((m) => m.slug === canonical);
-    },
+    'antigravity-probe': () => antigravityModels.some((m) => m.slug === canonical),
   };
   return knownBySource[source]();
 }

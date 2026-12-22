@@ -723,6 +723,26 @@ describe('settings.update — 模型展示黑名单增量写', () => {
     expect(call, '必须广播权威投影').toBeTruthy();
     expect((call![1] as { piHiddenModels: string[] }).piHiddenModels).toEqual(['a/x', 'b/y']);
   });
+
+  it.each([
+    { field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },
+    { field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },
+    { field: 'codexHiddenModels', deltaField: 'codexHiddenModelsDelta' },
+    { field: 'antigravityHiddenModels', deltaField: 'antigravityHiddenModelsDelta' },
+  ] as const)('★ $deltaField：RPC 合并、广播、runtime 重推与非法载荷拒绝', async ({ field, deltaField }) => {
+    const { rpc, current, pushRuntimeFor, push } = harness(settings({ [field]: ['keep/x'] } as never));
+    const res = await rpc.handle('settings.update', { [deltaField]: { add: ['new/y'] } }, ctx);
+    expect(current()[field]).toEqual(['keep/x', 'new/y']);
+    expect((res as Record<string, unknown>)[field]).toEqual(['keep/x', 'new/y']);
+    expect(pushRuntimeFor.mock.calls.map((c) => c[0])).toEqual(['s1', 's2']);
+    const broadcast = push.mock.calls.filter((c) => c[0] === 'settings.updated').at(-1);
+    expect((broadcast?.[1] as Record<string, unknown>)[field]).toEqual(['keep/x', 'new/y']);
+
+    await rpc.handle('settings.update', { [deltaField]: { remove: ['keep/x', 'new/y'] } }, ctx);
+    expect(current()[field]).toEqual([]);
+    await expect(rpc.handle('settings.update', { [deltaField]: { add: [42] } }, ctx)).rejects.toMatchObject({ code: -32602 });
+    expect(current()[field]).toEqual([]);
+  });
 });
 
 describe('settings.update — 赛马默认配置', () => {

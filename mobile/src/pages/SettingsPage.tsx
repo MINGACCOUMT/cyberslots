@@ -22,7 +22,7 @@ import { engineDisplayLabel, filterKnownEngineIds, type EngineId as SharedEngine
 import { sanitizeRaceRoleAgentPreset } from '@shared/raceSettings';
 // 模型选择器条目的单一真源（短名 / provider 分组 / 隐藏过滤 / 当前值兜底）：与对话内
 // 模型列表、赛马、定时任务同一份实现（契约 202/455），本页不再自写 `modelOptionOf`。
-import { hiddenModelSlugs, modelOptionsFromWire, modelVisibilitySpec, type ModelOption, type ModelVisibilitySpec, type WireModelOption, type WireVisibilityRow } from '@shared/modelCatalog';
+import { hiddenModelSlugs, MODEL_VISIBILITY_SPEC_LIST, modelOptionsFromWire, modelVisibilitySpec, type ModelOption, type WireModelOption, type WireVisibilityRow } from '@shared/modelCatalog';
 import {
   DEFAULT_DEVICE_MONITOR_CONFIG,
   DEVICE_DURATION_MAX_SEC,
@@ -69,7 +69,7 @@ import { dshPresetDisplay, dshPresetLabel } from '@shared/dshPresets';
 // 本地乐观投影与服务端必须同口径，否则界面当场与权威值分叉。
 import { mergeComposerLayout, type ComposerLayout } from '@shared/composerLayout';
 import { setAllVerbose, verboseMasterState } from '@shared/transcriptFold';
-import { mergeHiddenModelsDelta, type HiddenModelsDelta } from '@shared/remote';
+import { hiddenModelsDeltaWrite, resolveHiddenModelsDeltaPatch } from '@shared/remote';
 import type { EngineId, EngineInfo, PublicSettings, PublicSettingsPatch, PublicSTTSettings, RemoteEngineSettingsCatalog } from '../rpc/protocol';
 import { useHaptic, haptics } from '../hooks/useHaptic';
 import { copyText } from '../services/clipboard';
@@ -124,21 +124,10 @@ const CATEGORIES: CategoryItem[] = [
   { id: 'info', key: 'catDevice' },
 ];
 
-const HIDDEN_MODELS_DELTA_PATCH: Record<ModelVisibilitySpec['deltaField'], (delta: HiddenModelsDelta) => PublicSettingsPatch> = {
-  opencodeHiddenModelsDelta: (delta) => ({ opencodeHiddenModelsDelta: delta }),
-  ompHiddenModelsDelta: (delta) => ({ ompHiddenModelsDelta: delta }),
-  piHiddenModelsDelta: (delta) => ({ piHiddenModelsDelta: delta }),
-};
-
 export function applyPublicSettingsPatch(prev: PublicSettings, patch: PublicSettingsPatch): PublicSettings {
-  // 命令字段（`*Delta`）先剥离：它们是**写形态**，不是设置项。顶层 `...patch` spread 会把
-  // 它们原样挂进本地 settings（`{opencodeHiddenModelsDelta: {...}}`），既污染本地快照，
-  // 又让下游 `settings.opencodeHiddenModels` 的语义变得可疑 —— 服务端同样要剥离
-  //（`resolveHiddenModelsDeltaPatch`），两端同口径。
-  const { opencodeHiddenModelsDelta, ompHiddenModelsDelta, piHiddenModelsDelta, race: racePatch, xagent: xagentPatch, sessionLink: sessionLinkPatch, composerLayout: composerLayoutPatch, ...plain } = patch;
-  void opencodeHiddenModelsDelta;
-  void ompHiddenModelsDelta;
-  void piHiddenModelsDelta;
+  // 与服务端共用权威 delta resolver：命令字段先合并并剥离，绝不污染本地 settings。
+  const resolvedPatch = resolveHiddenModelsDeltaPatch(prev, patch);
+  const { race: racePatch, xagent: xagentPatch, sessionLink: sessionLinkPatch, composerLayout: composerLayoutPatch, ...plain } = resolvedPatch;
   // engineDefaults 本地乐观投影：**刻意与服务端 sanitize 口径相反** —— 这里必须保留显式空串
   // （'' = 清空信号，JSON 会丢 undefined，用 undefined 表达清空会被服务端当作「未提供」保留旧值）；
   // 而 @shared/engineDefaults 的 mergeEngineDefaultsPatch 是服务端 sanitize（空串 = 删除字段回落引擎默认）。
@@ -164,21 +153,6 @@ export function applyPublicSettingsPatch(prev: PublicSettings, patch: PublicSett
   // 刻意语义** —— 勾选集即全集，取消勾选必须从集合里移除；桌面 sanitize 只收台账登记键、
   // 空集收敛回 undefined，故这里不合并，交给顶层 spread 原样投影。
   //
-  // 模型展示黑名单（第四条先例，2026-10-05）：走**增量** `{add,remove}`，本地乐观投影
-  // 必须与服务端同一套合并口径（`mergeHiddenModelsDelta`），否则本地与服务端各算一套、
-  // 界面当场与权威值分叉。为什么不整表：用户的动作是「点某一行的眼睛」，他从未检视数组里
-  // 另外那几百项，整表写入等于替他没看过的每一项做断言 —— 另一端在此期间改的 slug 会被
-  // 静默抹掉，且两端会**一致地**显示错误结果（主进程权威），任何「比对两端快照」的验收
-  // 都抓不到。增量写不碰没点过的 slug，这条丢更新的通道从根上不存在。
-  const opencodeHiddenModels = patch.opencodeHiddenModelsDelta
-    ? mergeHiddenModelsDelta(prev.opencodeHiddenModels, patch.opencodeHiddenModelsDelta)
-    : prev.opencodeHiddenModels;
-  const ompHiddenModels = patch.ompHiddenModelsDelta
-    ? mergeHiddenModelsDelta(prev.ompHiddenModels, patch.ompHiddenModelsDelta)
-    : prev.ompHiddenModels;
-  const piHiddenModels = patch.piHiddenModelsDelta
-    ? mergeHiddenModelsDelta(prev.piHiddenModels, patch.piHiddenModelsDelta)
-    : prev.piHiddenModels;
   // composerLayout 是「设备 × 引擎 × 动作」稀疏档案：必须用共享 merge 做增量，
   // 顶层 spread 会把另外几台设备/引擎刚调好的位置整段覆盖。
   const composerLayout: ComposerLayout | undefined =
@@ -279,9 +253,6 @@ export function applyPublicSettingsPatch(prev: PublicSettings, patch: PublicSett
     race,
     engineDefaults,
     subagentRoles,
-    opencodeHiddenModels,
-    ompHiddenModels,
-    piHiddenModels,
     ...(composerLayout !== undefined ? { composerLayout } : {}),
   };
 }
@@ -361,6 +332,7 @@ function SubagentRolesSection({
       [{ value: 'inherit', label: t('engineDefaultFollow') }, ...subagentModelEntries],
       {
         current,
+        hidden: hiddenModelSlugs(settings, engine as SharedEngineId),
         sentinelValue: 'inherit',
         visibilityRows,
         resolveGroup: (value) => resolveWireModelGroup(engine, value),
@@ -454,6 +426,7 @@ function KimiSubagentSection({
 }): JSX.Element {
   const t = useT();
   const cfg = useRemoteStore((s) => s.settings?.kimiSubagentModel);
+  const settings = useRemoteStore((s) => s.settings);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const model = cfg?.model ?? 'inherit';
@@ -472,6 +445,7 @@ function KimiSubagentSection({
     ],
     {
       current: model,
+      hidden: hiddenModelSlugs(settings, 'kimi'),
       sentinelValue: 'inherit',
       ...(visibilityRows ? { visibilityRows } : {}),
       resolveGroup: (value) => resolveWireModelGroup('kimi', value),
@@ -698,7 +672,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
   // 「引擎」分类都会绕开桌面聚合缓存，反而让某引擎挂掉的机器反复重付段预算。
   const catalogRefreshRef = useRef(false);
   const [catalogRetry, setCatalogRetry] = useState(0);
-  /** 模型展示管理抽屉（opencode / omp 专属）。 */
+  /** 模型展示管理抽屉（由引擎 manifest 声明能力）。 */
   const [visibilityOpen, setVisibilityOpen] = useState(false);
   const [antigravityPool, setAntigravityPool] = useState<AntigravityAccountPoolSnapshot | undefined>(() =>
     readAntigravityPoolCache(client.call),
@@ -743,6 +717,13 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
   }, [connState, category]);
   const commit = (patch: PublicSettingsPatch): void => {
     if (settings) useRemoteStore.setState({ settings: applyPublicSettingsPatch(settings, patch) });
+    const hiddenModelsWrite = MODEL_VISIBILITY_SPEC_LIST.some((spec) => patch[spec.deltaField] !== undefined);
+    if (hiddenModelsWrite) {
+      void Promise.resolve(updateSettings(patch))
+        .then(() => setCatalogRetry((n) => n + 1))
+        .catch(() => undefined);
+      return;
+    }
     void updateSettings(patch);
   };
 
@@ -848,7 +829,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
   const enginePresets = catalog?.[selectedEngine]?.presets ?? [];
   const defaultPreset = enginePresets.find((p) => p.isDefault) ?? enginePresets[0];
 
-  // ── 模型展示管理（opencode / omp）──
+  // ── 模型展示管理（manifest 声明的全引擎）──
   // `rows` 取**未过滤**的 `visibility.rows`（管理面），不是 `models`（选择面，已滤掉
   // 黑名单）—— 用 `models` 渲染管理列表会让刚隐藏的模型当场消失、用户再也点不回来。
   // 黑名单本体恒下发数组；`undefined` = 电脑端版本较旧没有该功能 → 只读态。
@@ -1268,6 +1249,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                           [{ value: '', label: t('engineDefaultFollow') }, ...engineModels],
                           {
                             current: engineDef.modelId,
+                            hidden: visibilityHidden ?? [],
                             sentinelValue: '',
                             visibilityRows: catalog?.[selectedEngine]?.visibility?.rows,
                             resolveGroup: (value) => resolveWireModelGroup(selectedEngine, value),
@@ -1356,11 +1338,11 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
             {antigravityAccountPoolSupported(selectedEngine) && (
               <>
                 <AntigravityAccounts onPoolChange={setAntigravityPool} />
-                <AntigravityWarmup pool={antigravityPool} models={engineModels} commit={commit} />
+                <AntigravityWarmup pool={antigravityPool} models={engineModels} hiddenSlugs={visibilityHidden ?? []} commit={commit} />
               </>
             )}
 
-            {/* 模型展示管理（opencode / omp）：**独立 Section**，不塞进上面 engineDefaults 的
+            {/* 模型展示管理：**独立 Section**，不塞进上面 engineDefaults 的
                 SettingGroup —— 目录 RPC 失败时那一整块 SettingGroup 不渲染，入口会连着重试
                 按钮一起消失（恰恰是最需要它的时候）。 */}
             {visibilityEngine && (
@@ -1752,7 +1734,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
         </SettingAccordionScope>
       </div>
 
-      {/* 模型展示管理抽屉（portal 顶层，仅 opencode / omp 可达） */}
+      {/* 模型展示管理抽屉（portal 顶层，manifest 声明的引擎可达） */}
       {visibilitySpec && visibilityEngine && (
         <ModelVisibilitySheet
           open={visibilityOpen}
@@ -1765,13 +1747,14 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
           // `catalog[engine]` 缺席**不等于**该引擎没有模型。若不并进来，抽屉会显示
           // 「该引擎目录里没有可管理的模型」且**不给重试** —— 一句假话，还和身后页面上
           // 的「目录加载失败 + 重试」互相矛盾（用户被困在抽屉里，只能关掉再去找页面按钮）。
-          failed={(!catalogLoading && !catalog) || (!!catalog && !catalog[selectedEngine])}
+          failed={(!catalogLoading && !catalog) || Boolean(
+            catalog && (!catalog[selectedEngine] || (visibilitySpec && !catalog[selectedEngine]?.visibility)),
+          )}
           stale={catalogError}
-          hint={t(visibilitySpec.hintKey)}
+          hint={t('mvHint')}
           onPersist={(delta) =>
-            // 只提交被改动的 slug（增量）；服务端对权威当前值合并。
-            // 各引擎各走自己那一栏的 delta 键（表驱动，缺引擎编译期报错）。
-            commit(HIDDEN_MODELS_DELTA_PATCH[visibilitySpec.deltaField](delta))
+            // 只提交被改动的 slug（增量）；字段映射与服务端共用 manifest。
+            commit(hiddenModelsDeltaWrite(visibilitySpec.deltaField, delta))
           }
           onRetry={() => {
             catalogRefreshRef.current = true;

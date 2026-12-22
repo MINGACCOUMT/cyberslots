@@ -158,6 +158,9 @@ export class RpcHandler {
         settings: this.deps.settings,
         opencodeHost: this.deps.opencodeHost,
         dshCatalog: this.deps.dshCatalog,
+        ...(typeof this.deps.sessions.kimiCatalog === 'function'
+          ? { kimiCatalog: () => this.deps.sessions.kimiCatalog(false, true) }
+          : {}),
         warmAntigravity: warmAntigravityAccountCatalog,
         onOcProviderNames: (names) => this.deps.service.setModelProviderNames('opencode', names),
       },

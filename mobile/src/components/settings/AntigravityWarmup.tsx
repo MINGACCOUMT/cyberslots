@@ -35,7 +35,7 @@ import {
   type AntigravityWarmupStatus,
 } from '@shared/antigravityWarmup';
 import { effortLabel } from '@shared/format';
-import { withCurrent } from '@shared/modelCatalog';
+import { applyHiddenModels, withCurrent } from '@shared/modelCatalog';
 
 import { useBackIntercept } from '../../hooks/useBackIntercept';
 import { useHaptic } from '../../hooks/useHaptic';
@@ -52,6 +52,7 @@ import { Sheet } from '../Sheet';
 export interface AntigravityWarmupProps {
   pool: AntigravityAccountPoolSnapshot | undefined;
   models: readonly RemoteEngineModelOption[];
+  hiddenSlugs?: readonly string[];
   commit: (patch: PublicSettingsPatch) => void;
 }
 
@@ -74,6 +75,7 @@ function warmupValueSignature(settings: AntigravityWarmupSettings): string {
 export function AntigravityWarmup({
   pool,
   models,
+  hiddenSlugs = [],
   commit,
 }: AntigravityWarmupProps): JSX.Element {
   const t = useT();
@@ -395,7 +397,7 @@ export function AntigravityWarmup({
         <div className="space-y-2.5">
           {ANTIGRAVITY_WARMUP_CHANNELS.map((channel) => {
             const chCfg = warmup.channels[channel] ?? { enabled: true };
-            const bucketModels = antigravityWarmupModelOptions(allModels, channel);
+            const bucketModels = applyHiddenModels(antigravityWarmupModelOptions(allModels, channel), hiddenSlugs);
             const modelOptions = [
               ...withCurrent(
                 [{ value: '', label: t('antigravityWarmupModelAuto') }, ...bucketModels],

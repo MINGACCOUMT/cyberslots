@@ -214,7 +214,7 @@ export function selectRuntimeView(
 
   const models: SessionRuntimeView['models'] = {
     current: rawModels.current,
-    available: filterHiddenSlugs(rawModels.available, ctx.hiddenSlugs, meta.modelId),
+    available: filterHiddenSlugs(rawModels.available, ctx.hiddenSlugs, currentModelId),
   };
 
   const provisional =

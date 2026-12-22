@@ -35,6 +35,12 @@ import {
   type SessionLinkUiStateSnapshot,
 } from './sessionLink';
 import { cutText } from './text';
+import {
+  MODEL_VISIBILITY_SPEC_LIST,
+  type HiddenModelField,
+  type HiddenModelsDeltaField,
+  type WireVisibilityRow,
+} from './modelCatalog';
 export type { RemoteSyncEnvelopeMeta };
 export { SESSION_LINK_PROTOCOL_VERSION };
 export type {
@@ -167,13 +173,7 @@ export interface RemoteEngineModelOption {
  *  `label` 是**裸展示名**（`displayName ?? modelID`），不是 `models[].label` 那种
  *  「provider / 模型」预拼串 —— provider 分组靠 `providerID`/`providerName`，
  *  **严禁切分 label**（展示名本身可能含 " / "，切了就把模型名劈成两半）。 */
-export interface RemoteVisibilityRow {
-  slug: string;
-  providerID: string;
-  providerName: string;
-  label: string;
-  contextWindow?: number;
-}
+export type RemoteVisibilityRow = WireVisibilityRow;
 
 /** 引擎设置页模型/思考深度目录（settings 引擎分类用）。 */
 export type RemoteEngineSettingsCatalog = PartialEngineMap<{
@@ -461,31 +461,19 @@ export function isRemoteEventVisible(m: Pick<SessionMeta, 'archived' | 'raceId' 
   return !m.archived && !m.raceId && m.derivedKind !== 'xagent';
 }
 
-/** 模型展示黑名单是否真的变了（opencode / omp / pi）。
- *
- *  为什么不能只看 `patch.opencodeHiddenModels !== undefined`：手机端每次提交都是
- *  **整表**（集合即全集），点一次「全部显示」与点一次「隐藏 A」都会带该键；按
- *  「键存在」判定就会每次写设置都把全部会话的 runtime 重推一遍（几十个会话 ×
- *  整份 runtime JSON），而绝大多数提交根本没改黑名单。
- *
- *  比对必须**排序后**做：黑名单是集合，顺序无意义，`['a','b']` 与 `['b','a']`
- *  是同一个状态；不排序会让纯顺序抖动触发一轮无谓重推。 */
+/** 模型展示黑名单是否真的变了。集合顺序不参与比较，避免无意义地重推全部会话 runtime。 */
 export function hiddenModelsChanged(
   before: HiddenModelsCarrier,
   after: HiddenModelsCarrier,
 ): boolean {
-  return !sameStringSet(before.opencodeHiddenModels, after.opencodeHiddenModels)
-    || !sameStringSet(before.ompHiddenModels, after.ompHiddenModels)
-    || !sameStringSet(before.piHiddenModels, after.piHiddenModels);
+  for (const spec of MODEL_VISIBILITY_SPEC_LIST) {
+    if (!sameStringSet(before[spec.field], after[spec.field])) return true;
+  }
+  return false;
 }
 
-/** 结构类型而非 `AppSettings`：本文件刻意不引 ./types 的运行时符号（避免循环依赖，
- *  见文件头注），故这里只声明用得到的四个字段。 */
-export interface HiddenModelsCarrier {
-  opencodeHiddenModels?: string[];
-  ompHiddenModels?: string[];
-  piHiddenModels?: string[];
-}
+/** 所有已声明引擎的黑名单读字段；读投影与写合并共用同一映射。 */
+export type HiddenModelsCarrier = Partial<Record<HiddenModelField, string[]>>;
 
 /** 模型展示黑名单的**增量写形态**：`add` / `remove` 两组 slug。
  *
@@ -542,18 +530,17 @@ export function hiddenModelsDeltaForToggle(slug: string, hidden: boolean): Hidde
   return hidden ? { remove: [slug] } : { add: [slug] };
 }
 
-/** 模型展示黑名单的**增量命令字段**（写形态，绝不落盘）。
- *
- *  与 `PublicSettings` 上的 `opencodeHiddenModels` / `ompHiddenModels` / `piHiddenModels`
- *  （读投影，整表）刻意分开：读是「当前全量」，写是「我这次
- *  改了什么」。混用会让写者被迫对他没看过的 slug 做断言 —— 那正是丢更新的根因。 */
-export interface HiddenModelsDeltaPatch {
-  opencodeHiddenModelsDelta?: HiddenModelsDelta;
-  ompHiddenModelsDelta?: HiddenModelsDelta;
-  piHiddenModelsDelta?: HiddenModelsDelta;
+/** 模型展示黑名单的**增量命令字段**（写形态，绝不落盘）。读投影是当前全量，
+ *  写入只描述本次改动，避免覆盖另一端并发修改。 */
+export type HiddenModelsDeltaPatch = Partial<Record<HiddenModelsDeltaField, HiddenModelsDelta>> & {
   /** 退役引擎 id 的 delta 键（`omp-rpc` 时代；旧手机端仍会发）：只承认并**剥离**，
    *  绝不落盘。值语义与 `ompHiddenModelsDelta` 相同，两者同到时当前键优先。 */
   ompRpcHiddenModelsDelta?: HiddenModelsDelta;
+};
+
+/** 按 manifest 声明构造单引擎增量写，双端不再维护字段 → patch 的复制表。 */
+export function hiddenModelsDeltaWrite(field: HiddenModelsDeltaField, delta: HiddenModelsDelta): HiddenModelsDeltaPatch {
+  return { [field]: delta };
 }
 
 /** 桌面 `IPC.settingsSet` / `saveSettings` 的写入形态：设置字段 + 增量命令字段。
@@ -561,8 +548,10 @@ export interface HiddenModelsDeltaPatch {
  *  **命令字段必须先落成最终数组、再从 patch 里剥离**才可交给 `SettingsStore.set` ——
  *  后者是 `{...this.get(), ...clean}` 展开，残留的 delta 键会当成设置项写进 settings.json。
  *  收口在 `resolveHiddenModelsDeltaPatch`（唯一实现，两条写入路径共用）。 */
-export type SettingsWritePatch = Omit<Partial<AppSettings>, 'composerLayout'> &
+export type SettingsWritePatch = Omit<Partial<AppSettings>, 'composerLayout' | HiddenModelField> &
   HiddenModelsDeltaPatch & { composerLayout?: ComposerLayoutPatch };
+
+export type ResolvedSettingsWritePatch = Omit<SettingsWritePatch, keyof HiddenModelsDeltaPatch> & HiddenModelsCarrier;
 
 /** 把 `*Delta` 命令字段落成最终数组，并**从 patch 中剥离**（命令字段绝不落盘）。
  *
@@ -579,24 +568,19 @@ export function resolveHiddenModelsDeltaPatch<P extends object>(
   before: HiddenModelsCarrier,
   rawPatch: P & HiddenModelsDeltaPatch,
 ): Omit<P, keyof HiddenModelsDeltaPatch> & HiddenModelsCarrier {
-  const {
-    opencodeHiddenModelsDelta,
-    ompHiddenModelsDelta,
-    piHiddenModelsDelta,
-    ompRpcHiddenModelsDelta: legacyOmpRpcDelta,
-    ...rest
-  } = rawPatch;
+  const rest = { ...rawPatch };
   const out = rest as unknown as Omit<P, keyof HiddenModelsDeltaPatch> & HiddenModelsCarrier;
-  if (opencodeHiddenModelsDelta !== undefined) {
-    out.opencodeHiddenModels = mergeHiddenModelsDelta(before.opencodeHiddenModels, opencodeHiddenModelsDelta);
-  }
-  // 退役 id 的 delta 键只承认、绝不落盘（防旧客户端把命令键漏进 settings.json）。
-  const ompDelta = ompHiddenModelsDelta ?? legacyOmpRpcDelta;
-  if (ompDelta !== undefined) {
-    out.ompHiddenModels = mergeHiddenModelsDelta(before.ompHiddenModels, ompDelta);
-  }
-  if (piHiddenModelsDelta !== undefined) {
-    out.piHiddenModels = mergeHiddenModelsDelta(before.piHiddenModels, piHiddenModelsDelta);
+  const commands = rest as HiddenModelsDeltaPatch;
+  for (const spec of MODEL_VISIBILITY_SPEC_LIST) {
+    const ownDelta = rawPatch[spec.deltaField];
+    const legacyDelta = spec.legacyDeltaField ? rawPatch[spec.legacyDeltaField] : undefined;
+    const delta = ownDelta !== undefined ? ownDelta : legacyDelta;
+    delete commands[spec.deltaField];
+    if (spec.legacyDeltaField) delete commands[spec.legacyDeltaField];
+    delete (rest as HiddenModelsCarrier)[spec.field];
+    if (delta !== undefined) {
+      out[spec.field] = mergeHiddenModelsDelta(before[spec.field], delta);
+    }
   }
   return out;
 }
@@ -2123,7 +2107,7 @@ export type {
   WorktreeQuickCommitResult,
 } from './ipc';
 
-export interface PublicSettings {
+export interface PublicSettings extends HiddenModelsCarrier {
   /** 宿主性能日志环境开关的运行时只读投影；缺省 = 旧宿主未关闭。 */
   perfLogEnabled?: boolean;
   /** 宿主支持的结构化 XAgent UI 委派协议版本；缺省 = 旧宿主不支持。 */
@@ -2202,21 +2186,8 @@ export interface PublicSettings {
   workspaceAutoTrust?: boolean;
   /** 并行定时任务派发并发窗口（1–20，缺省 5；手机端在定时任务编辑表单就地调）。 */
   cronParallelConcurrency?: number;
-  /** 模型展示管理黑名单（opencode / omp / pi）：手机端设置页据此渲染每行的隐藏态。
-   *
-   *  **恒下发数组**（未设置 = `[]`），不用「空则省略」写法 —— 手机端要靠
-   *  `undefined` 与 `[]` 区分「桌面版本较旧、没有这个功能」（只读）与「桌面有该
-   *  功能、当前一个都没隐藏」（可写）。混用会让旧包把「全显示」误判成「不支持」。
-   *
-   *  写入语义 = **增量** `{add,remove}`（`*HiddenModelsDelta`）：读是「当前全量」、
-   *  写是「我这次改了什么」，两者刻意分开 —— 整表写会替用户没检视过的 slug 做断言，
-   *  从而静默抹掉另一端的改动（见 `HiddenModelsDelta` 的长注释）。主进程对权威当前值
-   *  合并（`resolveHiddenModelsDeltaPatch`），写者绝不触碰自己没点过的 slug。 */
-  opencodeHiddenModels?: string[];
-  /** omp 的隐藏模型黑名单（slug 与 oh-my-pi 模型目录同源）。 */
-  ompHiddenModels?: string[];
-  /** Pi 的隐藏模型黑名单（slug = provider/modelID）。 */
-  piHiddenModels?: string[];
+  /* 模型展示黑名单由 HiddenModelsCarrier 注入：新宿主恒下发数组，旧宿主缺键 = 只读。
+   * 写入只接受对应 *HiddenModelsDelta，由主进程对权威当前值合并。 */
   /** 双端 Composer 动作位置偏好：新宿主无偏好也恒下发 `{}`，旧宿主缺键 = undefined，
    *  手机端据此区分「不支持自定义」与「支持但尚未自定义」。 */
   composerLayout?: ComposerLayout;
@@ -2777,16 +2748,14 @@ export type PublicSettingsPatch = Partial<
     | 'workspaces'
     | 'screencast'
     | 'deviceMonitor'
-    | 'opencodeHiddenModels'
-    | 'ompHiddenModels'
-    | 'piHiddenModels'
+    | HiddenModelField
     | 'usageGrouping'
     | 'race'
     | 'xagent'
     | 'sessionLink'
     | 'composerLayout'
   >
-> & {
+> & HiddenModelsDeltaPatch & {
   engineOrder?: string[];
   race?: PublicRaceSettingsPatch;
   errorRetry?: Partial<{ enabled: boolean; maxAttempts: number; rateLimitPolicy: ErrorRetryRateLimitPolicy }>;
@@ -2800,9 +2769,6 @@ export type PublicSettingsPatch = Partial<
   sessionLink?: Partial<SessionLinkSettings>;
   /** 按设备/引擎/动作增量；引擎或动作 null = 清除对应覆盖。 */
   composerLayout?: ComposerLayoutPatch;
-  opencodeHiddenModelsDelta?: HiddenModelsDelta;
-  ompHiddenModelsDelta?: HiddenModelsDelta;
-  piHiddenModelsDelta?: HiddenModelsDelta;
 };
 
 export interface DeviceTransferCode {

@@ -347,6 +347,7 @@ const api: CyberSlotsApi = {
   },
   ompCatalogGet: (force) => ipcRenderer.invoke(IPC.ompCatalogGet, force),
   dshCatalogGet: (force) => ipcRenderer.invoke(IPC.dshCatalogGet, force),
+  kimiCatalogGet: (force) => ipcRenderer.invoke(IPC.kimiCatalogGet, force),
   piCatalogGet: (force) => ipcRenderer.invoke(IPC.piCatalogGet, force),
   codexProviderCatalog: (providerId, opts) =>
     ipcRenderer.invoke(IPC.codexProviderCatalog, providerId, opts),

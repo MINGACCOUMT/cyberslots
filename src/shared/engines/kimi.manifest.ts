@@ -27,6 +27,7 @@ export const KIMI_MANIFEST = {
   usesCatalogProvider: true,
   stripsModelPrefix: false,
   canonicalizesModelId: false,
+  modelVisibilitySpec: { field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },
   subagentCapability: { level: 'unified', scope: 'global', restartScope: 'server' },
   subagentModelSyntax: 'kimi-alias',
   readOnlySpec: { enforcement: 'approval-veto', guarantee: 'best-effort', requiresTurnGuard: true, disclosures: ['upstream-policy-prelock'] },

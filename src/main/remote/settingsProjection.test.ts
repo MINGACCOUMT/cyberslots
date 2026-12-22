@@ -258,6 +258,27 @@ describe('toPublicSettings — 模型展示黑名单投影', () => {
       piHiddenModels: ['anthropic/claude-sonnet-4'],
     });
   });
+
+  it('★ Kimi Code / DSH / Codex / Antigravity 缺省恒下发 []，显式值逐字段透传', () => {
+    const pub = toPublicSettings(legacySettings());
+    for (const field of ['kimiHiddenModels', 'dshHiddenModels', 'codexHiddenModels', 'antigravityHiddenModels'] as const) {
+      expect(pub[field]).toEqual([]);
+      expect(field in pub).toBe(true);
+    }
+
+    const explicit = toPublicSettings(legacySettings({
+      kimiHiddenModels: ['kimi-x'],
+      dshHiddenModels: ['dsh/x'],
+      codexHiddenModels: ['codex-x'],
+      antigravityHiddenModels: ['agy-x'],
+    }));
+    expect(explicit).toMatchObject({
+      kimiHiddenModels: ['kimi-x'],
+      dshHiddenModels: ['dsh/x'],
+      codexHiddenModels: ['codex-x'],
+      antigravityHiddenModels: ['agy-x'],
+    });
+  });
 });
 /**
  * settingsProjection 子代理任务卡投影单测：UnifiedMessage(tool_call) →

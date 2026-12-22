@@ -5,13 +5,13 @@
  *
  * 快照来源是 `store/engineConfigsSnapshot` 单槽，**不是**本 hook 自己的请求结果：
  * 设置页 `EnginePane` 会紧接着发起 force 刷新，非 force 请求会被判 stale；
- * 订阅单槽后，无论哪一次请求胜出，消费方都能拿到最新快照（修复「设置页模型
- * 列表只显示静态别名」的竞态）。
+ * 订阅单槽后，无论哪一次请求胜出，消费方都能拿到最新快照。Kimi 另合并会话
+ * `models.update.catalog` 与设置页懒加载的 KAP 目录，config 别名展示语义优先。
  */
 
 import { useCallback, useEffect, useMemo } from 'react';
 
-import type { DshCatalog, EngineConfigsSnapshot, EngineId, OmpCatalog, OpencodeCatalog } from '@shared/types';
+import type { DshCatalog, EngineConfigsSnapshot, EngineId, KimiCatalogModel, OmpCatalog, OpencodeCatalog } from '@shared/types';
 import {
   createEngineModelGroupResolver,
   engineModelCatalogKnown,
@@ -20,6 +20,7 @@ import {
   engineModelEfforts,
   engineModelKnown,
   enumerateEngineModelOptions,
+  enumerateEngineVisibilityRows,
   enumerateRawEngineModelOptions,
   modelDisplayLabel,
   type EngineModelSource,
@@ -30,6 +31,7 @@ import {
   formatSelectedModelLabel,
   hiddenModelSlugs,
   summarizeModelProviders,
+  type WireVisibilityRow,
 } from '@shared/modelCatalog';
 import { engineRoleModelLabel } from '@shared/claudeModelLabels';
 import { useChatStore } from '../store/chatStore';
@@ -45,6 +47,8 @@ export interface EngineCatalogs {
   modelOptions(engine: EngineId): ModelOption[];
   /** 未过滤 hidden 的完整选项枚举（供 `buildEffectiveModelOptions` 独占 hidden 过滤）。 */
   rawModelOptions(engine: EngineId): ModelOption[];
+  /** 模型展示管理的完整目录行，与选择面共用短名和分组但不过滤。 */
+  visibilityRows(engine: EngineId): WireVisibilityRow[];
   /** 统一有效候选集：保留被隐藏的当前模型元数据，仅对真不在目录里的幽灵值走分组解析器补组。 */
   effectiveModelOptions(
     engine: EngineId,
@@ -60,6 +64,15 @@ export interface EngineCatalogs {
   modelKnown(engine: EngineId, modelId: string): boolean;
 }
 
+export function useKimiRuntimeCatalog(): readonly KimiCatalogModel[] | undefined {
+  return useChatStore((s) => {
+    for (const ui of Object.values(s.ui ?? {})) {
+      if (ui.models?.catalog?.length) return ui.models.catalog;
+    }
+    return s.kimiCatalog;
+  });
+}
+
 /** 引擎目录数据源 hook。`active` = 是否触发一次懒刷新与目录拉取；可选 `engines` 收窄本次拉取范围。 */
 export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]): EngineCatalogs {
   const snap = useEngineConfigsSnapshot();
@@ -72,16 +85,19 @@ export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]
   const loadOpencodeCatalog = useChatStore((s) => s.loadOpencodeCatalog);
   const loadOmpCatalog = useChatStore((s) => s.loadOmpCatalog);
   const loadDshCatalog = useChatStore((s) => s.loadDshCatalog);
+  const loadKimiCatalog = useChatStore((s) => s.loadKimiCatalog);
   const refreshEngineConfigsTracked = useChatStore((s) => s.refreshEngineConfigsTracked);
   const settings = useChatStore((s) => s.settings);
+  const kimiCatalog = useKimiRuntimeCatalog();
   const lang = settings?.language ?? 'zh';
 
   const source: EngineModelSource = useMemo(
-    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, settings, lang }),
-    [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, settings, lang],
+    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, kimiCatalog, settings, lang }),
+    [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, kimiCatalog, settings, lang],
   );
   const modelOptions = useCallback((engine: EngineId): ModelOption[] => enumerateEngineModelOptions(engine, source), [source]);
   const rawModelOptions = useCallback((engine: EngineId): ModelOption[] => enumerateRawEngineModelOptions(engine, source), [source]);
+  const visibilityRows = useCallback((engine: EngineId): WireVisibilityRow[] => enumerateEngineVisibilityRows(engine, source), [source]);
   const effectiveModelOptions = useCallback(
     (
       engine: EngineId,
@@ -95,6 +111,7 @@ export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]
         opencodeCatalog: ocCatalog,
         dshCatalog,
         piModels,
+        kimiCatalog,
         kimiProviders: snap?.kimi.providers,
       });
       return buildEffectiveModelOptions({
@@ -113,6 +130,7 @@ export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]
               dshCatalog,
               piModels,
               antigravityModels,
+              kimiCatalog: kimiCatalog ? [...kimiCatalog] : undefined,
               kimiModels: snap?.kimi.providers?.flatMap((p) => p.models),
               lang,
             }),
@@ -121,7 +139,7 @@ export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]
         },
       });
     },
-    [source, ompCatalog, ocCatalog, dshCatalog, piModels, snap, settings, antigravityModels, lang],
+    [source, ompCatalog, ocCatalog, dshCatalog, piModels, snap, settings, antigravityModels, kimiCatalog, lang],
   );
   const defaultModel = useCallback((engine: EngineId): string => engineModelDefault(engine, source), [source]);
   const defaultEffort = useCallback(
@@ -152,12 +170,13 @@ export function useEngineCatalogs(active: boolean, engines?: readonly EngineId[]
     if (wants('opencode')) void loadOpencodeCatalog();
     if (wants('omp')) void loadOmpCatalog();
     if (wants('dsh')) void loadDshCatalog();
+    if (wants('kimi')) void loadKimiCatalog();
     if (wants('antigravity')) void loadAntigravityCatalog();
-  }, [active, enginesKey, loadOpencodeCatalog, loadOmpCatalog, loadDshCatalog, loadAntigravityCatalog, refreshEngineConfigsTracked]);
+  }, [active, enginesKey, loadOpencodeCatalog, loadOmpCatalog, loadDshCatalog, loadKimiCatalog, loadAntigravityCatalog, refreshEngineConfigsTracked]);
 
   return useMemo(
-    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown }),
-    [snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown],
+    () => ({ snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, visibilityRows, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown }),
+    [snap, ocCatalog, ompCatalog, dshCatalog, modelOptions, rawModelOptions, visibilityRows, effectiveModelOptions, defaultModel, defaultEffort, effortOptions, catalogKnown, modelKnown],
   );
 }
 
@@ -183,6 +202,7 @@ export function useEngineSelectorModelLabel(): (engine: EngineId | undefined, mo
   const dshCatalog = useChatStore((s) => s.dshCatalog);
   const piModels = useChatStore((s) => s.piModels);
   const antigravityModels = useChatStore((s) => s.antigravityModels);
+  const kimiCatalog = useKimiRuntimeCatalog();
   const claudeLabels = useChatStore((s) => s.claudeModelLabels);
   const settings = useChatStore((s) => s.settings);
   const lang = settings?.language ?? 'zh';
@@ -196,6 +216,7 @@ export function useEngineSelectorModelLabel(): (engine: EngineId | undefined, mo
         dshCatalog,
         piModels,
         antigravityModels,
+        kimiCatalog,
         settings,
         lang,
       });
@@ -205,6 +226,7 @@ export function useEngineSelectorModelLabel(): (engine: EngineId | undefined, mo
         opencodeCatalog: ocCatalog,
         dshCatalog,
         piModels,
+        kimiCatalog,
         kimiProviders: snap?.kimi.providers,
       });
       const effective = buildEffectiveModelOptions({
@@ -228,6 +250,6 @@ export function useEngineSelectorModelLabel(): (engine: EngineId | undefined, mo
         engineRoleModelLabel(engine, modelId, claudeLabels, lang, { short: true }),
       );
     },
-    [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, claudeLabels, settings, lang],
+    [snap, ocCatalog, ompCatalog, dshCatalog, piModels, antigravityModels, kimiCatalog, claudeLabels, settings, lang],
   );
 }

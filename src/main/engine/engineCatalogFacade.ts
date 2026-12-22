@@ -20,7 +20,7 @@ import type {
 } from '@shared/types';
 import { ENGINE_LABELS, OMP_BASE_EFFORTS } from '@shared/types';
 import { mergeEngineAvailabilityFromSnapshot } from '@shared/engineAvailability';
-import { collectProviderNames, hiddenModelSlugs, modelProviderLabel } from '@shared/modelCatalog';
+import { collectProviderNames, hiddenModelSlugs, modelProviderLabel, modelVisibilitySpec } from '@shared/modelCatalog';
 import {
   CLAUDE_EFFORTS,
   CODEX_FALLBACK_EFFORTS,
@@ -28,7 +28,11 @@ import {
   engineDefaultEfforts,
   engineModelDefault,
   engineModelDefaultEffort,
-  mergeKimiProviderMap,
+  engineModelEfforts,
+  engineUsesCatalogProvider,
+  engineUsesDshCatalog,
+  enumerateEngineVisibilityRows,
+  enumerateRawEngineModelOptions,
   type EngineModelSource,
 } from '@shared/engineModelCatalog';
 import type {
@@ -216,8 +220,8 @@ export function commitBuiltAdapterAntigravityMeta(
 export { invalidateAntigravityCatalogProbe } from './antigravity/antigravityCatalogProbe';
 export { cachedAntigravityVersion, invalidateAntigravityCliPresence } from './antigravity/resolveAntigravity';
 
-export async function fetchKimiCatalog(kapHost: KapServerHost): Promise<KimiCatalogModel[]> {
-  return kapHost.fetchModelCatalog();
+export async function fetchKimiCatalog(kapHost: KapServerHost, force = false, throwOnError = false): Promise<KimiCatalogModel[]> {
+  return kapHost.fetchModelCatalog(force, throwOnError);
 }
 
 export async function engineEffortsFor(
@@ -239,6 +243,7 @@ const ENGINE_CATALOG_FRESH_MS = 60_000;
 export const DSH_CATALOG_BUDGET_MS = 5_000;
 export const OPENCODE_CATALOG_BUDGET_MS = 15_000;
 export const PI_CATALOG_BUDGET_MS = 15_000;
+export const KIMI_CATALOG_BUDGET_MS = 5_000;
 
 export interface SegmentCatalog {
   models: ReadonlyArray<unknown>;
@@ -264,6 +269,7 @@ export interface EngineCatalogDeps {
   settings: SettingsStore;
   opencodeHost?: Pick<OpencodeServerHost, 'getCatalog'>;
   dshCatalog?: Pick<DshCatalogService, 'get'>;
+  kimiCatalog?: () => Promise<readonly KimiCatalogModel[]>;
   warmAntigravity?: WarmAntigravityFn;
   onOcProviderNames?: (names: Record<string, string>) => void;
 }
@@ -423,14 +429,13 @@ export async function listAvailableEngines(
 type OcCatalogData = Awaited<ReturnType<OpencodeServerHost['getCatalog']>>;
 type OmpCatalogData = Awaited<ReturnType<typeof fetchOmpCatalogCached>>;
 type DshCatalogData = Awaited<ReturnType<DshCatalogService['get']>>;
-type AgyCatalogData = { models: ReadonlyArray<{ slug: string; displayName?: string; efforts?: string[]; defaultEffort?: string }>; error?: string };
+type AgyCatalogData = { models: ReadonlyArray<{ slug: string; displayName?: string; efforts?: string[]; defaultEffort?: string; contextWindow?: number }>; error?: string };
 
 interface BuildContext {
   snap: EngineConfigsSnapshot;
   settings: AppSettings;
-  hiddenOc: Set<string>;
-  hiddenOmp: Set<string>;
-  hiddenPi: Set<string>;
+  source: EngineModelSource;
+  kimiCatalogError?: string;
   ocCatalog: OcCatalogData | null;
   ompCatalog: OmpCatalogData | null;
   dshCatalog: DshCatalogData | null;
@@ -452,54 +457,42 @@ type SegmentEntry = NonNullable<RemoteEngineSettingsCatalog[EngineId]>;
 type SegmentBuilder = (ctx: BuildContext) => SegmentEntry | undefined;
 
 const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
-  ['codex', ({ snap }) => ({
-    models: (snap.codex.catalogModels ?? []).map((m) =>
-      opt(m.slug, m.displayName ?? m.slug, m.efforts?.length ? m.efforts : CODEX_FALLBACK_EFFORTS),
-    ),
-    defaultEfforts: engineDefaultEfforts('codex'),
-  })],
-  ['kimi', ({ snap }) => {
-    const providerOf = mergeKimiProviderMap(undefined, snap.kimi.providers);
-    const entries = (snap.kimi.providers ?? []).flatMap((p) => p.models);
-    const aliases = [...new Set(entries.map((m) => m.alias))];
+  ['codex', ({ snap }) => {
+    if (snap.codex.error || snap.codex.probeState === 'unknown' || snap.codex.catalogProbeState === 'unknown') return undefined;
     return {
-      models: aliases.map((a) => {
-        const entry = entries.find((m) => m.alias === a);
-        const pid = providerOf.get(a);
-        return opt(
-          a,
-          a,
-          entry?.efforts && entry.efforts.length >= 2 ? entry.efforts : [],
-          pid,
-          pid ? modelProviderLabel(pid) : undefined,
-        );
-      }),
+      models: (snap.codex.catalogModels ?? []).map((m) =>
+        opt(m.slug, m.displayName ?? m.slug, m.efforts?.length ? m.efforts : CODEX_FALLBACK_EFFORTS),
+      ),
+      defaultEfforts: engineDefaultEfforts('codex'),
+    };
+  }],
+  ['kimi', ({ snap, source }) => {
+    if (snap.kimi.error || snap.kimi.probeState === 'unknown') return undefined;
+    return {
+      models: enumerateRawEngineModelOptions('kimi', source).map((option) =>
+        opt(
+          option.value,
+          option.label,
+          engineModelEfforts('kimi', option.value, source),
+          option.group,
+          option.groupLabel,
+        ),
+      ),
       defaultEfforts: engineDefaultEfforts('kimi'),
     };
   }],
-  ['opencode', ({ ocCatalog, hiddenOc }) => {
+  ['opencode', ({ ocCatalog }) => {
     if (!ocCatalog || ocCatalog.error) return undefined;
     const providerNames = collectProviderNames(ocCatalog.models);
     return {
-      models: ocCatalog.models
-        .filter((m) => !hiddenOc.has(m.slug))
-        .map((m) => {
-          const providerLabel = modelProviderLabel(m.providerID, providerNames);
-          return opt(m.slug, `${providerLabel} / ${m.displayName || m.modelID}`, m.efforts ?? [], m.providerID, providerLabel);
-        }),
+      models: ocCatalog.models.map((m) => {
+        const providerLabel = modelProviderLabel(m.providerID, providerNames);
+        return opt(m.slug, `${providerLabel} / ${m.displayName || m.modelID}`, m.efforts ?? [], m.providerID, providerLabel);
+      }),
       defaultEfforts: engineDefaultEfforts('opencode'),
-      visibility: {
-        rows: ocCatalog.models.map((m) => ({
-          slug: m.slug,
-          providerID: m.providerID,
-          providerName: modelProviderLabel(m.providerID, providerNames),
-          label: m.displayName || m.modelID,
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-        })),
-      },
     };
   }],
-  ['omp', ({ ompCatalog, hiddenOmp }) => {
+  ['omp', ({ ompCatalog }) => {
     if (!ompCatalog || ompCatalog.error) return undefined;
     const providerNames: Record<string, string> = {};
     for (const m of ompCatalog.models) {
@@ -508,28 +501,17 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
       }
     }
     return {
-      models: ompCatalog.models
-        .filter((m) => !hiddenOmp.has(m.slug))
-        .map((m) => {
-          const providerLabel = modelProviderLabel(m.provider, providerNames);
-          return opt(
-            m.slug,
-            `${providerLabel} / ${m.displayName || m.modelID}`,
-            m.reasoning === false ? [] : m.efforts?.length ? [...OMP_BASE_EFFORTS, ...m.efforts] : OMP_BASE_EFFORTS,
-            m.provider,
-            providerLabel,
-          );
-        }),
+      models: ompCatalog.models.map((m) => {
+        const providerLabel = modelProviderLabel(m.provider, providerNames);
+        return opt(
+          m.slug,
+          `${providerLabel} / ${m.displayName || m.modelID}`,
+          m.reasoning === false ? [] : m.efforts?.length ? [...OMP_BASE_EFFORTS, ...m.efforts] : OMP_BASE_EFFORTS,
+          m.provider,
+          providerLabel,
+        );
+      }),
       defaultEfforts: engineDefaultEfforts('omp'),
-      visibility: {
-        rows: ompCatalog.models.map((m) => ({
-          slug: m.slug,
-          providerID: m.provider,
-          providerName: modelProviderLabel(m.provider, providerNames),
-          label: m.displayName || m.modelID,
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-        })),
-      },
     };
   }],
   ['claude', ({ snap, settings }) => ({
@@ -537,31 +519,20 @@ const SEGMENT_BUILDERS = new Map<EngineId, SegmentBuilder>([
     defaultEfforts: engineDefaultEfforts('claude'),
     ...(snap.claude.modelLabels ? { modelLabels: snap.claude.modelLabels } : {}),
   })],
-  ['pi', ({ piCatalog, hiddenPi }) => {
+  ['pi', ({ piCatalog }) => {
     if (!piCatalog || (piCatalog.error && piCatalog.models.length === 0)) return undefined;
     return {
-      models: piCatalog.models
-        .filter((m) => !hiddenPi.has(m.slug))
-        .map((m) => {
-          const providerLabel = m.provider ? modelProviderLabel(m.provider) : undefined;
-          return opt(
-            m.slug,
-            `${providerLabel ?? m.provider} / ${m.displayName || m.modelID}`,
-            m.efforts ?? [],
-            m.provider,
-            providerLabel,
-          );
-        }),
+      models: piCatalog.models.map((m) => {
+        const providerLabel = m.provider ? modelProviderLabel(m.provider) : undefined;
+        return opt(
+          m.slug,
+          `${providerLabel ?? m.provider} / ${m.displayName || m.modelID}`,
+          m.efforts ?? [],
+          m.provider,
+          providerLabel,
+        );
+      }),
       defaultEfforts: engineDefaultEfforts('pi'),
-      visibility: {
-        rows: piCatalog.models.map((m) => ({
-          slug: m.slug,
-          providerID: m.provider,
-          providerName: m.provider ? modelProviderLabel(m.provider) : '',
-          label: m.displayName || m.modelID,
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-        })),
-      },
     };
   }],
   ['antigravity', ({ agyCatalog }) => {
@@ -649,6 +620,13 @@ async function buildCatalog(
   const ompRaw = wants('omp') && snap.omp?.installed !== false ? fetchOmpCatalogCached(force) : null;
   const dshRaw =
     wants('dsh') && deps.dshCatalog && snap.dsh?.installed !== false ? deps.dshCatalog.get(force) : null;
+  const kimiKapAvailable = snap.kimi?.kap?.installed === true || snap.kimi?.kap?.running === true || snap.kimi?.version !== undefined;
+  const kimiRaw: Promise<{ models: readonly KimiCatalogModel[]; error?: string }> | null =
+    wants('kimi') && deps.kimiCatalog && kimiKapAvailable && !snap.kimi?.error && snap.kimi?.probeState !== 'unknown'
+      ? deps.kimiCatalog()
+        .then((models) => ({ models }))
+        .catch((error: unknown) => ({ models: [], error: error instanceof Error ? error.message : String(error) }))
+      : null;
   const agy =
     wants('antigravity') && deps.warmAntigravity && snap.antigravity?.installed !== false
       ? deps.warmAntigravity(settings.antigravityCliPath, force, settleSegment)
@@ -658,7 +636,7 @@ async function buildCatalog(
       ? warmPiCatalog({ explicitPath: settings.piCliPath, force }).then(piCatalogSnapshotFromProbe)
       : null;
 
-  const [ocCatalog, ompCatalog, dshCatalog, agySettledWithVersion, piCatalog] = await Promise.all([
+  const [ocCatalog, ompCatalog, dshCatalog, agySettledWithVersion, piCatalog, kimiCatalogResult] = await Promise.all([
     ocRaw ? settleSegment(ocRaw, OPENCODE_CATALOG_BUDGET_MS, 'opencode') : Promise.resolve(null),
     ompRaw ? settleSegment(ompRaw, 0, 'omp') : Promise.resolve(null),
     dshRaw ? settleSegment(dshRaw, DSH_CATALOG_BUDGET_MS, 'dsh') : Promise.resolve(null),
@@ -668,27 +646,17 @@ async function buildCatalog(
       return { val, ver };
     }),
     piRaw ? settleSegment(piRaw, PI_CATALOG_BUDGET_MS, 'pi') : Promise.resolve(null),
+    kimiRaw ? settleSegment(kimiRaw, KIMI_CATALOG_BUDGET_MS, 'kimi') : Promise.resolve(null),
   ]);
   const agyCatalog = agySettledWithVersion.val;
   const agyColdVersionAfter = agySettledWithVersion.ver;
+  const kimiCatalog = kimiCatalogResult?.models ?? [];
+  const kimiCatalogError = kimiCatalogResult?.error ?? (kimiRaw && kimiCatalogResult === null ? 'kimi catalog unavailable' : undefined);
 
-  const rawList: Array<Promise<SegmentCatalog> | null> = [ocRaw, dshRaw, agy.raw, piRaw];
+  const rawList: Array<Promise<SegmentCatalog> | null> = [ocRaw, dshRaw, agy.raw, piRaw, kimiRaw];
   const pending = rawList
-    .filter((_, idx) => [ocCatalog, dshCatalog, agyCatalog, piCatalog][idx] === null)
+    .filter((_, idx) => [ocCatalog, dshCatalog, agyCatalog, piCatalog, kimiCatalogResult][idx] === null)
     .filter((raw): raw is Promise<SegmentCatalog> => raw !== null);
-
-  const buildCtx: BuildContext = {
-    snap,
-    settings,
-    hiddenOc: new Set(hiddenModelSlugs(settings, 'opencode')),
-    hiddenOmp: new Set(hiddenModelSlugs(settings, 'omp')),
-    hiddenPi: new Set(hiddenModelSlugs(settings, 'pi')),
-    ocCatalog,
-    ompCatalog,
-    dshCatalog,
-    agyCatalog,
-    piCatalog,
-  };
 
   const modelSource: EngineModelSource = {
     snap,
@@ -701,9 +669,23 @@ async function buildCatalog(
       displayName: m.displayName,
       efforts: m.efforts ?? [],
       ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+      ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
     })),
+    kimiCatalog,
     settings,
     lang: settings.language,
+  };
+
+  const buildCtx: BuildContext = {
+    snap,
+    settings,
+    source: modelSource,
+    kimiCatalogError,
+    ocCatalog,
+    ompCatalog,
+    dshCatalog,
+    agyCatalog,
+    piCatalog,
   };
 
   const out: RemoteEngineSettingsCatalog = {};
@@ -713,12 +695,19 @@ async function buildCatalog(
     if (!entry) continue;
     const defaultModelId = engineModelDefault(engine, modelSource) || undefined;
     const defaultEffort = engineModelDefaultEffort(engine, defaultModelId ?? '', modelSource);
+    const hidden = new Set(hiddenModelSlugs(settings, engine));
+    const visibleModels = hidden.size > 0 ? entry.models.filter((m) => !hidden.has(m.value)) : entry.models;
     out[engine] = {
       ...entry,
-      models: entry.models.map((m) => {
+      models: visibleModels.map((m) => {
         const mDef = engineModelDefaultEffort(engine, m.value, modelSource);
         return mDef ? { ...m, defaultEffort: mDef } : m;
       }),
+      ...(modelVisibilitySpec(engine)
+        && !(engineUsesDshCatalog(engine) && buildCtx.dshCatalog?.error)
+        && !(engineUsesCatalogProvider(engine) && buildCtx.kimiCatalogError)
+        ? { visibility: { rows: enumerateEngineVisibilityRows(engine, modelSource) } }
+        : {}),
       ...(defaultModelId ? { defaultModelId } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
     };

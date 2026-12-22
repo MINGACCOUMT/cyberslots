@@ -35,7 +35,7 @@ import {
   type AntigravityWarmupStatus,
 } from '@shared/antigravityWarmup';
 import { effortLabel } from '@shared/format';
-import { withCurrent } from '@shared/modelCatalog';
+import { applyHiddenModels, withCurrent } from '@shared/modelCatalog';
 
 import { useT } from '../i18n';
 import { useChatStore } from '../store/chatStore';
@@ -48,11 +48,13 @@ export interface AntigravityWarmupSectionProps {
   pool: AntigravityAccountPoolSnapshot | undefined;
   activeModels: AntigravityCatalogModelView[];
   activeCatalogLoading?: boolean;
+  hiddenSlugs?: readonly string[];
 }
 
 export function AntigravityWarmupSection({
   pool,
   activeModels,
+  hiddenSlugs = [],
 }: AntigravityWarmupSectionProps): JSX.Element {
   const t = useT();
   const rawWarmup = useChatStore((s) => s.settings?.antigravityWarmup);
@@ -318,7 +320,7 @@ export function AntigravityWarmupSection({
           <div className="divide-y divide-line/40">
             {ANTIGRAVITY_WARMUP_CHANNELS.map((channel) => {
               const chCfg = warmup.channels[channel] ?? { enabled: true };
-              const bucketModels = antigravityWarmupModelOptions(allModels, channel);
+              const bucketModels = applyHiddenModels(antigravityWarmupModelOptions(allModels, channel), hiddenSlugs);
               const modelItems = withCurrent(
                 [{ value: '', label: t('antigravityWarmupModelAuto') }, ...bucketModels],
                 chCfg.modelId ?? '',

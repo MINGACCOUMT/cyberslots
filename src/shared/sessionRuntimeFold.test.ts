@@ -444,6 +444,20 @@ describe('sessionRuntimeFold + sessionRuntimeSelect', () => {
     expect(noop.state).toBe(reset.state);
   });
 
+  it('antigravity 旧后缀当前模型命中 canonical 黑名单时仍保留在 available', () => {
+    const fold = foldSessionRuntime({}, {
+      type: 'models.update',
+      current: 'gemini-3-flash',
+      available: ['gemini-3-flash', 'gemini-3-pro'],
+    }).state;
+    const view = selectRuntimeView(fold, makeSelectCtx({
+      meta: baseMeta({ engine: 'antigravity', modelId: 'gemini-3-flash-high' }),
+      hiddenSlugs: ['gemini-3-flash'],
+    }));
+    expect(view.models?.current).toBe('gemini-3-flash');
+    expect(view.models?.available).toEqual(['gemini-3-flash', 'gemini-3-pro']);
+  });
+
   it('mergeSessionMetaPatch 清理空串/undefined 哨兵，preserveCodexMetaModelCurrent 仅对 codexProviderId+modelId 保留 current', () => {
     const prev = { engineSessionId: 'thr_1', engineSessionCwd: '/a', codexProviderId: 'custom', modelId: 'm1' };
     const cleared = mergeSessionMetaPatch(prev, {

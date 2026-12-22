@@ -156,11 +156,12 @@ describe('engine.settingsCatalog — 模型展示管理面', () => {
     expect(catalog.opencode?.visibility?.rows[0]?.label).toBe('z');
   });
 
-  it('无展示管理面的引擎不下发 visibility（codex/kimi/claude/dsh）', async () => {
+  it('manifest 已声明引擎下发管理面；未声明的 claude 不下发', async () => {
     const catalog = (await makeRpc().handle('engine.settingsCatalog', {}, ctx)) as RemoteEngineSettingsCatalog;
-    for (const engine of ['codex', 'kimi', 'claude', 'dsh'] as const) {
-      expect(catalog[engine]?.visibility, `${engine} 不该有 visibility`).toBeUndefined();
+    for (const engine of ['codex', 'kimi', 'antigravity'] as const) {
+      expect(catalog[engine]?.visibility, `${engine} 应有完整管理行`).toEqual({ rows: [] });
     }
+    expect(catalog.claude?.visibility).toBeUndefined();
   });
 });
 

@@ -460,6 +460,11 @@ export interface ChatState {
   codexAgentsEnabled?: boolean;
   /** kimi config.toml 模型条目（含思考档位元数据；思考深度选择器用）。 */
   kimiModels: KimiConfigModel[];
+  /** Kimi KAP 运行时目录；由设置页懒加载，会话 models.update.catalog 优先。 */
+  kimiCatalog?: readonly KimiCatalogModel[];
+  kimiCatalogLoading?: boolean;
+  kimiCatalogError?: string;
+  loadKimiCatalog(force?: boolean): Promise<void>;
   /** claude 自定义模型别名显示名（~/.claude settings env 推导；模型选择器用）。 */
   claudeModelLabels: Record<string, string> | null;
   /** 重读引擎配置快照并同步 codex 目录/默认档；返回快照供调用方复用（一次 IPC 两处受益）。

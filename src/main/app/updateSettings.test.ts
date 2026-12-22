@@ -21,7 +21,7 @@ vi.mock('../usage/pricing', () => ({
 }));
 
 import type { AppSettings, PricingEntry, SubagentRole } from '@shared/types';
-import type { SettingsWritePatch } from '@shared/remote';
+import { hiddenModelsDeltaWrite, type SettingsWritePatch } from '@shared/remote';
 import type { SettingsStore } from '../config/settings';
 import type { SessionManager } from '../engine/SessionManager';
 import { UpdateSettingsService } from './updateSettings';
@@ -116,6 +116,20 @@ describe('UpdateSettingsService.update — before/patch/next', () => {
     expect(result.patch.piHiddenModels).toEqual(['pi/new']);
     expect(result.patch).not.toHaveProperty('piHiddenModelsDelta');
     expect(setSpy.mock.calls[0]?.[0]).not.toHaveProperty('piHiddenModelsDelta');
+  });
+
+  it.each([
+    { field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },
+    { field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },
+    { field: 'codexHiddenModels', deltaField: 'codexHiddenModelsDelta' },
+    { field: 'antigravityHiddenModels', deltaField: 'antigravityHiddenModelsDelta' },
+  ] as const)('$deltaField 落成 $field 并从 patch 剥离', ({ field, deltaField }) => {
+    const { service, setSpy } = harness(baseSettings({ [field]: ['keep/x'] }));
+    const result = service.update(hiddenModelsDeltaWrite(deltaField, { add: ['new/y'], remove: ['keep/x'] }));
+
+    expect(result.patch[field]).toEqual(['new/y']);
+    expect(result.patch).not.toHaveProperty(deltaField);
+    expect(setSpy.mock.calls[0]?.[0]).not.toHaveProperty(deltaField);
   });
 });
 
