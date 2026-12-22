@@ -1982,8 +1982,8 @@ export function ModelPicker({
     t,
     current,
     available,
-    ompLoading,
-    ocLoading,
+    modelLoading,
+    runtimeLoading,
     open,
     setOpen,
     cardView,
@@ -2040,7 +2040,7 @@ export function ModelPicker({
   } = useModelPickerState(sessionId);
 
   if (!current && !available.length) {
-    if (ompLoading || ocLoading) {
+    if (modelLoading) {
       return (
         <Tip content={t('ocModelLoading')}>
           <span className="flex items-center px-2 py-1 text-ink-faint">
@@ -2135,6 +2135,8 @@ export function ModelPicker({
                 showProviderHost={showProviderHost}
                 modelQuery={modelQuery}
                 activeId={activeId}
+                loading={modelLoading}
+                disableChoices={runtimeLoading && !browsingDifferentProvider}
                 codexProvider={
                   codexProviderScope?.effectiveMultiProvider
                     ? {
@@ -2198,7 +2200,7 @@ export function ModelPicker({
               />
             )}
 
-            {(ompLoading || ocLoading) && (
+            {modelLoading && cardView !== 'models' && (
               <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-ink-faint">
                 <BrandSpinner size={12} color="var(--accent)" />
                 <span>{t('ocModelLoading')}</span>

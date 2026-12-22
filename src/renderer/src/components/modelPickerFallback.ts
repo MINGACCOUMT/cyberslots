@@ -79,6 +79,8 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
   current: string;
   available: string[];
   active: string;
+  /** 当前候选是否只由 current 兜底合成（而非运行时或任何静态目录提供）。 */
+  currentFallbackOnly: boolean;
 } {
   const manifest = engineManifest(input.engine);
   const agyEngine = needsAntigravityCatalog(input.engine);
@@ -107,11 +109,13 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
         : [];
 
   // omp 运行时扩展 provider 并入（与 ModelPicker 原逻辑一致）。
+  let hasRuntimeExtension = false;
   if (engineSharesOmpRuntimeCatalog(input.engine)) {
     const runtimeSlugs = (input.ompCatalog?.models ?? [])
       .filter((m) => (OMP_RUNTIME_PROVIDERS as readonly string[]).includes(m.provider.toLowerCase()))
       .map((m) => m.slug);
     if (runtimeSlugs.length) {
+      hasRuntimeExtension = true;
       const merged = current && !raw.includes(current) ? [current, ...raw] : [...raw];
       for (const slug of runtimeSlugs) if (!merged.includes(slug)) merged.push(slug);
       raw = merged;
@@ -143,5 +147,17 @@ export function modelPickerFallback(input: ModelPickerFallbackInput): {
     (catalogDefault && available.includes(catalogDefault) ? catalogDefault : '') ||
     available[0] ||
     '';
-  return { current, available, active };
+  // 只看候选的真实来源，不看过滤后的数量：静态目录即使只有一项（或经隐藏后只剩一项），
+  // 也不是「等待运行时候选」；omp 静态目录刻意不参与此判定，因为它的可选集以运行时事件为准。
+  const catalogFallbackSlugs: Partial<Record<EngineModelCatalogSource, readonly string[]>> = {
+    'codex-config': slugs.codexSlugs,
+    'opencode-catalog': slugs.ocSlugs,
+    'pi-probe': slugs.piSlugs,
+    'antigravity-probe': slugs.antigravitySlugs,
+  };
+  const hasCatalogFallback = manifest
+    ? (catalogFallbackSlugs[manifest.modelCatalogSource]?.length ?? 0) > 0
+    : false;
+  const currentFallbackOnly = input.runtimeAvailable.length === 0 && !hasCatalogFallback && !hasRuntimeExtension;
+  return { current, available, active, currentFallbackOnly };
 }

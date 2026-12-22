@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionMeta } from '@shared/types';
 
 import { useChatStore, type SessionUiState } from '../store/chatStore';
+import { resetEngineConfigsSnapshotForTest, setEngineConfigsSnapshot } from '../store/engineConfigsSnapshot';
 import { ModelPicker } from './Composer';
 
 const SID = 's1';
@@ -175,6 +176,137 @@ describe('ModelPicker claude 网关映射展示', () => {
 
     root.unmount();
     container.remove();
+  });
+
+  it('启动候选未就绪时显示公共加载态，models.update 后展开完整目录', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'claude', modelId: 'sonnet', status: 'starting' }],
+      ui: { [SID]: emptyUi() },
+      claudeModelLabels: { sonnet: 'deepseek-flash', opus: 'k3.1-pro' },
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      const trigger = container.querySelector('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('deepseek-flash（Sonnet）'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+
+      // 启动期只有 current 兜底项时也必须明确表达「目录仍在读取」，不能伪装成单模型目录。
+      expect(document.body.textContent).toContain('加载中…');
+      expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+      expect(document.querySelectorAll('[data-model-option]')).toHaveLength(1);
+      expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(true);
+
+      await act(async () => {
+        useChatStore.setState({
+          ui: {
+            [SID]: {
+              ...emptyUi(),
+              models: { current: 'sonnet', available: ['default', 'sonnet', 'opus', 'haiku', 'fable'] },
+            },
+          },
+        });
+      });
+      expect(document.body.textContent).not.toContain('加载中…');
+      expect(document.querySelectorAll('[data-model-option]')).toHaveLength(5);
+      expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(false);
+      expect(document.body.textContent).toContain('k3.1-pro（Opus）');
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+});
+
+describe('ModelPicker Codex 跨 Provider 启动加载态', () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as never;
+  });
+
+  it('主 Provider 的 current 兜底禁用不影响另一已就绪 Provider 的候选', async () => {
+    setEngineConfigsSnapshot({
+      codex: {
+        installed: true,
+        home: '',
+        configPath: '',
+        exists: true,
+        activeProvider: 'openai',
+        authMode: 'apiKey',
+        requiresOpenaiAuth: false,
+        providers: [
+          { id: 'other', name: 'Other', baseUrl: 'https://other.example/v1', wireApi: 'responses', hasKey: true, ready: true },
+        ],
+        catalogModels: [],
+      },
+      kimi: { providers: [] },
+      claude: {},
+    } as never);
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'codex', modelId: 'gpt-current', status: 'starting' }],
+      ui: { [SID]: emptyUi() },
+      settings: { language: 'zh' } as never,
+      codexCatalog: [],
+      codexProviderCatalogs: {
+        other: {
+          providerId: 'other',
+          providerLabel: 'Other',
+          models: [{ slug: 'other/model', displayName: 'Other Model' }],
+          source: 'probe',
+          ready: true,
+        },
+      } as never,
+      loadCodexProviderCatalog: vi.fn(async () => null),
+      maybeRefreshEngineConfigs: vi.fn(async () => undefined),
+      kimiModels: [],
+      claudeModelLabels: {},
+      ompCatalog: null,
+      efforts: {},
+    });
+    const { container, root } = mountPicker();
+    try {
+      await act(async () => {
+        root.render(<ModelPicker sessionId={SID} />);
+      });
+      const trigger = container.querySelector('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+      await act(async () => {
+        mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-option="gpt-current"]')?.hasAttribute('disabled')).toBe(true);
+
+      await act(async () => {
+        document.querySelector('[data-codex-provider-tab="other"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-option="other/model"]')?.hasAttribute('disabled')).toBe(false);
+
+      await act(async () => {
+        document.querySelector('[data-codex-provider-tab="openai"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(document.querySelector('[data-model-option="gpt-current"]')?.hasAttribute('disabled')).toBe(true);
+    } finally {
+      root.unmount();
+      container.remove();
+      resetEngineConfigsSnapshotForTest();
+    }
   });
 });
 
@@ -675,6 +807,51 @@ describe('ModelPicker 多 Provider 分组与卡片排版规范', () => {
     root.unmount();
     container.remove();
   });
+
+  it('OMP 运行时候选已到时，独立静态目录仍在加载也不禁用任何已有选项', async () => {
+    useChatStore.setState({
+      sessions: [{ ...meta(), engine: 'omp', modelId: 'trae/glm-5.3' }],
+      ui: {
+        [SID]: {
+          ...uiWithModels(),
+          models: { current: 'trae/glm-5.3', available: ['trae/glm-5.3', 'qoder/ultimate'] },
+        },
+      },
+      settings: { language: 'zh' } as never,
+      ompCatalog: null,
+      opencodeCatalog: null,
+      codexCatalog: [],
+      kimiModels: [],
+      claudeModelLabels: {},
+      efforts: {},
+    });
+    Object.assign(window, {
+      cyberslots: {
+        ...(window as unknown as { cyberslots?: object }).cyberslots,
+        // 让独立静态目录请求保持在途，验证加载提示与可点性不再共用同一开关。
+        ompCatalogGet: vi.fn(() => new Promise(() => {})),
+      },
+    });
+    const { container, root } = mountPicker();
+    await act(async () => {
+      root.render(<ModelPicker sessionId={SID} />);
+    });
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+    await act(async () => {
+      mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-model-loading]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-model-option]')).toHaveLength(2);
+    expect(
+      Array.from(document.querySelectorAll('[data-model-option]')).every((el) => !el.hasAttribute('disabled')),
+    ).toBe(true);
+    root.unmount();
+    container.remove();
+  });
 });
 
 describe('ModelPicker Pi 无活会话冷目录（真实消费端）', () => {
@@ -742,6 +919,18 @@ describe('ModelPicker Pi 无活会话冷目录（真实消费端）', () => {
       root.render(<ModelPicker sessionId={SID} />);
     });
     expect(container.textContent).toContain('faux-chat');
+
+    // idle 冷会话只有 current 兜底且后续不会有 models.update：不得误报加载中或禁用唯一选项。
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const mainRow = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('✦'))!;
+    await act(async () => {
+      mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-model-loading]')).toBeNull();
+    expect(document.querySelector('[data-model-option]')?.hasAttribute('disabled')).toBe(false);
     root.unmount();
     container.remove();
   });
@@ -809,6 +998,9 @@ describe('ModelPicker opencode 默认模型解析与目录入口（C1）', () =>
       mainRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(document.querySelectorAll('[data-model-option]')).toHaveLength(2);
+    expect(
+      Array.from(document.querySelectorAll('[data-model-option]')).every((el) => !el.hasAttribute('disabled')),
+    ).toBe(true);
 
     root.unmount();
     container.remove();

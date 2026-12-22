@@ -15,6 +15,7 @@ import type { EngineId, OpencodeModelEntry, SubagentRole } from '@shared/types';
 import type { SubagentRow } from '../../store/chatStore';
 import { subagentInheritLabel, useT } from '../../i18n';
 import { ENGINE_LABELS } from '../EngineIcon';
+import { BrandSpinner } from '../brand';
 import { HeightMorph } from '../HeightMorph';
 import { ModelList } from '../ModelList';
 import { ModelPillLabel } from '../ModelPillLabel';
@@ -228,6 +229,8 @@ export function ModelCatalogView({
   showProviderHost = false,
   modelQuery,
   activeId,
+  loading = false,
+  disableChoices = false,
   onBack,
   onQueryChange,
   onPick,
@@ -240,6 +243,10 @@ export function ModelCatalogView({
   showProviderHost?: boolean;
   modelQuery: string;
   activeId: string;
+  /** 运行时候选尚未就绪：首项展示品牌加载态。 */
+  loading?: boolean;
+  /** 仅禁用确认由 current 合成的启动兜底项；独立目录加载不得禁用已有候选。 */
+  disableChoices?: boolean;
   onBack: () => void;
   onQueryChange: (v: string) => void;
   onPick: (id: string) => void;
@@ -325,6 +332,12 @@ export function ModelCatalogView({
           </div>
         ) : (
           <>
+            {loading && (
+              <div data-model-loading="" className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] text-ink-faint">
+                <BrandSpinner size={12} />
+                <span>{t('ocModelLoading')}</span>
+              </div>
+            )}
             {canUseCustomModel && (
               <button
                 type="button"
@@ -337,7 +350,7 @@ export function ModelCatalogView({
               </button>
             )}
             <ModelList
-              items={browsingBlocked ? shown.map((item) => ({ ...item, disabled: true })) : shown}
+              items={browsingBlocked || disableChoices ? shown.map((item) => ({ ...item, disabled: true })) : shown}
               showGroups={effectiveShowGroups}
               showGroupHost={showProviderHost}
               showRowHost={showProviderHost && !effectiveShowGroups && Boolean(trimmedQuery)}

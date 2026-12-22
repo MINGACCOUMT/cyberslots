@@ -154,7 +154,7 @@ export function useModelPickerState(sessionId: string) {
   );
 
   const catalogSlugs = sessionCodexCatalog.catalog.map((c) => c.slug);
-  const { current, available, active: fallbackActive } = modelPickerFallback({
+  const { current, available, active: fallbackActive, currentFallbackOnly } = modelPickerFallback({
     engine: meta?.engine,
     current: uiModels?.current || meta?.modelId || '',
     runtimeAvailable: uiModels?.available ?? [],
@@ -168,6 +168,10 @@ export function useModelPickerState(sessionId: string) {
     settings,
     dshCatalog,
   });
+  // 只有「明确启动中 + 唯一候选由 current 兜底合成」才禁用兜底项。
+  // 静态单模型目录、隐藏后单项、idle/running 等已有稳定状态的会话都不得被误判为在途加载。
+  const runtimeLoading = Boolean(current) && currentFallbackOnly && meta?.status === 'starting';
+  const modelLoading = ompLoading || ocLoading || runtimeLoading;
   const [open, setOpen] = useState(false);
   const [cardView, setCardView] = useState<'dashboard' | 'models' | 'subagents'>('dashboard');
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
@@ -463,8 +467,8 @@ export function useModelPickerState(sessionId: string) {
     t,
     current,
     available,
-    ompLoading,
-    ocLoading,
+    modelLoading,
+    runtimeLoading,
     open,
     setOpen,
     cardView,
