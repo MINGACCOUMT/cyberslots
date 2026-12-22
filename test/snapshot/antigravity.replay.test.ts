@@ -144,7 +144,8 @@ afterEach(async () => {
       /* dispose 失败不覆盖用例本身的失败 */
     }
   }
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // Windows 下子进程退出后目录句柄释放可能滞后，清理带重试避免偶发 EPERM。
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function asRecord(value: unknown): Json | undefined {
@@ -511,7 +512,14 @@ interface ReplayReceipt {
 
 function readReceipt(path: string): ReplayReceipt | undefined {
   if (!existsSync(path)) return undefined;
-  const parsed = asRecord(JSON.parse(readFileSync(path, 'utf8')));
+  // 回执由子进程 writeFileSync 非原子落盘，父进程轮询可能读到半截 JSON；
+  // 解析失败视为「尚未写好」返回 undefined，交给 waitForReceipt 继续轮询。
+  let parsed: Json | undefined;
+  try {
+    parsed = asRecord(JSON.parse(readFileSync(path, 'utf8')));
+  } catch {
+    return undefined;
+  }
   if (!parsed) return undefined;
   const frames = asNumber(parsed.frames);
   const inbound = asNumber(parsed.inbound);
