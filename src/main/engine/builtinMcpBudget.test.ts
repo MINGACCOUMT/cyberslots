@@ -1,7 +1,7 @@
 /**
  * Built-in MCP tool manifest token budget & Antigravity/Gemini schema guard.
  *
- * Ensures total serialized MCP tool definitions (browser + computer + xagent)
+ * Ensures total serialized MCP tool definitions (browser + computer + xagent + terminal)
  * stay comfortably below Antigravity CLI's 20,000-token truncation budget and
  * that no property uses array JSON Schema types (`["object", "null"]`) rejected
  * by Gemini `convertMapToSchema`.
@@ -11,10 +11,12 @@ import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
-import type { EngineId } from '@shared/types';
+import type { EngineId, SessionMeta } from '@shared/types';
 import { DEFAULT_XAGENT_SETTINGS } from '@shared/xagent';
 import { BROWSER_TOOLS } from '../browser/policy';
 import { COMPUTER_TOOLS, toolsForMode } from '../computer/policy';
+import { isTerminalMcpEligible } from '../terminal/TerminalMcpProvider';
+import { TERMINAL_MCP_TOOLS } from '../terminal/terminalMcpProtocol';
 import { XAgentService } from '../xagent/XAgentService';
 import { XAgentTaskStore } from '../xagent/XAgentTaskStore';
 import type { XAgentCatalogPort, XAgentSessionPort, XAgentSettingsPort } from '../xagent/ports';
@@ -104,6 +106,23 @@ export function findIncompatibleGeminiObjectPaths(node: unknown, path = '$', isR
   return hits;
 }
 
+function budgetSessionMeta(engine: EngineId): SessionMeta {
+  return {
+    id: `budget-${engine}`,
+    engine,
+    cwd: '/work',
+    title: 'budget',
+    status: 'idle',
+    createdAt: 0,
+    updatedAt: 0,
+    permissionMode: 'default',
+    chatMode: 'work',
+    modelId: '',
+    planMode: false,
+    pinned: false,
+  };
+}
+
 function createBudgetXAgentService(): XAgentService {
   const store = new XAgentTaskStore(() => join(tmpdir(), 'nonexistent-builtin-budget-xagent.json'));
   const sessions: XAgentSessionPort = {
@@ -172,6 +191,7 @@ describe('built-in MCP tool manifest budget & schema compatibility', () => {
     expect(BROWSER_TOOLS).toHaveLength(50);
     expect(COMPUTER_TOOLS).toHaveLength(13);
     expect(xagentTools).toHaveLength(7);
+    expect(TERMINAL_MCP_TOOLS).toHaveLength(2);
 
     const xagentBytes = measureWireBytes(xagentTools);
     expect(xagentBytes).toBeLessThanOrEqual(3000);
@@ -185,27 +205,54 @@ describe('built-in MCP tool manifest budget & schema compatibility', () => {
     const emulateTool = BROWSER_TOOLS.find((t) => t.name === 'emulate')!;
     expect(JSON.stringify(toWireTool(emulateTool)).length).toBeLessThanOrEqual(1950);
 
+    // Antigravity 首期显式排除 terminal：是否把 terminal 计入 Antigravity 展开预算必须由
+    // 生产资格判据 isTerminalMcpEligible 现算得出，而不是手工写死排除后再做恒真断言。
+    const antigravityEligible = isTerminalMcpEligible(budgetSessionMeta('antigravity'));
+    expect(antigravityEligible).toBe(false);
+    expect(isTerminalMcpEligible(budgetSessionMeta('opencode'))).toBe(true);
+    const antigravityTerminalTools: WireToolDef[] = antigravityEligible
+      ? TERMINAL_MCP_TOOLS.map(toWireTool)
+      : [];
+
     for (const computerMode of ['foreground', 'background'] as const) {
       const computerTools = toolsForMode(computerMode);
       const allWireTools = [
         ...BROWSER_TOOLS.map(toWireTool),
         ...computerTools.map(toWireTool),
         ...xagentTools.map(toWireTool),
+        ...TERMINAL_MCP_TOOLS.map(toWireTool),
       ];
-      expect(allWireTools).toHaveLength(70);
+      expect(allWireTools).toHaveLength(72);
 
       for (const tool of allWireTools) {
         const len = JSON.stringify(tool).length;
         expect(len, `${computerMode}:${tool.name} wire bytes=${len}`).toBeLessThanOrEqual(3200);
       }
 
-      const rawTotal = measureWireBytes(BROWSER_TOOLS) + measureWireBytes(computerTools) + xagentBytes;
+      const rawTotal =
+        measureWireBytes(BROWSER_TOOLS) +
+        measureWireBytes(computerTools) +
+        xagentBytes +
+        measureWireBytes(TERMINAL_MCP_TOOLS);
       expect(rawTotal, `${computerMode} rawTotal=${rawTotal}`).toBeLessThanOrEqual(45000);
 
+      // expandedTotal 使用上述由生产判据派生的 antigravityTerminalTools：一旦 antigravity
+      // 被判为合格，terminal 工具会真实计入展开预算并触发阈值/工具数断言。
+      const antigravityTools = [
+        ...BROWSER_TOOLS.map(toWireTool),
+        ...computerTools.map(toWireTool),
+        ...xagentTools.map(toWireTool),
+        ...antigravityTerminalTools,
+      ];
+      expect(antigravityTools).toHaveLength(70);
+      expect(
+        antigravityTools.some((tool) => TERMINAL_MCP_TOOLS.some((terminalTool) => terminalTool.name === tool.name)),
+      ).toBe(false);
       const expandedTotal =
         measureAgyExpandedBytes(BROWSER_TOOLS, 'cyberslots-browser') +
         measureAgyExpandedBytes(computerTools, 'cyberslots-computer') +
-        measureAgyExpandedBytes(xagentTools, 'cyberslots-agents');
+        measureAgyExpandedBytes(xagentTools, 'cyberslots-agents') +
+        measureAgyExpandedBytes(antigravityTerminalTools, 'cyberslots-terminal');
       expect(expandedTotal, `${computerMode} expandedTotal=${expandedTotal}`).toBeLessThanOrEqual(65000);
     }
   });
@@ -238,7 +285,13 @@ describe('built-in MCP tool manifest budget & schema compatibility', () => {
       '$.properties.headers:schema-additionalProperties',
     ]);
 
-    for (const tool of [...BROWSER_TOOLS, ...toolsForMode('foreground'), ...toolsForMode('background'), ...xagentTools]) {
+    for (const tool of [
+      ...BROWSER_TOOLS,
+      ...toolsForMode('foreground'),
+      ...toolsForMode('background'),
+      ...xagentTools,
+      ...TERMINAL_MCP_TOOLS,
+    ]) {
       const violations = findArrayTypePaths(tool.inputSchema, tool.name);
       expect(violations, `array type found in ${tool.name}: ${violations.join(', ')}`).toEqual([]);
       const objViolations = findIncompatibleGeminiObjectPaths(tool.inputSchema, tool.name);

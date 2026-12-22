@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_MCP_SERVER_NAMES } from './extensionRegistry';
 import {
   extractXAgentToolName,
   isBuiltinAgentsServerName,
@@ -93,6 +94,65 @@ describe('mcpToolName', () => {
   it('produces readable tool display name', () => {
     expect(readableMcpToolName('mcp__cyberslots-agents__agent_spawn')).toBe('agent spawn');
     expect(readableMcpToolName('Bash')).toBe('Bash');
+  });
+
+  it('recognizes cyberslots-terminal across double-underscore, flattened, direct, and Run-prefixed forms', () => {
+    expect(parseMcpToolName('mcp__cyberslots-terminal__terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('mcp__cyberslots_terminal_terminal_list')).toEqual({
+      server: 'cyberslots_terminal',
+      tool: 'terminal_list',
+    });
+    expect(parseMcpToolName('mcp_cyberslots_terminal_terminal_read')).toEqual({
+      server: 'cyberslots_terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('cyberslots-terminal_terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('cyberslots_terminal_terminal_list')).toEqual({
+      server: 'cyberslots_terminal',
+      tool: 'terminal_list',
+    });
+    expect(parseMcpToolName('cyberslots-terminal/terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('cyberslots-terminal.terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('mcp:cyberslots-terminal:terminal_list')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_list',
+    });
+    expect(parseMcpToolName('Run mcp__cyberslots-terminal__terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('Run mcp_cyberslots_terminal_terminal_read')).toEqual({
+      server: 'cyberslots_terminal',
+      tool: 'terminal_read',
+    });
+    expect(parseMcpToolName('Run cyberslots-terminal_terminal_read')).toEqual({
+      server: 'cyberslots-terminal',
+      tool: 'terminal_read',
+    });
+    expect(isBuiltinMcpTool('mcp__cyberslots-terminal__terminal_read')).toBe(true);
+    expect(isBuiltinMcpTool('cyberslots_terminal_terminal_list')).toBe(true);
+    expect(extractXAgentToolName('mcp__cyberslots-terminal__terminal_read')).toBeUndefined();
+    expect(readableMcpToolName('mcp__cyberslots-terminal__terminal_read')).toBe('terminal read');
+  });
+
+  it('derives builtin id alternation from BUILTIN_MCP_SERVER_NAMES keys', () => {
+    for (const [id, serverName] of Object.entries(BUILTIN_MCP_SERVER_NAMES)) {
+      expect(parseMcpToolName(`mcp__${serverName}__probe`)).toEqual({ server: serverName, tool: 'probe' });
+      expect(parseMcpToolName(`cyberslots_${id}_probe`)).toEqual({ server: `cyberslots_${id}`, tool: 'probe' });
+      expect(isBuiltinMcpTool(`mcp__${serverName}__probe`)).toBe(true);
+    }
   });
 
   it('recognizes cyberslots-sessions across OpenCode, DSH, flattened, and Run-prefixed forms', () => {

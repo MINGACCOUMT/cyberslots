@@ -99,6 +99,32 @@ describe('mcpToolHints 文案组装', () => {
     expect(mcpGuidanceRevision('zh')).not.toBe(mcpGuidanceRevision('en'));
   });
 
+  it('renderMcpServerInstructions terminal 分支提供只读/内建 shell/工具名/候选指引，并随语言真实变化（DSH 重挂载非空文案）', () => {
+    setMainLang('zh');
+    const ocTerminal = renderMcpServerInstructions('terminal', 'opencode_single_underscore');
+    expect(ocTerminal).toContain('cyberslots-terminal_terminal_list');
+    expect(ocTerminal).toContain('cyberslots-terminal_terminal_read');
+    expect(ocTerminal).toContain('只读');
+    expect(ocTerminal).toContain('内置 shell/命令工具');
+    expect(ocTerminal).toContain('candidates');
+    expect(ocTerminal).toContain('勿猜');
+    expect(ocTerminal).toContain('不可信');
+    expect(ocTerminal).not.toContain('mcp__cyberslots-terminal__');
+
+    setMainLang('en');
+    const dshTerminal = renderMcpServerInstructions('terminal', 'mcp_double_underscore');
+    expect(dshTerminal).toContain('mcp__cyberslots-terminal__terminal_list');
+    expect(dshTerminal).toContain('mcp__cyberslots-terminal__terminal_read');
+    expect(dshTerminal).toContain('Read-only');
+    expect(dshTerminal).toContain("built-in shell/command tool (e.g. Bash)");
+    expect(dshTerminal).toContain('candidates');
+    expect(dshTerminal).toContain('ask the user');
+    expect(dshTerminal).not.toBe(ocTerminal);
+    expect(renderMcpServerInstructions('terminal', 'omp_host_double_underscore')).toContain(
+      'cs__cyberslots-terminal__terminal_read',
+    );
+  });
+
   it('OMP host tools 使用 cs__ 前缀，与 19.8.7 保留 mcp__ 的限制一致', () => {
     const hint = mcpInjectedToolHint({ browser: true, computer: true, agents: true }, 'omp_host_double_underscore');
     expect(hint).toContain('cs__cyberslots-browser__navigate_page');

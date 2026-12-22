@@ -123,6 +123,46 @@ describe('dshMcpConfig', () => {
     expect(en.revision).not.toBe(zh.revision);
   });
 
+  it('buildDshMcpServers 投影 terminal 内置服务（toolCallTimeoutMs=75000）并遵守 allow/specKey/revision', () => {
+    const terminalBuiltin = fakeBuiltin('terminal', BUILTIN_MCP_SERVER_NAMES.terminal, 60_000);
+    const baseInput = {
+      access: makeAccess({
+        allowedBuiltinIds: new Set(['terminal']),
+        allowedBuiltinServers: new Set([BUILTIN_MCP_SERVER_NAMES.terminal]),
+      }),
+      gatewayOrigin: 'http://127.0.0.1:41234',
+      hostToken: 'tok-terminal',
+      engineSessionId: 'sid-terminal',
+      cwd: '/work/repo',
+      permissionMode: 'default' as const,
+      language: 'zh',
+      builtinServers: [terminalBuiltin],
+    };
+    const zh = buildDshMcpServers(baseInput);
+    expect(zh.servers.map((server) => server.serverName)).toEqual([BUILTIN_MCP_SERVER_NAMES.terminal]);
+    const spec = zh.servers[0]!;
+    expect(spec).toMatchObject({
+      serverName: BUILTIN_MCP_SERVER_NAMES.terminal,
+      sourceName: BUILTIN_MCP_SERVER_NAMES.terminal,
+      kind: 'builtin',
+      transport: 'streamable-http',
+      url: `http://127.0.0.1:41234/mcp/dsh/${BUILTIN_MCP_SERVER_NAMES.terminal}`,
+      approvalMode: 'allow',
+      failOnStartupError: true,
+      toolCallTimeoutMs: 75_000,
+    });
+
+    const en = buildDshMcpServers({ ...baseInput, language: 'en' });
+    expect(en.servers[0]!.specKey).not.toBe(spec.specKey);
+    expect(en.revision).not.toBe(zh.revision);
+
+    const denied = buildDshMcpServers({
+      ...baseInput,
+      access: makeAccess({ allowedBuiltinServers: new Set() }),
+    });
+    expect(denied.servers).toEqual([]);
+  });
+
   it('buildDshMcpServers 投影外部 stdio/streamableHttp（跳过 sse 与内置同名冲突；改 disabledTools/permissionMode 不改 specKey）', () => {
     const extStdio: McpServerEntry = {
       id: 'e1',

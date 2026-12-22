@@ -30,13 +30,14 @@ export const MCP_ENGINE_IDS: McpEngineId[] = ['codex', 'kimi', 'opencode', 'omp'
 /** skill 投影目标（omp 暂不开放 —— 聚合引擎无本引擎目录，generic 通道待实测）。 */
 export const SKILL_TARGET_IDS: SkillTargetId[] = ['codex', 'kimi', 'claude', 'opencode', 'generic'];
 
-/** 内置 MCP server 名 —— src/main/infra/mcpServerScript.ts 的三域配置（server 名 /
- *  状态资源 / 文案）与预生成脚本都从这里取（单一真源，勿再各自硬编码）。 */
+/** 内置 MCP server 名单一真源：browser/computer 经 src/main/infra/mcpServerScript.ts
+ *  配置与预生成脚本消费，agents/sessions/terminal 由各自 MCP provider 引用。 */
 export const BUILTIN_MCP_SERVER_NAMES = {
   browser: 'cyberslots-browser',
   computer: 'cyberslots-computer',
   agents: 'cyberslots-agents',
   sessions: 'cyberslots-sessions',
+  terminal: 'cyberslots-terminal',
 } as const;
 
 /** MCP server 名字符集：TOML bare key 子集（codex `-c mcp_servers.<name>.*` 直接拼键）。 */
@@ -210,11 +211,15 @@ export function sanitizeMcpServerEntries(raw: unknown): SanitizeResult<McpServer
   const entries: McpServerEntry[] = [];
   let dropped = 0;
   for (const item of raw) {
-    // builtin 伪条目不信任：内置条目由 builtinMcpEntries 按 flag 现合成，永不落盘。
-    // 含已退役的 'vision' 伪值（视觉子系统已移除）—— 旧文件里若残留也一律丢弃。
+    // builtin 伪条目不信任：browser/computer 由 builtinMcpEntries 按 flag 现合成，
+    // agents/terminal 由 MCP provider 注入，均永不落盘；'vision' 为已退役伪值，残留一律丢弃。
     if (
       isRecord(item) &&
-      (item.builtin === 'browser' || item.builtin === 'computer' || item.builtin === 'vision' || item.builtin === 'agents')
+      (item.builtin === 'browser' ||
+        item.builtin === 'computer' ||
+        item.builtin === 'vision' ||
+        item.builtin === 'agents' ||
+        item.builtin === 'terminal')
     ) {
       dropped++;
       continue;
@@ -238,12 +243,12 @@ export function sanitizeManagedSkillEntries(raw: unknown): SanitizeResult<Manage
   return { entries, dropped };
 }
 
-/** 内置 server 收编为注册表条目（仅数据与 UI 层）：只读展示、不参与投影计算
- *  （投影仍由 BrowserService/ComputerService 原链路产生），
- *  browserUse/computerUse flag 是启停的唯一事实源。现合成、永不落盘。
- *  engines 全量四引擎徽标（codex/kimi/omp/claude）仅作展示
- *  （实际注入面与 MCP_TOOL_SUPPORT 一致；kimi 仅 ACP 通道，omp 走 host
- *  tools 桥）。 */
+/** 仅 browser/computer 两个设置项收编为注册表条目（仅数据与 UI 层）：只读展示、
+ *  不参与投影计算（投影仍由 BrowserService/ComputerService 原链路产生），
+ *  browserUse/computerUse flag 是启停的唯一事实源。现合成、永不落盘；
+ *  agents/sessions/terminal 不经设置页条目合成，故不在此列。
+ *  engines 全量八引擎徽标仅作展示（实际注入面与 MCP_TOOL_SUPPORT 一致；
+ *  kimi 仅 ACP 通道，omp 走 host tools 桥）。 */
 export function builtinMcpEntries(): McpServerEntry[] {
   const engines: McpEngineFlags = { codex: true, kimi: true, opencode: true, 'omp': true, antigravity: true, claude: true, dsh: true, pi: true };
   const mk = (kind: 'browser' | 'computer', name: string): McpServerEntry => ({

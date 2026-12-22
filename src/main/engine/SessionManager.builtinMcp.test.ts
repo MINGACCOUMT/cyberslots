@@ -131,4 +131,51 @@ describe('SessionManager S1 builtin MCP seam', () => {
     await sessionManagerSeam(sm).buildAdapter(kimiMeta);
     expect(agentsLogDegraded).toHaveBeenCalledTimes(1);
   });
+
+  it('merges a terminal custom provider and invokes its release/turn hooks', async () => {
+    const sm = makeSM();
+    const terminalFile = join(state.dir, 'terminal-claude.json');
+    writeFileSync(terminalFile, JSON.stringify({ mcpServers: { 'cyberslots-terminal': { command: 't' } } }));
+    const terminalTurnEnded = vi.fn();
+    const terminalReleaseOwner = vi.fn();
+    const terminalRelease = vi.fn().mockResolvedValue(undefined);
+    const terminalLogDegraded = vi.fn();
+    const terminalProvider: BuiltinMcpProvider = {
+      id: 'terminal',
+      isEnabled: () => true,
+      acpMcpServers: () => [{ name: 'cyberslots-terminal', command: 't', args: [], env: [] }],
+      claudeMcpConfigPath: () => terminalFile,
+      codexConfigArgs: () => ['-c', 'mcp_servers.cyberslots-terminal.command="t"'],
+      logDegraded: terminalLogDegraded,
+      turnEnded: terminalTurnEnded,
+      releaseOwnerForSession: terminalReleaseOwner,
+      releaseSession: terminalRelease,
+    };
+    sm.registerBuiltinMcpProvider(terminalProvider);
+
+    const terminalMeta = makeTestSessionMeta('s-terminal', 'claude', { cwd: state.dir, chatMode: 'work' });
+    await sessionManagerSeam(sm).buildAdapter(terminalMeta);
+    expect(state.claudeArgs).toHaveLength(1);
+    expect(state.claudeArgs[0]?.mcpServerNames).toEqual(['cyberslots-terminal']);
+    expect(String(state.claudeArgs[0]?.systemPrompt)).not.toContain('cyberslots-terminal');
+    const mergedCfg = JSON.parse(readFileSync(String(state.claudeArgs[0]?.mcpConfigPath), 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(Object.keys(mergedCfg.mcpServers)).toEqual(['cyberslots-terminal']);
+
+    sessionManagerSeam(sm).sessions.set('s-terminal', createTestLiveSession(terminalMeta));
+    sessionManagerSeam(sm).onEngineEvent('s-terminal', {
+      type: 'turn.ended',
+      turnId: 1,
+      stopReason: 'end_turn',
+    });
+    expect(terminalTurnEnded).toHaveBeenCalledWith('s-terminal');
+    expect(terminalReleaseOwner).toHaveBeenCalledWith('s-terminal');
+
+    await sm.cancel('s-terminal');
+    expect(terminalTurnEnded).toHaveBeenCalledTimes(2);
+
+    await sm.close('s-terminal');
+    expect(terminalRelease).toHaveBeenCalledWith('s-terminal');
+  });
 });

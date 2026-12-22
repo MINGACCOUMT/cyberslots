@@ -113,7 +113,14 @@ import { ApprovalTracker } from './approvalTracker';
 import { toSessionSummary } from './settingsProjection';
 import { readRemoteBackgroundCounts, readRemoteRuntimeSnapshot } from './sessionRuntimeMirror';
 import { applySettingsChangedProjection, sanitizeIncrementalWirePatch, wireClearField } from './RemoteProjectionSubscriber';
-import { RpcHandler, REMOTE_TERMINAL_PREFIX, type RpcCtx } from './rpcHandler';
+import { RpcHandler, type RpcCtx } from './rpcHandler';
+import {
+  clearRemoteTerminalBuffers,
+  handleRemoteSessionDeleted,
+  ingestRemoteTerminalData,
+  type RemoteTerminalBuffer,
+  type RemoteTerminalLifecycleHost,
+} from './remoteTerminalLifecycle';
 import {
   buildRemoteSubagentsImpl,
   claudeRuntimeDisplayImpl,
@@ -185,10 +192,6 @@ const LIST_CHANGED_DEBOUNCE_MS = 500;
  *  150ms 一批（~6.7 帧/s，与终端流同频）——手机端有 drip 平滑层
  *  （mobile/src/hooks/useDripText.ts）按 40ms 节拍匀速释放，缩短首字延迟与批次空窗。 */
 const STREAM_FLUSH_MS = 150;
-/** 远程终端输出攒批：PTY 输出是高频小 chunk，逐条推会打穿 per-conn 限速；
- *  150ms 窗口合并成一条 terminal.data（人眼感知仍近实时）。 */
-const TERMINAL_FLUSH_MS = 150;
-
 interface ConnState {
   /** 内部键 = `${leg.tag}:${rawConnId}` —— 跨腿命名空间隔离，同名 id 不互通。 */
   connId: string;
@@ -318,10 +321,20 @@ export class RemoteService {
 
   /** 远程终端输出攒批（PTY key → 待冲刷 chunk 串 + 路由信息）。断线期入栈即丢
    *  （ingest 入口查 connected），重连后手机端重新 open/attach 拿 replay 兜底。 */
-  private terminalBuffers = new Map<string, { sessionId: string; terminalId?: string; chunks: string[]; timer?: NodeJS.Timeout }>();
+  private terminalBuffers = new Map<string, RemoteTerminalBuffer>();
   /** 手机端附着的桌面终端（PTY key → sessionId）：附着期间的输出才转发手机，
    *  不附着零带宽零泄露。只读由 rpcHandler 结构性保证（input 只映射 remote: key）。 */
   private attachedTerminals = new Map<string, string>();
+  private readonly terminalLifecycle: RemoteTerminalLifecycleHost = {
+    attachedTerminals: this.attachedTerminals,
+    terminalBuffers: this.terminalBuffers,
+    isDisposed: () => this.disposed,
+    isEnabled: () => this.enabled(),
+    anyConnected: () => this.anyConnected(),
+    sessionExists: (sessionId) => this.sessionExists(sessionId),
+    disposeTerminal: (terminalId) => this.deps.terminal?.dispose(terminalId),
+    pushTerminalData: (payload) => this.push('terminal.data', payload),
+  };
   /** CronService.onChanged 订阅的取消函数（dispose 摘除）。 */
   private cronChangedUnsubscribe: (() => void) | undefined;
   /** CronService.onRunsChanged 订阅的取消函数（dispose 摘除）。 */
@@ -595,8 +608,11 @@ export class RemoteService {
       for (const buf of this.thinkingBuffers.values()) clearTimeout(buf.timer);
       this.thinkingBuffers.clear();
       this.seenToolIds.clear();
+      this.attachedTerminals.clear();
+      this.clearTerminalBuffers();
     } else {
       this.primeActiveVisibleSessions();
+      this.scheduleListChanged();
     }
     for (const provider of this.orderedProviders()) {
       try {
@@ -1075,48 +1091,24 @@ export class RemoteService {
 
   // -------------------------------------------------------- terminal tap
 
-  /** TerminalService 输出 tap：转发「手机自己的远程终端（remote: 前缀 key）+
-   *  已附着的桌面终端」两类源，150ms 攒批广播 terminal.data。事件载荷带
-   *  sessionId（+ 桌面源带 terminalId），remote: 前缀是服务端内部约定不外泄。 */
-  private ingestTerminalData(id: string, data: string): void {
-    if (this.disposed || !this.enabled() || !this.anyConnected()) return;
-    let sessionId: string;
-    let terminalId: string | undefined;
-    if (id.startsWith(REMOTE_TERMINAL_PREFIX)) {
-      sessionId = id.slice(REMOTE_TERMINAL_PREFIX.length);
-    } else {
-      const attached = this.attachedTerminals.get(id);
-      if (!attached) return; // 未附着的桌面 tab 不转发
-      sessionId = attached;
-      terminalId = id;
-    }
-    let buf = this.terminalBuffers.get(id);
-    if (!buf) {
-      buf = { sessionId, ...(terminalId ? { terminalId } : {}), chunks: [] };
-      this.terminalBuffers.set(id, buf);
-    }
-    buf.chunks.push(data);
-    if (buf.timer) return;
-    buf.timer = setTimeout(() => {
-      const cur = this.terminalBuffers.get(id);
-      if (!cur) return;
-      this.terminalBuffers.delete(id);
-      if (cur.chunks.length > 0) {
-        this.push('terminal.data', {
-          sessionId: cur.sessionId,
-          ...(cur.terminalId ? { terminalId: cur.terminalId } : {}),
-          data: cur.chunks.join(''),
-        });
-      }
-    }, TERMINAL_FLUSH_MS);
+  handleSessionDeleted(sessionId: string): void {
+    handleRemoteSessionDeleted(this.terminalLifecycle, sessionId);
   }
 
-  /** 清全部终端攒批（断线/禁用/销毁调用）：断线期输出直接丢，不积压。 */
+  private sessionExists(sessionId: string): boolean {
+    const sessions = this.deps.sessions as unknown as {
+      metaOf?: (id: string) => SessionMeta | undefined;
+    };
+    if (typeof sessions.metaOf === 'function') return sessions.metaOf(sessionId) !== undefined;
+    return this.metaOf(sessionId) !== undefined;
+  }
+
+  private ingestTerminalData(id: string, data: string): void {
+    ingestRemoteTerminalData(this.terminalLifecycle, id, data);
+  }
+
   private clearTerminalBuffers(): void {
-    for (const buf of this.terminalBuffers.values()) {
-      if (buf.timer) clearTimeout(buf.timer);
-    }
-    this.terminalBuffers.clear();
+    clearRemoteTerminalBuffers(this.terminalLifecycle);
   }
 
   // ------------------------------------------------------- engine event tap

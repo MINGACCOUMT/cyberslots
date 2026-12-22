@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { BUILTIN_MCP_SERVER_NAMES } from '@shared/extensionRegistry';
 import { MCP_SCRIPT_TIMEOUT_MS } from '../../infra/mcpServerScript';
+import { buildTerminalMcpManifestJson } from '../../terminal/terminalMcpProtocol';
 import { PI_MCP_ENV, PI_MCP_GLOBAL_KEY, writePiMcpExtension } from './resolvePi';
 import {
   mergePiMcpServers,
@@ -62,6 +63,39 @@ describe('piMcp · 配置投影', () => {
       timeout: PI_AGENTS_MCP_TIMEOUT_SECONDS,
     });
     expect(PI_AGENTS_MCP_TIMEOUT_SECONDS).toBeGreaterThan(3_660);
+  });
+
+  it('terminal ACP 投影保留 manifest env 并使用 PI_ACP_MCP_TIMEOUT_SECONDS', () => {
+    const manifest = buildTerminalMcpManifestJson();
+    const projected = piMcpConfigFromAcp({
+      name: BUILTIN_MCP_SERVER_NAMES.terminal,
+      command: process.execPath,
+      args: ['/tmp/terminal/server.mjs'],
+      env: [
+        { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+        { name: 'CYBERSLOTS_MCP_MANIFEST', value: manifest },
+        { name: 'CYBERSLOTS_MCP_PORTFILE', value: '/tmp/terminal/endpoint.json' },
+        { name: 'CYBERSLOTS_MCP_TOKEN', value: 'tok-terminal' },
+        { name: 'CYBERSLOTS_SESSION_ID', value: 's1' },
+      ],
+    });
+    expect(projected).toEqual({
+      command: process.execPath,
+      args: ['/tmp/terminal/server.mjs'],
+      env: {
+        ELECTRON_RUN_AS_NODE: '1',
+        CYBERSLOTS_MCP_MANIFEST: manifest,
+        CYBERSLOTS_MCP_PORTFILE: '/tmp/terminal/endpoint.json',
+        CYBERSLOTS_MCP_TOKEN: 'tok-terminal',
+        CYBERSLOTS_SESSION_ID: 's1',
+      },
+      exposure: 'direct',
+      timeout: PI_ACP_MCP_TIMEOUT_SECONDS,
+    });
+    expect(PI_ACP_MCP_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(60);
+    const pluginEnv = (projected as { env?: Record<string, string> } | undefined)?.env;
+    expect(pluginEnv?.CYBERSLOTS_SESSION_ID).toBe('s1');
+    expect(JSON.parse(pluginEnv?.CYBERSLOTS_MCP_MANIFEST ?? '[]')).toHaveLength(2);
   });
 
   it('ACP http → Pi 配置（headers 转对象，带 timeout）；SSE 明确跳过（Pi 不支持旧 SSE）', () => {

@@ -11,6 +11,8 @@
  * 本模块提供统一解析入口，避免主进程、XAgent、UI 等各处重复写正则。
  */
 
+import { BUILTIN_MCP_SERVER_NAMES } from './extensionRegistry';
+
 export const XAGENT_TOOL_NAMES = [
   'agent_spawn',
   'agent_wait',
@@ -30,8 +32,14 @@ export interface ParsedMcpToolName {
   tool: string;
 }
 
-const BUILTIN_SERVER_PREFIX = /^(cyberslots[-_](?:agents|browser|computer|sessions))$/i;
-const MCP_RUN_PREFIX_RE = /^(?:mcp__|mcp_|mcp:|cyberslots[-_](?:agents|browser|computer|sessions)[:/._])/i;
+const BUILTIN_SERVER_ID_ALTERNATION = Object.keys(BUILTIN_MCP_SERVER_NAMES)
+  .map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|');
+const BUILTIN_SERVER_PREFIX_SOURCE = `cyberslots[-_](?:${BUILTIN_SERVER_ID_ALTERNATION})`;
+const BUILTIN_SERVER_PREFIX = new RegExp(`^${BUILTIN_SERVER_PREFIX_SOURCE}$`, 'i');
+const MCP_RUN_PREFIX_RE = new RegExp(`^(?:mcp__|mcp_|mcp:|${BUILTIN_SERVER_PREFIX_SOURCE}[:/._])`, 'i');
+const FLAT_BUILTIN_RE = new RegExp(`^mcp__?(${BUILTIN_SERVER_PREFIX_SOURCE})_(.+)$`, 'i');
+const DIRECT_SERVER_RE = new RegExp(`^(${BUILTIN_SERVER_PREFIX_SOURCE})[:/._](.+)$`, 'i');
 
 export function isBuiltinAgentsServerName(server: string | undefined): boolean {
   if (!server) return false;
@@ -76,7 +84,7 @@ export function parseMcpToolName(rawName: string | undefined): ParsedMcpToolName
   }
 
   // 3. Flattened builtin prefix `mcp__cyberslots_agents_agent_spawn` or `mcp_cyberslots-agents_agent_spawn`
-  const flatBuiltin = /^mcp__?(cyberslots[-_](?:agents|browser|computer|sessions))_(.+)$/i.exec(name);
+  const flatBuiltin = FLAT_BUILTIN_RE.exec(name);
   if (flatBuiltin && flatBuiltin[1] && flatBuiltin[2] && BUILTIN_SERVER_PREFIX.test(flatBuiltin[1])) {
     return { server: flatBuiltin[1], tool: flatBuiltin[2] };
   }
@@ -88,7 +96,7 @@ export function parseMcpToolName(rawName: string | undefined): ParsedMcpToolName
   }
 
   // 5. Direct builtin server prefix: `cyberslots-agents/agent_spawn`, `cyberslots-agents.agent_wait`, `cyberslots-agents_agent_send`
-  const directServer = /^(cyberslots[-_](?:agents|browser|computer|sessions))[:/._](.+)$/i.exec(name);
+  const directServer = DIRECT_SERVER_RE.exec(name);
   if (directServer && directServer[1] && directServer[2]) {
     return { server: directServer[1], tool: directServer[2] };
   }

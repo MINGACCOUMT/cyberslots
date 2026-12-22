@@ -2,7 +2,8 @@
  * McpLoopback 单测（loopback 出口 + 注册面叶子模块，三服务共用）。
  *
  * 覆盖审计要求的行为修正：
- *  · /health 在线探测、Bearer 鉴权（无 token 401）、/call 转发 onCall 并回传；
+ *  · /health 在线探测、Bearer 鉴权（无 token / 未绑定 token 一律 401，无 fallback 旁路）、
+ *    /call 转发 onCall 并回传；
  *  · 缺 x-cyberslots-client 头留痕（logger spy），带标记头不记；
  *  · args 双重编码容错（字符串形态能解则解）；
  *  · /call body 上限按域取：browser/computer 64KB 超限拒绝；vision 32MB 接受
@@ -142,6 +143,32 @@ describe('loopback HTTP 出口', () => {
     });
     expect(r.status).toBe(401);
     expect(JSON.parse(r.body)).toEqual({ error: 'unauthorized' });
+    expect(onCall).not.toHaveBeenCalled();
+  });
+
+  it('POST /call 无绑定 Bearer token 一律 401：payload 伪造 sessionId 不能回升执行（旧 fallback 旁路已删除）', async () => {
+    const onCall = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
+    const loop = makeLoop({ onCall });
+    await loop.ensure();
+
+    // 尚无任何会话 token 时，任意伪 token + payload.sessionId → 401
+    const unbound = await call(loop.port, {
+      token: '0123456789abcdef0123456789abcdef',
+      client: 'mcp-stdio pid=1',
+      body: JSON.stringify({ sessionId: 's1', name: 'click', args: {} }),
+    });
+    expect(unbound.status).toBe(401);
+    expect(JSON.parse(unbound.body)).toEqual({ error: 'unauthorized' });
+
+    // 已签发其他会话 token 后，仍不能凭未绑定 token + 伪造 sessionId 调用
+    loop.manifestEnv('s1');
+    const unboundAfter = await call(loop.port, {
+      token: 'fedcba9876543210fedcba9876543210',
+      client: 'mcp-stdio pid=1',
+      body: JSON.stringify({ sessionId: 's1', name: 'click', args: {} }),
+    });
+    expect(unboundAfter.status).toBe(401);
+    expect(JSON.parse(unboundAfter.body)).toEqual({ error: 'unauthorized' });
     expect(onCall).not.toHaveBeenCalled();
   });
 
@@ -473,6 +500,18 @@ describe('会话文件回收', () => {
 });
 
 describe('注册面（脚本物化 / ACP / claude / codex）', () => {
+  it('空 sessionId fail-closed：manifestEnv/acpServer/claudeConfigPath/codexArgs 明确抛错且不物化配置', () => {
+    const loop = makeLoop();
+
+    expect(() => loop.manifestEnv('')).toThrow(/sessionId/i);
+    expect(() => loop.acpServer('')).toThrow(/sessionId/i);
+    expect(() => loop.claudeConfigPath('')).toThrow(/sessionId/i);
+    expect(() => loop.codexArgs('')).toThrow(/sessionId/i);
+
+    expect(existsSync(join(dir, 'claude-mcp-.json'))).toBe(false);
+    expect(existsSync(join(dir, 'codex-manifest-.json'))).toBe(false);
+  });
+
   it('脚本物化幂等；env 注入 manifest / portfile / token / sessionId', async () => {
     const loop = makeLoop();
 

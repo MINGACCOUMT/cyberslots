@@ -1,9 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, EngineId, McpServerEntry, SessionMeta } from '@shared/types';
+import { BUILTIN_MCP_SERVER_NAMES } from '@shared/extensionRegistry';
 
+import { TerminalMcpProvider, type TerminalMcpReadPort } from '../terminal/TerminalMcpProvider';
 import {
   adaptLegacyToolProvider,
   collectBuiltinMcp,
@@ -132,6 +134,58 @@ describe('builtinMcp', () => {
     expect(combined.serverNames).toEqual(['github', 'cyberslots-browser', 'cyberslots-agents', 'custom']);
     const parsed = JSON.parse(readFileSync(combined.path!, 'utf8')) as { mcpServers: Record<string, unknown> };
     expect(Object.keys(parsed.mcpServers)).toEqual(['github', 'cyberslots-browser', 'cyberslots-agents', 'custom']);
+  });
+
+  it('excludes real TerminalMcpProvider from antigravity injection, injects it for supported engines, and stop closes loopback', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'builtin-mcp-terminal-'));
+    dirs.push(dir);
+    const read: TerminalMcpReadPort = {
+      list: () => ({ terminals: [] }),
+      read: () => ({ ok: false, code: 'NO_TERMINAL', error: 'no terminal is open in this session' }),
+    };
+    const metas = new Map<string, SessionMeta>([
+      ['agy', { id: 'agy', engine: 'antigravity' } as SessionMeta],
+      ['oc', { id: 'oc', engine: 'opencode' } as SessionMeta],
+    ]);
+    const provider = new TerminalMcpProvider({
+      dir,
+      readService: read,
+      resolveSession: (sessionId) => metas.get(sessionId),
+      getClaudeMcpConfig: () => undefined,
+    });
+    try {
+      const agyCollected = collectBuiltinMcp([provider], {
+        sessionId: 'agy',
+        meta: metas.get('agy')!,
+        settings: {} as AppSettings,
+        engine: 'antigravity',
+      });
+      expect(agyCollected.active.map((p) => p.id)).not.toContain('terminal');
+      expect(agyCollected.active).toEqual([]);
+      expect(agyCollected.acpMcpServers.map((s) => s.name)).not.toContain(BUILTIN_MCP_SERVER_NAMES.terminal);
+      expect(agyCollected.acpMcpServers).toEqual([]);
+      expect(agyCollected.ompHostMcpServers).toEqual([]);
+      expect(agyCollected.codexConfigArgs).toEqual([]);
+      expect(existsSync(join(dir, 'endpoint.json'))).toBe(false);
+
+      const ocCollected = collectBuiltinMcp([provider], {
+        sessionId: 'oc',
+        meta: metas.get('oc')!,
+        settings: {} as AppSettings,
+        engine: 'opencode',
+      });
+      expect(ocCollected.active.map((p) => p.id)).toEqual(['terminal']);
+      expect(ocCollected.acpMcpServers.map((s) => s.name)).toEqual([BUILTIN_MCP_SERVER_NAMES.terminal]);
+      expect(ocCollected.ompHostMcpServers.map((s) => s.name)).toEqual([BUILTIN_MCP_SERVER_NAMES.terminal]);
+      expect(ocCollected.codexConfigArgs.length).toBeGreaterThan(0);
+
+      await vi.waitFor(() => expect(existsSync(join(dir, 'endpoint.json'))).toBe(true), { timeout: 5_000 });
+      expect(existsSync(join(dir, 'server.mjs'))).toBe(true);
+      await provider.stop();
+      expect(existsSync(join(dir, 'endpoint.json'))).toBe(false);
+    } finally {
+      await provider.stop().catch(() => undefined);
+    }
   });
 
   it('prefers in-process ompHostMcpServers over stdio acpMcpServers when provider supplies them', () => {

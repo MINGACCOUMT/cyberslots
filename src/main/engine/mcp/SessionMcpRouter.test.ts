@@ -210,6 +210,49 @@ describe('SessionMcpRouter', () => {
     expect(router.bindingFor('opencode', 1, 'oc_1')?.cyberslotsSessionId).toBe('cs_new');
   });
 
+  it('terminal server 允许 root 调用，未授权拒绝，热撤销后立即 abort 在途调用', () => {
+    const router = new SessionMcpRouter();
+    const tok = router.issueHostToken('opencode', 1);
+    router.registerSession({
+      engine: 'opencode',
+      hostGen: 1,
+      engineSessionId: 'oc_terminal',
+      adapterEpoch: 1,
+      cyberslotsSessionId: 'cs_terminal',
+      role: 'root',
+      allowedBuiltinServers: new Set(['cyberslots-terminal']),
+      revision: 'r1',
+    });
+    const call = router.beginCall({
+      engine: 'opencode',
+      token: tok,
+      claimedEngineSessionId: 'oc_terminal',
+      serverName: 'cyberslots-terminal',
+    });
+    expect(call.ok).toBe(true);
+    if (!call.ok) return;
+
+    expect(
+      router.updateSessionAccess({
+        engine: 'opencode',
+        hostGen: 1,
+        engineSessionId: 'oc_terminal',
+        adapterEpoch: 1,
+        allowedBuiltinServers: new Set(),
+        revision: 'r2',
+      }),
+    ).toBe(true);
+    expect(call.controller.signal.aborted).toBe(true);
+    expect(
+      router.beginCall({
+        engine: 'opencode',
+        token: tok,
+        claimedEngineSessionId: 'oc_terminal',
+        serverName: 'cyberslots-terminal',
+      }),
+    ).toMatchObject({ ok: false, status: 403, code: 'server_denied' });
+  });
+
   it('父 adapterEpoch > 0 退役时清理其关联 engine-child 绑定，同时不被低代次陈旧退役误删', () => {
     const router = new SessionMcpRouter();
     const token = router.issueHostToken('opencode', 1);

@@ -119,6 +119,19 @@ describe('sanitize（手编容错：非法丢弃计数、不阻塞）', () => {
     expect(BUILTIN_MCP_SERVER_NAMES.agents).toBe('cyberslots-agents');
   });
 
+  it('mcpServers：builtin:terminal 伪条目必须丢弃', () => {
+    const r = sanitizeMcpServerEntries([
+      {
+        id: 't1',
+        name: BUILTIN_MCP_SERVER_NAMES.terminal,
+        transport: { type: 'stdio', command: 'x' },
+        builtin: 'terminal',
+      },
+    ]);
+    expect(r.entries).toEqual([]);
+    expect(r.dropped).toBe(1);
+  });
+
   it('skills：合法保留、非法计入 dropped', () => {
     const r = sanitizeManagedSkillEntries([validSkill(), { id: 'x' }, 42]);
     expect(r.entries).toEqual([validSkill()]);
@@ -150,5 +163,12 @@ describe('名字公共校验与内置条目合成', () => {
     expect(list.every((e) => e.engines.dsh === true)).toBe(true);
     // 视觉子系统已移除：绝不合成 cyberslots-vision（把 vision 条目加回 → 本断言必须红）。
     expect(list.map((e) => e.name)).not.toContain('cyberslots-vision');
+  });
+
+  it('terminal server 名已登记，但 builtinMcpEntries 仍只合成 browser/computer 设置项', () => {
+    expect(BUILTIN_MCP_SERVER_NAMES.terminal).toBe('cyberslots-terminal');
+    const names = builtinMcpEntries().map((e) => e.name);
+    expect(names).toEqual([BUILTIN_MCP_SERVER_NAMES.browser, BUILTIN_MCP_SERVER_NAMES.computer]);
+    expect(names).not.toContain(BUILTIN_MCP_SERVER_NAMES.terminal);
   });
 });

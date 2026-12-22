@@ -41,6 +41,7 @@ import { resolveSessionReadFs } from './remoteFs';
 import { toRemoteMessageBody } from './settingsProjection';
 import type { DirectUsageRecorder } from '../usage/directUsage';
 import type { TerminalService } from '../terminal/TerminalService';
+import { REMOTE_TERMINAL_PREFIX } from '../terminal/terminalAgentTypes';
 import { log } from '../log/logger';
 import type { ScreencastHub } from './screencastHub';
 
@@ -84,8 +85,8 @@ export const MAX_DEVICE_BOOT_ENTRIES = 8;
 
 export const MAX_DEVICE_NAV_ENTRIES = 48;
 
-/** 远程终端 PTY key 前缀：与桌面 tab 的 uuid 隔离；同会话幂等复用同一 PTY。 */
-export const REMOTE_TERMINAL_PREFIX = 'remote:';
+/** 远程终端 PTY key 前缀（领域常量 re-export，保持公开名）：与桌面 tab 的 uuid 隔离；同会话幂等复用同一 PTY。 */
+export { REMOTE_TERMINAL_PREFIX };
 
 export function remoteTerminalKey(sessionId: string): string {
   return REMOTE_TERMINAL_PREFIX + sessionId;

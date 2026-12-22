@@ -39,6 +39,9 @@ import { DshHostRegistry } from './engine/dsh/dshHostRegistry';
 import { DshCatalogService } from './engine/dsh/DshCatalog';
 import { dshResolveInput, isDshLaunchAvailable } from './engine/dsh/resolveDsh';
 import { TerminalService } from './terminal/TerminalService';
+import { TerminalReadService } from './terminal/TerminalReadService';
+import { TerminalMcpProvider } from './terminal/TerminalMcpProvider';
+import { attachTerminalSessionLifecycle } from './terminal/terminalSessionLifecycle';
 import { BrowserService } from './browser/BrowserService';
 import { ComputerService } from './computer/ComputerService';
 import { getSharedSkillService } from './extension/skillService';
@@ -248,6 +251,8 @@ let builtinMcpGateway: BuiltinMcpHttpGateway | undefined;
 let kapHost: KapServerHost | undefined;
 let dshHost: DshServerHost | undefined;
 let terminal: TerminalService | undefined;
+let terminalRead: TerminalReadService | undefined;
+let terminalProvider: TerminalMcpProvider | undefined;
 let race: RaceManager | undefined;
 let remoteRacePushCoalescer: RaceViewPushCoalescer | undefined;
 let browser: BrowserService | undefined;
@@ -1116,6 +1121,7 @@ function startApp(): void {
       }
     });
     terminal = new TerminalService();
+    terminalRead = new TerminalReadService(terminal);
     // 直连 API 用量台账（标题生成）—— 单一写入者，先于使用方构造。
     const directUsage = new DirectUsageRecorder(join(app.getPath('userData'), 'usage-direct-ledger.json'));
     sessions = new SessionManager(settings, opencodeHost, opencodeHub, kapHost, dshHost, dshCatalog, directUsage);
@@ -1130,6 +1136,13 @@ function startApp(): void {
         renderMcpServerInstructions(providerId, sharedMcpHintStyle[engine]),
     });
     sessions.setSharedMcp(sharedMcpRouter, builtinMcpGateway);
+    terminalProvider = new TerminalMcpProvider({
+      dir: join(app.getPath('userData'), 'terminal-mcp'),
+      readService: terminalRead,
+      resolveSession: (sessionId) => sessions?.metaOf(sessionId),
+      getClaudeMcpConfig: () => settings.get().claudeMcpConfig || undefined,
+    });
+    sessions.registerBuiltinMcpProvider(terminalProvider);
     const opencodeMcpSync = new OpencodeMcpHostSyncState();
     const currentBuiltinServerNames = (): string[] =>
       builtinMcpGateway?.listRegisteredServers().map((s) => s.serverName) ?? [];
@@ -1671,6 +1684,12 @@ function startApp(): void {
         });
       }
     });
+    if (terminal) {
+      attachTerminalSessionLifecycle(domainBus, {
+        terminal,
+        ...(remote ? { remote } : {}),
+      });
+    }
     attachDesktopShellSubscriber(domainBus, {
       send: (channel, ...args) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
@@ -2060,6 +2079,7 @@ function startApp(): void {
       const agentsStop = agentsProvider?.stop();
       const xagentDispose = xagent?.dispose();
       const sessionsProviderStop = sessionsProvider?.stop();
+      const terminalProviderStop = terminalProvider?.stop();
       const sessionLinkStop = sessionLink?.stop();
       const gatewayStop = builtinMcpGateway?.close();
       webBrowser?.dispose();
@@ -2075,18 +2095,21 @@ function startApp(): void {
           Promise.allSettled([markInterrupted, sessions!.disposeAll()]).then(() =>
             Promise.allSettled([flushManagedChildRegistry(), stopDarwinRegistryWatchdogAsync()]),
           ),
-        awaited: () =>
-          Promise.allSettled([
+        awaited: () => {
+          terminalRead?.dispose();
+          return Promise.allSettled([
             markInterrupted,
             agentsStop,
             xagentDispose,
             sessionsProviderStop,
+            terminalProviderStop,
             sessionLinkStop,
             gatewayStop,
             sessions!.disposeAll(),
             browser?.stop(),
             computer?.stop(),
-          ]).then(() => Promise.allSettled([flushManagedChildRegistry(), stopDarwinRegistryWatchdogAsync()])),
+          ]).then(() => Promise.allSettled([flushManagedChildRegistry(), stopDarwinRegistryWatchdogAsync()]));
+        },
       };
     },
     isDev: () => isDev,

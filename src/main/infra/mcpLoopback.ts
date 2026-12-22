@@ -111,8 +111,6 @@ export interface McpLoopbackCfg {
 }
 
 export class McpLoopback {
-  /** 无 sessionId 兜底令牌（正常受管会话一律按 sessionId 签发独立随机 Bearer token）。 */
-  private readonly fallbackToken = randomBytes(16).toString('hex');
   private readonly sessionTokens = new Map<string, string>();
   private readonly tokenToSession = new Map<string, string>();
   private http: Server | undefined;
@@ -346,8 +344,13 @@ export class McpLoopback {
     });
   }
 
+  private requireSessionId(sessionId: string): string {
+    if (!sessionId) throw new Error('MCP loopback requires a non-empty sessionId');
+    return sessionId;
+  }
+
   private tokenForSession(sessionId: string): string {
-    if (!sessionId) return this.fallbackToken;
+    this.requireSessionId(sessionId);
     const existing = this.sessionTokens.get(sessionId);
     if (existing) return existing;
     const tok = randomBytes(16).toString('hex');
@@ -358,6 +361,7 @@ export class McpLoopback {
 
   /** 脚本 env（每会话注入）：manifest 默认现算，也可显式传入（预热/自检用）。 */
   manifestEnv(sessionId: string, manifest: string = this.cfg.manifestJson()): Record<string, string> {
+    this.requireSessionId(sessionId);
     return {
       ELECTRON_RUN_AS_NODE: '1',
       CYBERSLOTS_MCP_MANIFEST: manifest,
@@ -453,8 +457,7 @@ export class McpLoopback {
       const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
       const boundSessionId = bearer ? this.tokenToSession.get(bearer) : undefined;
-      const isFallback = Boolean(bearer) && bearer === this.fallbackToken && this.tokenToSession.size === 0;
-      if (!boundSessionId && !isFallback) {
+      if (!boundSessionId) {
         res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}');
         return;
       }
@@ -463,7 +466,7 @@ export class McpLoopback {
       const payload = JSON.parse(body) as { sessionId?: string; callId?: string; name?: string; args?: unknown };
       if (!payload.name) throw new Error('missing tool name');
       const claimedSessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
-      if (boundSessionId && claimedSessionId && claimedSessionId !== boundSessionId) {
+      if (claimedSessionId && claimedSessionId !== boundSessionId) {
         log.warn(this.cfg.scope, 'MCP caller session mismatch blocked', {
           boundSessionId,
           claimedSessionId,
@@ -472,7 +475,7 @@ export class McpLoopback {
         res.writeHead(403, { 'content-type': 'application/json' }).end('{"error":"session_mismatch"}');
         return;
       }
-      const effectiveSessionId = boundSessionId ?? claimedSessionId;
+      const effectiveSessionId = boundSessionId;
       const callId = typeof payload.callId === 'string' && payload.callId ? payload.callId : undefined;
       // 审计：受管 stdio MCP 子进程一律带 X-Cyberslots-Client 头（见
       // mcpServerScript）；缺头多半是本机其它进程读到 token 直连 loopback ——

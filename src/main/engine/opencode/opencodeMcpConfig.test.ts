@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_MCP_SERVER_NAMES } from '@shared/extensionRegistry';
 import type { AppSettings, McpServerEntry } from '@shared/types';
 import type { BuiltinMcpGatewayServer } from '../../infra/mcpLoopback';
 import {
@@ -85,6 +86,39 @@ describe('opencodeMcpConfig & mergeOpencodeContent mcp.servers 深合并', () =>
     });
     expect(overlay.servers['codex-only']).toBeUndefined();
     expect(overlay.externalServerNames).toEqual(['filesystem', 'remote-auth']);
+  });
+
+  it('terminal 内置服务投影为 remote（execution=75000），计入 builtinServerNames 与结构指纹', () => {
+    const terminal = makeBuiltin('terminal', BUILTIN_MCP_SERVER_NAMES.terminal, 60_000);
+    const overlay = buildOpencodeMcpOverlay({
+      gatewayOrigin: 'http://127.0.0.1:43210',
+      hostToken: 'tok_terminal',
+      builtinServers: [terminal],
+      settings: { mcpManager: false, mcpServers: [] },
+    });
+
+    expect(overlay.servers[BUILTIN_MCP_SERVER_NAMES.terminal]).toEqual({
+      type: 'remote',
+      url: `http://127.0.0.1:43210/mcp/opencode/${BUILTIN_MCP_SERVER_NAMES.terminal}`,
+      headers: { Authorization: 'Bearer tok_terminal' },
+      oauth: false,
+      disabled: false,
+      codemode: false,
+      protocol: 'legacy',
+      pool: false,
+      timeout: { startup: 15_000, catalog: 15_000, execution: 75_000 },
+    });
+    expect(overlay.builtinServerNames.has(BUILTIN_MCP_SERVER_NAMES.terminal)).toBe(true);
+
+    const withTerminal = opencodeMcpStructuralKey(
+      { mcpManager: false, language: 'zh', mcpServers: [] },
+      [BUILTIN_MCP_SERVER_NAMES.terminal],
+    );
+    const withoutTerminal = opencodeMcpStructuralKey(
+      { mcpManager: false, language: 'zh', mcpServers: [] },
+      [],
+    );
+    expect(withTerminal).not.toBe(withoutTerminal);
   });
 
   it('mergeOpencodeContent 逐项深合并 mcp.servers：保留父环境用户 server 并报告内置重名冲突（P0-3 / B3）', () => {

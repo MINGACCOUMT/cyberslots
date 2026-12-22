@@ -170,6 +170,7 @@ describe('TerminalPanel 滚动偏移纯内存保活与恢复', () => {
     });
     await flushUi();
 
+    expect(window.cyberslots.terminalCreate).toHaveBeenNthCalledWith(1, TID, '/repo', SID);
     const firstInst = instances[0]!;
     expect(firstInst).toBeDefined();
 
@@ -204,6 +205,7 @@ describe('TerminalPanel 滚动偏移纯内存保活与恢复', () => {
     });
     await flushUi();
 
+    expect(window.cyberslots.terminalCreate).toHaveBeenNthCalledWith(2, TID, '/repo', SID);
     const secondInst = instances[1]!;
     expect(secondInst.scrollToLine).toHaveBeenCalledWith(82); // 100 - 18 = 82
     expect(setItemSpy).not.toHaveBeenCalled();
@@ -244,6 +246,7 @@ describe('TerminalPanel 滚动偏移纯内存保活与恢复', () => {
     });
     await flushUi();
     expect(instances[0]!.focus).not.toHaveBeenCalled();
+    expect(window.cyberslots.terminalCreate).toHaveBeenCalledWith('t-hid', '/repo', SID);
 
     const origProto = instances[0]!.constructor.prototype;
     const origWrite = origProto.write;
@@ -261,6 +264,7 @@ describe('TerminalPanel 滚动偏移纯内存保活与恢复', () => {
       await act(async () => {
         rVis.render(<TerminalPanel sessionId={SID} termId={TID} cwd="/repo" width={500} hidden={false} />);
       });
+      expect(window.cyberslots.terminalCreate).toHaveBeenCalledWith(TID, '/repo', SID);
       expect(instances[1]!.focus).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(composer);
 
