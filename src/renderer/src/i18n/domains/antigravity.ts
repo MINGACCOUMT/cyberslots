@@ -151,7 +151,7 @@ export const en: Record<keyof typeof zh, string> = {
   antigravityWarmupPrompt: "Warmup prompt",
   antigravityWarmupPromptHint: "Defaults to \"hi\" when empty; sent once per bucket per cycle in a read-only session.",
   antigravityWarmupAccounts: "Accounts to warm",
-  antigravityWarmupAccountsHint: "Runs only on checked ready accounts, intersecting enabled buckets with each account’s quota tiers.",
+  antigravityWarmupAccountsHint: "Runs only on checked ready accounts, intersecting enabled buckets with each account's quota tiers.",
   antigravityWarmupChannels: "Buckets, models & effort",
   antigravityWarmupChannelEnabled: "Warm this bucket",
   antigravityWarmupModel: "Model",

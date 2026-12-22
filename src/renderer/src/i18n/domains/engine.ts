@@ -54,7 +54,7 @@ export const en: Record<keyof typeof zh, string> = {
   engineHintOmp: "host-tools direct browser/desktop bridge · Subagent cancellation · 5-role overrides · Goal · Magic keywords",
   engineHintAntigravity: "Native ACP tools/permissions/questions/steer · Dual Gemini/Claude quota · Controlled account failover · Goal/Compact",
   engineHintPi: "Session-scoped model & thinking · Extension UI dialog bridge · Seamless native fork · No subagent/plan",
-  enginePseudoWsOpencode: "opencode has no native multi-root (non-native workspace): the engine still treats the first folder as the only workspace; other folders rely on pre-approved permissions + prompt injection; search/LSP/file-watch don’t cover them",
+  enginePseudoWsOpencode: "opencode has no native multi-root (non-native workspace): the engine still treats the first folder as the only workspace; other folders rely on pre-approved permissions + prompt injection; search/LSP/file-watch don't cover them",
   enginePseudoWsKimi: "Kimi has no native multi-root (non-native workspace): other folders are conveyed only via prompt injection, though file tools allow absolute-path access outside the workspace",
   enginePseudoWsDsh: "DSH has no native multi-root (non-native workspace): the session cwd is the only workspace; other folders are conveyed only via prompt injection",
   enginePseudoWsPi: "Pi has no native multi-root (non-native workspace): the session cwd is the only workspace; other folders are conveyed only via prompt injection",

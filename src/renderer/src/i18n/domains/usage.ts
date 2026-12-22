@@ -296,7 +296,7 @@ export const en: Record<keyof typeof zh, string> = {
   pricingAddContextTier: "Add tier",
   pricingContextMax: "Max tokens (empty = unbounded)",
   pricingContextTierBadge: "Context tiers",
-  pricingContextTiersHint: "Matched tiers bill at that tier’s input/output rates; otherwise the base rates apply.",
+  pricingContextTiersHint: "Matched tiers bill at that tier's input/output rates; otherwise the base rates apply.",
   pricingAutoGroup: "Auto-merge models",
   pricingAutoGroupHint: "Merge the same model under one channel (different context windows or spellings) into one row; totals stay unchanged.",
   usageRateBase: "Base",

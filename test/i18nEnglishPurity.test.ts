@@ -354,6 +354,17 @@ export function findCjkDictEntries(dict: Dict, prefix = ''): string[] {
   return bad;
 }
 
+/** 弯单引号 U+2018/U+2019 在 ui.md 字体栈规范首项 Noto Sans CJK SC（SC 子字体）中是全宽 1em：
+ *  13px 实测 U+2019 字宽 13.02px，而 ASCII ' 仅 3.64px，英文所有格/缩写会被拆成 `chat’ s`。
+ *  英文词条撇号统一用 ASCII '（中文词条不受影响）。 */
+export function findCurlySingleQuoteEntries(dict: Dict, prefix = ''): string[] {
+  const bad: string[] = [];
+  for (const [k, v] of Object.entries(dict)) {
+    if (/[\u2018\u2019]/.test(v)) bad.push(`${prefix}${k} => ${v.slice(0, 80)}`);
+  }
+  return bad;
+}
+
 describe('英文版纯净 —— 词典层', () => {
   it('共享基座 sharedI18nEn 零 CJK（含反例自检）', () => {
     expect(Object.keys(sharedI18nEn).length).toBeGreaterThan(200);
@@ -378,6 +389,25 @@ describe('英文版纯净 —— 词典层', () => {
     expect(checked).toBeGreaterThan(2000);
     expect(bad).toEqual([]);
     expect(findCjkDictEntries({ ok: 'English', bad: '中文' }, 'fixture: ')).toHaveLength(1);
+  });
+
+  it('英文词典撇号统一 ASCII（禁 U+2018/U+2019 全宽弯单引号，含反例自检）', () => {
+    const bad: string[] = [
+      ...findCurlySingleQuoteEntries(sharedI18nEn as Dict, 'shared: '),
+      ...findCurlySingleQuoteEntries(mobileEn as Dict, 'mobile: '),
+    ];
+    let checked = Object.keys(sharedI18nEn).length + Object.keys(mobileEn).length;
+    for (const [path, mod] of Object.entries(modules)) {
+      const en = mod.en ?? {};
+      checked += Object.keys(en).length;
+      bad.push(...findCurlySingleQuoteEntries(en, `${path}: `));
+    }
+    expect(checked).toBeGreaterThan(2000);
+    expect(bad).toEqual([]);
+    expect(findCurlySingleQuoteEntries({ ok1: "chat's", ok2: 'Loading…', bad1: 'chat’s', bad2: '‘quoted’' }, 'fixture: ')).toEqual([
+      'fixture: bad1 => chat’s',
+      'fixture: bad2 => ‘quoted’',
+    ]);
   });
 });
 

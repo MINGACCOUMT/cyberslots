@@ -240,7 +240,7 @@ export const railsMiscEn: Record<RailsMiscI18nKey, string> = {
   towerInboxTitle: "Tower inbox",
   towerInboxLoading: "Loading…",
   towerInboxEmpty: "The inbox is empty — the tower has not received any messages.",
-  towerInboxNotInit: "No tower inbox is visible for this conversation (other conversations’ towers are hidden).",
+  towerInboxNotInit: "No tower inbox is visible for this conversation (other conversations' towers are hidden).",
   towerInboxUnreadable: "Reading the inbox failed (permissions or disk).",
   towerInboxOmitted: "{n} older messages not shown (per-view limit).",
   "towerDegrade_not-initialized": "The tower is not initialized yet — the mission board appears after it plans its first missions.",
