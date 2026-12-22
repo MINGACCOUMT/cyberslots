@@ -50,10 +50,12 @@ export interface McpToolHintFlags {
 }
 
 /** 不同引擎呈现给模型的 MCP 工具命名风格（单一真源渲染出口用）。 */
-export type McpHintNamingStyle = 'mcp_double_underscore' | 'opencode_single_underscore';
+export type McpHintNamingStyle = 'mcp_double_underscore' | 'opencode_single_underscore' | 'omp_host_double_underscore';
 
 function formatToolAnchor(server: string, tool: string, style: McpHintNamingStyle): string {
-  return style === 'opencode_single_underscore' ? `${server}_${tool}` : `mcp__${server}__${tool}`;
+  if (style === 'opencode_single_underscore') return `${server}_${tool}`;
+  if (style === 'omp_host_double_underscore') return `cs__${server}__${tool}`;
+  return `mcp__${server}__${tool}`;
 }
 
 function browserViewportHint(): string {

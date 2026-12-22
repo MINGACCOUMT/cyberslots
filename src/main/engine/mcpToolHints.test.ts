@@ -98,6 +98,14 @@ describe('mcpToolHints 文案组装', () => {
     expect(renderMcpServerInstructions('unknown', 'opencode_single_underscore')).toBe('');
     expect(mcpGuidanceRevision('zh')).not.toBe(mcpGuidanceRevision('en'));
   });
+
+  it('OMP host tools 使用 cs__ 前缀，与 19.8.7 保留 mcp__ 的限制一致', () => {
+    const hint = mcpInjectedToolHint({ browser: true, computer: true, agents: true }, 'omp_host_double_underscore');
+    expect(hint).toContain('cs__cyberslots-browser__navigate_page');
+    expect(hint).toContain('cs__cyberslots-computer__screenshot');
+    expect(hint).toContain('cs__cyberslots-agents__agent_spawn');
+    expect(hint).not.toContain('mcp__cyberslots-');
+  });
 });
 
 describe('codexDeveloperInstructionsArgs（-c developer_instructions= 注入）', () => {

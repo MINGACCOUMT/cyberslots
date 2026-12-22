@@ -12,7 +12,7 @@
  *     `{success:true,data:{toolNames:[…]}}`；**整批原子**且**失败保留旧集**（V9/V10）——
  *     校验失败位是纪律，不是可选项（红线 1）。
  *   · 与内建工具**重名会被整批拒**（`RPC host tool "read" conflicts with an existing tool`）
- *     → 宿主工具名必须带前缀（本文件用 CS 单一口径 `mcp__<server>__<tool>`）。
+ *     → 宿主工具名必须带前缀；19.8.7 起保留 `mcp__` 给引擎原生 MCP，host tools 改用 `cs__`。
  *   · `parameters` **必须是 JSON Schema 对象**（缺/非对象 → 整批拒）。
  *   · 回环：入 `host_tool_call{id,toolCallId,toolName,arguments}`；出
  *     `host_tool_result{id,result:{content,details?},isError?}` —— 错误态是**帧级**
@@ -23,12 +23,9 @@
  *     「会话终止」当成 abort all + close all。
  *
  * 与 Paseo（`mcp-bridge.ts` / `host-tools.ts`）的**刻意差异**：
- *   ① 命名不用 `mcp_<server>__<tool>_<hash12>`，而用 **`mcp__<server>__<tool>`** ——
- *      与 CS 既有 `mcpInjectedToolHint()`（`src/main/engine/mcpToolHints.ts:59-61`）声明的
- *      工具名口径**同源**（codex/claude 也是 `mcp__<server>__<tool>`）。omp 的 13 个内建
- *      工具名（read/bash/edit/eval/glob/grep/find/task/wait/todo/web_search/write/ask）
- *      **无一以 `mcp__` 开头**，故不触发重名整批拒；长度超 64 时才退化为
- *      `mcp__<server>__<tool>_<hash6>` 并**记账**（让 hint 与实际的漂移可见）。
+ *   ① 命名用 **`cs__<server>__<tool>`**，并经 `mcpInjectedToolHint()` 的 OMP 专用风格
+ *      同步给模型。19.8.7 起 `mcp__` 是引擎原生 MCP 的保留前缀，host tools 沿用会被
+ *      `set_host_tools` 整批拒绝；长度超 64 时退化为 `cs__<server>__<tool>_<hash6>`。
  *   ② 不用 `@modelcontextprotocol/sdk`（CS 无此依赖）——自写 newline-delimited JSON-RPC
  *      客户端（11 号探针已用同形态手写 client 跑通 initialize/tools/list/tools/call）。
  *   ③ 进程清理走共享 `killEngineTree` / `awaitEngineTreeExit`（红线 10，不手搓平台层）。
@@ -142,15 +139,15 @@ export interface HostToolIdentity {
 }
 
 /**
- * 宿主工具名（**CS 单一口径**）：`mcp__<server>__<tool>`。
- * 超长时退化为 `mcp__<server>__<clean(tool)>_<hash6>`（哈希取自 `server\0tool`，防碰撞）。
+ * OMP host tool 名：`cs__<server>__<tool>`（19.8.7 起 `mcp__` 为保留前缀）。
+ * 超长时退化为 `cs__<server>__<clean(tool)>_<hash6>`（哈希取自 `server\0tool`，防碰撞）。
  */
 export function hostToolName(server: string, tool: string): string {
   const clean = (value: string, max: number): string => value.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, max);
-  const plain = `mcp__${clean(server, 24)}__${clean(tool, 40)}`;
+  const plain = `cs__${clean(server, 24)}__${clean(tool, 40)}`;
   if (plain.length <= HOST_TOOL_NAME_MAX) return plain;
   const hash = createHash('sha256').update(`${server}\0${tool}`).digest('hex').slice(0, 6);
-  const head = `mcp__${clean(server, 16)}__`;
+  const head = `cs__${clean(server, 16)}__`;
   const room = HOST_TOOL_NAME_MAX - head.length - hash.length - 1;
   return `${head}${clean(tool, Math.max(1, room))}_${hash}`;
 }

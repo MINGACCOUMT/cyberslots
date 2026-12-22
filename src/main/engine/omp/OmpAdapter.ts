@@ -161,6 +161,7 @@ export class OmpAdapter
   private steerBoundaryListener: (() => void) | undefined;
 
   readonly commandsReady: Promise<void>;
+  readonly supportsLiveGoalEdit = true;
 
   private static nextKernelSeq = 0;
 
@@ -982,6 +983,9 @@ export class OmpAdapter
       case 'todo_reminder':
         this.turnLifecycle.onTodoReminder(frame);
         this.runtimeSync.onTodoReminder(frame);
+        return;
+      case 'todo_updated':
+        this.runtimeSync.onTodoUpdated(frame);
         return;
       case 'available_commands_update':
         if (e.commands) {

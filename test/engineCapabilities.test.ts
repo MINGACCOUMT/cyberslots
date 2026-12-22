@@ -554,12 +554,12 @@ const nativesOf = (face: CapabilityFaceId): CapabilityEngine[] =>
  * 任何表改动都会在这里先红并强制复审。集合值以当前协议事实为准逐字冻结。
  */
 describe('engineCapabilities · native 集钉板（表改动即红，强制复审）', () => {
-  it('★ goal native = 五家（agy ACP 无 Goal 面；omp/opencode 为 unsupported）', () => {
+  it('★ goal native = 五家（agy ACP/opencode 无 Goal 面）', () => {
     expect(nativesOf('goal')).toEqual(['claude', 'codex', 'dsh', 'kimi', 'omp']);
   });
 
-  it('★ goalLiveEdit native = codex 与 kimi', () => {
-    expect(nativesOf('goalLiveEdit')).toEqual(['codex', 'kimi']);
+  it('★ goalLiveEdit native = codex、kimi 与 omp', () => {
+    expect(nativesOf('goalLiveEdit')).toEqual(['codex', 'kimi', 'omp']);
   });
 
   it('★ turnEnvelope native = 全部 8 家（antigravity 由适配器接管自起内容帧合成回合）', () => {
@@ -579,9 +579,9 @@ describe('engineCapabilities · native 集钉板（表改动即红，强制复�
     expect(nativesOf('nativeSkillPrompt')).toEqual(['codex', 'pi']);
   });
 
-  it('★ engineSupportsGoalLiveEdit 谓词钉板：codex 与 kimi 为 true；undefined / 未知引擎 false', () => {
+  it('★ engineSupportsGoalLiveEdit 谓词钉板：codex、kimi 与 omp 为 true；undefined / 未知引擎 false', () => {
     for (const engine of ENGINES) {
-      expect(engineSupportsGoalLiveEdit(engine), engine).toBe(engine === 'codex' || engine === 'kimi');
+      expect(engineSupportsGoalLiveEdit(engine), engine).toBe(engine === 'codex' || engine === 'kimi' || engine === 'omp');
     }
     expect(engineSupportsGoalLiveEdit(undefined)).toBe(false);
     expect(engineSupportsGoalLiveEdit('newbie')).toBe(false);

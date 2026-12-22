@@ -6,7 +6,13 @@ import { SettledTools } from '../toolCard';
 import { OmpCompactCards } from './compactCard';
 import { OmpRuntimeSync } from './ompRuntimeSync';
 
-function setup(opts: { initialPlanModeEnabled?: boolean | 'missing'; nextPlanMode?: boolean | 'reject' | 'missing' } = {}) {
+function setup(
+  opts: {
+    initialPlanModeEnabled?: boolean | 'missing';
+    nextPlanMode?: boolean | 'reject' | 'missing';
+    goal?: Record<string, unknown>;
+  } = {},
+) {
   const events: EngineEvent[] = [];
   const settled = new SettledTools();
   const kernel = new TurnLifecycleKernel({
@@ -17,7 +23,7 @@ function setup(opts: { initialPlanModeEnabled?: boolean | 'missing'; nextPlanMod
   });
   let planModeEnabled: boolean | undefined =
     opts.initialPlanModeEnabled === 'missing' ? undefined : (opts.initialPlanModeEnabled ?? false);
-  const requestMock = vi.fn().mockImplementation(async (cmd: { type: string; message?: string }) => {
+  const requestMock = vi.fn().mockImplementation(async (cmd: { type: string; message?: string; op?: string }) => {
     if (cmd.type === 'get_state') {
       return {
         success: true,
@@ -25,6 +31,7 @@ function setup(opts: { initialPlanModeEnabled?: boolean | 'missing'; nextPlanMod
           sessionFile: '/tmp/sess.jsonl',
           model: { provider: 'openai', id: 'gpt-5', contextWindow: 128000, thinking: { efforts: ['low', 'high'] } },
           todoPhases: [{ name: 'Phase 1', tasks: [{ content: 'Do task', status: 'in_progress' }] }],
+          ...(opts.goal ? { goal: { enabled: true, mode: 'active', goal: opts.goal } } : {}),
           ...(planModeEnabled !== undefined ? { planModeEnabled } : {}),
         },
       };
@@ -119,6 +126,36 @@ describe('OmpRuntimeSync', () => {
       available: [],
       model: 'openai/gpt-5',
     });
+  });
+
+  it('19.8.8 requiresEffort 模型不提供 Off，suppressWhenOff 仍保留 Off', () => {
+    const { sync } = setup();
+    sync.applyModelInfo({
+      provider: 'openai',
+      id: 'gpt-5',
+      thinking: { efforts: ['off', 'low', 'high'], requiresEffort: true },
+    });
+    expect(sync.modelEfforts).toEqual(['low', 'high']);
+    sync.applyModelInfo({
+      provider: 'openai',
+      id: 'gpt-5',
+      thinking: { efforts: ['off', 'low'], requiresEffort: true, suppressWhenOff: true },
+    });
+    expect(sync.modelEfforts).toEqual(['off', 'low']);
+  });
+
+  it('恢复时从 get_state.goal 水合目标，后续编辑走 /goal set 而非 create', async () => {
+    const { sync, requestMock } = setup({
+      goal: { objective: '旧目标', status: 'active', tokensUsed: 10, timeUsedSeconds: 5 },
+    });
+    await sync.postSpawnHandshake();
+    await sync.setGoal('新目标');
+    expect(
+      requestMock.mock.calls.some(
+        ([cmd]) => cmd.type === 'prompt' && cmd.message === '/goal set 新目标',
+      ),
+    ).toBe(true);
+    expect(requestMock.mock.calls.some(([cmd]) => cmd.type === 'goal' && cmd.op === 'create')).toBe(false);
   });
 
   it('hydrates planModeEnabled, toggles via /plan on|off without notice noise, and surfaces refusals or missing fields', async () => {

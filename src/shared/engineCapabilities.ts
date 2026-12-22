@@ -897,9 +897,10 @@ export const ENGINE_CAPABILITIES = {
       'omp.goal：goal 命令建目标并归一为 goal.update',
       'RPC `goal` 命令（op: create/pause/resume/drop）+ `goal_updated` 事件（raw/26），并经 spawn 级 `--config` overlay 下发 `goal.continuationModes:["rpc"]` —— 不下发则建完 goal 引擎不动（raw/26/goal-a-default.jsonl 实测 create 后 0 次 agent_start）。',
     ),
-    goalLiveEdit: U(
-      'RPC goal 命令只有 create/pause/resume/drop 三种转移（无 replace op），不存在「busy 时立即替换目标」语义，supportsLiveGoalEdit 缺省为假',
-      'busy 时隐藏 goal 编辑入口；goal 提交退回 FIFO 队列（回合结束后派发）',
+    goalLiveEdit: N(
+      'test/conformance/capability.anchors.test.ts',
+      'omp.goalLiveEdit：supportsLiveGoalEdit 为真，busy 时 goal replace 原地改目标且不打断回合',
+      'OMP 19.8.7+ 原生 `/goal set <objective>` 原地替换目标；在途回合必须带 `streamingBehavior:"steer"`，新 goal context 同轮下发且不中断回合',
     ),
     steer: N(
       'test/conformance/capability.anchors.test.ts',
@@ -988,8 +989,8 @@ export const ENGINE_CAPABILITIES = {
     ),
     planStream: N(
       'test/conformance/capability.anchors.test.ts',
-      'omp.planStream：todo_reminder 归一为 plan.update（计划轴走 todo）',
-      '19.6.1 及之前 RPC 不可达 plan（负验证三连：47 命令无 plan/goal、25 键无 plan 字段、`/plan` 落回普通 prompt，raw/26/todo-plan.jsonl）；19.8.3 起已接入原生 RPC plan 模式（`/plan on|off|<task>`、`get_state.planModeEnabled`、计划审批 `select` 带 `approval:true` 与 `planFilePath` 读取完整方案并投 `planReview:true` / 无人值守投 `plan.document`），同时保留 **todo 轴**（`todo_reminder{todos[]}` + `get_state.todoPhases` 恢复快照 → `plan.update`）。注：计划审批无 feedback/note 入参，`planReviewCarriesNote` 仍为 false；赛马只读角色仍保持 `planMode:false`（无人可点退出审批）。',
+      'omp.planStream：todo_reminder/todo_updated 归一为 plan.update（计划轴走 todo）',
+      '19.6.1 及之前 RPC 不可达 plan（负验证三连：47 命令无 plan/goal、25 键无 plan 字段、`/plan` 落回普通 prompt，raw/26/todo-plan.jsonl）；19.8.3 起已接入原生 RPC plan 模式（`/plan on|off|<task>`、`get_state.planModeEnabled`、计划审批 `select` 带 `approval:true` 与 `planFilePath` 读取完整方案并投 `planReview:true` / 无人值守投 `plan.document`），同时保留 **todo 轴**（`todo_reminder{todos[]}` + `get_state.todoPhases` 恢复快照 + 19.8.7 起 `todo_updated{phases[]}` 工具外变更 → `plan.update`）。注：计划审批无 feedback/note 入参，`planReviewCarriesNote` 仍为 false；赛马只读角色仍保持 `planMode:false`（无人可点退出审批）。',
     ),
     backgroundLedger: N(
       'test/conformance/capability.anchors.test.ts',

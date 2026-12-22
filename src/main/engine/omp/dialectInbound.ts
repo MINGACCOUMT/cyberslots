@@ -23,6 +23,7 @@ import {
   commandInfoFrom,
   goalInfoFrom,
   isRecord,
+  mapOmpTodoPhases,
   mapOmpTodos,
   num,
   str,
@@ -137,7 +138,7 @@ export type OmpDecodedInboundFrame =
   | { readonly kind: 'subagent_lifecycle' | 'subagent_progress' | 'subagent_event'; readonly type: string; readonly frame: OmpFrame }
   | { readonly kind: 'queue_update'; readonly steering: number; readonly followUp: number }
   | { readonly kind: 'goal_updated'; readonly goal: GoalInfo | null }
-  | { readonly kind: 'todo_reminder'; readonly entries?: PlanEntry[] }
+  | { readonly kind: 'todo_reminder' | 'todo_updated'; readonly entries?: PlanEntry[] }
   | { readonly kind: 'available_commands_update'; readonly commands?: SlashCommandInfo[] }
   | { readonly kind: 'command_output'; readonly text?: string }
   | { readonly kind: 'notice'; readonly level: string; readonly message: string }
@@ -403,6 +404,9 @@ export function decodeOmpInboundFrame(
       break;
     case 'todo_reminder':
       event = { kind: 'todo_reminder', entries: Array.isArray(frame.todos) ? (mapOmpTodos(frame.todos) ?? []) : undefined };
+      break;
+    case 'todo_updated':
+      event = { kind: 'todo_updated', entries: Array.isArray(frame.phases) ? (mapOmpTodoPhases(frame.phases) ?? []) : undefined };
       break;
     case 'available_commands_update': {
       let commands: SlashCommandInfo[] | undefined;

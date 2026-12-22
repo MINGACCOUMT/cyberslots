@@ -20,6 +20,9 @@
  *   · R3  steer：活动回合内注入输入（`adapter.steer`），如实记录受理与否
  *   · R4  中止：活动回合内 `adapter.cancel()`，检查终止收口
  *   · R5  子代理轮：让模型派发一次子代理（`unattended` 自动应答，防未答输入挂死）
+ *   · R6  批量派发：一次 task 派两个子代理并拆卡
+ *   · R7  Goal live edit：活动回合内 replace 新目标且不打断（19.8.7+）
+ *   · R8  host tools：`cs__` 前缀注册成功（19.8.7+，**零模型调用**）
  *
  * ## 证据耐久性（重要）
  *
@@ -32,7 +35,7 @@
  * 失败即如实报告失败点（本文件是验收证据，**不许粉饰**：任何 `expect` 断言失败都会
  * 让 vitest 记红，帧证据仍会落盘）。
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -40,7 +43,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { EngineEvent } from '@shared/types';
 
-import { OmpAdapter } from './OmpAdapter';
+import { OMP_GOAL_OVERLAY_YAML, OmpAdapter } from './OmpAdapter';
+import type { HostMcpServerSpec } from './hostToolsBridge';
 import { OmpTransport, type OmpFrame } from './rpcTransport';
 
 // --------------------------------------------------------------------------
@@ -118,7 +122,10 @@ function setRound(name: string): void {
 }
 
 class RecordingOmpTransport extends OmpTransport {
+  readonly sent: OmpFrame[] = [];
+
   override send(frame: OmpFrame): void {
+    this.sent.push(frame);
     record('out', frame);
     super.send(frame);
   }
@@ -147,18 +154,27 @@ interface Harness {
   waitFor(pred: (e: EngineEvent) => boolean, timeoutMs?: number): Promise<EngineEvent>;
   /** 自动应答挂起输入（审批 → Approve；提问 → 首选项/跳过）—— 防止未答输入挂死回合。 */
   autoAnswer(events: EngineEvent[]): void;
+  sentFrames(): OmpFrame[];
   cleanup(): void;
 }
 
-function makeHarness(permissionMode: 'default' | 'auto' = 'default', unattended = false): Harness {
+function makeHarness(
+  permissionMode: 'default' | 'auto' = 'default',
+  unattended = false,
+  hostMcpServers?: HostMcpServerSpec[],
+  goalOverlay = false,
+): Harness {
   const root = mkdtempSync(join(tmpdir(), 'omp-smoke-'));
   const work = join(root, 'work');
   const sessions = join(root, 'sessions');
   mkdirSync(work, { recursive: true });
   mkdirSync(sessions, { recursive: true });
+  const configFiles = goalOverlay ? [join(root, 'goal.yml')] : undefined;
+  if (configFiles?.[0]) writeFileSync(configFiles[0], OMP_GOAL_OVERLAY_YAML);
 
   const events: EngineEvent[] = [];
   const waiters: Array<{ pred: (e: EngineEvent) => boolean; resolve: (e: EngineEvent) => void }> = [];
+  let recordingTransport: RecordingOmpTransport | undefined;
   const adapter = new OmpAdapter(
     {
       cwd: work,
@@ -168,14 +184,18 @@ function makeHarness(permissionMode: 'default' | 'auto' = 'default', unattended 
       ...(unattended ? { unattended: true } : {}),
       cliPath: OMP_BIN,
       turnTimeoutMin: TURN_TIMEOUT_MIN,
-      createTransport: (opts) =>
-        new RecordingOmpTransport({
+      ...(hostMcpServers ? { hostMcpServers } : {}),
+      ...(configFiles ? { configFiles } : {}),
+      createTransport: (opts) => {
+        recordingTransport = new RecordingOmpTransport({
           ...opts,
           onFrame: (frame) => {
             record('in', frame);
             opts.onFrame(frame);
           },
-        }),
+        });
+        return recordingTransport;
+      },
     },
     (e) => {
       events.push(e);
@@ -213,6 +233,9 @@ function makeHarness(permissionMode: 'default' | 'auto' = 'default', unattended 
         if (e.isQuestion) adapter.answerPermission(e.requestId, first, 'smoke-auto');
         else if (first) adapter.answerPermission(e.requestId, first);
       }
+    },
+    sentFrames() {
+      return recordingTransport?.sent ?? [];
     },
     cleanup() {
       try {
@@ -497,9 +520,78 @@ describe.skipIf(!GATE)('OmpAdapter 实机 smoke（真 omp · rpc-ui）', () => {
     ROUND_TIMEOUT_MS,
   );
 
-  it('预算自检：本轮实际真实模型调用数不超过上限（6 轮 ≤ 10）', () => {
-    // 本文件有 6 个会触发真实模型调用的用例（R1–R6，P0 不触发）。
-    expect(6).toBeLessThanOrEqual(SMOKE_ROUND_BUDGET);
+  it(
+    'R7 · Goal live edit：活动回合内 replace 新目标且不打断在途回合（19.8.7+）',
+    async () => {
+      setRound('R7');
+      const h = makeHarness('auto', false, undefined, true);
+      try {
+        await h.adapter.start();
+        expect(h.adapter.supportsLiveGoalEdit).toBe(true);
+        await h.adapter.setGoal('Keep working on a long task and do not finish before the host replaces this objective.');
+        await h.waitFor((e) => e.type === 'turn.started', ROUND_TIMEOUT_MS);
+        await h.adapter.setGoal('Use the replacement objective from now on: report GOAL_REPLACE_OK in a later turn.');
+        const replaced = await h.waitFor(
+          (e) => e.type === 'goal.update' && e.goal?.objective.includes('GOAL_REPLACE_OK') === true,
+          ROUND_TIMEOUT_MS,
+        );
+        expect(replaced.type).toBe('goal.update');
+        expect(
+          h.sentFrames().some((f) => f.type === 'prompt' && f.message === '/goal set Use the replacement objective from now on: report GOAL_REPLACE_OK in a later turn.' && f.streamingBehavior === 'steer'),
+          '活动回合内应发 /goal set + streamingBehavior:steer',
+        ).toBe(true);
+        expect(
+          h.sentFrames().some((f) => f.type === 'abort'),
+          '替换目标不应先 abort 在途回合',
+        ).toBe(false);
+        await h.adapter.cancel();
+        mark('R7 pass', { replaced: true });
+      } finally {
+        await h.adapter.dispose();
+        h.cleanup();
+      }
+    },
+    ROUND_TIMEOUT_MS,
+  );
+
+  it(
+    'R8 · host tools：cs__ 前缀经 set_host_tools 注册成功（19.8.7+，零模型调用）',
+    async () => {
+      setRound('R8');
+      const hostMcpServers: HostMcpServerSpec[] = [
+        {
+          name: 'probe',
+          type: 'in-process',
+          listTools: () => [
+            {
+              name: 'echo_19_8_8',
+              description: 'Return the input text',
+              inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+            },
+          ],
+          callTool: async (name, args) => ({ content: [{ type: 'text', text: `${name}:${String(args.text ?? '')}` }] }),
+        },
+      ];
+      const h = makeHarness('auto', false, hostMcpServers);
+      try {
+        await h.adapter.start();
+        const registration = h.sentFrames().find((f) => f.type === 'set_host_tools');
+        expect(registration, '启动时应注册 host tools').toBeTruthy();
+        expect(JSON.stringify(registration)).toContain('cs__probe__echo_19_8_8');
+        expect(JSON.stringify(registration)).not.toContain('mcp__probe__');
+        expect(h.events.some((e) => e.type === 'error')).toBe(false);
+        mark('R8 pass', { registered: true });
+      } finally {
+        await h.adapter.dispose();
+        h.cleanup();
+      }
+    },
+    ROUND_TIMEOUT_MS,
+  );
+
+  it('预算自检：本轮实际真实模型调用数不超过上限（7 轮 ≤ 10）', () => {
+    // 本文件有 7 个会触发真实模型调用的用例（R1–R7，P0/R8 不触发）。
+    expect(7).toBeLessThanOrEqual(SMOKE_ROUND_BUDGET);
     expect(existsSync(OMP_BIN), `omp 二进制应存在: ${OMP_BIN}`).toBe(true);
   });
 });

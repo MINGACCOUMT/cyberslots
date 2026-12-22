@@ -1,0 +1,449 @@
+{
+  "changes": [],
+  "events": {
+    "counts": {
+      "error": 0,
+      "permission.request": 2,
+      "permission.resolved": 2,
+      "text.delta": 6,
+      "thinking.delta": 119,
+      "tool.upsert": 2,
+      "turn.ended": 1,
+      "turn.started": 1
+    },
+    "endings": [
+      {
+        "stopReason": "end_turn",
+        "turnId": 1,
+        "usage": {
+          "apiCalls": 2,
+          "cachedInputTokens": 37632,
+          "contextMax": 1000000,
+          "contextUsed": 19054,
+          "inputTokens": 38409,
+          "outputTokens": 294,
+          "totalTokens": 38703
+        }
+      }
+    ]
+  },
+  "messages": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          6,
+          3,
+          3,
+          4,
+          4,
+          4,
+          5,
+          5,
+          4,
+          10,
+          3,
+          4,
+          5,
+          1,
+          4,
+          4,
+          5,
+          6,
+          5,
+          5,
+          2,
+          7,
+          5,
+          1,
+          2,
+          5,
+          4,
+          6,
+          7,
+          5,
+          10,
+          6,
+          1,
+          4,
+          3,
+          10,
+          4,
+          5,
+          3,
+          1,
+          5,
+          6,
+          3,
+          4,
+          7,
+          2,
+          5,
+          8,
+          4,
+          1,
+          4,
+          1,
+          5,
+          2,
+          5,
+          3,
+          1,
+          5,
+          5,
+          3,
+          4,
+          7,
+          2,
+          5,
+          8,
+          6,
+          2,
+          4,
+          1,
+          5,
+          2,
+          4,
+          4,
+          4,
+          5,
+          4,
+          8,
+          1,
+          5,
+          6,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          1,
+          4,
+          4,
+          5,
+          7,
+          6,
+          7,
+          3,
+          7,
+          1,
+          4,
+          3,
+          5,
+          3,
+          1
+        ],
+        "placeholders": 103,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "answeredOptionId": "red",
+      "answeredOptionIds": null,
+      "isQuestion": true,
+      "kind": "ask_user",
+      "multiSelect": false,
+      "optionCount": 3,
+      "turnId": 1
+    },
+    {
+      "answeredOptionId": "small",
+      "answeredOptionIds": null,
+      "isQuestion": true,
+      "kind": "ask_user",
+      "multiSelect": false,
+      "optionCount": 3,
+      "turnId": 1
+    },
+    {
+      "additions": null,
+      "changeKind": null,
+      "deletions": null,
+      "diff": null,
+      "kind": "tool_call",
+      "locations": [],
+      "patch": null,
+      "status": "completed",
+      "text": {
+        "lengths": [
+          53
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "title": {
+        "lengths": [
+          53
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "toolKind": "other",
+      "toolName": "ask",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          9,
+          1,
+          4,
+          6,
+          5,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          4,
+          7,
+          1
+        ],
+        "placeholders": 16,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "kind": "text",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          1,
+          3,
+          2,
+          3,
+          2,
+          3
+        ],
+        "placeholders": 6,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "engine": "omp",
+      "kind": "turn_end",
+      "stopReason": "end_turn",
+      "turnId": 1,
+      "usage": {
+        "apiCalls": 2,
+        "cachedInputTokens": 37632,
+        "contextMax": 1000000,
+        "contextUsed": 19054,
+        "inputTokens": 38409,
+        "outputTokens": 294,
+        "totalTokens": 38703
+      }
+    }
+  ],
+  "remote": [
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          6,
+          3,
+          3,
+          4,
+          4,
+          4,
+          5,
+          5,
+          4,
+          10,
+          3,
+          4,
+          5,
+          1,
+          4,
+          4,
+          5,
+          6,
+          5,
+          5,
+          2,
+          7,
+          5,
+          1,
+          2,
+          5,
+          4,
+          6,
+          7,
+          5,
+          10,
+          6,
+          1,
+          4,
+          3,
+          10,
+          4,
+          5,
+          3,
+          1,
+          5,
+          6,
+          3,
+          4,
+          7,
+          2,
+          5,
+          8,
+          4,
+          1,
+          4,
+          1,
+          5,
+          2,
+          5,
+          3,
+          1,
+          5,
+          5,
+          3,
+          4,
+          7,
+          2,
+          5,
+          8,
+          6,
+          2,
+          4,
+          1,
+          5,
+          2,
+          4,
+          4,
+          4,
+          5,
+          4,
+          8,
+          1,
+          5,
+          6,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          1,
+          4,
+          4,
+          5,
+          7,
+          6,
+          7,
+          3,
+          7,
+          1,
+          4,
+          3,
+          5,
+          3,
+          1
+        ],
+        "placeholders": 103,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "kind": "ask_user",
+      "turnId": 1
+    },
+    {
+      "kind": "ask_user",
+      "turnId": 1
+    },
+    {
+      "detail": {
+        "lengths": [
+          53
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "kind": "tool_call",
+      "locations": [],
+      "status": "completed",
+      "title": {
+        "lengths": [
+          53
+        ],
+        "placeholders": 1,
+        "residualChars": 0
+      },
+      "toolKind": "other",
+      "toolName": "ask",
+      "turnId": 1
+    },
+    {
+      "kind": "thinking",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          3,
+          5,
+          9,
+          1,
+          4,
+          6,
+          5,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          4,
+          7,
+          1
+        ],
+        "placeholders": 16,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "kind": "text",
+      "streaming": false,
+      "text": {
+        "lengths": [
+          1,
+          3,
+          2,
+          3,
+          2,
+          3
+        ],
+        "placeholders": 6,
+        "residualChars": 0
+      },
+      "turnId": 1
+    },
+    {
+      "kind": "turn_end",
+      "turnId": 1
+    }
+  ],
+  "terminal": {
+    "ends": 1,
+    "openTurns": [],
+    "starts": 1
+  }
+}

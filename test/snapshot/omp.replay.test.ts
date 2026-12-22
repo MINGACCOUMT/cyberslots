@@ -1634,7 +1634,11 @@ describe('omp 真实录制回放', () => {
     let sawPlanReview = false;
     for (let index = 0; index < expectedApprovals; index += 1) {
       const approval = await waitForPermissionAt(harness, index);
-      expect(approval.isQuestion).toBe(false);
+      if (approval.isQuestion) {
+        const optionId = approval.options[0]?.optionId;
+        harness.driver.answerPermission(approval.requestId, optionId, optionId === undefined ? 'replay plan answer' : undefined);
+        continue;
+      }
       if (approval.planReview === true) {
         sawPlanReview = true;
         expect(approval.options.map((option) => option.optionId)).toEqual([

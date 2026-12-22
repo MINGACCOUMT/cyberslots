@@ -3642,7 +3642,7 @@
       },
       "rollbackCompatible": true,
       "wireCompatible": false,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified",
       "capabilityAudit": {
         "auditedAt": "2026-12-20T12:53:31.630Z",
@@ -3659,6 +3659,93 @@
           "total": 24
         }
       }
+    },
+    {
+      "engine": "omp",
+      "version": "19.8.8",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "49173b6e96d65909c0ff744a74365c892c7d8b80e8e34263210c3a75b6a1f1d9",
+      "recordedAt": "2026-12-22T09:05:55.045Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: 已逐条审阅 omp 19.8.6→19.8.8 全 15 场景与 plan 两轮结构差异：① get_state 纯新增 loop:null，对应上游 /loop 状态，本端已登记 loop_updated；② 模型目录新增 compat/imageModel/thinking.effortMap/cost.timeBased.effectiveRates，均为本端不消费的元数据，requiresEffort 的 Off 过滤已接；③ edit/plan/shell-error 的 read/grep/bash details 中 displayContent/totalLines/fileSize/trace 等展示诊断字段变化，本端只消费 content/resolvedPath/async/jobs 等，回放无失明；④ approval/subagent/background 的 args.pty、tasks[].agent、progress.streaming 等可选字段增删与工具选择差异不改变审批/子代理/后台生命周期；⑤ plan 两轮方差 106 < 基线差异 410，15 场景 replay drive=ok、unclassifiedFrames=0。 (basic-turn:16, edit:81, question:21, question-multi:16, cancel:16, approval:17, shell:17, shell-error:17, subagent:66, background:25, compact:16, plan:410, question-choice-free-text:16, resume:16, steer:16)",
+        "accepted-review: 已逐场景审阅 omp 19.8.8 candidate-eval 与 staging expected：basic-turn/cancel/compact/question-multi/question-choice-free-text/steer 等以文本分片、思考长度和用量数值波动为主；approval/background/edit/plan/question/resume/shell-error/subagent 的消息数、工具次数、diff path、thinking/text 条序和 stats 变化均来自本轮模型选择不同工具路径与输出节奏；终态、审批/提问、子代理卡、过程流与用量结构未退化。plan 两轮均 drive=ok，runtimeInvariantViolations=0，unclassifiedFrames=0。"
+      ],
+      "revision": {
+        "gitHead": "c5e17d4b6da339bd18e73de0b96a5ccee1c4e424",
+        "dirty": true,
+        "filesSha256": "eddabc9be9163f7ec3ca73291806a68a3e30a69a9236ae58ba53128f2b7075b5"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation",
+      "capabilityAudit": {
+        "auditedAt": "2026-12-22T09:51:51.112Z",
+        "reason": "S1b-Delta（oh-my-pi v19.8.6..v19.8.8 源码 diff 与 engine:protocol:diff）+ S1b-Reality（engine-capability-evidence 与 doctor --capability-audit）核查：goalLiveEdit 新升 native，已按官方 /goal set + streamingBehavior:steer 接入并用 19.8.8 真机验证 replace 前无 abort；todo_updated 已接 plan.update，loop_updated/dictation_levels 已登记；19.8.7 host tools 禁止 mcp__ 已改 cs__ 并经 19.8.6/19.8.8 两次真实注册验证；19.8.8 requiresEffort 的 Off 档已过滤。其余 unsupported 13 项与 emulated 3 项维持原判，waived parity 4 项、unrecordable 1 项不变；subagent.stats proven=3、contradiction=0、regressions=0、sideChannelErrors=0。",
+        "triggerLevel": "none",
+        "counts": {
+          "totalMembers": 3,
+          "proven": 0,
+          "unproven": 3,
+          "deferred": 0,
+          "unobserved": 0,
+          "notApplicable": 0,
+          "contradiction": 0
+        }
+      }
+    },
+    {
+      "engine": "omp",
+      "version": "19.8.8",
+      "scenarios": [
+        "approval",
+        "background",
+        "basic-turn",
+        "cancel",
+        "compact",
+        "edit",
+        "plan",
+        "question",
+        "question-choice-free-text",
+        "question-multi",
+        "resume",
+        "shell",
+        "shell-error",
+        "steer",
+        "subagent"
+      ],
+      "evidenceSha256": "49173b6e96d65909c0ff744a74365c892c7d8b80e8e34263210c3a75b6a1f1d9",
+      "recordedAt": "2026-12-22T09:05:55.045Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [],
+      "revision": {
+        "gitHead": "c5e17d4b6da339bd18e73de0b96a5ccee1c4e424",
+        "dirty": true,
+        "filesSha256": "afd19366e130e435e06247e9451aef618fc5457bc6b5de85cd4f677b71629c6b"
+      },
+      "rollbackCompatible": true,
+      "wireCompatible": false,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
     }
   ]
 }

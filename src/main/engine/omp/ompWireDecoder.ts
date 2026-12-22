@@ -37,6 +37,7 @@ import {
   batchTaskOf,
   goalInfoFrom,
   isRecord,
+  mapOmpTodoPhases,
   mapOmpTodos,
   num,
   resolvedToolLocationsFor,
@@ -429,6 +430,11 @@ export function decodeOmpWireRecord(
     case 'todo_reminder': {
       if (!Array.isArray(frame.todos)) return [];
       const entries = mapOmpTodos(frame.todos) ?? [];
+      return [decodeOmpPlanUpdateFrame(turnId, entries)];
+    }
+    case 'todo_updated': {
+      if (!Array.isArray(frame.phases)) return [];
+      const entries = mapOmpTodoPhases(frame.phases) ?? [];
       return [decodeOmpPlanUpdateFrame(turnId, entries)];
     }
     case 'available_commands_update': {

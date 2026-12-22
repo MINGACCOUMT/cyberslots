@@ -1632,6 +1632,26 @@ describe('锚点 · omp（RPC 壳 --mode rpc-ui，oh-my-pi 唯一接入形态）
     await dispose();
   });
 
+  it('omp.goalLiveEdit：supportsLiveGoalEdit 为真，busy 时 goal replace 原地改目标且不打断回合', async () => {
+    const { adapter, emit, events, requests, dispose } = await omp((cmd) => {
+      if (cmd.type === 'goal') {
+        return { success: true, data: { goal: { objective: '新目标', status: 'active', tokensUsed: 0, timeUsedSeconds: 0 } } };
+      }
+      return undefined;
+    });
+    emit({ type: 'goal_updated', goal: { objective: '旧目标', status: 'active', tokensUsed: 0, timeUsedSeconds: 0 } });
+    emit({ type: 'agent_start' });
+    expect(adapter.supportsLiveGoalEdit).toBe(true);
+    await adapter.setGoal('新目标');
+    expect(
+      requests.some((c) => c.type === 'prompt' && c.message === '/goal set 新目标' && c.streamingBehavior === 'steer'),
+    ).toBe(true);
+    expect(requests.some((c) => c.type === 'goal' && c.op === 'replace')).toBe(false);
+    expect(requests.some((c) => c.type === 'abort' || c.type === 'cancel')).toBe(false);
+    expect(of(events, 'goal.update').at(-1)?.goal?.objective).toBe('新目标');
+    await dispose();
+  });
+
   it('omp.steer：steer 帧注入在途回合（受理即回返回 true）', async () => {
     let rejectSteer = false;
     const { adapter, emit, requests, dispose } = await omp((cmd) => {
@@ -1785,7 +1805,7 @@ describe('锚点 · omp（RPC 壳 --mode rpc-ui，oh-my-pi 唯一接入形态）
     await dispose();
   });
 
-  it('omp.planStream：todo_reminder 归一为 plan.update（计划轴走 todo）', async () => {
+  it('omp.planStream：todo_reminder/todo_updated 归一为 plan.update（计划轴走 todo）', async () => {
     const { emit, events, dispose } = await omp();
     emit({
       type: 'todo_reminder',
@@ -1800,6 +1820,11 @@ describe('锚点 · omp（RPC 壳 --mode rpc-ui，oh-my-pi 唯一接入形态）
       { content: 'alpha', status: 'in_progress' },
       { content: 'beta', status: 'pending' },
     ]);
+    emit({
+      type: 'todo_updated',
+      phases: [{ name: 'Phase 1', tasks: [{ content: 'from eval', status: 'completed' }] }],
+    });
+    expect(of(events, 'plan.update').at(-1)?.entries).toEqual([{ content: 'from eval', status: 'completed' }]);
     await dispose();
   });
 

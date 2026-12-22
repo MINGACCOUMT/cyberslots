@@ -138,6 +138,7 @@ export class OmpRuntimeSync {
   private activePlanModeCapture: string[] | undefined;
   private directoryRefreshInFlight = false;
   private goalKey = '';
+  private currentGoal: GoalInfo | null = null;
   private commandsSettled = false;
   private resolveCommandsReady: (() => void) | undefined;
   readonly commandsReady: Promise<void>;
@@ -214,6 +215,8 @@ export class OmpRuntimeSync {
     this.applyModelInfo(extractOmpDataRecord(state.model));
     if (!this.currentModelId && this.modelValues.length > 0) this.currentModelId = this.modelValues[0];
     this.planMode = state.planModeEnabled === true;
+    const goalState = extractOmpDataRecord(state.goal);
+    if (goalState) this.emitGoal(goalInfoFrom(extractOmpGoalRecord(goalState)));
 
     const todoEntries = mapOmpTodoPhases(state.todoPhases);
     if (todoEntries) this.host.emitPlanUpdate(0, todoEntries, true);
@@ -318,6 +321,28 @@ export class OmpRuntimeSync {
   }
 
   async setGoal(objective: string): Promise<void> {
+    const replace = this.currentGoal !== null && this.currentGoal.status !== 'paused' && this.currentGoal.status !== 'complete';
+    if (replace) {
+      const streaming = this.host.getActiveTurn() !== undefined;
+      const res = await this.host.requireTransport().request(
+        {
+          type: 'prompt',
+          message: `/goal set ${objective}`,
+          ...(streaming ? { streamingBehavior: 'steer' } : {}),
+        },
+        { timeoutMs: CONTROL_REQUEST_TIMEOUT_MS },
+      );
+      if (res.success !== true) {
+        throw new Error(str(res.error) ?? L('替换目标被引擎拒绝', 'Goal replacement rejected by the engine'));
+      }
+      const current = await this.goalOp({ op: 'get' });
+      if (current.success === true) {
+        this.emitGoal(goalInfoFrom(extractOmpGoalRecord(current.data)));
+      } else {
+        ompAudit('protocol-mismatch', 'goal-live-edit-readback-failed', str(current.error) ?? current);
+      }
+      return;
+    }
     const res = await this.goalOp({ op: 'create', objective });
     if (res.success !== true) {
       throw new Error(str(res.error) ?? L('创建目标被引擎拒绝', 'Goal creation rejected by the engine'));
@@ -379,7 +404,8 @@ export class OmpRuntimeSync {
   }
 
   emitGoal(goal: GoalInfo | null): void {
-    const key = goal ? `${goal.status}|${goal.tokensUsed}|${goal.timeUsedSeconds}` : '∅';
+    this.currentGoal = goal;
+    const key = goal ? `${goal.objective}|${goal.status}|${goal.tokensUsed}|${goal.timeUsedSeconds}` : '∅';
     if (key === this.goalKey) return;
     this.goalKey = key;
     this.host.emitGoalUpdate(goal);
@@ -399,6 +425,14 @@ export class OmpRuntimeSync {
   onTodoReminder(frame: OmpFrame): void {
     if (!Array.isArray(frame.todos)) return;
     const entries = mapOmpTodos(frame.todos) ?? [];
+    const activeTurn = this.host.getActiveTurn();
+    if (activeTurn) this.host.emitPlanUpdate(activeTurn.id, entries);
+    else this.host.emitPlanUpdate(0, entries, true);
+  }
+
+  onTodoUpdated(frame: OmpFrame): void {
+    if (!Array.isArray(frame.phases)) return;
+    const entries = mapOmpTodoPhases(frame.phases) ?? [];
     const activeTurn = this.host.getActiveTurn();
     if (activeTurn) this.host.emitPlanUpdate(activeTurn.id, entries);
     else this.host.emitPlanUpdate(0, entries, true);
@@ -635,9 +669,12 @@ export class OmpRuntimeSync {
     const key = this.modelKeyOf(model);
     if (key) this.currentModelId = key;
     const thinking = extractOmpSubRecord(model, 'thinking');
+    const canTurnOff = thinking?.requiresEffort !== true || thinking?.suppressWhenOff === true;
     const efforts =
       thinking && Array.isArray(thinking.efforts)
-        ? thinking.efforts.filter((e): e is string => typeof e === 'string')
+        ? thinking.efforts
+            .filter((e): e is string => typeof e === 'string')
+            .filter((effort) => canTurnOff || effort !== 'off')
         : undefined;
     this.modelEfforts = efforts && efforts.length > 0 ? efforts : undefined;
     const window = num(model.contextWindow);

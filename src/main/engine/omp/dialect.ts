@@ -36,6 +36,7 @@ export const OMP_FRAME_CATALOG = defineDialectCatalog({
     queue_update: 'acknowledges steer/follow-up queue changes',
     goal_updated: 'syncs active goal state',
     todo_reminder: 'updates plan entries from todo reminder',
+    todo_updated: 'updates plan entries from out-of-band todo commits',
     available_commands_update: 'updates slash command catalog',
     command_output: 'surfaces slash command notice output',
     notice: 'surfaces engine info notice or error frame',
@@ -70,6 +71,8 @@ export const OMP_FRAME_CATALOG = defineDialectCatalog({
     live_levels: 'live audio/voice meter telemetry',
     live_transcript: 'live audio/voice transcript telemetry',
     live_end: 'live audio/voice end marker',
+    dictation_levels: 'draft dictation meter telemetry has no composer surface',
+    loop_updated: 'native /loop state telemetry; loop turns use standard turn events',
   },
 });
 

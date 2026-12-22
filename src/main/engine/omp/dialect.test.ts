@@ -32,6 +32,21 @@ describe('omp dialect catalog and wire classification', () => {
     expect(handled.issues).toEqual([]);
     expect(handled.intents.length).toBeGreaterThan(0);
 
+    const todo = decodeOmpWireResult(
+      { type: 'todo_updated', phases: [{ name: 'Phase 1', tasks: [{ content: 'from eval', status: 'pending' }] }] },
+      { turnId: 2 },
+    );
+    expect(todo.issues).toEqual([]);
+    expect(todo.intents).toEqual([
+      { kind: 'plan.update', turnId: 2, entries: [{ content: 'from eval', status: 'pending' }] },
+    ]);
+
+    for (const type of ['loop_updated', 'dictation_levels'] as const) {
+      const known = decodeOmpWireResult({ type }, { turnId: 1 });
+      expect(known.intents).toEqual([]);
+      expect(known.issues).toMatchObject([{ kind: 'safe-ignore', detail: `frame:${type}`, severity: 'info' }]);
+    }
+
     for (const type of ['advisor_catchup_start', 'advisor_catchup_end'] as const) {
       const catchup = decodeOmpWireResult({ type, advisors: ['default'] }, { turnId: 1 });
       expect(catchup.intents).toEqual([]);

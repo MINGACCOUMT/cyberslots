@@ -110,7 +110,7 @@ export const OMP_PLUGIN: MainEnginePlugin<'omp'> = {
       ]);
     const engineSysPrompt = settings.engineDefaults?.[meta.engine]?.systemPrompt;
     const hostMcpServers = readOnly ? [] : projectOmpHostMcpServers(meta.id, builtinMcp.ompHostMcpServers, mcpEntries);
-    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags);
+    const toolHint = readOnly ? '' : mcpInjectedToolHint(builtinMcp.hintFlags, 'omp_host_double_underscore');
     if (!readOnly) builtinMcp.prewarm();
     return new OmpAdapter(
       {

@@ -3,8 +3,8 @@
  *
  * 与 11 号探针同一形态（手写 newline-delimited JSON-RPC client 连最小 server），
  * 钉住的契约：
- *   · 命名 `mcp__<server>__<tool>` 与 CS 既有 `mcpInjectedToolHint()` 口径**同源**；
- *     超长才退化为带 hash 的形态（退化必须仍唯一）；
+ *   · OMP 19.8.7+ host tool 命名 `cs__<server>__<tool>`，与 OMP 专用 hint 口径同源；
+ *     `mcp__` 保留给引擎原生 MCP；超长才退化为带 hash 的形态（退化必须仍唯一）；
  *   · server 连不上 / 连接失败 → **记账**（不静默当作「没有工具」）；
  *   · sse 传输显式记账跳过；
  *   · `tools/call` 的 content / structuredContent / isError 三路映射；
@@ -85,17 +85,18 @@ function collectAudit(): { kinds: string[]; audit: (kind: CompatAuditKind, detai
 }
 
 describe('hostToolName 命名口径', () => {
-  it('CS 单一口径 mcp__<server>__<tool>（与 mcpInjectedToolHint 声明的名字逐字一致）', () => {
-    expect(hostToolName('cyberslots-browser', 'navigate_page')).toBe('mcp__cyberslots-browser__navigate_page');
-    expect(hostToolName('cyberslots-computer', 'screenshot')).toBe('mcp__cyberslots-computer__screenshot');
+  it('OMP 19.8.7+ 使用 cs__ 前缀并拒绝回到保留的 mcp__ 命名', () => {
+    expect(hostToolName('cyberslots-browser', 'navigate_page')).toBe('cs__cyberslots-browser__navigate_page');
+    expect(hostToolName('cyberslots-computer', 'screenshot')).toBe('cs__cyberslots-computer__screenshot');
     // 非法字符（模型侧 function name 只允许 [A-Za-z0-9_-]）被替换。
-    expect(hostToolName('my srv', 'a.b')).toBe('mcp__my_srv__a_b');
+    expect(hostToolName('my srv', 'a.b')).toBe('cs__my_srv__a_b');
+    expect(hostToolName('probe', 'echo').startsWith('mcp__')).toBe(false);
   });
 
   it('超长退化为带 hash 的形态且仍唯一（<=64 字符）', () => {
     const long = hostToolName('a'.repeat(40), 'b'.repeat(60));
     expect(long.length).toBeLessThanOrEqual(64);
-    expect(long.startsWith('mcp__')).toBe(true);
+    expect(long.startsWith('cs__')).toBe(true);
     const other = hostToolName('a'.repeat(40), 'b'.repeat(59) + 'c');
     expect(other).not.toBe(long);
   });
@@ -108,9 +109,9 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
     const bridge = await OmpHostToolsBridge.connect([spec], { cwd: dir, audit });
     try {
       expect(bridge.definitions.map((d) => d.name)).toEqual([
-        'mcp__probe__probe_echo',
-        'mcp__probe__probe_fail',
-        'mcp__probe__probe_progress',
+        'cs__probe__probe_echo',
+        'cs__probe__probe_fail',
+        'cs__probe__probe_progress',
       ]);
       expect(bridge.definitions[0]).toMatchObject({
         label: 'probe / probe_echo',
@@ -118,8 +119,8 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
         loadMode: 'essential',
         parameters: { type: 'object', properties: { text: { type: 'string' } } },
       });
-      expect(bridge.identityOf('mcp__probe__probe_echo')).toEqual({ server: 'probe', tool: 'probe_echo' });
-      expect(bridge.has('mcp__probe__probe_fail')).toBe(true);
+      expect(bridge.identityOf('cs__probe__probe_echo')).toEqual({ server: 'probe', tool: 'probe_echo' });
+      expect(bridge.has('cs__probe__probe_fail')).toBe(true);
       expect(bridge.size).toBe(3);
     } finally {
       await bridge.close();
@@ -132,7 +133,7 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
     const bridge = await OmpHostToolsBridge.connect([spec], { cwd: dir, audit });
     try {
       const partials: unknown[] = [];
-      const outcome = await bridge.call('mcp__probe__probe_progress', {}, {
+      const outcome = await bridge.call('cs__probe__probe_progress', {}, {
         onProgress: (partial) => partials.push(partial),
       });
       expect(outcome).toEqual({ content: [{ type: 'text', text: 'done' }] });
@@ -149,9 +150,9 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
     const { audit } = collectAudit();
     const bridge = await OmpHostToolsBridge.connect([spec], { cwd: dir, audit });
     try {
-      const ok = await bridge.call('mcp__probe__probe_echo', { text: 'hi' });
+      const ok = await bridge.call('cs__probe__probe_echo', { text: 'hi' });
       expect(ok).toEqual({ content: [{ type: 'text', text: 'ECHO: hi' }], details: { n: 1 } });
-      const failed = await bridge.call('mcp__probe__probe_fail', {});
+      const failed = await bridge.call('cs__probe__probe_fail', {});
       expect(failed).toEqual({ content: [{ type: 'text', text: 'boom' }], isError: true });
     } finally {
       await bridge.close();
@@ -163,7 +164,7 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
     const { kinds, audit } = collectAudit();
     const bridge = await OmpHostToolsBridge.connect([spec], { cwd: dir, audit });
     try {
-      const def = bridge.definitions.find((d) => d.name === 'mcp__probe__probe_bad');
+      const def = bridge.definitions.find((d) => d.name === 'cs__probe__probe_bad');
       expect(def).toBeDefined();
       // 退化值：空对象 schema（模型看到「无参」工具，但至少不是崩溃）。
       expect(def!.parameters).toEqual({ type: 'object', properties: {} });
@@ -179,7 +180,7 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
     const { audit } = collectAudit();
     const bridge = await OmpHostToolsBridge.connect([spec], { cwd: dir, audit });
     try {
-      await expect(bridge.call('mcp__probe__nope', {})).rejects.toThrow(/not registered/);
+      await expect(bridge.call('cs__probe__nope', {})).rejects.toThrow(/not registered/);
     } finally {
       await bridge.close();
     }
@@ -249,15 +250,15 @@ describe('OmpHostToolsBridge 连接与调用（真起 stdio server）', () => {
       { cwd: tmpdir(), audit },
     );
     try {
-      expect(bridge.definitions.map((d) => d.name)).toEqual(['mcp__cyberslots-browser__snapshot']);
-      const res = await bridge.call('mcp__cyberslots-browser__snapshot', { depth: 3 });
+      expect(bridge.definitions.map((d) => d.name)).toEqual(['cs__cyberslots-browser__snapshot']);
+      const res = await bridge.call('cs__cyberslots-browser__snapshot', { depth: 3 });
       expect(res.content).toEqual([{ type: 'text', text: 'ok:snapshot:3' }]);
       expect(called).toEqual([{ name: 'snapshot', args: { depth: 3 } }]);
 
       const ac = new AbortController();
       ac.abort();
       await expect(
-        bridge.call('mcp__cyberslots-browser__snapshot', {}, { signal: ac.signal }),
+        bridge.call('cs__cyberslots-browser__snapshot', {}, { signal: ac.signal }),
       ).rejects.toThrow(/aborted/i);
     } finally {
       await bridge.close();

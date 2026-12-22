@@ -1115,6 +1115,20 @@ describe('OmpAdapter 计划轴（plan 面不可达 → todo 轴承载 plan.updat
     expect(plans(events).at(-1)!.entries).toEqual([]);
   });
 
+  it('todo_updated 使用 phases 全量快照更新计划，但不触发 todo_reminder 的续跑提示', async () => {
+    const { emitFrame, events } = await makeAdapter();
+    emitFrame({ type: 'agent_start' });
+    emitFrame({
+      type: 'todo_updated',
+      phases: [{ name: 'Phase 1', tasks: [{ content: 'from eval', status: 'in_progress' }] }],
+    });
+    expect(plans(events).at(-1)).toMatchObject({
+      turnId: 1,
+      entries: [{ content: 'from eval', status: 'in_progress' }],
+    });
+    expect(events.some((e) => e.type === 'text.continued')).toBe(false);
+  });
+
   it('todo_auto_clear 无 emitter（结构不可达）→ 归 DEFERRED，不刷 unknown-event 审计', async () => {
     const { emitFrame } = await makeAdapter();
     const record = vi.spyOn(compatAudit, 'record').mockImplementation(() => undefined);
