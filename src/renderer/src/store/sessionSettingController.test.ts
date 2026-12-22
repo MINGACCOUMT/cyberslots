@@ -15,6 +15,7 @@ import {
   makeTestSessionMeta,
   sessionManagerSeam,
 } from '../../../../test/helpers/engineCompatibility/adapterTestSeams';
+import { resolvePickedModelEfforts } from '../effort';
 import { useChatStore } from './chatStore';
 import { emptyUi } from './chatStoreHelpers';
 import { resetQueueDispatchForTest } from './chatStoreRuntime';
@@ -422,6 +423,52 @@ describe('sessionSettingController — 桌面端设置切换单出口控制器',
     expect(fixRes).toEqual({ ok: true, changed: true });
     expect(bridge.sessionSetEffort).toHaveBeenCalledWith(SID, 'medium');
     expect(useChatStore.getState().efforts[SID]).toBe('medium');
+  });
+
+  it('DSH 默认模型经单档模型往返后恢复 settings 默认 Max 并写回会话元数据', async () => {
+    seedSession({ engine: 'dsh', modelId: 'p/default', effort: 'max' });
+    const dshCatalog = {
+      models: [
+        { slug: 'p/default', provider: 'p', model: 'default', efforts: ['off', 'high', 'max'], defaultEffort: 'high' },
+        { slug: 'p/single', provider: 'p', model: 'single', efforts: ['high'], defaultEffort: 'high' },
+      ],
+      presets: [],
+    };
+    useChatStore.setState({
+      dshCatalog,
+      settings: {
+        language: 'zh',
+        engineDefaults: { dsh: { modelId: 'p/default', effort: 'max' } },
+      } as never,
+    });
+    const pick = (modelId: string) => {
+      const clampEffort = resolvePickedModelEfforts({
+        engine: 'dsh',
+        modelId,
+        codexCatalog: [],
+        ompCatalog: null,
+        opencodeCatalog: null,
+        dshCatalog,
+        dshDefaultEffort: useChatStore.getState().settings?.engineDefaults?.dsh?.effort,
+        piModels: [],
+        antigravityModels: [],
+        kimiModels: [],
+      });
+      return changeSessionModel(SID, modelId, { clampEffort });
+    };
+
+    await pick('p/single');
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().efforts[SID]).toBeUndefined();
+      expect(bridge.sessionSetEffort).toHaveBeenCalledWith(SID, null);
+    });
+
+    await pick('p/default');
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().efforts[SID]).toBe('max');
+      expect(useChatStore.getState().sessions.find((m) => m.id === SID)?.effort).toBe('max');
+      expect(bridge.sessionSetEffort).toHaveBeenCalledWith(SID, 'max');
+    });
   });
 
   it('P2-1: permissionMode default→auto(成且被覆盖)→yolo(败) 时通过 sessionList 对账收敛到 auto；过期对账不覆盖更新写入', async () => {

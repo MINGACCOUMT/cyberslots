@@ -15,6 +15,7 @@
 
 import { OMP_BASE_EFFORTS, type CodexCatalogModel, type DshCatalog, type EngineId, type KimiCatalogModel, type KimiConfigModel, type OmpCatalog, type OpencodeCatalog, type PiConfigModelView } from '@shared/types';
 import { CLAUDE_EFFORTS, CODEX_FALLBACK_EFFORTS } from '@shared/engineModelCatalog';
+import { resolveEngineTargetDefaults } from '@shared/engineTargetDefaults';
 import { engineEffortStrategy, type EffortSelectionStrategy } from '@shared/engines';
 import type { AntigravityCatalogModelView } from '@shared/antigravity';
 import { acpEffortModels, resolveAcpEffortSelection } from './components/antigravityEffort';
@@ -149,9 +150,13 @@ const EFFORT_RESOLVERS: Record<EffortSelectionStrategy, (ctx: EffortResolveConte
     if (options.length < 2) return undefined;
     return finalize(ctx.override, options, entry?.defaultEffort ?? options[options.length - 1]!);
   },
-  'dsh-catalog': (ctx) =>
-    // 值域 = session/modelCatalog 目录 reasoning.efforts。
-    resolveCatalogVariantEffort(ctx.dshCatalog?.models.find((m) => m.slug === ctx.activeModel), ctx.override),
+  'dsh-catalog': (ctx) => {
+    const thinking = ctx.ompThinking;
+    if (ctx.activeModel && thinking?.model === ctx.activeModel && thinking.available.length) {
+      return finalize(ctx.override, thinking.available, thinking.current || thinking.available[thinking.available.length - 1]!);
+    }
+    return resolveCatalogVariantEffort(ctx.dshCatalog?.models.find((m) => m.slug === ctx.activeModel), ctx.override);
+  },
   'codex-config': (ctx) => {
     // 与 codex 自身优先级一致：override → 配置 model_reasoning_effort → catalog 模型默认 → medium → 值域末档。
     const entry = ctx.codexCatalog.find((m) => m.slug === ctx.activeModel);
@@ -179,6 +184,7 @@ export interface PickedModelEffortContext {
   ompCatalog?: OmpCatalog | null;
   opencodeCatalog?: OpencodeCatalog | null;
   dshCatalog?: DshCatalog | null;
+  dshDefaultEffort: string | undefined;
   piModels: readonly PiConfigModelView[];
   antigravityModels: readonly AntigravityCatalogModelView[];
   kimiCatalog?: ReadonlyArray<KimiCatalogModel>;
@@ -189,6 +195,7 @@ export interface PickedModelEffortContext {
 export interface PickedModelEffortResult {
   newOptions: string[];
   defaultEffort?: string;
+  restoreDefaultWhenEmpty?: boolean;
   domainKnown: boolean;
 }
 
@@ -225,9 +232,18 @@ const PICKED_MODEL_EFFORT_RESOLVERS: Record<
   },
   'dsh-catalog': (ctx) => {
     const dEntry = ctx.dshCatalog?.models.find((m) => m.slug === ctx.modelId);
+    const resolved = resolveEngineTargetDefaults({
+      target: { modelId: ctx.modelId },
+      engineDefaults: { effort: ctx.dshDefaultEffort },
+      effortsForModel: () => dEntry?.efforts,
+      catalogDefaultEffortForModel: () => dEntry?.defaultEffort,
+      catalogKnown: !!dEntry,
+      fallbackToMaxEffort: false,
+    });
     return {
-      newOptions: dEntry?.efforts ? [...dEntry.efforts] : [],
-      defaultEffort: dEntry?.defaultEffort,
+      newOptions: resolved.efforts,
+      defaultEffort: resolved.defaultEffort,
+      restoreDefaultWhenEmpty: resolved.defaultEffort !== undefined,
       domainKnown: !!dEntry,
     };
   },

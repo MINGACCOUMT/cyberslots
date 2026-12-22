@@ -37,6 +37,7 @@ export interface ClampEffortOnModelChange {
   readonly domainKnown: boolean;
   readonly newOptions: readonly string[];
   readonly defaultEffort?: string;
+  readonly restoreDefaultWhenEmpty?: boolean;
 }
 
 const effortSeqBySession = new Map<string, number>();
@@ -154,6 +155,7 @@ function resolveClampForModel(sessionId: string, modelId: string): ClampEffortOn
     ompCatalog: st.ompCatalog,
     opencodeCatalog: st.opencodeCatalog,
     dshCatalog: st.dshCatalog,
+    dshDefaultEffort: st.settings?.engineDefaults?.dsh?.effort,
     piModels: st.piModels,
     antigravityModels: antigravityModelsForSession(st, meta.antigravityAccountSlot),
     kimiCatalog: ui?.models.catalog,
@@ -174,6 +176,13 @@ function applyModelEffortClamp(sessionId: string, clamp: ClampEffortOnModelChang
         ? clamp.defaultEffort
         : clamp.newOptions[clamp.newOptions.length - 1]!;
     void writeEffortWithSeq(sessionId, next);
+  } else if (
+    !cur &&
+    clamp.restoreDefaultWhenEmpty &&
+    clamp.defaultEffort &&
+    clamp.newOptions.includes(clamp.defaultEffort)
+  ) {
+    void writeEffortWithSeq(sessionId, clamp.defaultEffort);
   }
 }
 

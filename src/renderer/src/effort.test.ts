@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import type { OmpCatalog } from '@shared/types';
 
 import type { EffortResolveContext } from './effort';
-import { OMP_BASE_EFFORTS, resolveEffectiveEffort } from './effort';
+import { OMP_BASE_EFFORTS, resolveEffectiveEffort, resolvePickedModelEfforts } from './effort';
 
 /** omp 场景最小 ctx：除 omp 相关字段外全空。 */
 function ompCtx(over: Partial<EffortResolveContext>): EffortResolveContext {
@@ -249,5 +249,59 @@ describe('resolveEffectiveEffort — claude-static 官方订阅默认档位', ()
 
     const invalid = resolveEffectiveEffort(ompCtx({ engine: 'claude', activeModel: 'sonnet', override: 'bogus' }));
     expect(invalid).toMatchObject({ value: 'high', explicit: false });
+  });
+});
+
+describe('DSH Effort 往返恢复与运行时展示', () => {
+  const dshCatalog = {
+    models: [
+      { slug: 'p/default', provider: 'p', model: 'default', efforts: ['off', 'high', 'max'], defaultEffort: 'high' },
+      { slug: 'p/single', provider: 'p', model: 'single', efforts: ['high'], defaultEffort: 'high' },
+    ],
+    presets: [],
+  };
+
+  it('模型匹配的 thinking.update 提供 current=max 时，展示与下发均解析为 Max', () => {
+    const resolved = resolveEffectiveEffort(ompCtx({
+      engine: 'dsh',
+      activeModel: 'p/default',
+      dshCatalog,
+      ompThinking: { model: 'p/default', current: 'max', available: ['off', 'high', 'max'] },
+    }));
+
+    expect(resolved).toMatchObject({ value: 'max', options: ['off', 'high', 'max'], explicit: true });
+  });
+
+  it('其他模型的 thinking.update 整份作废，回退当前模型目录默认档', () => {
+    const resolved = resolveEffectiveEffort(ompCtx({
+      engine: 'dsh',
+      activeModel: 'p/default',
+      dshCatalog,
+      ompThinking: { model: 'p/other', current: 'max', available: ['off', 'max'] },
+    }));
+
+    expect(resolved).toMatchObject({ value: 'high', options: ['off', 'high', 'max'], explicit: true });
+  });
+
+  it('切回模型时 settings.engineDefaults.dsh.effort 优先于目录默认，并允许空 override 恢复写盘', () => {
+    const picked = resolvePickedModelEfforts({
+      engine: 'dsh',
+      modelId: 'p/default',
+      codexCatalog: [],
+      ompCatalog: null,
+      opencodeCatalog: null,
+      dshCatalog,
+      dshDefaultEffort: 'max',
+      piModels: [],
+      antigravityModels: [],
+      kimiModels: [],
+    });
+
+    expect(picked).toMatchObject({
+      newOptions: ['off', 'high', 'max'],
+      defaultEffort: 'max',
+      restoreDefaultWhenEmpty: true,
+      domainKnown: true,
+    });
   });
 });

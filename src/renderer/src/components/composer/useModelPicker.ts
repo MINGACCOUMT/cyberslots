@@ -330,6 +330,7 @@ export function useModelPickerState(sessionId: string) {
       ompCatalog,
       opencodeCatalog: ocCatalog,
       dshCatalog,
+      dshDefaultEffort: settings?.engineDefaults?.dsh?.effort,
       piModels,
       antigravityModels: antigravitySlotModels,
       kimiCatalog: uiModels?.catalog,
