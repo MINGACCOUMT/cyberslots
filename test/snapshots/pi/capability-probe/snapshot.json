@@ -1,10 +1,10 @@
 {
   "description": "pi capability-probe: 公开适配器直连录制（configProfile=probe-default，非 SessionManager 生产装配；脱敏，source=recorded）",
-  "engineVersion": "1.10.0",
+  "engineVersion": "1.11.0",
   "protocolGen": "pi.rpc.v1",
   "source": "recorded",
   "engineVersionSource": "probe",
-  "recordedAt": "2026-12-14T04:04:20.634Z",
+  "recordedAt": "2026-12-22T08:17:02.173Z",
   "sanitizerPolicy": "wire-sanitize-v2",
   "normalizer": "pi.replayEvents",
   "driverType": "adapter",
@@ -20,10 +20,11 @@
     "goal": false,
     "swarm": false,
     "tower": false,
-    "thinking": true,
+    "thinking": false,
     "errors": [],
     "slashCommand": true,
     "forked": true,
     "inFlightUsage": true
-  }
+  },
+  "modelId": "deepseek/deepseek-flash"
 }

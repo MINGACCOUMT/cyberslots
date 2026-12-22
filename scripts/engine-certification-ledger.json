@@ -2470,7 +2470,7 @@
       },
       "rollbackCompatible": false,
       "wireCompatible": true,
-      "evidenceStatus": "live",
+      "evidenceStatus": "superseded",
       "certificationState": "certified"
     },
     {
@@ -3659,6 +3659,61 @@
           "total": 24
         }
       }
+    },
+    {
+      "engine": "pi",
+      "version": "1.11.0",
+      "scenarios": [
+        "basic-turn",
+        "cancel",
+        "edit",
+        "resume",
+        "shell",
+        "steer"
+      ],
+      "evidenceSha256": "6d6e21b403e94b12aa49512772f463405bcee9440e0fea9797d7beaaefad29c0",
+      "recordedAt": "2026-12-22T08:19:30.439Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [
+        "accepted-structural-change: basic-turn/cancel/capability-probe/compact/edit/resume/shell/steer 的 message_end.message.responseModel、turn_end.message.responseModel、agent_end.messages[].responseModel 仅随统一 deepseek/deepseek-flash 路由不再返回，src 无消费点；capability-probe 的 set_thinking_level 已由启动参数覆盖；edit 的 read result.structuredContent 差异源于本次未调用 read，write 工具与全部回合终态回放通过 (basic-turn:3, cancel:3, capability-probe:6, compact:3, edit:4, resume:3, shell:3, steer:3)",
+        "accepted-review: basic-turn/capability-probe/resume/shell/skill-prompt 的 thinking.delta/text.delta 与 system.notice 是 deepseek 输出及既有 stream repair 表现；edit/shell 的 write/read/bash 工具卡均 completed，question/question-free-text 的 permission.request/resolved 完整且仅 requestId/token/apiDurationMs 变化；cancel 为 cancelled，steer 仅用量和 byModel 模型路由变化，compact CLEAN，全部 turn.ended 后 idle/closed 正常"
+      ],
+      "revision": {
+        "gitHead": "c5e17d4b6da339bd18e73de0b96a5ccee1c4e424",
+        "dirty": true,
+        "filesSha256": "23b2cecc5443467bbb71d69b91aaff30e0789a8adc21152a668d78e09479caa7"
+      },
+      "rollbackCompatible": false,
+      "wireCompatible": true,
+      "evidenceStatus": "superseded",
+      "certificationState": "probation"
+    },
+    {
+      "engine": "pi",
+      "version": "1.11.0",
+      "scenarios": [
+        "basic-turn",
+        "cancel",
+        "edit",
+        "resume",
+        "shell",
+        "steer"
+      ],
+      "evidenceSha256": "6d6e21b403e94b12aa49512772f463405bcee9440e0fea9797d7beaaefad29c0",
+      "recordedAt": "2026-12-22T08:19:30.439Z",
+      "engineVersionSource": "probe",
+      "sanitizerPolicy": "wire-sanitize-v2",
+      "anomalies": [],
+      "revision": {
+        "gitHead": "c5e17d4b6da339bd18e73de0b96a5ccee1c4e424",
+        "dirty": true,
+        "filesSha256": "918f8d2f29ed7b7cee09f6f139ad929ce0b894fc036c36ac1bec7324827daf18"
+      },
+      "rollbackCompatible": false,
+      "wireCompatible": true,
+      "evidenceStatus": "live",
+      "certificationState": "certified"
     },
     {
       "engine": "omp",

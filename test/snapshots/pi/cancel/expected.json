@@ -8,19 +8,19 @@
     "type": "session.status"
   },
   {
-    "text": "<text:length=11>",
+    "text": "<text:length=3>",
     "turnId": 1,
     "type": "thinking.delta"
   },
   {
-    "apiDurationMs": 1038,
+    "apiDurationMs": 355,
     "durationMs": 0,
     "stopReason": "cancelled",
     "turnId": 1,
     "type": "turn.ended",
     "usage": {
-      "genMs": 1038,
-      "mainGenMs": 1038
+      "genMs": 355,
+      "mainGenMs": 355
     }
   },
   {

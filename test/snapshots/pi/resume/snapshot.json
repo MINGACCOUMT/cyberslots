@@ -1,10 +1,10 @@
 {
   "description": "pi resume: 公开适配器直连录制（configProfile=probe-default，非 SessionManager 生产装配；脱敏，source=recorded）",
-  "engineVersion": "1.10.0",
+  "engineVersion": "1.11.0",
   "protocolGen": "pi.rpc.v1",
   "source": "recorded",
   "engineVersionSource": "probe",
-  "recordedAt": "2026-12-14T04:03:39.866Z",
+  "recordedAt": "2026-12-22T08:17:40.288Z",
   "sanitizerPolicy": "wire-sanitize-v2",
   "normalizer": "pi.replayEvents",
   "driverType": "adapter",
@@ -18,11 +18,12 @@
   "phases": [
     {
       "phase": 1,
-      "frames": 50
+      "frames": 63
     },
     {
       "phase": 2,
-      "frames": 21
+      "frames": 134
     }
-  ]
+  ],
+  "modelId": "deepseek/deepseek-flash"
 }
