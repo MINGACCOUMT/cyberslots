@@ -1,11 +1,13 @@
 /**
- * ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运行时面 + ToolSearch/tool_reference 回归。
+ * ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 / 2.1.354 / 2.1.355 init 运行时面 + ToolSearch/tool_reference 回归。
  *
  * 覆盖：
  *  ① `init.tools` 出现 ToolSearch/DeferredToolPlaceholder、`init.capabilities` 出现
- *     2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 新增能力位时**不得**再打 `surface:` 漂移审计；
+ *     2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 / 2.1.354 / 2.1.355 新增能力位时**不得**再打 `surface:` 漂移审计；
  *  ② ToolSearch 的 `tool_reference` 结果块必须被归一成可读文本（工具名），
- *     否则通用卡只剩文字前缀、用户看不到加载了哪些工具。
+ *     否则通用卡只剩文字前缀、用户看不到加载了哪些工具；
+ *  ③ 纯新增工具/能力位保留 compatAudit，但不触发 FlightRecorder 事故捕获；
+ *    权限模式与根外 cwd 异常仍走协议问题上报与事故捕获。
  *
  * 纪律：删掉已知集补齐 / extractResultText 的 tool_reference 分支，本文件转红。
  */
@@ -14,6 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent } from '@shared/types';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './ClaudeAdapter';
 import { compatAudit } from '../compatAudit';
+import {
+  setProtocolIssueObserver,
+  shouldCaptureProtocolIssueIncident,
+  type ProtocolIssue,
+} from '../ir/protocolIssue';
 import {
   createFakeClaudeSession,
   type FakeClaudeSession,
@@ -103,13 +110,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setProtocolIssueObserver(undefined);
   for (const s of sessions.splice(0)) {
     await s.dispose().catch(() => undefined);
   }
   vi.restoreAllMocks();
 });
 
-describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运行时面', () => {
+describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 / 2.1.354 / 2.1.355 init 运行时面', () => {
   it('ToolSearch / DeferredToolPlaceholder 与 2.1.311 新能力位不再触发 surface 漂移', async () => {
     const as = makeAdapter();
     await as.startTurn();
@@ -233,6 +241,26 @@ describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运
     expect(details.filter((d) => d.startsWith('surface:'))).toEqual([]);
   });
 
+  it('2.1.354 / 2.1.355 新增工具与能力位已登记，不再产生 surface 漂移', async () => {
+    const as = makeAdapter();
+    await as.startTurn();
+    as.handleLine(line({
+      type: 'system',
+      subtype: 'init',
+      session_id: 's-init-2-1-354',
+      cwd: '.',
+      permissionMode: 'default',
+      tools: ['Bash', 'McpTaskCheck', 'SavePlugin', 'SendToProject', 'SendToProjectContext'],
+      capabilities: [
+        'msg_lifecycle_v1',
+        'update_queued_message_v1',
+        'notification_turn_card_host_v1',
+        'send_to_project_menu_v1',
+      ],
+    }));
+    expect(recordedDetails().filter((d) => d.startsWith('surface:'))).toEqual([]);
+  });
+
   it('tool_reference 结果块归一成可读工具名（ToolSearch 卡不再只剩前缀）', async () => {
     const as = makeAdapter();
     const { events } = as;
@@ -265,6 +293,58 @@ describe('ClaudeAdapter 2.1.311 / 2.1.329 / 2.1.331 / 2.1.347 / 2.1.353 init 运
     expect(done).toBeDefined();
     expect(done!.content?.text).toContain('Found 1 tool');
     expect(done!.content?.text).toContain('mcp__cyberslots-browser__click');
+  });
+
+  it('纯新增工具与能力位保留审计但不触发 FlightRecorder 捕获；其他 init 异常仍捕获', async () => {
+    const observed: Array<{ issue: ProtocolIssue; capture: boolean }> = [];
+    setProtocolIssueObserver((issue, severity) => {
+      observed.push({ issue, capture: shouldCaptureProtocolIssueIncident(issue, severity) });
+    });
+    const as = makeAdapter();
+    await as.startTurn();
+    as.handleLine(line({
+      type: 'system',
+      subtype: 'init',
+      session_id: 's-init-audit-only',
+      cwd: '.',
+      permissionMode: 'default',
+      tools: ['Bash', 'FutureToolX'],
+      capabilities: ['msg_lifecycle_v1', 'future_capability_v9'],
+    }));
+    expect(new Set(recordedDetails())).toEqual(new Set([
+      'surface:init.tools:+FutureToolX',
+      'surface:init.capabilities:+future_capability_v9',
+    ]));
+    expect(observed.map(({ issue }) => issue.detail)).toEqual([
+      'surface:init.tools:+FutureToolX',
+      'surface:init.capabilities:+future_capability_v9',
+    ]);
+    expect(observed.filter(({ capture }) => capture)).toEqual([]);
+
+    as.handleLine(line({
+      type: 'system',
+      subtype: 'init',
+      session_id: 's-init-audit-only',
+      cwd: '/outside',
+      permissionMode: 'acceptEdits',
+      tools: ['Bash'],
+      capabilities: ['msg_lifecycle_v1'],
+    }));
+    expect(observed.filter(({ capture }) => capture).map(({ issue }) => issue.detail)).toEqual([
+      'surface:init.permissionMode:acceptEdits!=default',
+      'surface:init.cwd:outside-workspace',
+    ]);
+  });
+
+  it('FlightRecorder 捕获判定保留 info 过滤与其他引擎行为', () => {
+    expect(shouldCaptureProtocolIssueIncident(
+      { kind: 'safe-ignore', engine: 'claude', detail: 'system:thinking_tokens' },
+      'info',
+    )).toBe(false);
+    expect(shouldCaptureProtocolIssueIncident(
+      { kind: 'unknown', engine: 'codex', detail: 'notification:future/codex_probe_event' },
+      'warn',
+    )).toBe(true);
   });
 
   it('反向对照：真正未知的工具仍会留下 surface 审计（证明上一用例不是假绿）', async () => {

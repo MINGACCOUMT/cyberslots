@@ -90,7 +90,7 @@ describe('ClaudeAdapter 2.1.296 现有对接面适配', () => {
       'surface:init.tools:+FutureToolX',
       'surface:init.capabilities:+future_cap_v9',
       'surface:init.permissionMode:acceptEdits!=default',
-      'surface:init.cwd:/other',
+      'surface:init.cwd:outside-workspace',
     ]));
     expect(details).toHaveLength(4); // 重复 init 去重
 

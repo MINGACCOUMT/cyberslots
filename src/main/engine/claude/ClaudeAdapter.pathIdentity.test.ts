@@ -1,6 +1,7 @@
 /**
  * ClaudeAdapter init.cwd 面审计的路径身份定向用例：
  *  - Windows 形态在 Linux 宿主也按 win32 比较（大小写/分隔符/尾分隔符不误报）；
+ *  - 会话根目录下的子目录允许切换，根外路径只记固定脱敏指纹；
  *  - realpath 解符号链接；
  *  - POSIX 大小写仍是不同目录（不得无条件小写）。
  */
@@ -59,10 +60,30 @@ describe('ClaudeAdapter init.cwd 路径身份', () => {
     expect(cwdDetails()).toEqual([]);
   });
 
-  it('Windows 形态：不同盘符仍记漂移（不因 flavor 选择吞掉真实差异）', () => {
+  it('Windows 形态：根目录下的子目录允许切换', () => {
+    const as = makeAdapter('Z:/Work');
+    as.handleLine(initLine('z:\\work\\Child\\'));
+    expect(cwdDetails()).toEqual([]);
+  });
+
+  it('Windows 形态：不同盘符只记一次固定指纹，且不泄露本机路径', () => {
     const as = makeAdapter('Z:/Work');
     as.handleLine(initLine('Y:/Work'));
-    expect(cwdDetails()).toEqual(['surface:init.cwd:Y:/Work']);
+    as.handleLine(initLine('X:/Private/secret'));
+    expect(cwdDetails()).toEqual(['surface:init.cwd:outside-workspace']);
+    expect(JSON.stringify(recordSpy.mock.calls)).not.toContain('Y:/Work');
+    expect(JSON.stringify(recordSpy.mock.calls)).not.toContain('X:/Private/secret');
+  });
+
+  it('realpath：会话根目录下的已有子目录不误报', () => {
+    const base = mkdtempSync(join(tmpdir(), 'cs-claude-cwd-child-'));
+    tempDirs.push(base);
+    const root = join(base, 'root');
+    const child = join(root, 'child');
+    mkdirSync(child, { recursive: true });
+    const as = makeAdapter(root);
+    as.handleLine(initLine(child));
+    expect(cwdDetails()).toEqual([]);
   });
 
   it('realpath：软链与目标同身份，不误报', (ctx) => {
@@ -87,6 +108,6 @@ describe('ClaudeAdapter init.cwd 路径身份', () => {
   it.skipIf(process.platform === 'win32')('POSIX：大小写不同的 cwd 仍记漂移', () => {
     const as = makeAdapter('/work');
     as.handleLine(initLine('/Work'));
-    expect(cwdDetails()).toEqual(['surface:init.cwd:/Work']);
+    expect(cwdDetails()).toEqual(['surface:init.cwd:outside-workspace']);
   });
 });

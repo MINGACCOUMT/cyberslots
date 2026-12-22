@@ -67,6 +67,8 @@ export const CLAUDE_SYSTEM_SUBTYPE_CATALOG = defineDialectCatalog({
     local_command_output: 'local slash-command output echo handled by result frame',
     elicitation_complete: 'MCP elicitation completion telemetry has no card surface',
     bridge_state: 'remote bridge state telemetry has no card surface',
+    commands_changed: 'plugin command inventory refresh telemetry has no standalone card surface',
+    ui_log: 'plugin UI log telemetry has no standalone card surface',
   },
 });
 
@@ -142,6 +144,8 @@ export const CLAUDE_TOOL_CATALOG = defineDialectCatalog({
     'ReadMcpResourceDirTool', 'WebBrowser',
     // 官方 Claude Code 内置工具（核验自 claude-code/src/tools/*/constants.ts）。
     'Config', 'LSP', 'Sleep', 'TaskOutput', 'StructuredOutput',
+    // 2.1.354 新增（Windows 真机 init 实测；2.1.355 Linux CLI 核验）：可选内置工具，只登记协议面。
+    'McpTaskCheck', 'SavePlugin', 'SendToProject', 'SendToProjectContext',
   ],
 });
 
@@ -175,5 +179,8 @@ export const CLAUDE_CAPABILITY_CATALOG = defineDialectCatalog({
     'ask_remote_control_permission_v1', 'mcp_set_servers_starts_in_v1',
     'rewind_replaces_restart_v2', 'rewind_refuse_if_open_elsewhere_v1',
     'rewind_if_unanswered_v1', 'voice_call_talk_line_v1:next',
+    // 2.1.354 新增（Windows 真机 init 实测；notification 位复测于 2.1.355 Linux init）：
+    // 排队消息更新、回合卡宿主与项目发送菜单。均为可选成员门控位，只登记不加行为。
+    'update_queued_message_v1', 'notification_turn_card_host_v1', 'send_to_project_menu_v1',
   ],
 });

@@ -70,7 +70,14 @@ describe('claude dialect catalogs and wire classification', () => {
       ]);
     }
 
-    for (const subtype of ['post_turn_summary', 'local_command_output', 'elicitation_complete', 'bridge_state'] as const) {
+    for (const subtype of [
+      'post_turn_summary',
+      'local_command_output',
+      'elicitation_complete',
+      'bridge_state',
+      'commands_changed',
+      'ui_log',
+    ] as const) {
       expect(CLAUDE_SYSTEM_SUBTYPE_CATALOG.isIgnored(subtype), subtype).toBe(true);
       const res = decodeClaudeWireResult({ type: 'system', subtype }, { turnId: 1 });
       expect(res.issues).toMatchObject([
@@ -78,8 +85,26 @@ describe('claude dialect catalogs and wire classification', () => {
       ]);
     }
 
-    for (const tool of ['Config', 'LSP', 'Sleep', 'TaskOutput', 'StructuredOutput'] as const) {
+    for (const tool of [
+      'Config',
+      'LSP',
+      'Sleep',
+      'TaskOutput',
+      'StructuredOutput',
+      'McpTaskCheck',
+      'SavePlugin',
+      'SendToProject',
+      'SendToProjectContext',
+    ] as const) {
       expect(KNOWN_CLAUDE_TOOLS.has(tool), tool).toBe(true);
+    }
+
+    for (const capability of [
+      'update_queued_message_v1',
+      'notification_turn_card_host_v1',
+      'send_to_project_menu_v1',
+    ] as const) {
+      expect(KNOWN_CLAUDE_CAPABILITIES.has(capability), capability).toBe(true);
     }
   });
 });

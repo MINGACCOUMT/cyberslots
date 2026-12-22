@@ -36,7 +36,7 @@ import type { ChangeTracker } from '../changeTracker';
 import type { FacetedEngineAdapter, SteerCancelResult } from '../EngineAdapter';
 import type { MessageStartupFacts, MessageStore } from '../messageStore';
 import type { RetryCancelReason, RetryRecord } from '../lifecycle/retryChain';
-import { addProtocolIssueListener } from '../ir/protocolIssue';
+import { addProtocolIssueListener, shouldCaptureProtocolIssueIncident } from '../ir/protocolIssue';
 import type { PermissionHandler } from '../permissionRouter';
 import type { FlightRecorder } from '../runtimeWire/flightRecorder';
 import type { CwdRehomeHost } from '../sessionRehome';
@@ -375,7 +375,7 @@ export function assembleSessionCoordinators(deps: SessionCoordinatorAssemblyDeps
   });
 
   const offProtocolIssue = addProtocolIssueListener((issue, severity) => {
-    if (severity !== 'warn' && severity !== 'error') return;
+    if (!shouldCaptureProtocolIssueIncident(issue, severity)) return;
     const sid = issue.sessionId ?? deps.singleActiveSessionForEngine(issue.engine);
     if (!sid) return;
     deps.flightRecorder.captureIncident({

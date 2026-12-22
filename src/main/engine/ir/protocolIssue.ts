@@ -60,6 +60,12 @@ export function issueSeverityOf(issue: ProtocolIssue): ProtocolIssueSeverity {
   return issue.severity ?? DEFAULT_SEVERITY_BY_KIND[issue.kind];
 }
 
+/** 纯新增 Claude init 工具/能力位保留兼容性审计，但不消耗 FlightRecorder 事故配额。 */
+export function shouldCaptureProtocolIssueIncident(issue: ProtocolIssue, severity: ProtocolIssueSeverity): boolean {
+  if (severity !== 'warn' && severity !== 'error') return false;
+  return !issue.detail.startsWith('surface:init.tools:+') && !issue.detail.startsWith('surface:init.capabilities:+');
+}
+
 /**
  * 统一上报解码/生命周期核中发现的协议问题：
  *  - `safe-ignore` / `'info'`：已验证安全可忽略或信息性遥测，只记 debug 与观察者，不污染 `compatAudit`；

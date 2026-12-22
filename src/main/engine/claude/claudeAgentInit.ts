@@ -11,7 +11,7 @@ import { builtinAgentEnvOverrides, builtinAgentSwitchKey, engineBuiltinAgent, en
 
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
-import { canonicalPathKey } from '../../util/pathIdentity';
+import { isPathWithinPhysical } from '../../util/pathIdentity';
 import { compatAudit } from '../compatAudit';
 import { reportProtocolIssue, type CanonicalFrameSink } from '../ir';
 import type { ToolCardController } from '../lifecycle/toolCardController';
@@ -390,8 +390,8 @@ export class ClaudeAgentInit {
     }
     const reportedCwd = init.cwd;
     const cwd = this.host.getCwd();
-    if (reportedCwd && cwd && canonicalPathKey(reportedCwd) !== canonicalPathKey(cwd)) {
-      this.recordSurfaceDrift(`init.cwd:${reportedCwd}`);
+    if (reportedCwd && cwd && !isPathWithinPhysical(reportedCwd, cwd)) {
+      this.recordSurfaceDrift('init.cwd:outside-workspace');
     }
   }
 
