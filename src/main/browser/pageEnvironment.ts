@@ -4,7 +4,7 @@ import type { Page } from "playwright-core";
 
 import { withTimeout } from "../util/async";
 import { maskSensitiveInlineText, redactTextUrls } from "../util/urlRedact";
-import { sanitizeTargetUrl } from "./actionTargetEcho";
+import { sanitizeTargetTitle, sanitizeTargetUrl } from "./actionTargetEcho";
 import { invokePageFn } from "./pageEval";
 import { isDegradedScreenshotUrl } from "./screenshotProvenance";
 import type { PageToolResult } from "./toolResult";
@@ -26,6 +26,8 @@ export interface PageEnvironment {
   domNodeCount?: number;
   bodyTextLength?: number;
   domSignature?: string;
+  domSignatureComplete?: boolean;
+  domSignatureTruncated?: boolean;
 }
 
 export interface ProbePageEnvOptions {
@@ -36,22 +38,56 @@ export interface ProbePageEnvOptions {
 }
 
 /** 采集页面视觉与文档活性摘要，供截图/报错/导航验证统一溯源。 */
-export async function probePageEnvironment(
-  page: Page,
-  optsOrTimeout: number | ProbePageEnvOptions = 350,
-): Promise<PageEnvironment | undefined> {
-  const opts: ProbePageEnvOptions =
-    typeof optsOrTimeout === "number" ? { timeoutMs: optsOrTimeout } : optsOrTimeout;
-  const timeoutMs = opts.timeoutMs ?? 350;
-  try {
-    const value = (await withTimeout(
-      invokePageFn(
-        page,
-        `() => {
+export const PAGE_ENV_PROBE_SCRIPT = `() => {
           const domNodeCount = document.getElementsByTagName("*").length;
           const bodyTextLength = (document.body?.innerText || "").trim().length;
-          const docTitle = (document.title || "").slice(0, 40);
+          const docTitle = document.title || "";
           const href = location.href || "";
+          const viewportW = window.innerWidth || 0;
+          const viewportH = window.innerHeight || 0;
+          let visualNodeCount = 0;
+          let visualTextLength = 0;
+          let visualChars = 0;
+          let visualHash = 2166136261;
+          let charsTruncated = false;
+          const root = document.body || document.documentElement;
+          const walker = root && typeof document.createTreeWalker === "function"
+            ? document.createTreeWalker(root, 4, null)
+            : null;
+          let visited = 0;
+          let textNode = walker ? walker.nextNode() : null;
+          while (textNode && visited < 4000) {
+            visited++;
+            const text = (textNode.nodeValue || "").trim();
+            if (text) {
+              const parent = textNode.parentElement;
+              const st = parent && typeof window.getComputedStyle === "function" ? window.getComputedStyle(parent) : null;
+              if (!st || (st.display !== "none" && st.visibility !== "hidden")) {
+                const range = document.createRange();
+                range.selectNodeContents(textNode);
+                const rects = typeof range.getClientRects === "function" ? Array.from(range.getClientRects()) : [];
+                const intersects = rects.some((r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < viewportH && r.left < viewportW);
+                if (intersects) {
+                  visualNodeCount++;
+                  visualTextLength += text.length;
+                  for (let j = 0; j < text.length; j++) {
+                    if (visualChars >= 4000) {
+                      charsTruncated = true;
+                      break;
+                    }
+                    visualHash = Math.imul(visualHash ^ text.charCodeAt(j), 16777619);
+                    visualChars++;
+                  }
+                }
+                if (typeof range.detach === "function") range.detach();
+              }
+            }
+            textNode = walker.nextNode();
+          }
+          const nodesTruncated = textNode !== null;
+          const domSignature = visualNodeCount + ":" + visualTextLength + ":" + (visualHash >>> 0).toString(16);
+          const domSignatureTruncated = nodesTruncated || charsTruncated;
+          const domSignatureComplete = !domSignatureTruncated;
           return {
             pageVisible: document.visibilityState === "visible",
             documentVisible: document.visibilityState === "visible",
@@ -63,10 +99,22 @@ export async function probePageEnvironment(
             title: docTitle,
             domNodeCount,
             bodyTextLength,
-            domSignature: domNodeCount + ":" + bodyTextLength + ":" + docTitle,
+            domSignature,
+            domSignatureComplete,
+            domSignatureTruncated,
           };
-        }`,
-      ),
+        }`;
+
+export async function probePageEnvironment(
+  page: Page,
+  optsOrTimeout: number | ProbePageEnvOptions = 350,
+): Promise<PageEnvironment | undefined> {
+  const opts: ProbePageEnvOptions =
+    typeof optsOrTimeout === "number" ? { timeoutMs: optsOrTimeout } : optsOrTimeout;
+  const timeoutMs = opts.timeoutMs ?? 350;
+  try {
+    const value = (await withTimeout(
+      invokePageFn(page, PAGE_ENV_PROBE_SCRIPT),
       timeoutMs,
       "page environment probe timed out",
     )) as Partial<PageEnvironment> | undefined;
@@ -101,9 +149,7 @@ export async function probePageEnvironment(
       ...(typeof value.readyState === "string" ? { readyState: value.readyState.slice(0, 32) } : {}),
       ...(innerWidth === 0 || innerHeight === 0 ? { zeroViewport: true } : {}),
       ...(redactedUrl ? { url: redactedUrl } : {}),
-      ...(typeof value.title === "string" && value.title.trim()
-        ? { title: maskSensitiveInlineText(redactTextUrls(value.title.trim(), "full")).slice(0, 60) }
-        : {}),
+      ...(sanitizeTargetTitle(value.title) ? { title: sanitizeTargetTitle(value.title) } : {}),
       ...(opts.pageId ? { pageId: opts.pageId } : {}),
       ...(typeof opts.navigationId === "number" ? { navigationId: opts.navigationId } : {}),
       ...(degraded ? { degraded: true } : {}),
@@ -113,7 +159,8 @@ export async function probePageEnvironment(
       ...(typeof value.bodyTextLength === "number" && Number.isFinite(value.bodyTextLength)
         ? { bodyTextLength: value.bodyTextLength }
         : {}),
-      ...(domSignature ? { domSignature } : {}),
+      ...(domSignature ? { domSignature, domSignatureComplete: value.domSignatureComplete !== false } : {}),
+      ...(value.domSignatureTruncated === true ? { domSignatureTruncated: true } : {}),
     };
   } catch {
     return undefined;

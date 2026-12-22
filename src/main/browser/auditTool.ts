@@ -51,17 +51,14 @@ export const AUDIT_PAGE_TOOL_DEF: BrowserToolDef = {
           type: "string",
           enum: ["accessibility", "contrast", "best-practices", "seo", "performance"],
         },
-        description: "Categories (default all 5).",
       },
       maxNodes: {
         type: "integer",
         minimum: 1,
         maximum: 20,
-        description: "Sample nodes/rule (default 5).",
       },
       includePasses: {
         type: "boolean",
-        description: "Include passing rule IDs (default false).",
       },
     },
   },

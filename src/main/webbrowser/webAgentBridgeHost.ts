@@ -473,8 +473,8 @@ export class WebAgentBridgeHost {
   }
 
   /** 当前暴露给 agent 的 CDP 目标集。 */
-  agentListTargets(): Array<{ targetId: string; sessionId: string; webContentsId: number; url: string; lastValidUrl?: string; title: string; tabId: string; epoch: number; owner: WebTabOwner; ownerSessionId?: string; active: boolean; visible: boolean }> {
-    const out: Array<{ targetId: string; sessionId: string; webContentsId: number; url: string; lastValidUrl?: string; title: string; tabId: string; epoch: number; owner: WebTabOwner; ownerSessionId?: string; active: boolean; visible: boolean }> = [];
+  agentListTargets(): Array<{ targetId: string; sessionId: string; webContentsId: number; url: string; lastValidUrl?: string; pendingUrl?: string; title: string; tabId: string; epoch: number; owner: WebTabOwner; ownerSessionId?: string; active: boolean; visible: boolean }> {
+    const out: Array<{ targetId: string; sessionId: string; webContentsId: number; url: string; lastValidUrl?: string; pendingUrl?: string; title: string; tabId: string; epoch: number; owner: WebTabOwner; ownerSessionId?: string; active: boolean; visible: boolean }> = [];
     for (const g of this.env.groups.values()) {
       for (const tab of g.tabs) {
         if (tab.owner !== 'agent' && tab.id !== g.activeTabId) continue;
@@ -486,6 +486,7 @@ export class WebAgentBridgeHost {
           webContentsId: wc.id,
           url: tab.url,
           lastValidUrl: tab.lastValidUrl,
+          pendingUrl: tab.pendingUrl,
           title: tab.title,
           tabId: tab.id,
           epoch: g.epoch,
@@ -508,6 +509,7 @@ export class WebAgentBridgeHost {
     webContentsId: number;
     url: string;
     lastValidUrl?: string;
+    pendingUrl?: string;
     title: string;
     tabId: string;
     epoch: number;
@@ -684,7 +686,7 @@ export class WebAgentBridgeHost {
   async agentNewTab(
     sessionId: string,
     root: string,
-    opts?: { isolatedContext?: boolean | string },
+    opts?: { isolatedContext?: boolean | string; keepAlive?: boolean },
   ): Promise<{ targetId: string; tabId: string } | null> {
     const { groupSessionId, root: groupRoot } = resolveAgentGroupTarget(this.groupResolver, sessionId, root);
     const seq = ++this.newTabSeq;
@@ -701,7 +703,7 @@ export class WebAgentBridgeHost {
       partitionOverride = `iso-agent-${sessionId}-e-${++this.isoSeq}`;
       ephemeralPartition = true;
     }
-    const tab = this.createAgentTab(g, sessionId, partitionOverride, ephemeralPartition);
+    const tab = this.createAgentTab(g, sessionId, partitionOverride, ephemeralPartition, opts?.keepAlive === true);
     if (!tab) {
       if (createdNewGroup && g.tabs.length === 0 && this.env.closeTransientGroup) {
         this.env.closeTransientGroup(g, { preserveLastFailure: true });
@@ -746,6 +748,7 @@ export class WebAgentBridgeHost {
     callerSessionId: string,
     partitionOverride?: string,
     ephemeralPartition = false,
+    keepAlive = false,
   ): WebTab | null {
     if (g.tabs.length >= this.env.tabLimit()) {
       noteAgentTabFailure(this.lastNewTabFailure, g.sessionId, g, this.env.tabLimit(), 'tab-limit');
@@ -753,7 +756,7 @@ export class WebAgentBridgeHost {
       return null;
     }
     const tab: WebTab = {
-      id: `tab-${++g.tabSeq}`, owner: 'agent', sessionId: callerSessionId, view: null, frozen: false, keepAlive: false, zeroMounted: false,
+      id: `tab-${++g.tabSeq}`, owner: 'agent', sessionId: callerSessionId, view: null, frozen: false, keepAlive, zeroMounted: false,
       status: 'ready', url: '', title: '', ownership: 'external',
       annotating: false, recording: false, recordPaused: false,
       recordSteps: [], recordStartedAt: 0, recordPausedAt: 0, recordPausedMs: 0, recordDrainUntil: 0, recordSignals: [],

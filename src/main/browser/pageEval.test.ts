@@ -14,6 +14,7 @@ import {
   classifyStructuredEvalError,
   invokePageFn,
   looksLikeUninvokedFunctionLiteral,
+  stringifyEvalResult,
   unwrapUnserializableEvalResult,
   waitForPagePredicate,
   wrapUnserializableReturnJs,
@@ -544,6 +545,53 @@ describe("pageEval — Playwright 字符串函数陷阱防护与静态 AST 守�
       tabVisible: false,
     });
     expect(clipTimeout).not.toContain("secret");
+  });
+
+  it("SCR-02：表达式 DOM、嵌套 DOM/circular、CDP by-value 错误与特殊 Primitive 均结构化且不二次崩", async () => {
+    // 变异点：buildUserEvalExpression 只包装裸函数而漏掉 document.body → 首个 sentinel 断言红。
+    class FakeBody {
+      nodeType = 1;
+      nodeName = "BODY";
+      cloneNode(): this { return this; }
+    }
+    const body = new FakeBody();
+    const fakeDocument = { body };
+    const evalWithDocument = async (script: string) => {
+      const expression = buildUserEvalExpression(script);
+      return new Function("document", "window", `return (${expression});`)(fakeDocument, undefined) as Promise<unknown>;
+    };
+    const directDom = await evalWithDocument("document.body");
+    expect(directDom).toMatchObject({ __csEvalErr: "unserializable", type: "FakeBody" });
+    expect(JSON.parse(unwrapUnserializableEvalResult(directDom, "p-dom")!.json)).toMatchObject({
+      errorCode: "UNSERIALIZABLE_RESULT",
+      type: "FakeBody",
+      pageId: "p-dom",
+    });
+
+    // 变异点：wrapUnserializableReturnJs 只查顶层 Node、不递归/不查环 → nested/circular 断言红。
+    const nestedDom = await evalWithDocument("() => ({ outer: { node: document.body } })");
+    expect(nestedDom).toMatchObject({ __csEvalErr: "unserializable", type: "FakeBody", path: "$.outer.node" });
+    const circular = await evalWithDocument("() => { const a = {}; a.self = a; return a; }");
+    expect(circular).toMatchObject({ __csEvalErr: "unserializable", type: "Circular", path: "$.self" });
+    const directCircular: { self?: unknown } = {};
+    directCircular.self = directCircular;
+    expect(JSON.parse(stringifyEvalResult(directCircular, "p-cycle"))).toMatchObject({
+      errorCode: "UNSERIALIZABLE_RESULT",
+      type: "Circular",
+      path: "$.self",
+    });
+
+    // 变异点：classifyStructuredEvalError 漏掉 CDP couldn't be returned by value → structured 为 undefined，本断言红。
+    const cdpError = classifyStructuredEvalError(new Error("Object couldn't be returned by value"), { pageId: "p-cdp" });
+    expect(JSON.parse(cdpError!)).toMatchObject({ errorCode: "UNSERIALIZABLE_RESULT", pageId: "p-cdp" });
+
+    // 变异点：runner 辅助继续裸 JSON.stringify → BigInt 抛错，function/Symbol 产生 undefined，本组断言红。
+    for (const value of [1n, Symbol("token"), () => 1, { nested: 2n }]) {
+      const text = stringifyEvalResult(value, "p-primitive");
+      expect(() => JSON.parse(text)).not.toThrow();
+      expect(JSON.parse(text)).toMatchObject({ errorCode: "UNSERIALIZABLE_RESULT", pageId: "p-primitive" });
+    }
+    expect(stringifyEvalResult({ ok: true, rows: [1, 2] })).toBe('{"ok":true,"rows":[1,2]}');
   });
 
   it("resolveSelectorPoint 使用 invokePageFn 且区分 matched=0 与隐藏候选（S-7 #5）", async () => {

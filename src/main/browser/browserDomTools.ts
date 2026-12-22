@@ -88,36 +88,49 @@ async function resolveFrameChainOffset(
   cdp: CDPSession,
   frameParents: Map<string, string>,
   frameId: string | undefined,
-  cache = new Map<string, { ox: number; oy: number }>(),
-): Promise<{ ox: number; oy: number }> {
-  if (!frameId || !frameParents.has(frameId)) return { ox: 0, oy: 0 };
+  rootFrameId: string,
+  cache = new Map<string, { ox: number; oy: number; complete: boolean }>(),
+): Promise<{ ox: number; oy: number; complete: boolean }> {
+  if (frameId === rootFrameId) return { ox: 0, oy: 0, complete: true };
+  if (!frameId || !frameParents.has(frameId)) return { ox: 0, oy: 0, complete: false };
   const cached = cache.get(frameId);
   if (cached) return cached;
   let ox = 0;
   let oy = 0;
+  let complete = true;
   let cur: string | undefined = frameId;
   let guard = 0;
-  while (cur && frameParents.has(cur) && guard++ < 8) {
+  while (cur && cur !== rootFrameId && guard++ < 8) {
+    if (!frameParents.has(cur)) {
+      complete = false;
+      break;
+    }
     try {
       const owner = (await cdp.send("DOM.getFrameOwner", { frameId: cur })) as {
         backendNodeId?: number;
       };
-      if (typeof owner?.backendNodeId === "number") {
-        const box = (await cdp.send("DOM.getBoxModel", {
-          backendNodeId: owner.backendNodeId,
-        })) as { model?: { content?: number[] } };
-        const rect = box?.model?.content ? quadToRect(box.model.content) : undefined;
-        if (rect) {
-          ox += rect.x;
-          oy += rect.y;
-        }
+      if (typeof owner?.backendNodeId !== "number") {
+        complete = false;
+        break;
       }
+      const box = (await cdp.send("DOM.getBoxModel", {
+        backendNodeId: owner.backendNodeId,
+      })) as { model?: { content?: number[] } };
+      const rect = box?.model?.content ? quadToRect(box.model.content) : undefined;
+      if (!rect) {
+        complete = false;
+        break;
+      }
+      ox += rect.x;
+      oy += rect.y;
     } catch {
+      complete = false;
       break;
     }
     cur = frameParents.get(cur);
   }
-  const out = { ox, oy };
+  if (cur !== rootFrameId) complete = false;
+  const out = { ox, oy, complete };
   cache.set(frameId, out);
   return out;
 }
@@ -337,7 +350,7 @@ export async function buildBrowserSnapshot(
       number,
       { x: number; y: number; width: number; height: number; role?: string; name?: string }
     >();
-    const offsetCache = new Map<string, { ox: number; oy: number }>();
+    const offsetCache = new Map<string, { ox: number; oy: number; complete: boolean }>();
     const candidates = [...nodesByUid.entries()]
       .filter(([uid, n]) => (!n.role || n.role !== "RootWebArea") && (!targetSubtreeUids || targetSubtreeUids.has(uid)))
       .slice(0, 250);
@@ -357,7 +370,7 @@ export async function buildBrowserSnapshot(
             if (!rect) return;
             const fOff =
               parsed.frameId && parsed.frameId !== mainFrameId
-                ? await resolveFrameChainOffset(cdp, frameParents, parsed.frameId, offsetCache)
+                ? await resolveFrameChainOffset(cdp, frameParents, parsed.frameId, mainFrameId, offsetCache)
                 : { ox: 0, oy: 0 };
             const x = rect.x + fOff.ox;
             const y = rect.y + fOff.oy;
@@ -596,10 +609,11 @@ export async function resolveUidObjectId(
 ): Promise<string> {
   const key = ref.uidRegistry.resolve(uid);
   if (!key)
-    throw new Error(
+    throw new SnapshotTargetStaleError(
+      uid,
       L(
-        `uid=${uid} 不存在（尚未 snapshot 或已清理），请先调用 snapshot`,
-        `uid=${uid} does not exist (not yet snapshotted or already cleared); call snapshot first`,
+        `SNAPSHOT_STALE: uid=${uid} 不存在（尚未 snapshot 或已清理），请先调用 snapshot`,
+        `SNAPSHOT_STALE: uid=${uid} does not exist (not yet snapshotted or already cleared); call snapshot first`,
       ),
     );
   const { frameId, loaderId, backendNodeId } = parseUidKey(key);
@@ -644,13 +658,27 @@ export async function resolveUidObjectId(
       ),
     );
   }
-  const { object } = await cdp.send("DOM.resolveNode", { backendNodeId });
-  if (!object?.objectId) throw new Error("no objectId");
+  let objectId: string | undefined;
+  try {
+    const { object } = await cdp.send("DOM.resolveNode", { backendNodeId });
+    objectId = object?.objectId;
+  } catch {
+    // 统一按陈旧快照处理：不得让调用方继续读取/点击可能属于旧文档的节点。
+  }
+  if (!objectId) {
+    throw new SnapshotTargetStaleError(
+      uid,
+      L(
+        `SNAPSHOT_STALE: uid=${uid} 对应节点无法在当前文档解析，请重新调用 snapshot`,
+        `SNAPSHOT_STALE: uid=${uid} could not be resolved in the current document; call snapshot again`,
+      ),
+    );
+  }
   const fp = ref.uidRegistry.fingerprintOf(uid);
   if (fp) {
-    const fpCheck = await verifyResolvedNodeFingerprint(cdp, object.objectId, fp);
+    const fpCheck = await verifyResolvedNodeFingerprint(cdp, objectId, fp);
     if (!fpCheck.ok) {
-      await cdp.send("Runtime.releaseObject", { objectId: object.objectId }).catch(() => undefined);
+      await cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
       throw new SnapshotTargetStaleError(
         uid,
         L(
@@ -660,7 +688,7 @@ export async function resolveUidObjectId(
       );
     }
   }
-  return object.objectId;
+  return objectId;
 }
 
 /** 页面坐标归一：默认把最近截图像素坐标（整页视口或局部裁剪图）换算回 CSS 视口，space='css' 原样返回。 */
@@ -817,7 +845,7 @@ const SAME_ORIGIN_FRAME_OFFSET_FN = `function scrollAndFrameOffset(el) {
   try {
     const ancestors = [];
     let win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    while (win && win !== win.parent) {
+    while (win && win.parent && win !== win.parent) {
       let fe = null;
       try { fe = win.frameElement; } catch { fe = null; }
       if (!fe) { needsCdp = true; break; }
@@ -855,24 +883,46 @@ async function addCrossOriginFrameOffsetIfNeeded(
   y: number,
   needsCdp?: boolean,
   sameOriginHops = 0,
-): Promise<{ x: number; y: number }> {
-  if (!needsCdp) return { x, y };
+): Promise<{ x: number; y: number; resolved: boolean }> {
+  if (!needsCdp) return { x, y, resolved: true };
   const key = ref.uidRegistry.resolve(uid);
   const frameId = key ? parseUidKey(key).frameId : undefined;
-  if (!frameId) return { x, y };
+  if (!frameId) return { x, y, resolved: false };
   try {
     const ft = (await cdp.send("Page.getFrameTree")) as { frameTree?: FrameTreeWire };
-    if (!ft?.frameTree) return { x, y };
+    if (!ft?.frameTree) return { x, y, resolved: false };
     const frameParents = collectFrameParents(ft.frameTree);
     let startFrameId: string | undefined = frameId;
     for (let i = 0; i < sameOriginHops && startFrameId; i++) {
       startFrameId = frameParents.get(startFrameId);
     }
-    const off = await resolveFrameChainOffset(cdp, frameParents, startFrameId);
-    return { x: x + off.ox, y: y + off.oy };
+    const off = await resolveFrameChainOffset(cdp, frameParents, startFrameId, ft.frameTree.frame.id);
+    return { x: x + off.ox, y: y + off.oy, resolved: off.complete };
   } catch {
-    return { x, y };
+    return { x, y, resolved: false };
   }
+}
+
+/** 在已复核元素所属的 execution context 执行 invokePageFn 表达式（OOPIF 不退回主帧）。 */
+function cdpFrameEvalTarget(cdp: CDPSession, objectId: string): Page {
+  return {
+    evaluate: async (expression: unknown) => {
+      if (typeof expression !== "string") throw new Error("CDP frame evaluation requires compiled expression text");
+      const res = (await cdp.send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: `function(){ return (${expression}); }`,
+        returnByValue: true,
+        awaitPromise: true,
+      })) as {
+        result?: { value?: unknown };
+        exceptionDetails?: { exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || "CDP frame evaluation failed");
+      }
+      return res.result?.value;
+    },
+  } as unknown as Page;
 }
 
 /** 通过 uid 获取元素视口中心矩形（hover 用；支持同源+跨源 iframe 视口偏移累加）。 */
@@ -1142,6 +1192,7 @@ export async function fillBrowserUid(
     | (SpecialFillProbe & { ok?: boolean; needsCdp?: boolean; sameOriginHops?: number })
     | undefined;
   let scriptException = false;
+  let retainObjectForSpecial = false;
   try {
     objectId = await resolveUidObjectId(ref, cdp, uid);
     const res = (await cdp.send("Runtime.callFunctionOn", {
@@ -1181,6 +1232,9 @@ export async function fillBrowserUid(
               reason: 'custom-select',
               x: tr.left + tr.width / 2 + ox,
               y: tr.top + tr.height / 2 + oy,
+              localX: tr.left + tr.width / 2,
+              localY: tr.top + tr.height / 2,
+              crossOriginFrame: needsCdp,
               needsCdp,
               sameOriginHops,
             };
@@ -1213,7 +1267,7 @@ export async function fillBrowserUid(
             if (trusted) {
               const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
               if (r && r.width > 0 && r.height > 0) {
-                return { ok: false, reason: 'trusted-toggle', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, wantChecked: want, currentChecked: cur, needsCdp, sameOriginHops };
+                return { ok: false, reason: 'trusted-toggle', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: needsCdp, wantChecked: want, currentChecked: cur, needsCdp, sameOriginHops };
               }
             }
             if (cur !== want && typeof el.click === 'function') el.click();
@@ -1241,7 +1295,7 @@ export async function fillBrowserUid(
             if (trusted) {
               const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
               if (r && r.width > 0 && r.height > 0) {
-                return { ok: false, reason: 'trusted-toggle', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, wantChecked: !!checked, currentChecked: Boolean(el.checked), needsCdp, sameOriginHops };
+                return { ok: false, reason: 'trusted-toggle', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: needsCdp, wantChecked: !!checked, currentChecked: Boolean(el.checked), needsCdp, sameOriginHops };
               }
             }
             el.checked = !!checked;
@@ -1259,7 +1313,7 @@ export async function fillBrowserUid(
           if (trusted) {
             const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
             if (r && r.width > 0 && r.height > 0) {
-              return { ok: false, reason: 'trusted-text', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, needsCdp, sameOriginHops };
+              return { ok: false, reason: 'trusted-text', x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: needsCdp, needsCdp, sameOriginHops };
             }
           }
           setTextLike();
@@ -1268,6 +1322,9 @@ export async function fillBrowserUid(
     })) as { result?: { value?: typeof fillOut }; exceptionDetails?: unknown } | undefined;
     scriptException = Boolean(res?.exceptionDetails);
     fillOut = res?.result?.value;
+    retainObjectForSpecial = Boolean(
+      !scriptException && fillOut?.ok === false && typeof fillOut.x === "number" && typeof fillOut.y === "number",
+    );
   } catch (err) {
     if (err instanceof SnapshotTargetStaleError) return err.message;
     return L(
@@ -1275,10 +1332,10 @@ export async function fillBrowserUid(
       `Element uid=${uid} is stale (page changed or snapshot expired); call snapshot again for updated uids`,
     );
   } finally {
-    if (objectId)
-      await cdp
-        .send("Runtime.releaseObject", { objectId })
-        .catch(() => undefined);
+    if (objectId && !retainObjectForSpecial) {
+      await cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+      objectId = undefined;
+    }
   }
   if (scriptException) {
     return L(
@@ -1287,9 +1344,33 @@ export async function fillBrowserUid(
     );
   }
   if (fillOut && fillOut.ok === false && typeof fillOut.x === "number" && typeof fillOut.y === "number") {
-    const adj = await addCrossOriginFrameOffsetIfNeeded(cdp, ref, uid, fillOut.x, fillOut.y, fillOut.needsCdp, fillOut.sameOriginHops);
-    const special = await executeSpecialFillOutcome(page, value, { ...fillOut, x: adj.x, y: adj.y }, page);
-    if (special.handled) return special.error;
+    try {
+      const adj = await addCrossOriginFrameOffsetIfNeeded(cdp, ref, uid, fillOut.x, fillOut.y, fillOut.needsCdp, fillOut.sameOriginHops);
+      if (!adj.resolved) {
+        return L(
+          `CROSS_ORIGIN_FRAME_COORDINATES_UNAVAILABLE: uid=${uid} 的跨源 iframe 坐标无法安全映射，已拒绝点击；请改用该帧内可定位的 selector`,
+          `CROSS_ORIGIN_FRAME_COORDINATES_UNAVAILABLE: cannot safely map cross-origin iframe coordinates for uid=${uid}; refused to click; use a selector that resolves inside that frame`,
+        );
+      }
+      if (!objectId) return L(`uid=${uid} 元素上下文已释放`, `Element context for uid=${uid} was released`);
+      const localPoint = {
+        x: typeof fillOut.localX === "number" ? fillOut.localX : fillOut.x,
+        y: typeof fillOut.localY === "number" ? fillOut.localY : fillOut.y,
+      };
+      const special = await executeSpecialFillOutcome(
+        page,
+        value,
+        { ...fillOut, x: adj.x, y: adj.y },
+        cdpFrameEvalTarget(cdp, objectId),
+        { localPoint },
+      );
+      if (special.handled) return special.error;
+    } finally {
+      if (objectId) {
+        await cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+        objectId = undefined;
+      }
+    }
   }
   if (!fillOut || fillOut.ok !== true) {
     const reasonText =
@@ -1348,14 +1429,18 @@ export async function fillBrowserSelector(
         if (el.disabled || el.getAttribute?.("aria-disabled") === "true") {
           return { ok: false, reason: "disabled" };
         }
-        const frameOffset = (): { ox: number; oy: number } => {
+        const frameOffset = (): { ox: number; oy: number; crossOrigin: boolean } => {
           let ox = 0;
           let oy = 0;
+          let crossOrigin = false;
           try {
             let win: ProbeWin | null = el.ownerDocument?.defaultView ?? null;
-            while (win && win !== win.parent) {
+            while (win && win.parent && win !== win.parent) {
               const fe = win.frameElement;
-              if (!fe) break;
+              if (!fe) {
+                crossOrigin = true;
+                break;
+              }
               const fr = fe.getBoundingClientRect();
               const fs = win.parent.getComputedStyle ? win.parent.getComputedStyle(fe) : null;
               ox += fr.left + (fs ? (parseFloat(fs.borderLeftWidth) || 0) + (parseFloat(fs.paddingLeft) || 0) : 0);
@@ -1363,9 +1448,9 @@ export async function fillBrowserSelector(
               win = win.parent;
             }
           } catch {
-            /* cross-origin */
+            crossOrigin = true;
           }
-          return { ox, oy };
+          return { ox, oy, crossOrigin };
         };
         const ceAttr = el.getAttribute?.("contenteditable");
         const isEditableCombo =
@@ -1389,8 +1474,16 @@ export async function fillBrowserSelector(
           if (!tr || tr.width <= 0 || tr.height <= 0) {
             return { ok: false, reason: "custom-select-no-rect" };
           }
-          const { ox, oy } = frameOffset();
-          return { ok: false, reason: "custom-select", x: tr.left + tr.width / 2 + ox, y: tr.top + tr.height / 2 + oy };
+          const { ox, oy, crossOrigin } = frameOffset();
+          return {
+            ok: false,
+            reason: "custom-select",
+            x: tr.left + tr.width / 2 + ox,
+            y: tr.top + tr.height / 2 + oy,
+            localX: tr.left + tr.width / 2,
+            localY: tr.top + tr.height / 2,
+            crossOriginFrame: crossOrigin,
+          };
         }
         if ((tag === "input" || tag === "textarea") && (el.readOnly || el.hasAttribute?.("readonly"))) {
           return { ok: false, reason: "readonly" };
@@ -1424,8 +1517,8 @@ export async function fillBrowserSelector(
           if (trusted) {
             const r = el.getBoundingClientRect?.();
             if (r && r.width > 0 && r.height > 0) {
-              const { ox, oy } = frameOffset();
-              return { ok: false, reason: "trusted-toggle", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, wantChecked: want, currentChecked: cur };
+              const { ox, oy, crossOrigin } = frameOffset();
+              return { ok: false, reason: "trusted-toggle", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: crossOrigin, wantChecked: want, currentChecked: cur };
             }
           }
           const clickable = rawEl as { click?: () => void };
@@ -1464,8 +1557,8 @@ export async function fillBrowserSelector(
           if (trusted) {
             const r = el.getBoundingClientRect?.();
             if (r && r.width > 0 && r.height > 0) {
-              const { ox, oy } = frameOffset();
-              return { ok: false, reason: "trusted-toggle", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, wantChecked: checked, currentChecked: Boolean(el.checked) };
+              const { ox, oy, crossOrigin } = frameOffset();
+              return { ok: false, reason: "trusted-toggle", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: crossOrigin, wantChecked: checked, currentChecked: Boolean(el.checked) };
             }
           }
           el.checked = checked;
@@ -1490,8 +1583,8 @@ export async function fillBrowserSelector(
         if (trusted) {
           const r = el.getBoundingClientRect?.();
           if (r && r.width > 0 && r.height > 0) {
-            const { ox, oy } = frameOffset();
-            return { ok: false, reason: "trusted-text", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy };
+            const { ox, oy, crossOrigin } = frameOffset();
+            return { ok: false, reason: "trusted-text", x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, localX: r.left + r.width / 2, localY: r.top + r.height / 2, crossOriginFrame: crossOrigin };
           }
         }
         setTextLike();
@@ -1501,7 +1594,16 @@ export async function fillBrowserSelector(
     )) as (SpecialFillProbe & { ok?: boolean }) | null;
     if (outcome && outcome.ok === false) {
       const ownerPage = ownerPageOf(page);
-      const special = await executeSpecialFillOutcome(ownerPage, value, outcome, page);
+      if (outcome.crossOriginFrame) {
+        return `${selector}: ${L(
+          "CROSS_ORIGIN_FRAME_COORDINATES_UNAVAILABLE: 无法安全映射跨源 iframe 的 trusted fill 坐标，已拒绝点击；请改用 uid 让 CDP 绑定帧上下文",
+          "CROSS_ORIGIN_FRAME_COORDINATES_UNAVAILABLE: cannot safely map trusted fill coordinates for a cross-origin iframe; refused to click; use uid so CDP can bind the frame context",
+        )}`;
+      }
+      const localPoint = typeof outcome.localX === "number" && typeof outcome.localY === "number"
+        ? { x: outcome.localX, y: outcome.localY }
+        : undefined;
+      const special = await executeSpecialFillOutcome(ownerPage, value, outcome, page, { localPoint });
       if (special.handled) return special.error ? `${selector}: ${special.error}` : undefined;
       return `${selector}: ${fillFailureReasonText(outcome.reason ? String(outcome.reason) : undefined)}`;
     }

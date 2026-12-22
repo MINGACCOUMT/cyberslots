@@ -149,7 +149,7 @@ describe("BrowserScreenshot", () => {
     expect(classifyScreenshotError(new Error("generic failure")).code).toBe("SCREENSHOT_FAILED");
   });
 
-  it("captureImage 支持 webp/fullPage（主路径透传 + 离屏 CDP 回落查 getLayoutMetrics 且清 shotScale）", async () => {
+  it("captureImage 支持 webp/fullPage（viewport webp 走主路径；fullPage 强制 CDP cssContentSize 且清 shotScale）", async () => {
     const { host, page, ref: bucket } = setup(() => true);
     const shotCalls: Array<Record<string, unknown>> = [];
     (page as unknown as { screenshot: (o?: Record<string, unknown>) => Promise<Buffer> }).screenshot = async (
@@ -162,12 +162,11 @@ describe("BrowserScreenshot", () => {
     const img = await shot.captureImage(bucket, page, {
       format: "webp",
       quality: 75,
-      fullPage: true,
     });
     expect(img.format).toBe("webp");
     expect(img.mimeType).toBe("image/webp");
-    expect(shotCalls[0]).toMatchObject({ type: "webp", quality: 75, fullPage: true });
-    expect(bucket.shotScale).toBeUndefined();
+    expect(shotCalls[0]).toMatchObject({ type: "webp", quality: 75 });
+    expect(bucket.shotScale).toEqual({ shotW: 100, shotH: 80, cssW: 50, cssH: 40 });
 
     // 离屏 CDP fullPage：通过 Page.getLayoutMetrics 取整页尺寸并附带 captureBeyondViewport
     const cdpSend = vi.fn(async (method: string) => {
@@ -250,6 +249,60 @@ describe("BrowserScreenshot", () => {
       cssH: 150,
     });
     expect(pointerCoordsImpl(bucket, { x: 100, y: 50 })).toEqual({ x: 170, y: 265 });
+  });
+
+  it("SHOT-04：fullPage clip 与 shotClipMap 共用 cssContentSize 同一 ceil 源并回显精确 cssSize/imageSize/scale", async () => {
+    // 变异点：fullPage 改回 DOM scrollWidth/scrollHeight 或 clip 用 floor/round → cssSize/clip/shotClipMap 断言红。
+    const page = new FakePage("full-fraction", { url: "https://full.example/" }) as unknown as Page;
+    (page as unknown as { viewportSize: unknown }).viewportSize = () => ({ width: 100, height: 50 });
+    (page as unknown as { evaluate: unknown }).evaluate = async () => "0,0,999,888";
+    const bucket = ref(page);
+    const cdpSend = vi.fn(async (method: string) => {
+      if (method === "Page.getLayoutMetrics") {
+        return { cssContentSize: { width: 100.2, height: 50.2 } };
+      }
+      return { data: Buffer.from("full-page-png").toString("base64") };
+    });
+    const shot = new BrowserScreenshot({
+      getPageCdp: async () => ({ send: cdpSend }) as never,
+      readImageSize: () => ({ width: 101, height: 51 }),
+      isCurrent: () => true,
+    });
+
+    const img = await shot.captureImage(bucket, page, { format: "png", fullPage: true, fromSurface: true });
+
+    expect(cdpSend).toHaveBeenCalledWith("Page.captureScreenshot", {
+      format: "png",
+      fromSurface: true,
+      clip: { x: 0, y: 0, width: 101, height: 51, scale: 1 },
+      captureBeyondViewport: true,
+    });
+    expect(img.cssSize).toEqual({ width: 100.2, height: 50.2 });
+    expect(img.clipCssSize).toEqual({ width: 101, height: 51 });
+    expect(img.imageSize).toEqual({ width: 101, height: 51 });
+    expect(img.scale).toBe(1);
+    expect(bucket.shotClipMap).toMatchObject({
+      originX: 0,
+      originY: 0,
+      shotW: 101,
+      shotH: 51,
+      cssW: 101,
+      cssH: 51,
+      beyondViewport: true,
+    });
+  });
+
+  it("SHOT-04：fullPage 缺少 cssContentSize 时 INVALID_CLIP 明确失败，不退回未标定 DOM 尺寸", async () => {
+    // 变异点：恢复 metrics catch(() => undefined) 后继续无 clip 截图 → rejects 断言红。
+    const page = new FakePage("full-no-metrics", { url: "https://full.example/" }) as unknown as Page;
+    const shot = new BrowserScreenshot({
+      getPageCdp: async () => ({ send: vi.fn(async () => ({})) }) as never,
+      readImageSize: () => ({ width: 100, height: 50 }),
+      isCurrent: () => true,
+    });
+    await expect(
+      shot.captureImage(ref(page), page, { format: "png", fullPage: true, fromSurface: true }),
+    ).rejects.toThrow("INVALID_CLIP");
   });
 
   it("captureJpeg 在默认 JPEG 超出 inline 预算时逐级降 quality [35, 25]，仍超或显式指定 quality 则丢弃", async () => {

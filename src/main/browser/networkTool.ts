@@ -15,7 +15,7 @@ import {
   networkBodyUnavailableText,
   type NetworkFilter,
 } from "./dataTools";
-import { filterActiveMethodMismatches } from "./mockSafety";
+import { filterActiveMethodMismatches, isMockRuleActiveOnCurrentPage } from "./mockSafety";
 import { markSkipErrorEnvProbe } from "./pageEnvironment";
 import type { PageRef } from "./pageRef";
 import type { PwDebugCollectorLike } from "./pwDebugCollector";
@@ -93,6 +93,7 @@ export async function runNetworkTool(
   const limit = clampInt(args.limit, 1000, BUDGET.devtoolsDefaultLimit);
   const includeBody = args.includeBody === true;
   const includeShape = args.includeShape === true;
+  const includeHeaders = args.includeHeaders === true;
   const requestId = typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : undefined;
   const source = parseSourceFilterArg(args.source);
   const since = typeof args.since === "number" && Number.isFinite(args.since) ? args.since : undefined;
@@ -242,16 +243,16 @@ export async function runNetworkTool(
     );
   }
   const activeOnCurrent = (ref.mockRoutes ?? []).some(
-    (m) => m.active !== false && m.enabled && (m.scope === "session" || m.page === page),
+    (m) => isMockRuleActiveOnCurrentPage(ref, m, page),
   );
   const inactiveFromEntries = (ref.mockRoutes ?? []).filter(
-    (m) => m.active !== false && m.enabled && m.scope !== "session" && m.page !== page,
+    (m) => m.active === true && m.enabled === true && m.scope !== "session" && m.page !== page,
   ).length;
   const inactivePageMockCount = activeOnCurrent
     ? 0
     : Math.max(inactiveFromEntries, ref.droppedPageMockCount ?? 0);
   const liveRoutes = (ref.mockRoutes ?? []).filter((m) => m.scope === "session" || !m.page.isClosed());
-  const methodMismatches = filterActiveMethodMismatches(ref.mockMethodMismatches, liveRoutes);
+  const methodMismatches = filterActiveMethodMismatches(ref.mockMethodMismatches, liveRoutes, ref, page);
   const blockedCount = ref.mockBlockedRequests?.length ?? 0;
   const passthroughCount = ref.mockUnmatchedPassthroughCount ?? 0;
   const blockedPolicy = ref.mockUnmatchedPolicy ?? ref.mockBlockedRequests?.at(-1)?.policy;
@@ -270,10 +271,11 @@ export async function runNetworkTool(
     bodies,
     ref.mockHits,
     filter,
-    includeShape || crossOriginFilteredCount > 0 || inactivePageMockCount > 0 || hasMockDiagnostics || opts?.pageId
+    includeShape || includeHeaders || crossOriginFilteredCount > 0 || inactivePageMockCount > 0 || hasMockDiagnostics || opts?.pageId
       ? {
           ...(opts?.pageId ? { pageId: opts.pageId } : {}),
           ...(includeShape ? { includeShape: true } : {}),
+          ...(includeHeaders ? { includeHeaders: true } : {}),
           ...(crossOriginFilteredCount > 0 ? { crossOriginFilteredCount, crossOriginFilteredHosts } : {}),
           ...(inactivePageMockCount > 0 ? { inactivePageMockCount } : {}),
           ...(activeOnCurrent ? { hasActiveMocks: true } : {}),
@@ -346,7 +348,10 @@ export async function runNetworkErrorsTool(
           ...(opts?.pageId ? { pageId: opts.pageId } : {}),
         }
       : undefined;
-  const entriesSource = snap.netErrorEntries?.length ? snap.netErrorEntries : snap.netErrors;
+  const hasStructuredErrors = (snap.netErrorEntries?.length ?? 0) > 0;
+  const entriesSource = hasStructuredErrors || (snap.navigationId ?? 0) > 1
+    ? (snap.netErrorEntries ?? [])
+    : snap.netErrors;
   const out = formatErrorEntriesResult(snap, entriesSource, filter);
   if (args.clear === true) {
     if (wb && tabId) wb.agentClearDebug?.(sessionId, tabId, "network");

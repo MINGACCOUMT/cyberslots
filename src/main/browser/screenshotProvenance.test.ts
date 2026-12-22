@@ -11,12 +11,21 @@ import { join } from "node:path";
 import type { CDPSession, Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const nativeImageState = vi.hoisted(() => ({
+  width: 1280,
+  height: 720,
+  cropRects: [] as Array<{ x: number; y: number; width: number; height: number }>,
+}));
+
 vi.mock("electron", () => ({
   nativeImage: {
     createFromBuffer: () => ({
       isEmpty: () => false,
-      getSize: () => ({ width: 1280, height: 720 }),
-      crop: () => ({ toPNG: () => Buffer.from("cropped-png"), toJPEG: () => Buffer.from("cropped-jpeg") }),
+      getSize: () => ({ width: nativeImageState.width, height: nativeImageState.height }),
+      crop: (rect: { x: number; y: number; width: number; height: number }) => {
+        nativeImageState.cropRects.push(rect);
+        return { toPNG: () => Buffer.from("cropped-png"), toJPEG: () => Buffer.from("cropped-jpeg") };
+      },
       toPNG: () => Buffer.from("reencoded-png"),
     }),
   },
@@ -51,6 +60,9 @@ function makeTmpDir(): string {
 }
 
 afterEach(() => {
+  nativeImageState.width = 1280;
+  nativeImageState.height = 720;
+  nativeImageState.cropRects.length = 0;
   while (tmpDirs.length > 0) {
     rmSync(tmpDirs.pop()!, { recursive: true, force: true });
   }
@@ -304,6 +316,44 @@ describe("webAgentCapture 三级 fromSurface=true 降级阶梯", () => {
       fallbackMethod: "screencast",
       fullPageCompositeFailed: true,
     });
+  });
+
+  it("SHOT-04：fullPage 小数 cssContentSize 统一 ceil，返回帧多 1px 时必须实际 crop 而非原样放行", async () => {
+    // 变异点：encodeCaptureWithClip 恢复 Math.abs(widthDiff)<=1 直接 return → cropRects 为空且输出未裁剪 → 预期红。
+    const dbg = makeFakeDebugger(async (method, params) => {
+      if (method === "Page.getLayoutMetrics") {
+        return { cssContentSize: { width: 1280.2, height: 720.2 } };
+      }
+      if (method === "Page.captureScreenshot") {
+        expect(params.clip).toEqual({ x: 0, y: 0, width: 1281, height: 721, scale: 1 });
+        expect(params.captureBeyondViewport).toBe(true);
+        return { data: Buffer.from("uncropped-full-page").toString("base64") };
+      }
+      return {};
+    });
+    nativeImageState.width = 1282;
+    nativeImageState.height = 721;
+    const { host, diags } = makeCaptureHarness(dbg);
+
+    const out = await captureAgentTabImpl(host, 77, { format: "jpeg", fullPage: true });
+
+    expect(out).toBe(Buffer.from("cropped-jpeg").toString("base64"));
+    expect(nativeImageState.cropRects).toEqual([{ x: 0, y: 0, width: 1281, height: 721 }]);
+    expect(diags[0]).toMatchObject({ ok: true, usedClip: true, captureBeyondViewport: true });
+  });
+
+  it("SHOT-04：0×0 解码帧保留 NO_SURFACE，不被裁剪兜底覆盖成 INVALID_CLIP", async () => {
+    // 变异点：finalizeEncoded catch 固定 recordDiag(false,'INVALID_CLIP') → diagnostics.errorCode 断言红。
+    const dbg = makeFakeDebugger(async (method) => {
+      if (method === "Page.getLayoutMetrics") return { cssContentSize: { width: 100, height: 100 } };
+      if (method === "Page.captureScreenshot") return { data: Buffer.from("zero-frame").toString("base64") };
+      return {};
+    });
+    nativeImageState.width = 0;
+    nativeImageState.height = 0;
+    const { host, diags } = makeCaptureHarness(dbg);
+    await expect(captureAgentTabImpl(host, 77, { format: "png", fullPage: true })).rejects.toThrow("NO_SURFACE");
+    expect(diags[0]).toMatchObject({ ok: false, errorCode: "NO_SURFACE" });
   });
 
   it("宿主处于锁屏态且截图超时 → 跳过 screencast 并抛结构化 HOST_LOCKED", async () => {

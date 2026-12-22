@@ -156,7 +156,7 @@ describe('每会话独立标签页（PageRef 分桶）', () => {
     // B 未 snapshot 就套用 A 的 uid → 桶隔离：按失效引导报错
     const cross = await svc.execute('s2', 'click', { uid: uidA });
     expect(cross.isError).toBe(true);
-    expect(textOf(cross)).toContain('重新调用 snapshot');
+    expect(textOf(cross)).toContain('请先调用 snapshot');
 
     // B 自己 snapshot 拿到自己桶里的 uid
     const snap2 = textOf(await svc.execute('s2', 'snapshot', {}));
@@ -219,7 +219,7 @@ describe('每会话独立标签页（PageRef 分桶）', () => {
     // A 的旧 uid 已失效；调用惰性重建新标签页后按引导报错
     const r = await svc.execute('s1', 'click', { uid: uidA });
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain('重新调用 snapshot');
+    expect(textOf(r)).toContain('请先调用 snapshot');
     expect(newPage).toHaveBeenCalledTimes(3);
     // B 的桶完好
     expect(internals(svc).pages.get('s2')?.page).toBe(pages[1]);

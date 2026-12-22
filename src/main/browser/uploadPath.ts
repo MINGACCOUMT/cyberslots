@@ -177,6 +177,19 @@ export function uploadDeniedText(reason: UploadDenyReason): string {
   }
 }
 
+function authorizedScriptDeniedText(label: string, reason: UploadDenyReason): string {
+  return uploadDeniedText(reason)
+    .replace(/^上传被拒绝：/, `${label} 被拒绝 [${reason}]：`)
+    .replace(/^Upload rejected:/, `${label} rejected [${reason}]:`);
+}
+
+function authorizedScriptTooLargeText(label: string, detailZh: string, detailEn: string): string {
+  return L(
+    `${label} 被拒绝 [file-too-large]：${detailZh}`,
+    `${label} rejected [file-too-large]: ${detailEn}`,
+  );
+}
+
 export interface AuthorizedScriptReadOpts {
   roots: readonly string[];
   guardRules?: FsGuardRule[];
@@ -196,32 +209,33 @@ export function admitAuthorizedScriptFile(
   rawPath: string,
   opts: AuthorizedScriptReadOpts,
 ): { ok: true; realPath: string } | { ok: false; error: string } {
-  const verdict = admitUploadPath(rawPath, {
+  const verdict = admitUploadPath(rawPath.trim(), {
     roots: opts.roots,
     guardRules: opts.guardRules,
   });
   if (!verdict.ok) {
-    return { ok: false, error: uploadDeniedText(verdict.reason) };
+    return { ok: false, error: authorizedScriptDeniedText(opts.label, verdict.reason) };
   }
   let fd: number | undefined;
   try {
     fd = openSync(verdict.realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile()) {
-      return { ok: false, error: uploadDeniedText("not-file") };
+      return { ok: false, error: authorizedScriptDeniedText(opts.label, "not-file") };
     }
     if (st.size > opts.maxBytes) {
       return {
         ok: false,
-        error: L(
-          `${opts.label} 文件体积超过上限（${st.size} > ${opts.maxBytes} 字节）`,
-          `${opts.label} exceeds maximum allowed size (${st.size} > ${opts.maxBytes} bytes)`,
+        error: authorizedScriptTooLargeText(
+          opts.label,
+          `文件体积超过上限（${st.size} > ${opts.maxBytes} 字节），请缩小脚本后重试`,
+          `file exceeds the ${opts.maxBytes}-byte limit (${st.size} bytes); reduce the script size and retry`,
         ),
       };
     }
     return { ok: true, realPath: verdict.realPath };
   } catch {
-    return { ok: false, error: uploadDeniedText("stat-failed") };
+    return { ok: false, error: authorizedScriptDeniedText(opts.label, "stat-failed") };
   } finally {
     if (fd !== undefined) {
       try {
@@ -241,26 +255,27 @@ export function readAuthorizedScriptFile(
   rawPath: string,
   opts: AuthorizedScriptReadOpts,
 ): AuthorizedScriptReadResult {
-  const verdict = admitUploadPath(rawPath, {
+  const verdict = admitUploadPath(rawPath.trim(), {
     roots: opts.roots,
     guardRules: opts.guardRules,
   });
   if (!verdict.ok) {
-    return { ok: false, error: uploadDeniedText(verdict.reason) };
+    return { ok: false, error: authorizedScriptDeniedText(opts.label, verdict.reason) };
   }
   let fd: number | undefined;
   try {
     fd = openSync(verdict.realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile()) {
-      return { ok: false, error: uploadDeniedText("not-file") };
+      return { ok: false, error: authorizedScriptDeniedText(opts.label, "not-file") };
     }
     if (st.size > opts.maxBytes) {
       return {
         ok: false,
-        error: L(
-          `${opts.label} 文件体积超过上限（${st.size} > ${opts.maxBytes} 字节）`,
-          `${opts.label} exceeds maximum allowed size (${st.size} > ${opts.maxBytes} bytes)`,
+        error: authorizedScriptTooLargeText(
+          opts.label,
+          `文件体积超过上限（${st.size} > ${opts.maxBytes} 字节），请缩小脚本后重试`,
+          `file exceeds the ${opts.maxBytes}-byte limit (${st.size} bytes); reduce the script size and retry`,
         ),
       };
     }
@@ -279,9 +294,10 @@ export function readAuthorizedScriptFile(
       if (totalRead > opts.maxBytes) {
         return {
           ok: false,
-          error: L(
-            `${opts.label} 文件体积超过上限（>${opts.maxBytes} 字节）`,
-            `${opts.label} exceeds maximum allowed size (>${opts.maxBytes} bytes)`,
+          error: authorizedScriptTooLargeText(
+            opts.label,
+            `文件体积超过上限（>${opts.maxBytes} 字节），请缩小脚本后重试`,
+            `file exceeds the ${opts.maxBytes}-byte limit; reduce the script size and retry`,
           ),
         };
       }
@@ -289,7 +305,7 @@ export function readAuthorizedScriptFile(
     const text = Buffer.concat(chunks, totalRead).toString("utf8");
     return { ok: true, text, realPath: verdict.realPath };
   } catch {
-    return { ok: false, error: uploadDeniedText("stat-failed") };
+    return { ok: false, error: authorizedScriptDeniedText(opts.label, "stat-failed") };
   } finally {
     if (fd !== undefined) {
       try {

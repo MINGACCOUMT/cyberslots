@@ -35,6 +35,7 @@ import {
   reclaimWebGroupsMemory,
   trimGlobalGroupsNetBodies,
   trimNetLog,
+  type NetCaptureEntry,
   type NetCaptureTab,
 } from './netCapture';
 
@@ -42,7 +43,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function entry(over: Partial<WebNetworkEntry> = {}): WebNetworkEntry {
+function entry(over: Partial<NetCaptureEntry> = {}): NetCaptureEntry {
   return { id: '1', method: 'GET', url: 'https://a.example/', type: 'XHR', reqHeaders: {}, ts: 1, ...over };
 }
 
@@ -841,7 +842,7 @@ describe('collectNetworkBodies · 缓冲优先与失败分类', () => {
     expect(t.netFinished.size).toBe(0);
   });
 
-  it('B1/B-m3 流预算淘汰后 SSE 与 WS 均明确返回 body-dropped 且保留累计 capturedFrames', async () => {
+  it('B1/B-m3 流预算淘汰后 SSE 与 WS 均明确返回 stream-dropped 且保留累计 capturedFrames', async () => {
     const { onNetEventSourceMessage } = await import('./netCapture');
     const t = tab();
     onNetRequest(t, { requestId: 'sse1', type: 'EventSource', request: { method: 'GET', url: 'https://a.example/sse' } }, () => undefined);
@@ -860,8 +861,8 @@ describe('collectNetworkBodies · 缓冲优先与失败分类', () => {
     await onNetFinished(t, { requestId: 'sse1' }, () => undefined);
 
     const droppedOutcomes = await collectNetworkBodies(t, ['sse1', 'wsCum']);
-    expect(droppedOutcomes.get('sse1')).toMatchObject({ code: 'body-dropped' });
-    expect(droppedOutcomes.get('wsCum')).toMatchObject({ code: 'body-dropped' });
+    expect(droppedOutcomes.get('sse1')).toMatchObject({ code: 'stream-dropped' });
+    expect(droppedOutcomes.get('wsCum')).toMatchObject({ code: 'stream-dropped' });
 
     // 被淘汰后又收到 1 帧 → wsCapturedFrameCount 必须是累计 4，而非从 0 重计 1
     onNetWebSocketFrame(t, { requestId: 'wsCum', response: { opcode: 1, payloadData: 'after-evict' } }, 'received', () => undefined);
@@ -1050,6 +1051,8 @@ describe('超大响应自动抓取闸门、agent 预算与内存回收', () => {
     expect(t.netBodyBytes).toBeLessThanOrEqual(AGENT_NET_BODY_BUDGET);
     expect(t.netLog[0]?.body).toBeUndefined();
     expect(t.netLog[0]?.bodyTruncated).toBe(true);
+    expect(t.netLog[0]?.bodyDropReason).toBe('tab-budget');
+    expect(t.netLog[0]?.bodyDropBudgetBytes).toBe(AGENT_NET_BODY_BUDGET);
     expect(t.netLog[3]?.body).toBe(chunk);
   });
 
@@ -1066,16 +1069,28 @@ describe('超大响应自动抓取闸门、agent 预算与内存回收', () => {
     expect(dropOld.droppedEntries).toBeGreaterThanOrEqual(2);
     expect(oldHttp.body).toBeUndefined();
     expect(oldHttp.bodyTruncated).toBe(true);
+    expect(oldHttp.bodyDropReason).toBe('old-document');
+    expect(oldHttp.navigationId).toBe(1);
     expect(currHttp.body).toBe('curr-http-body');
     expect(t.netAgentStreams?.get('old-ws')?.capturedFrames).toBe(1);
     expect(t.netAgentStreams?.get('old-ws')?.frames).toEqual([]);
     expect(t.netAgentStreamBytes).toBe(0);
+    const oldOutcomes = await collectNetworkBodies(t, ['old-http', 'old-ws']);
+    const oldHttpOutcome = oldOutcomes.get('old-http');
+    expect(oldHttpOutcome).toMatchObject({ code: 'old-document' });
+    expect(oldOutcomes.get('old-ws')).toMatchObject({ code: 'old-document' });
+    expect(oldHttpOutcome && 'unavailable' in oldHttpOutcome ? oldHttpOutcome.unavailable : '')
+      .not.toMatch(/8\s*(?:MiB|MB)/);
 
     const full = reclaimTabNetBodies(t);
     expect(full.droppedEntries).toBe(1);
     expect(currHttp.body).toBeUndefined();
+    expect(currHttp.bodyDropReason).toBe('global-pressure');
+    expect(currHttp.navigationId).toBe(2);
     expect(t.netBodyBytes).toBe(0);
     expect(t.netLog).toHaveLength(3);
+    const fullOutcomes = await collectNetworkBodies(t, ['curr-http']);
+    expect(fullOutcomes.get('curr-http')).toMatchObject({ code: 'global-pressure' });
   });
 
   it('trimGlobalGroupsNetBodies：超 24MiB 高水位淘汰至 ≤16MiB，优先保护录制页与当前活跃 tab', () => {

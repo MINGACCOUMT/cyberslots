@@ -33,10 +33,11 @@ import {
   AGENT_NET_BODY_BUDGET, GLOBAL_NET_BODY_BUDGET, GLOBAL_NET_BODY_TARGET, NET_BODY_BUDGET, NET_LOG_CAP,
   appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, dropNetBodiesWhere, redactAndCapPostData,
   trimNetBuffer,
+  type NetBodyDropMetadata,
 } from './netBuffer';
 import { cdpRefOf, entryScope } from './netEntryId';
 import {
-  bodyFailureText, isTextMime, planNetBodyFetch, runNetBodyFetch, shouldAutoFetchBody,
+  bodyFailureText, droppedNetBodyFailure, isTextMime, planNetBodyFetch, runNetBodyFetch, shouldAutoFetchBody,
   type NetBodyFailureCode, type NetBodyFetchOptions, type NetBodyPlanItem,
 } from './netBodyFetch';
 import { wsClosedText, wsFrameErrorText, wsFrameText } from './wsFrameFormat';
@@ -114,8 +115,10 @@ export interface NetTimingInfo {
 }
 
 /** net 采集所需的最小 tab 面（`WebTab` 结构满足它；测试可直造字面量）。 */
+export type NetCaptureEntry = DocumentScoped<WebNetworkEntry> & NetBodyDropMetadata;
+
 export interface NetCaptureTab {
-  netLog: Array<DocumentScoped<WebNetworkEntry>>;
+  netLog: NetCaptureEntry[];
   netMime: Map<string, string>;
   netExtra: Map<string, NetExtraRecord>;
   netSessions: Map<string, string>;
@@ -928,6 +931,8 @@ function appendStreamBody(
       other.dropped = true;
       other.truncated = true;
       candidate.bodyTruncated = true;
+      candidate.bodyDropReason = 'stream-dropped';
+      candidate.bodyDropBudgetBytes = AGENT_STREAM_TAB_BUDGET;
     }
   }
   trimNetLog(tab);
@@ -1019,7 +1024,7 @@ export async function collectNetworkBodies(
     return out;
   }
   const index = new Map(tab.netLog.map((e) => [e.id, e]));
-  const present: WebNetworkEntry[] = [];
+  const present: NetCaptureEntry[] = [];
   const seen = new Set<string>();
   for (const id of ids) {
     if (seen.has(id)) continue;
@@ -1043,7 +1048,8 @@ export async function collectNetworkBodies(
     const lowerType = (e.type ?? '').toLowerCase();
     if (lowerType === 'websocket' || lowerType === 'eventsource') {
       if (agentStream?.dropped || e.bodyTruncated || e.body !== undefined) {
-        out.set(id, { code: 'body-dropped', unavailable: bodyFailureText({ code: 'body-dropped' }) });
+        const failure = droppedNetBodyFailure(e, agentStream?.dropped === true);
+        out.set(id, { code: failure.code, unavailable: bodyFailureText(failure) });
       } else if (e.error) {
         out.set(id, { code: 'request-failed', unavailable: bodyFailureText({ code: 'request-failed', detail: e.error }) });
       } else if (!isFinished(tab, e.id, hopOf(tab, e.id))) {
@@ -1118,7 +1124,12 @@ export async function collectNetworkBodies(
   return out;
 }
 
-function clearStreamEntry(tab: NetCaptureTab, st: NetAgentStreamState, entry?: WebNetworkEntry): number {
+function clearStreamEntry(
+  tab: NetCaptureTab,
+  st: NetAgentStreamState,
+  entry: NetCaptureEntry | undefined,
+  reason: 'old-document' | 'global-pressure',
+): number {
   if (st.frames.length === 0) return 0;
   const reclaimed = st.totalBytes;
   tab.netAgentStreamBytes = Math.max(0, (tab.netAgentStreamBytes ?? 0) - reclaimed);
@@ -1127,7 +1138,11 @@ function clearStreamEntry(tab: NetCaptureTab, st: NetAgentStreamState, entry?: W
   st.retainedDataFrames = 0;
   st.dropped = true;
   st.truncated = true;
-  if (entry) entry.bodyTruncated = true;
+  if (entry) {
+    entry.bodyTruncated = true;
+    entry.bodyDropReason = reason;
+    entry.bodyDropBudgetBytes = undefined;
+  }
   return reclaimed;
 }
 
@@ -1140,6 +1155,7 @@ export function dropPreviousDocumentNetBodies(
     tab.netLog,
     tab.netBodyBytes,
     (e) => isPreviousDocument(e as DocumentScoped<WebNetworkEntry>, currentNavigationId),
+    'old-document',
   );
   tab.netBodyBytes = bodyDrop.bodyBytes;
   let reclaimedStreamBytes = 0;
@@ -1147,7 +1163,7 @@ export function dropPreviousDocumentNetBodies(
     for (const e of tab.netLog) {
       if (!isPreviousDocument(e, currentNavigationId)) continue;
       const st = tab.netAgentStreams.get(e.id);
-      if (st) reclaimedStreamBytes += clearStreamEntry(tab, st, e);
+      if (st) reclaimedStreamBytes += clearStreamEntry(tab, st, e, 'old-document');
     }
   }
   return {
@@ -1161,13 +1177,13 @@ export function dropPreviousDocumentNetBodies(
 export function reclaimTabNetBodies(
   tab: NetCaptureTab,
 ): { droppedEntries: number; reclaimedBodyBytes: number; reclaimedStreamBytes: number } {
-  const bodyDrop = dropNetBodiesWhere(tab.netLog, tab.netBodyBytes, () => true);
+  const bodyDrop = dropNetBodiesWhere(tab.netLog, tab.netBodyBytes, () => true, 'global-pressure');
   tab.netBodyBytes = bodyDrop.bodyBytes;
   let reclaimedStreamBytes = 0;
   if (tab.netAgentStreams && tab.netAgentStreams.size > 0) {
     const byId = new Map(tab.netLog.map((e) => [e.id, e]));
     for (const [id, st] of tab.netAgentStreams) {
-      reclaimedStreamBytes += clearStreamEntry(tab, st, byId.get(id));
+      reclaimedStreamBytes += clearStreamEntry(tab, st, byId.get(id), 'global-pressure');
     }
   }
   tab.netAgentStreamBytes = 0;

@@ -16,7 +16,7 @@ vi.mock("../log/logger", () => ({
 import type { WebBrowserService } from "../webbrowser/WebBrowserService";
 import { FakePage } from "./__fixtures__/fakePage";
 import type { PageRef } from "./pageRef";
-import { runClearConsoleTool, runConsoleErrorsTool, runConsoleTool, type ConsoleToolHost } from "./consoleTool";
+import { readRecentConsoleSummary, runClearConsoleTool, runConsoleErrorsTool, runConsoleTool, type ConsoleToolHost } from "./consoleTool";
 
 function baseSnapshot(): Record<string, unknown> {
   return {
@@ -178,8 +178,21 @@ describe("runConsoleErrorsTool 四态出口", () => {
     const result = await runConsoleErrorsTool(host, "s1", ref, page);
     expect(result.isError).toBeUndefined();
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-    const payload = JSON.parse(text) as { count: number; entries: string[] };
+    const payload = JSON.parse(text) as {
+      count: number;
+      entries: string[];
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: unknown;
+    };
     expect(payload.count).toBe(1);
+    expect(payload.entryDetails).toEqual([{
+      text: "console boom",
+      ts: 0,
+      sourceKind: "unknown",
+      navigationId: 0,
+      fromPreviousDocument: false,
+    }]);
+    expect(payload.items).toBeUndefined();
     expect(payload.entries).toEqual(["console boom"]);
     expect(spillSpy).not.toHaveBeenCalled();
   });
@@ -213,11 +226,19 @@ describe("runConsoleErrorsTool 四态出口", () => {
       count: number;
       nextSince: number;
       entries: string[];
-      items: Array<{ text: string; ts: number }>;
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
     };
     expect(parsed.count).toBe(1);
-    expect(parsed.entries).toEqual(["new err"]);
+    expect(parsed.entryDetails).toEqual([{
+      text: "new err",
+      ts: 300,
+      sourceKind: "unknown",
+      navigationId: 0,
+      fromPreviousDocument: false,
+    }]);
     expect(parsed.items).toEqual([{ text: "new err", ts: 300 }]);
+    expect(parsed.entries).toEqual(["new err"]);
     expect(parsed.nextSince).toBe(300);
     expect(clearSpy).toHaveBeenCalledWith("s1", "tab-1", "console");
 
@@ -294,5 +315,82 @@ describe("runConsoleErrorsTool 四态出口", () => {
     const errRes = await runConsoleErrorsTool(host, "s1", ref, page, { clear: true }, { expectedOrigin: "https://a.example" });
     expect(errRes.isError).toBe(true);
     expect(clearSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("console 默认窗口与文档隔离", () => {
+  it("get_console 默认 100 条时显式返回 total/returned/omitted/truncated", async () => {
+    // 变异点：仍只返回 count、或默认 slice 静默截断 → 四个分页字段断言红。
+    const { page, ref } = pageAndRef();
+    const { host } = makeHost({
+      snapshot: async () => ({
+        url: "https://a.example/",
+        title: "t",
+        navigationId: 1,
+        console: Array.from({ length: 101 }, (_, i) => ({ id: i, level: "info", text: `line-${i}`, ts: i + 1, navigationId: 1 })),
+        consoleErrors: [],
+      }),
+    });
+    const result = await runConsoleTool(host, "s1", ref, page, {});
+    const payload = JSON.parse((result.content[0] as { text: string }).text) as {
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
+      entries: Array<{ id: number }>;
+    };
+    expect(payload).toMatchObject({ total: 101, returned: 100, omitted: 1, truncated: true });
+    expect(payload.entries[0]?.id).toBe(1);
+    expect(payload.entries.at(-1)?.id).toBe(100);
+
+    const resolvedResult = await runConsoleTool(host, "s1", ref, page, { resolveSourceMaps: true });
+    const resolved = JSON.parse((resolvedResult.content[0] as { text: string }).text) as {
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
+    };
+    expect(resolved).toMatchObject({ total: 101, returned: 100, omitted: 1, truncated: true });
+  });
+
+  it("navigationId>1 且结构化错误缓冲为空时绝不回落 legacy consoleErrors", async () => {
+    // 变异点：恢复 `entries?.length ? entries : consoleErrors` → stale legacy 会出现在当前文档，断言红。
+    const { page, ref } = pageAndRef();
+    let navigationId = 2;
+    const { host } = makeHost({
+      snapshot: async () => ({
+        url: "https://a.example/",
+        title: "t",
+        navigationId,
+        console: [],
+        consoleErrors: ["stale legacy"],
+        consoleErrorEntries: [],
+      }),
+    });
+    const current = await runConsoleErrorsTool(host, "s1", ref, page, { includePreviousDocument: true });
+    expect(JSON.parse((current.content[0] as { text: string }).text)).toMatchObject({ count: 0, entries: [] });
+
+    navigationId = 1;
+    const firstDocument = await runConsoleErrorsTool(host, "s1", ref, page, {});
+    expect(JSON.parse((firstDocument.content[0] as { text: string }).text)).toMatchObject({ count: 1, entries: ["stale legacy"] });
+  });
+
+  it("readRecentConsoleSummary 只投影当前 navigationId，不混入上一文档错误", async () => {
+    // 变异点：直接 snap.console.slice(-limit) → old document 也进入超时诊断，断言红。
+    const { page, ref } = pageAndRef();
+    const { host } = makeHost({
+      snapshot: async () => ({
+        url: "https://a.example/",
+        title: "t",
+        navigationId: 2,
+        console: [
+          { id: 1, level: "error", text: "old document", ts: 1, navigationId: 1 },
+          { id: 2, level: "error", text: "current document", ts: 2, navigationId: 2 },
+        ],
+        consoleErrors: [],
+      }),
+    });
+    const summary = await readRecentConsoleSummary(host, "s1", ref, page);
+    expect(summary?.map((entry) => entry.text)).toEqual(["current document"]);
   });
 });

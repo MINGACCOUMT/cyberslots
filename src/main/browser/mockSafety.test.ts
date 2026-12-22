@@ -12,7 +12,8 @@ vi.mock("../log/logger", () => ({
 
 import { FakePage } from "./__fixtures__/fakePage";
 import { fakeRoute } from "./__fixtures__/fakeRoute";
-import { validateMockRouteArgs, type MockRouteBucket } from "./mockRouteSpec";
+import { validateMockRouteArgs, mockRuleSpecificity, type MockRouteBucket } from "./mockRouteSpec";
+import { detectShadowedMockRules, isMockRuleActiveOnCurrentPage } from "./mockSafety";
 import {
   clearMockRoutes,
   earlyMockToolResult,
@@ -177,6 +178,86 @@ describe("mockSafety — 未命中写保护 / method 偏差 / priority / 规则�
       likelyShadowed: true,
     });
     expect(listJson.mocks.find((m) => m.ruleId === "fallback-other")?.shadowedBy).toBeUndefined();
+  });
+
+  it("活跃判定严格要求 active===true + enabled + runtimeAttached + currentPage", async () => {
+    // 变异点：恢复 active!==false / 不查 runtime → detached 与 active=undefined 会误判 true，断言红。
+    const { page, ref } = harness("active-helper");
+    await runMockTool("s1", ref, page, "mock_route", { ruleId: "active", urlPattern: "/api", body: "ok" }, () => true);
+    const entry = ref.mockRoutes![0]!;
+    expect(isMockRuleActiveOnCurrentPage(ref, entry, page)).toBe(true);
+    entry.enabled = false;
+    expect(isMockRuleActiveOnCurrentPage(ref, entry, page)).toBe(false);
+    entry.enabled = true;
+    entry.active = undefined as unknown as boolean;
+    expect(isMockRuleActiveOnCurrentPage(ref, entry, page)).toBe(false);
+    entry.active = true;
+    ref.mockRuntimes = undefined;
+    expect(isMockRuleActiveOnCurrentPage(ref, entry, page)).toBe(false);
+    expect(detectShadowedMockRules([entry], mockRuleSpecificity, ref, page).size).toBe(0);
+  });
+
+  it("networkTool 与 list_mocks 共用 runtimeAttached 活跃判定", async () => {
+    // 变异点：networkTool 恢复只看 active/enabled/scope → 摘掉 runtime 后第二条仍误报 unmatched。
+    const { page, ref } = harness("network-active-helper");
+    await runMockTool("s1", ref, page, "mock_route", { ruleId: "active", urlPattern: "/api", body: "ok" }, () => true);
+    // 隔离 activeMock 判定与 unmatchedPolicy 标记：本例只让“存在生效规则”驱动 unmatched。
+    ref.mockUnmatchedPolicy = undefined;
+    const host = {
+      payloadSpill: { spillPayloadResult: (_sid: string, _tool: string, text: string) => text } as never,
+      builtinWebBrowser: () => ({
+        agentDebugSnapshot: async () => ({
+          url: "https://example.com/",
+          title: "t",
+          navigationId: 1,
+          network: [{ id: "n1", method: "GET", url: "https://example.com/other", type: "XHR", status: 200, reqHeaders: {}, resHeaders: {}, ts: 1, navigationId: 1 }],
+          netErrors: [],
+        }),
+      }) as never,
+      builtinTabIdForPage: async () => "tab-1",
+    };
+    const attached = JSON.parse(textOf(await runNetworkTool(host, "s1", ref as never, page, {}))) as {
+      entries: Array<{ unmatched?: boolean }>;
+    };
+    expect(attached.entries[0]?.unmatched).toBe(true);
+    expect(JSON.parse(textOf(listMockRoutes(ref))).mocks[0].active).toBe(true);
+
+    ref.mockRuntimes = undefined;
+    const detached = JSON.parse(textOf(await runNetworkTool(host, "s1", ref as never, page, {}))) as {
+      entries: Array<{ unmatched?: boolean }>;
+    };
+    expect(detached.entries[0]?.unmatched).toBeUndefined();
+    expect(JSON.parse(textOf(listMockRoutes(ref))).mocks[0].active).toBe(false);
+  });
+
+  it("page winner 可在当前页遮蔽 session loser，warnings 明确 page scope；detached 规则不参与", async () => {
+    // 变异点：scopeOverlap 仍要求 loser.scope!=='session' → session-low 不会出现 shadow 警告；
+    // 不校验 runtime → 最后的 detached detect 会错误返回 1 条。
+    const { page, ref } = harness("page-shadows-session");
+    await runMockTool(
+      "s1", ref, page, "mock_route",
+      { ruleId: "session-low", scope: "session", urlPattern: "/api/*", priority: 0, body: "session" },
+      () => true,
+    );
+    const registered = await runMockTool(
+      "s1", ref, page, "mock_route",
+      { ruleId: "page-high", scope: "page", urlPattern: "/api/*", priority: 10, body: "page" },
+      () => true,
+    );
+    const receipt = JSON.parse(textOf(registered)) as {
+      warnings?: Array<{ ruleId: string; shadowedBy: string; scope: string; reason: string }>;
+    };
+    expect(receipt.warnings).toContainEqual(expect.objectContaining({
+      ruleId: "session-low",
+      shadowedBy: "page-high",
+      scope: "page",
+    }));
+    expect(receipt.warnings?.[0]?.reason).toContain("scope='page'");
+    const listed = JSON.parse(textOf(listMockRoutes(ref))) as {
+      mocks: Array<{ ruleId: string; shadowedBy?: string; shadowReason?: string }>;
+    };
+    expect(listed.mocks.find((mock) => mock.ruleId === "session-low")).toMatchObject({ shadowedBy: "page-high" });
+    expect(detectShadowedMockRules(ref.mockRoutes ?? [], mockRuleSpecificity, {}, page).size).toBe(0);
   });
 
   it("切页保留 unmatchedPolicy、通过 mocksLost 回报失效页级规则，且 clear_mocks 全清可复位防护", async () => {

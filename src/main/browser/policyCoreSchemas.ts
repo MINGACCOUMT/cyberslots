@@ -96,6 +96,10 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
         initScript: { type: "string" },
         initScriptPath: { type: "string" },
         persistInitScript: { type: "boolean" },
+        certificateFingerprint: {
+          type: "string",
+          description: "Trust reported fingerprint for this https origin/tab (approval; session only).",
+        },
         ...DIALOG_ACTION_PROPS,
       },
       anyOf: [{ required: ["url"] }, { required: ["html"] }],
@@ -137,10 +141,11 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
     name: "find",
     tier: "read",
     description:
-      "Search latest snapshot by substring/regex with ±3 lines context and path breadcrumbs. Prefer over full snapshot.",
+      "Search latest snapshot with ±3 lines context and breadcrumbs. Auto-snapshots if needed; pageId selects the tab.",
     inputSchema: {
       type: "object",
       properties: {
+        pageId: PAGE_ID_GUARD_PROP,
         query: { type: "string" },
         regex: { type: "boolean" },
       },
@@ -228,14 +233,34 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
   {
     name: "go_back",
     tier: "write",
-    description: "Navigate back in page history.",
-    inputSchema: { type: "object", properties: { pageId: PAGE_ID_GUARD_PROP, ...DIALOG_ACTION_PROPS } },
+    description: "Back in history; supports initScript.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: PAGE_ID_GUARD_PROP,
+        waitUntil: NAV_WAIT_UNTIL_PROP,
+        initScript: { type: "string" },
+        initScriptPath: { type: "string" },
+        persistInitScript: { type: "boolean" },
+        ...DIALOG_ACTION_PROPS,
+      },
+    },
   },
   {
     name: "go_forward",
     tier: "write",
-    description: "Navigate forward in page history.",
-    inputSchema: { type: "object", properties: { pageId: PAGE_ID_GUARD_PROP, ...DIALOG_ACTION_PROPS } },
+    description: "Forward in history; supports initScript.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: PAGE_ID_GUARD_PROP,
+        waitUntil: NAV_WAIT_UNTIL_PROP,
+        initScript: { type: "string" },
+        initScriptPath: { type: "string" },
+        persistInitScript: { type: "boolean" },
+        ...DIALOG_ACTION_PROPS,
+      },
+    },
   },
   {
     name: "reload",
@@ -266,7 +291,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
         html: STATIC_HTML_PROP,
         waitUntil: NAV_WAIT_UNTIL_PROP,
         foreground: { type: "boolean" },
-        keepAlive: { type: "boolean", description: "Survive turn end." },
+        keepAlive: { type: "boolean", description: "Preserve across turns/LRU; release/restart reclaim." },
         initScript: { type: "string" },
         initScriptPath: { type: "string" },
         persistInitScript: { type: "boolean" },
@@ -436,14 +461,14 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
     name: "take_screenshot",
     tier: "read",
     description:
-      "Capture page/element/clip screenshot (with surface diagnostics; optional filePath).",
+      "Capture screenshot; returns surface/provenance/md5, blank/stale flags, dimensions and CSS/image scale.",
     inputSchema: {
       type: "object",
       properties: {
         pageId: PAGE_ID_GUARD_PROP,
         format: { type: "string", enum: ["png", "jpeg", "webp"], description: "Format (default jpeg)." },
         quality: { type: "number", description: "Quality 0-100 (jpeg/webp)." },
-        fullPage: { type: "boolean", description: "Full page." },
+        fullPage: { type: "boolean" },
         uid: UID_PROP,
         filePath: { type: "string", description: "Authorized save path." },
         clip: {
@@ -458,14 +483,13 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
           },
           required: ["x", "y", "width", "height"],
         },
-        captureBeyondViewport: { type: "boolean", description: "Capture beyond viewport." },
+        captureBeyondViewport: { type: "boolean" },
         fromSurface: { type: "boolean", description: "Default true; hidden tabs forbid false." },
-        scale: { type: "number", description: "Downscale factor in (0,1]." },
-        waitForAnimations: { type: "boolean", description: "Wait finite animations before capture." },
-        stabilize: { type: "boolean", description: "Pause CSS animations/carets during capture." },
+        scale: { type: "number" },
+        waitForAnimations: { type: "boolean" },
+        stabilize: { type: "boolean" },
         samplePoints: {
           type: "array",
-          description: "Sample native pixels at image coords [{x,y}].",
           items: {
             type: "object",
             properties: {
@@ -495,7 +519,6 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
         ignoreAntialiasing: { type: "boolean" },
         mask: {
           type: "array",
-          description: "Ignored regions (each: uid, selector, or clip).",
           items: {
             type: "object",
             properties: {
@@ -515,7 +538,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
           },
         },
         stabilize: { type: "boolean" },
-        fullPage: { type: "boolean", description: "Full page." },
+        fullPage: { type: "boolean" },
         clip: {
           type: "object",
           description: "Clip rect matching baseline.",
@@ -555,8 +578,8 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
         scriptPath: { type: "string", description: "Authorized JS file path." },
         frameSelector: { type: "string", description: "Target iframe selector." },
         afterNavigate: { type: "string", enum: ["return", "wait"], description: "Post-nav handling." },
-        resultOffset: { type: "integer", minimum: 0, description: "Result char offset." },
-        resultLimit: { type: "integer", minimum: 1, maximum: 16000, description: "Max slice chars." },
+        resultOffset: { type: "integer", minimum: 0 },
+        resultLimit: { type: "integer", minimum: 1, maximum: 16000 },
         allowNavigation: { type: "boolean" },
         timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
         args: {
@@ -647,7 +670,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
   {
     name: "get_network",
     tier: "inspect",
-    description: "Read network log (default 100, max 1000).",
+    description: "Read network log; request postData is redacted, response bodies need approval/whitelist; headers opt-in.",
     inputSchema: {
       type: "object",
       properties: {
@@ -667,6 +690,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
           type: "boolean",
           description: "Key/type shapes only (no raw values; inspect-tier).",
         },
+        includeHeaders: { type: "boolean" },
         requestId: { type: "string", description: "Filter single request id." },
         responseFilePath: { type: "string", description: "Authorized path to write response body." },
         clear: { type: "boolean" },
@@ -677,7 +701,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
     name: "get_storage",
     tier: "inspect",
     description:
-      "Read localStorage/sessionStorage/cookies/IndexedDB keys & sizes; values=true requires keys[] or prefix (+dbName+storeName for indexeddb).",
+      "Read storage keys/sizes; values=true needs keys[] or prefix (+dbName+storeName for indexeddb).",
     inputSchema: {
       type: "object",
       properties: {
@@ -722,7 +746,7 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
     name: "mock_route",
     tier: "write",
     description:
-      "Intercept HTTP (priority/specificity/LIFO; static/seq/hold/fetchReal; <=1MiB/step, 8MiB/session).",
+      "Intercept HTTP (priority/specificity/LIFO; static/seq/hold/fetchReal; 1MiB/step, 8MiB/session).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -753,26 +777,24 @@ export const CORE_INLINE_TOOL_DEFS: BrowserToolDef[] = [
           type: "array",
           minItems: 1,
           maxItems: MOCK_ROUTE_LIMITS.sequenceMaxLength,
-          description: "Steps (last repeats).",
           items: { type: "object", additionalProperties: false, properties: MOCK_SEQUENCE_STEP_PROPERTIES },
         },
         batch: {
           type: "array",
           minItems: 1,
           maxItems: MOCK_ROUTE_LIMITS.batchMaxLength,
-          description: "Rules list (no batch/waitForHit/top fields).",
           items: {
             oneOf: [{ type: "object", properties: { urlPattern: { type: "string" } }, required: ["urlPattern"] }],
           },
         },
-        scope: { type: "string", enum: ["page", "session"] },
+        scope: { type: "string", enum: ["page", "session"], description: "page=current tab only; session=cross-tab." },
         unmatchedPolicy: {
           type: "string",
           enum: ["passthrough", "block-writes", "block-api"],
           description: "Unmatched guard (default 'block-writes' with mocks).",
         },
-        waitForHit: { type: "boolean", description: "Wait 1st hit." },
-        timeoutMs: { type: "integer", minimum: 1, maximum: 60000, description: "waitForHit ms (10000)." },
+        waitForHit: { type: "boolean" },
+        timeoutMs: { type: "integer", minimum: 1, maximum: 60000 },
       },
       anyOf: [{ required: ["urlPattern"] }, { required: ["batch"] }, { required: ["unmatchedPolicy"] }],
     },

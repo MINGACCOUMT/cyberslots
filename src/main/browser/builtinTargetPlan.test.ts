@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  formatBuiltinNewPageError,
   isBlankBuiltinUrl,
   planBuiltinTarget,
   prefersAgentTabOnFirstBind,
@@ -337,5 +338,27 @@ describe("builtinTargetPlan", () => {
         }),
       ).toMatchObject({ kind: "existing", reuseBound: true, target: { tabId: "agent-1" } });
     }
+  });
+
+  it("quota 已满但真实失败为视图/初始化时保留精确错误（变异点：remaining<=0 抢先归类 TAB_LIMIT → 红）", () => {
+    const base = {
+      current: 20,
+      limit: 20,
+      remaining: 0,
+      agentCount: 2,
+      userCount: 18,
+    };
+    expect(formatBuiltinNewPageError({
+      ...base,
+      lastFailure: { reason: "view-unavailable", current: 20, limit: 20, agentCount: 2, userCount: 18 },
+    })).toContain("VIEW_UNAVAILABLE");
+    expect(formatBuiltinNewPageError({
+      ...base,
+      lastFailure: { reason: "init-failed", current: 20, limit: 20, agentCount: 2, userCount: 18 },
+    })).toContain("TAB_INIT_FAILED");
+    expect(formatBuiltinNewPageError({
+      ...base,
+      lastFailure: { reason: "tab-limit", current: 20, limit: 20, agentCount: 2, userCount: 18 },
+    })).toContain("TAB_LIMIT_REACHED");
   });
 });

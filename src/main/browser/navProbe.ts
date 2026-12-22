@@ -171,7 +171,7 @@ export async function gotoResolvingLostLifecycle(
     ]);
     if (settled) break;
     const elapsed = Date.now() - startedAt;
-    if (waitUntil === "networkidle" && elapsed < Math.min(timeoutMs, 3_000)) {
+    if (waitUntil === "networkidle") {
       continue;
     }
     if (isSpecial) {
@@ -223,7 +223,7 @@ export async function reloadResolvingLostLifecycle(
     ]);
     if (settled) break;
     const elapsed = Date.now() - startedAt;
-    if (waitUntil === "networkidle" && elapsed < Math.min(timeoutMs, 3_000)) {
+    if (waitUntil === "networkidle") {
       continue;
     }
     if (isSpecial) {
@@ -298,6 +298,7 @@ export async function historyNavResolvingLostLifecycle(
     ]);
     if (settled) break;
     const elapsed = Date.now() - startedAt;
+    if (waitUntil === "networkidle") continue;
     if (await probeHistoryNavReady(page, beforeUrl, elapsed, waitUntil)) {
       navPromise.catch(() => undefined);
       return;
@@ -477,6 +478,8 @@ export interface NavOrReloadHost {
   getCdp: (p: Page) => Promise<CDPSession>;
   getDroppedMocks?: () => readonly string[];
   clearSnapshotCaches?: () => void;
+  /** 错误页 reload 的原目标（优先 pendingUrl，回退 lastValidUrl）；仅允许安全导航协议。 */
+  recoveryUrl?: string;
 }
 
 export function degradedNavErrorResult(
@@ -487,12 +490,19 @@ export function degradedNavErrorResult(
   return textResult(
     JSON.stringify({
       errorCode: "DEGRADED_PAGE",
+      degraded: true,
+      recoverable: true,
+      statePreserved: false,
       ...(pageId ? { pageId } : {}),
       url: redactedUrl,
       ...(requestedUrl ? { requestedUrl: sanitizeTargetUrl(requestedUrl) } : {}),
       error: L(
         "导航落入浏览器错误页（chrome-error://），目标页面不可用",
         "Navigation landed on a browser error page (chrome-error://); target page is unavailable",
+      ),
+      hint: L(
+        "该标签页可恢复：用 navigate_page 导航到有效 URL；reload 会在记录了原目标时重试原目标，无需关闭并重建标签页。",
+        "This tab is recoverable: call navigate_page with a valid URL; reload retries the recorded target when available. You do not need to close and recreate the tab.",
       ),
     }),
     true,
@@ -560,11 +570,18 @@ export async function runNavOrReloadAction(
     preNavLoaderId = await readMainFrameLoaderId(h.getCdp, page);
   }
   const marker = params.initScript ? nextNavInitMarker() : undefined;
+  let recoveredFromErrorPage = false;
   try {
     await h.scopedRun(() =>
       h.withEnhancements(marker, async () => {
         if (params.kind === "reload") {
-          await reloadResolvingLostLifecycle(page, params.timeoutMs, effectiveWaitUntil);
+          const currentUrl = typeof page.url === "function" ? page.url() : "";
+          if (/^chrome-error:\/\//i.test(currentUrl) && h.recoveryUrl && isAllowedNavUrl(h.recoveryUrl)) {
+            recoveredFromErrorPage = true;
+            await gotoResolvingLostLifecycle(page, h.recoveryUrl, params.timeoutMs, effectiveWaitUntil);
+          } else {
+            await reloadResolvingLostLifecycle(page, params.timeoutMs, effectiveWaitUntil);
+          }
           return;
         }
         if (html) {
@@ -617,7 +634,7 @@ export async function runNavOrReloadAction(
       return degradedNavErrorResult(
         h.pageId,
         sanitizeTargetUrl(curUrl),
-        params.kind === "navigate" ? url : undefined,
+        params.kind === "navigate" ? url : h.recoveryUrl,
       );
     }
     throw navErr;
@@ -657,7 +674,7 @@ export async function runNavOrReloadAction(
     return degradedNavErrorResult(
       h.pageId,
       postNav.redactedUrl,
-      params.kind === "navigate" ? url : undefined,
+      params.kind === "navigate" ? url : h.recoveryUrl,
     );
   }
   const pageIdNote = h.pageId ? ` pageId=${h.pageId}` : "";
@@ -683,8 +700,8 @@ export async function runNavOrReloadAction(
   const confirmBody =
     params.kind === "reload"
       ? L(
-          `已刷新 ${postNav.redactedUrl}（${title}）${pageIdNote}${markerNote}${mocksLostNote}`,
-          `Reloaded ${postNav.redactedUrl} (${title})${pageIdNote}${markerNote}${mocksLostNote}`,
+          `已刷新 ${postNav.redactedUrl}（${title}）${pageIdNote}${markerNote}${mocksLostNote}${recoveredFromErrorPage ? " [recoveredFromErrorPage=true]" : ""}`,
+          `Reloaded ${postNav.redactedUrl} (${title})${pageIdNote}${markerNote}${mocksLostNote}${recoveredFromErrorPage ? " [recoveredFromErrorPage=true]" : ""}`,
         )
       : L(
           `已导航到 ${postNav.redactedUrl}（${title}）${pageIdNote}${markerNote}${mocksLostNote}${replacedNote}`,

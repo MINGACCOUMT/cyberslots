@@ -43,6 +43,7 @@ import {
 } from "./hostTypes";
 import { withNavEnhancements } from "./frameTools";
 import { dismissPendingDialog } from "./inputTools";
+import { isMockRuleActiveOnCurrentPage } from "./mockSafety";
 import { clearSnapshotCaches, setPinnedPageViewport } from "./pageRuntime";
 import type { PageRef } from "./pageRef";
 import { staleSessionResult as staleResult, textResult, type PageToolResult } from "./toolResult";
@@ -148,7 +149,7 @@ export interface PageToolHost {
 
 function droppedPageScopedMockIds(ref: PageRef): string[] {
   return (ref.mockRoutes ?? [])
-    .filter((e) => e.active && e.enabled && e.scope !== "session")
+    .filter((entry) => isMockRuleActiveOnCurrentPage(ref, entry, ref.page))
     .map((e) => e.id);
 }
 
@@ -500,6 +501,7 @@ export async function runSelectPage(
   sessionId: string,
   args: Record<string, unknown>,
   guard: PageExecutionGuard = NO_GUARD,
+  options?: { preserveOwnedPage?: boolean },
 ): Promise<PageToolResult> {
   if (isBuiltinHost(host.host) && !host.settings.get().browserUse.agentTabs)
     return textResult(
@@ -577,6 +579,8 @@ export async function runSelectPage(
     if (!guard.alive(ref)) return staleResult();
     const oldPage = ref.page;
     const oldOwns = ref.ownsPage;
+    // 显式 select_page 保留旧清理语义；动作参数 pageId 的隐式绑定绝不销毁旧自建页。
+    const preserveOwnedPage = options?.preserveOwnedPage === true;
     // 先绑定新页（归属冲突会抛错，旧页保持原样），成功后再关本会话旧自建页；
     // 用户原有标签与隔离上下文页均不因切换而被误关。
     const keepOldForIso =
@@ -585,7 +589,7 @@ export async function runSelectPage(
         Boolean(ref.isolatedContextOfPage?.has(page)));
     host.bindRefPage(sessionId, ref, page, rec.ownsPage);
     await host.syncSessionMocksToPage?.(ref, page);
-    if (oldPage && !oldPage.isClosed() && oldOwns && !keepOldForIso) {
+    if (oldPage && !oldPage.isClosed() && oldOwns && !keepOldForIso && !preserveOwnedPage) {
       if (!guard.alive(ref)) return staleResult();
       await oldPage.close().catch(() => undefined);
     }
@@ -871,13 +875,17 @@ async function runBuiltinNewPage(
   const mockNote = pageScopedMockDropSuffix(droppedMockIds);
   const root = host.sessionInfo?.(sessionId)?.root ?? "";
   const isolatedSpec = parseIsolatedContextArg(args.isolatedContext);
+  const newTabOpts = {
+    ...(isolatedSpec !== undefined ? { isolatedContext: isolatedSpec } : {}),
+    ...(args.keepAlive === true ? { keepAlive: true } : {}),
+  };
   const created = await agentNewTabWithCleanup(
     host.host,
     sessionId,
     root,
     tabEnsureTimeoutMs,
     L("内置浏览器 agent tab 创建超时", "Built-in browser agent tab creation timed out"),
-    isolatedSpec !== undefined ? { isolatedContext: isolatedSpec } : undefined,
+    Object.keys(newTabOpts).length > 0 ? newTabOpts : undefined,
   );
   if (!created)
     return textResult(formatBuiltinNewPageError(host.host.agentTabQuota?.(sessionId)), true);
@@ -1009,7 +1017,7 @@ async function runBuiltinNewPage(
   const safePageUrl = redactUrlForTool(page.url());
   const keepNote =
     args.keepAlive === true
-      ? L(" [keepAlive=true；跨回合保留]", " [keepAlive=true; preserved across turns]")
+      ? L(" [keepAlive=true；跨回合与 LRU 冻结保留，releaseSession/重启仍回收]", " [keepAlive=true; preserved across turns and LRU freezing; releaseSession/restart still reclaim]")
       : "";
   return textResult(
     truncate(

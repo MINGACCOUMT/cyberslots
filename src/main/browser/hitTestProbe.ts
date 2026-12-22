@@ -191,13 +191,58 @@ export function formatClickHitEcho(
   hitResult: HitTestResult | undefined,
   cssX: number,
   cssY: number,
-  space: "shot" | "css",
+  sourceSpace: "shot" | "css",
+  action: "click" | "hover" = "click",
 ): string {
-  if (!hitResult) return "";
-  const overlayWarn = hitResult.isOverlay
+  const unavailableWarn = !hitResult
+    ? L(` [warning: hit-test unavailable; ${action} was not hit-verified]`, ` [warning: hit-test unavailable; ${action} was not hit-verified]`)
+    : "";
+  const overlayWarn = hitResult?.isOverlay
     ? L(" [warning: hit overlay/backdrop]", " [warning: hit overlay/backdrop]")
     : "";
-  return ` [hit=${hitResult.hit} css=(${Math.round(cssX)},${Math.round(cssY)}) space=${space}]${overlayWarn}`;
+  const hit = hitResult?.hit ?? "UNAVAILABLE";
+  return ` [hit=${hit} css=(${Math.round(cssX)},${Math.round(cssY)}) space=css sourceSpace=${sourceSpace}]${unavailableWarn}${overlayWarn}`;
+}
+
+export interface CssViewportSize {
+  width: number;
+  height: number;
+}
+
+/** 顶层 CSS 视口探针，可供 click/hover 等坐标动作复用；鼠标坐标不转换成帧 local。 */
+export async function probeTopLevelCssViewport(page: Page): Promise<CssViewportSize | undefined> {
+  const probed = await withTimeout(
+    invokePageFn<unknown>(page, "() => ({ width: window.innerWidth, height: window.innerHeight })"),
+    1_500,
+    "",
+  ).catch(() => undefined);
+  if (probed && typeof probed === "object") {
+    const rec = probed as { width?: unknown; height?: unknown };
+    if (typeof rec.width === "number" && typeof rec.height === "number") {
+      return { width: rec.width, height: rec.height };
+    }
+  }
+  const fallback = typeof page.viewportSize === "function" ? page.viewportSize() : null;
+  return fallback ? { width: fallback.width, height: fallback.height } : undefined;
+}
+
+function buildClickViewportError(
+  reason: "invalid-coordinates" | "viewport-unavailable" | "zero-viewport" | "outside-viewport",
+  point: { x: number; y: number },
+  viewport?: CssViewportSize,
+): string {
+  return JSON.stringify({
+    ok: false,
+    errorCode: "INVALID_CLICK_COORDINATES",
+    reason,
+    cssPoint: point,
+    space: "css",
+    ...(viewport ? { viewport } : {}),
+    error: L(
+      `点击坐标校验失败（${reason}）；请提供有限坐标并在非零视口内点击，必要时先 show_page / set_viewport`,
+      `Click coordinate validation failed (${reason}); use finite coordinates inside a non-zero viewport, and call show_page / set_viewport if needed`,
+    ),
+  });
 }
 
 export interface ClickAtToolHost {
@@ -229,7 +274,7 @@ export async function runClickAtTool(
     typeof args.expectSelector === "string" && args.expectSelector.trim()
       ? args.expectSelector.trim()
       : undefined;
-  const space = args.space === "css" ? "css" : "shot";
+  const sourceSpace = args.space === "css" ? "css" : "shot";
   const pageId = h.pageIdOf(page);
   const scope = h.beginScope(ref, page, isIncludeSnapshotRequested(args.includeSnapshot));
   const clickPoint = (x: number, y: number): Promise<void> =>
@@ -257,9 +302,15 @@ export async function runClickAtTool(
       frameLocalX = pt.frameLocalX;
       frameLocalY = pt.frameLocalY;
     } else {
+      if (typeof args.x !== "number" || !Number.isFinite(args.x) || typeof args.y !== "number" || !Number.isFinite(args.y)) {
+        return buildClickViewportError("invalid-coordinates", { x: Number(args.x), y: Number(args.y) });
+      }
       const point = h.pointerCoords(ref, args);
       targetX = point.x;
       targetY = point.y;
+      if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) {
+        return buildClickViewportError("invalid-coordinates", { x: targetX, y: targetY });
+      }
     }
     const frameSelectorLeaf =
       selector && selector.includes(">>") ? selector.split(">>").pop()?.trim() || expectSelector : expectSelector;
@@ -294,13 +345,25 @@ export async function runClickAtTool(
         });
       }
     }
+    if (!selector) {
+      const viewport = await probeTopLevelCssViewport(page);
+      if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) {
+        return buildClickViewportError("viewport-unavailable", { x: targetX, y: targetY }, viewport);
+      }
+      if (viewport.width <= 0 || viewport.height <= 0) {
+        return buildClickViewportError("zero-viewport", { x: targetX, y: targetY }, viewport);
+      }
+      if (targetX < 0 || targetY < 0 || targetX > viewport.width || targetY > viewport.height) {
+        return buildClickViewportError("outside-viewport", { x: targetX, y: targetY }, viewport);
+      }
+    }
     await clickPoint(targetX, targetY);
     return undefined;
   });
   if (err && !scope.outcome.dialogOpen) {
     return textResult(err.startsWith("{") ? err : err + h.outcomeSuffix(scope), true);
   }
-  const hitEcho = formatClickHitEcho(hitResult, targetX, targetY, space);
+  const hitEcho = formatClickHitEcho(hitResult, targetX, targetY, sourceSpace);
   const prefix = selector
     ? L(
         `${dblClick ? "已双击" : "已点击"}元素 ${truncate(selector, 80, mainLang())} 锚点`,

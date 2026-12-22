@@ -14,7 +14,9 @@ import {
   mergeCarryoverResourcesIntoReport,
   runCodeCoverageTool,
   summarizeCoverageArgs,
+  summarizeJsFunctionStates,
   validateCoverageArgs,
+  type CoverageResourceReport,
   type CoverageToolHost,
 } from "./coverageTool";
 import type { PageRef } from "./pageRef";
@@ -149,6 +151,105 @@ describe("runCodeCoverageTool CDP 全链路", () => {
     expect(sent.filter((m) => m === "CSS.stopRuleUsageTracking")).toHaveLength(1);
     expect(sent).toContain("Profiler.stopPreciseCoverage");
     expect(ref.coverage).toBeUndefined();
+  });
+
+  it("callCount 输出函数级汇总，exclude 贯穿资源过滤（变异点：只传参不出报告/不过滤 vendor → 红）", async () => {
+    const cdp = new EventEmitter() as EventEmitter & { send: ReturnType<typeof vi.fn> };
+    cdp.send = vi.fn(async (method: string) => {
+      if (method === "Debugger.enable") {
+        cdp.emit("Debugger.scriptParsed", { scriptId: "app", url: "https://cov.example/app.js", length: 1000 });
+        cdp.emit("Debugger.scriptParsed", { scriptId: "vendor", url: "https://cov.example/node_modules/vendor.js", length: 2000 });
+      }
+      if (method === "Profiler.takePreciseCoverage") {
+        return {
+          result: [
+            {
+              scriptId: "app",
+              url: "https://cov.example/app.js",
+              functions: [
+                { functionName: "called", ranges: [{ startOffset: 0, endOffset: 600, count: 3 }] },
+                { functionName: "dead", ranges: [{ startOffset: 600, endOffset: 1000, count: 0 }] },
+              ],
+            },
+            {
+              scriptId: "vendor",
+              url: "https://cov.example/node_modules/vendor.js",
+              functions: [{ ranges: [{ startOffset: 0, endOffset: 2000, count: 1 }] }],
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    const page = { url: () => "https://cov.example/" } as unknown as Page;
+    const host: CoverageToolHost = {
+      cdpSession: async () => cdp as unknown as CDPSession,
+      refreshPageInfo: vi.fn(async () => {}),
+    };
+
+    const res = await runCodeCoverageTool(host, makeRef(), page, {
+      action: "snapshot",
+      callCount: true,
+      css: false,
+      exclude: ["/node_modules/"],
+    }, 5000);
+
+    expect(res.isError).toBeUndefined();
+    const out = JSON.parse((res.content[0] as { text: string }).text);
+    expect(out.resources).toHaveLength(1);
+    expect(out.resources[0]).toMatchObject({
+      url: "https://cov.example/app.js",
+      functionCoverage: {
+        totalFunctions: 2,
+        calledFunctions: 1,
+        uncalledFunctions: 1,
+        callCount: 3,
+      },
+    });
+    expect(out.summary.js.totalBytes).toBe(1000);
+    expect(validateCoverageArgs({ exclude: ["/node_modules/"] })).toBeUndefined();
+    expect(validateCoverageArgs({ exclude: [""] })).toContain("exclude");
+  });
+
+  it("跨段函数按 functionName+range 求调用并集而非取 max（变异点：A/B 各一段被调用仍 called=1 → 红）", () => {
+    const resource = (states: CoverageResourceReport["functionStates"]): CoverageResourceReport => ({
+      type: "js",
+      url: "https://cov.example/app.js",
+      totalBytes: 1000,
+      usedBytes: 500,
+      unusedBytes: 500,
+      usedPct: 50,
+      rangesCount: 2,
+      sourceSig: "sha256:same",
+      functionStates: states,
+      functionCoverage: summarizeJsFunctionStates(states ?? {}),
+    });
+    const first = resource({ "a@0:100": { called: true, callCount: 1 }, "b@100:200": { called: false, callCount: 0 } });
+    const second = resource({ "a@0:100": { called: false, callCount: 0 }, "b@100:200": { called: true, callCount: 1 } });
+    const segments = (right: CoverageResourceReport) => [
+      { url: "https://cov.example/1", durationMs: 1, resourcesCount: 1, resources: [first] },
+      { url: "https://cov.example/2", durationMs: 1, resourcesCount: 1, resources: [right] },
+    ];
+
+    const union = mergeCarryoverResourcesIntoReport(segments(second), [], 10);
+    expect(union.resources[0]?.functionCoverage).toMatchObject({
+      totalFunctions: 2,
+      calledFunctions: 2,
+      uncalledFunctions: 0,
+      callCount: 2,
+    });
+    expect(union.resources[0]?.functionStates).toBeUndefined();
+
+    const duplicate = mergeCarryoverResourcesIntoReport(segments(resource({
+      "a@0:100": { called: true, callCount: 1 },
+      "b@100:200": { called: false, callCount: 0 },
+    })), [], 10);
+    expect(duplicate.resources[0]?.functionCoverage).toMatchObject({
+      totalFunctions: 2,
+      calledFunctions: 1,
+      uncalledFunctions: 1,
+      callCount: 2,
+    });
   });
 
   it("支持 start/stop 交互分段覆盖率，禁止重复 start 并通过 disposeCodeCoverage 安全清理", async () => {

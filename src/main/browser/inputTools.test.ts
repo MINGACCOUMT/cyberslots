@@ -132,9 +132,13 @@ describe("inputTools — validate & drag / upload / dialog", () => {
     const uidProxy = ref.uidRegistry.getOrAssign("f1_20");
     const page = new FakePage("a");
     const cdpSends: Array<{ method: string; params: unknown }> = [];
+    let liveLoader = "f1";
     const cdp = {
       send: vi.fn(async (method: string, params?: unknown) => {
         cdpSends.push({ method, params });
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "f1", loaderId: liveLoader } } };
+        }
         if (method === "DOM.resolveNode") {
           const b = (params as { backendNodeId: number }).backendNodeId;
           return { object: { objectId: `obj-${b}` } };
@@ -210,6 +214,23 @@ describe("inputTools — validate & drag / upload / dialog", () => {
     expect(r2.isError).toBeUndefined();
     expect(clickByUid).toHaveBeenCalledTimes(1);
     expect(chosen).toBe("/ws/avatar.png");
+
+    // LOC-02 反例（变异点：upload_file 绕过 resolveUidObjectId 的 live loader 复核 → 旧节点仍被写入，本断言红）。
+    liveLoader = "f2";
+    const writesBeforeStale = cdpSends.filter((s) => s.method === "DOM.setFileInputFiles").length;
+    const stale = await runUploadFileTool(
+      h,
+      "s1",
+      ref,
+      page as unknown as Page,
+      { uid: uidInput, path: "/ws/stale.pdf" },
+      "/ws/stale.pdf",
+      { write: true },
+    );
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]?.type === "text" ? stale.content[0].text : "").toContain("SNAPSHOT_STALE");
+    expect(cdpSends.filter((s) => s.method === "DOM.setFileInputFiles")).toHaveLength(writesBeforeStale);
+    expect(clickByUid).toHaveBeenCalledTimes(1);
   });
 
   it("runHandleDialogTool + maybeAppendBrowserSnapshot：无弹窗时报错；弹窗期间跳过快照；处理后唤醒 settle", async () => {

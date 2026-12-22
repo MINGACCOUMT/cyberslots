@@ -442,6 +442,163 @@ describe('BrowserService 动作作用域接线', () => {
     expect(page.listenerCount('dialog')).toBe(0);
   });
 
+  it('go_back 支持 waitUntil/initScript/persistInitScript（变异点：历史导航仍忽略增强参数 → CDP 注册与回执断言红）', async () => {
+    const { svc, anySvc } = harness();
+    const page = new FakePage('a', {
+      url: 'https://a.example/',
+      evaluate: (fn) => String(fn).includes('globalThis[key]') ? true : undefined,
+    });
+    page.goBack = vi.fn(async () => {
+      page.emitNavigate('https://back.example/');
+      return null;
+    });
+    anySvc.sessionPage = vi.fn(async () => page);
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    anySvc.getPageCdp = vi.fn(async () => ({
+      send: async (method: string, params?: Record<string, unknown>) => {
+        cdpCalls.push({ method, params });
+        return method === 'Page.addScriptToEvaluateOnNewDocument' ? { identifier: 'init-history-1' } : {};
+      },
+    }));
+
+    const r = await svc.execute('s1', 'go_back', {
+      waitUntil: 'commit',
+      initScript: 'globalThis.__historyProbe = 1',
+      persistInitScript: true,
+    });
+
+    expect(r.isError).toBeUndefined();
+    const registration = cdpCalls.find((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument');
+    expect(registration?.params?.source).toContain('globalThis.__historyProbe = 1');
+    expect(cdpCalls.some((c) => c.method === 'Page.removeScriptToEvaluateOnNewDocument')).toBe(false);
+    expect(resultText(r)).toContain('initScriptExecuted=true');
+    const ref = (anySvc.refFor as (sid: string) => { tabInitScripts?: Map<string, string> }).call(svc, 's1');
+    expect(ref.tabInitScripts?.get('page')).toBe('globalThis.__historyProbe = 1');
+  });
+
+  it('find 无快照时自动抓一次受限快照（变异点：仍直接 SNAPSHOT_REQUIRED/要求先手拍 → snapshotResilient 未调用且结果报错）', async () => {
+    const { svc, anySvc } = harness();
+    const page = new FakePage('a', { url: 'https://a.example/' });
+    anySvc.sessionPage = vi.fn(async () => page);
+    anySvc.snapshotResilient = vi.fn(async (_sid: string, ref: { lastSnapshotText?: string; lastSnapshotFullText?: string }) => {
+      const text = 'uid=1 RootWebArea "App"\n  uid=2 button "Save"';
+      ref.lastSnapshotText = text;
+      ref.lastSnapshotFullText = text;
+      return text;
+    });
+
+    const r = await svc.execute('s1', 'find', { query: 'Save' });
+
+    expect(anySvc.snapshotResilient).toHaveBeenCalledTimes(1);
+    expect(r.isError).toBeUndefined();
+    expect(resultText(r)).toContain('Save');
+  });
+
+  it('敏感动作取消审批返回结构化 POLICY_DENIED（变异点：退回裸 Action denied 文本 → JSON 字段断言红）', async () => {
+    const { svc, anySvc } = harness();
+    const page = new FakePage('a', { url: 'https://a.example/' });
+    anySvc.sessionPage = vi.fn(async () => page);
+    anySvc.resolveProbePage = vi.fn(async () => page);
+    anySvc.probeActionSensitive = vi.fn(async () => true);
+    anySvc.requestApproval = vi.fn(async () => ({ approved: false, denialReason: 'cancelled' }));
+
+    const r = await svc.execute('s1', 'fill', { selector: '#pwd', value: 'secret' });
+
+    expect(r.isError).toBe(true);
+    const payload = JSON.parse(resultText(r)) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      ok: false,
+      errorCode: 'POLICY_DENIED',
+      action: 'fillSensitiveField',
+      denialReason: 'cancelled',
+    });
+    expect(payload.policyReason).toContain('敏感字段');
+  });
+
+  it('evaluate_script 普通业务 errorCode 不冒充内部序列化失败（变异点：反向解析用户 errorCode → isError 红）', async () => {
+    const { svc, anySvc } = harness();
+    const page = new FakePage('a', {
+      url: 'https://a.example/',
+      evaluate: async () => ({ errorCode: 'UNSERIALIZABLE_RESULT', domain: 'ordinary-business-value' }),
+    });
+    anySvc.sessionPage = vi.fn(async () => page);
+
+    const result = await svc.execute('s1', 'evaluate_script', {
+      script: '() => ({ errorCode: "UNSERIALIZABLE_RESULT", domain: "ordinary-business-value" })',
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(resultText(result)).toContain('ordinary-business-value');
+  });
+
+  it('自签导航返回指纹，审批后按 origin/指纹临时信任并重试（变异点：信任绕过审批或指纹不匹配仍 goto → 红）', async () => {
+    const { svc, anySvc } = harness();
+    const page = new FakePage('cert', { url: 'about:blank' });
+    anySvc.sessionPage = vi.fn(async () => page);
+    const ref = (anySvc.refFor as (sid: string) => { builtinPageMeta: Map<unknown, unknown> }).call(svc, 's1');
+    ref.builtinPageMeta.set(page, {
+      targetId: 'cert', tabId: 'tab-cert', epoch: 1, owner: 'agent', active: true, url: page.currentUrl, title: 'Cert',
+    });
+    const origin = 'https://localhost:9531';
+    const retryUrl = `${origin}/app/icons`;
+    const certificate = {
+      origin,
+      host: 'localhost',
+      fingerprint: 'fp-current',
+      error: 'ERR_CERT_AUTHORITY_INVALID',
+      retryUrl,
+    };
+    const trust = vi.fn((_sid: string, actualOrigin: string, fingerprint: string, identity: { tabId: string }) =>
+      actualOrigin === origin && fingerprint === 'fp-current' && identity.tabId === 'tab-cert'
+        ? { ok: true as const, certificate }
+        : { ok: false as const, reason: 'fingerprint-mismatch' as const },
+    );
+    anySvc.builtinWebBrowser = () => ({
+      agentCertificateError: (_sid: string, _origin: string, identity: { tabId: string }) =>
+        identity.tabId === 'tab-cert' ? certificate : undefined,
+      agentTrustCertificate: trust,
+    });
+    const approval = vi.fn(async () => ({ approved: true }));
+    anySvc.requestApproval = approval;
+    let attempts = 0;
+    page.goto = vi.fn(async (url: string) => {
+      attempts++;
+      if (attempts === 1) {
+        page.currentUrl = 'chrome-error://chromewebdata/';
+        throw new Error('net::ERR_CERT_AUTHORITY_INVALID');
+      }
+      page.currentUrl = url;
+    });
+
+    const first = await svc.execute('s1', 'navigate_page', { url: retryUrl });
+    expect(first.isError).toBe(true);
+    expect(approval).not.toHaveBeenCalled();
+    expect(JSON.parse(resultText(first))).toMatchObject({
+      errorCode: 'DEGRADED_PAGE',
+      certificate: { origin, fingerprint: 'fp-current', retryUrl },
+    });
+
+    const trusted = await svc.execute('s1', 'navigate_page', {
+      url: retryUrl,
+      certificateFingerprint: 'fp-current',
+    });
+    expect(trusted.isError).toBeUndefined();
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(trust).toHaveBeenCalledWith('s1', origin, 'fp-current', { epoch: 1, tabId: 'tab-cert' });
+    expect(attempts).toBe(2);
+
+    const rejected = await svc.execute('s1', 'navigate_page', {
+      url: retryUrl,
+      certificateFingerprint: 'fp-stale',
+    });
+    expect(rejected.isError).toBe(true);
+    expect(JSON.parse(resultText(rejected))).toMatchObject({
+      errorCode: 'CERTIFICATE_FINGERPRINT_MISMATCH',
+      origin,
+    });
+    expect(attempts).toBe(2);
+  });
+
   it('go_forward 动作期 dialog：回执含 dialog:type、挂起后 handle_dialog 可解、监听已摘', async () => {
     const { svc, anySvc } = harness();
     const page = new FakePage('a', { url: 'https://a.example/' });
@@ -692,6 +849,8 @@ describe('BrowserService 动作作用域接线', () => {
       off: vi.fn(),
       send: vi.fn(async (method: string, params?: unknown) => {
         cdpSends.push({ method, params });
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', loaderId: 'f1' } } };
+        if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-12' } };
         if (method === 'DOM.pushNodesByBackendIdsToFrontend') return { nodeIds: [55] };
         if (method === 'CSS.getMatchedStylesForNode') {
           return { inlineStyle: { cssProperties: [{ name: 'color', value: 'navy' }] } };

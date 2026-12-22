@@ -49,6 +49,7 @@ export interface PendingCoverageMigration {
   js: boolean;
   css: boolean;
   callCount: boolean;
+  exclude?: readonly string[];
   startedAt: number;
   resumedCount?: number;
   segments: CoverageCarryoverSegment[];
@@ -99,6 +100,7 @@ export function stashCoverageMigrationBeforeGone(
     js: session.js,
     css: session.css,
     callCount: Boolean(session.callCount),
+    ...(session.exclude?.length ? { exclude: [...session.exclude] } : {}),
     startedAt: session.originalStartedAt ?? session.startedAt,
     resumedCount: session.resumedCount ?? 0,
     segments: [...(session.carriedSegments ?? [])],
@@ -173,6 +175,7 @@ export async function harvestCoverageBeforeSwap(
     js: session.js,
     css: session.css,
     callCount: Boolean(session.callCount),
+    ...(session.exclude?.length ? { exclude: [...session.exclude] } : {}),
     startedAt: session.originalStartedAt ?? session.startedAt,
     resumedCount: session.resumedCount ?? 0,
     segments: harvestedSegment ? [...priorSegments, harvestedSegment] : priorSegments,
@@ -222,7 +225,7 @@ export async function resumePendingCoverageIfSameOrigin(
       host,
       ref,
       nextPage,
-      { js: pending.js, css: pending.css, callCount: pending.callCount, reload: false },
+      { js: pending.js, css: pending.css, callCount: pending.callCount, reload: false, exclude: pending.exclude },
       opts?.timeoutMs ?? 8_000,
       undefined,
       { expectedOrigin: pending.expectedOrigin },

@@ -12,9 +12,11 @@ import {
   detectShadowedMockRules,
   filterActiveMethodMismatches,
   findMethodMismatchRules,
+  isMockRuleActiveOnCurrentPage,
   recordBoundedRing,
   shouldBlockUnmatchedRequest,
 } from "./mockSafety";
+import { earlyMockToolResult as earlyMockToolResultImpl, mockPolicyReceipt } from "./mockEarly";
 import {
   formatMockPattern,
   isMockToolName,
@@ -52,40 +54,7 @@ export function earlyMockToolResult(
   ref: MockRouteBucket | undefined,
   args: Record<string, unknown>,
 ): PageToolResult | undefined {
-  if (tool === "list_mocks") return listMockRoutes(ref);
-  const known = ref?.mockRoutes ?? [];
-  if (tool === "clear_mocks") {
-    if (args.ruleId && !known.some((entry) => entry.id === args.ruleId)) {
-      return textResult(
-        L(`未找到 Mock 规则：${String(args.ruleId)}`, `Mock rule not found: ${String(args.ruleId)}`),
-        true,
-      );
-    }
-    if (
-      !args.ruleId &&
-      known.length === 0 &&
-      !ref?.mockUnmatchedPolicy &&
-      !ref?.mockRuntimes?.size &&
-      !(ref?.droppedPageMockIds?.length) &&
-      !(ref?.expiredPageMocks?.length) &&
-      !(ref?.mockBlockedRequests?.length) &&
-      !(ref?.mockMethodMismatches?.length) &&
-      !ref?.mockUnmatchedPassthroughCount
-    ) {
-      return textResult(L("已清除 0 个 Mock 规则", "Cleared 0 mock rules"));
-    }
-    return undefined;
-  }
-  if (
-    tool === "set_mock_enabled" &&
-    !known.some((entry) => entry.id === args.ruleId && (entry.scope === "session" || !entry.page.isClosed()))
-  ) {
-    return textResult(
-      L(`未找到 Mock 规则：${String(args.ruleId ?? "")}`, `Mock rule not found: ${String(args.ruleId ?? "")}`),
-      true,
-    );
-  }
-  return undefined;
+  return earlyMockToolResultImpl(tool, ref, args, listMockRoutes);
 }
 
 /**
@@ -324,7 +293,7 @@ export async function clearMockRoutes(
   options: { ruleId?: string } = {},
 ): Promise<{ cleared: number; failed: number; skippedClosed: number; releasedPendingToNetwork?: number }> {
   if (!ref) return { cleared: 0, failed: 0, skippedClosed: 0 };
-  const hadPolicy = Boolean(ref.mockUnmatchedPolicy);
+  const hadPolicy = Boolean(ref.mockUnmatchedPolicy) || ref.mockUnmatchedPolicyExplicit === true;
   if (!options.ruleId) {
     ref.mockResetEpoch = (ref.mockResetEpoch ?? 0) + 1;
     ref.mockUnmatchedPolicy = undefined;
@@ -354,6 +323,16 @@ export async function clearMockRoutes(
   }
   const kept = entries.filter((entry) => !removed.has(entry));
   ref.mockRoutes = kept.length > 0 ? kept : undefined;
+  if (
+    options.ruleId &&
+    kept.length === 0 &&
+    ref.mockUnmatchedPolicy &&
+    ref.mockUnmatchedPolicyExplicit !== true
+  ) {
+    // 隐式 block-writes 的生命周期跟随规则；显式策略（含显式 passthrough）只能由全量 clear 复位。
+    ref.mockUnmatchedPolicy = undefined;
+    ref.mockUnmatchedPolicyExplicit = undefined;
+  }
   if (options.ruleId && ref.mockMethodMismatches?.length) {
     const rest = ref.mockMethodMismatches.filter((m) => m.ruleId !== options.ruleId);
     ref.mockMethodMismatches = rest.length > 0 ? rest : undefined;
@@ -396,8 +375,8 @@ export async function clearMockRoutes(
 
 export function listMockRoutes(ref: MockRouteBucket | undefined): PageToolResult {
   const entries = (ref?.mockRoutes ?? []).filter((entry) => entry.scope === "session" || !entry.page.isClosed());
-  const shadows = detectShadowedMockRules(entries, mockRuleSpecificity);
-  const mismatches = filterActiveMethodMismatches(ref?.mockMethodMismatches, entries);
+  const shadows = detectShadowedMockRules(entries, mockRuleSpecificity, ref ?? {}, ref?.page);
+  const mismatches = filterActiveMethodMismatches(ref?.mockMethodMismatches, entries, ref ?? {}, ref?.page);
   const mocks = entries.map((entry) => {
     const shadow = shadows.get(entry.id);
     const mismatchSamples =
@@ -406,7 +385,7 @@ export function listMockRoutes(ref: MockRouteBucket | undefined): PageToolResult
     const runtimeAttached = Boolean(targetPage && !targetPage.isClosed() && ref?.mockRuntimes?.has(targetPage));
     const currentPage =
       entry.scope === "session" ? Boolean(ref?.page && !ref.page.isClosed()) : ref?.page === entry.page;
-    const active = Boolean(entry.active && entry.enabled && runtimeAttached && currentPage);
+    const active = isMockRuleActiveOnCurrentPage(ref ?? {}, entry, ref?.page);
     return {
       ruleId: entry.id,
       scope: entry.scope ?? "page",
@@ -966,7 +945,7 @@ export async function runMockTool(
     );
   }
   if (tool === "clear_mocks") {
-    const hadPolicy = Boolean(ref.mockUnmatchedPolicy);
+    const hadPolicy = Boolean(ref.mockUnmatchedPolicy) || ref.mockUnmatchedPolicyExplicit === true;
     const hadDiagnostics = Boolean(
       ref.droppedPageMockIds?.length ||
       ref.expiredPageMocks?.length ||
@@ -1224,6 +1203,7 @@ export async function runMockTool(
   } else if (ref.mockUnmatchedPolicy === undefined && !ref.mockUnmatchedPolicyExplicit) {
     ref.mockUnmatchedPolicy = "block-writes";
   }
+  const policyReceipt = mockPolicyReceipt(ref);
   log.info("browser", "mock route registered", {
     sessionId,
     ruleId: entry.id,
@@ -1256,7 +1236,7 @@ export async function runMockTool(
       });
     }
   }
-  const shadows = detectShadowedMockRules(live, mockRuleSpecificity);
+  const shadows = detectShadowedMockRules(live, mockRuleSpecificity, ref, page);
   const selfShadow = shadows.get(entry.id);
   const shadowedOthers = [...shadows.values()].filter((w) => w.shadowedBy === entry.id);
   const warnings = [...(selfShadow ? [selfShadow] : []), ...shadowedOthers];
@@ -1267,7 +1247,8 @@ export async function runMockTool(
       scope,
       scopeExpiresOn: scope === "session" ? "session" : "tab-switch-or-process-swap",
       priority: config.priority ?? 0,
-      unmatchedPolicy: ref.mockUnmatchedPolicy ?? "passthrough",
+      unmatchedPolicy: policyReceipt.policy,
+      unmatchedPolicySource: policyReceipt.source,
       steps: config.steps.length,
       specificity: mockRuleSpecificity(entry),
       ...(config.times !== undefined ? { times: config.times, remainingTimes: entry.remainingTimes } : {}),
@@ -1284,8 +1265,8 @@ export async function runMockTool(
           }
         : {}),
       message: L(
-        `已注册 Mock 规则 ${entry.id}：${formatMockPattern(urlPattern)}（steps: ${config.steps.length}，scope: ${scope}）`,
-        `Registered mock rule ${entry.id}: ${formatMockPattern(urlPattern)} (steps: ${config.steps.length}, scope: ${scope})`,
+        `已注册 Mock 规则 ${entry.id}：${formatMockPattern(urlPattern)}（steps: ${config.steps.length}，scope: ${scope}）；${policyReceipt.message}`,
+        `Registered mock rule ${entry.id}: ${formatMockPattern(urlPattern)} (steps: ${config.steps.length}, scope: ${scope}); ${policyReceipt.message}`,
       ),
     }),
   );
@@ -1347,14 +1328,19 @@ async function runMockBatchTool(
       error: failure,
     }, null, 2), true);
   }
+  const policyReceipt = mockPolicyReceipt(ref);
   return textResult(JSON.stringify({
     batchCount: batch.length,
     completed,
     failed: 0,
     unattempted: 0,
-    unmatchedPolicy: ref.mockUnmatchedPolicy ?? "passthrough",
+    unmatchedPolicy: policyReceipt.policy,
+    unmatchedPolicySource: policyReceipt.source,
     ruleIds: registeredRuleIds,
     results,
-    message: L(`已批量注册 ${completed} 个 Mock 规则`, `Batch registered ${completed} mock rule(s)`),
+    message: L(
+      `已批量注册 ${completed} 个 Mock 规则；${policyReceipt.message}`,
+      `Batch registered ${completed} mock rule(s); ${policyReceipt.message}`,
+    ),
   }, null, 2));
 }

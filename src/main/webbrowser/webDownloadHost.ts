@@ -12,6 +12,8 @@ import type { WebDownloadCmd, WebDownloadEvent, WebDownloadItem, WebDownloadStat
 import { log } from '../log/logger';
 import { noteRecordSignal } from './recordEvidence';
 import { WebDownloadStore, isTerminal, uniqueTargetPath, type DownloadRecord } from './downloadStore';
+import { WebAgentDownloadReader, type AgentDownloadSnapshotItem, type AgentDownloadVerifyResult } from './downloadAgent';
+import { tabOwnerSessionId } from './webAgentGroupScope';
 import { DOWNLOAD_PUSH_MS, type WebGroup, type WebTab } from './webBrowserTypes';
 
 export interface WebDownloadEnv {
@@ -20,6 +22,7 @@ export interface WebDownloadEnv {
   send: (channel: string, payload: unknown) => void;
   pushState: (g: WebGroup) => void;
   findTabByWc: (webContentsId: number) => { g: WebGroup; tab: WebTab } | null;
+  resolveGroupSessionId: (sessionId: string) => string;
   focusMainWindow?: () => void;
   sendPopupShortcut?: (popup: BrowserWindow, evt: WebShortcutEvent) => void;
 }
@@ -30,11 +33,22 @@ function safeHost(url: string): string {
 
 export class WebDownloadHost {
   private readonly downloads = new WebDownloadStore();
+  private readonly agentDownloads: WebAgentDownloadReader;
   private readonly liveDownloads = new Map<string, Electron.DownloadItem>();
   private readonly dlTick = new Map<string, number>();
   private readonly dlCountsCache = new Map<string, string>();
 
-  constructor(private readonly env: WebDownloadEnv) {}
+  constructor(private readonly env: WebDownloadEnv) {
+    this.agentDownloads = new WebAgentDownloadReader({
+      store: this.downloads,
+      resolveGroupSessionId: env.resolveGroupSessionId,
+      downloadDir: () => this.downloadDir(),
+    });
+  }
+
+  private downloadDir(): string {
+    return join(app.getPath('downloads'), 'CyberSlots');
+  }
 
   counts(sessionId: string): { active: number; unread: number; failed: number } {
     return this.downloads.counts(sessionId);
@@ -57,7 +71,7 @@ export class WebDownloadHost {
     const g = this.ownerGroupOfWc(wc);
     const sessionId = g?.sessionId ?? '';
     const url = item.getURL();
-    const dir = join(app.getPath('downloads'), 'CyberSlots');
+    const dir = this.downloadDir();
     try { mkdirSync(dir, { recursive: true }); } catch { /* 目录不可写时让 Electron 走默认路径 */ }
     const name = item.getFilename() || `download-${Date.now()}`;
     const target = uniqueTargetPath(dir, name, existsSync);
@@ -71,6 +85,9 @@ export class WebDownloadHost {
       totalBytes: item.getTotalBytes(),
       wcId: wc && !wc.isDestroyed() ? wc.id : 0,
       startedAt: Date.now(),
+      ...(dlHit?.tab.owner === 'agent'
+        ? { agentOwnerSessionId: tabOwnerSessionId(dlHit.g, dlHit.tab) }
+        : {}),
     });
     this.liveDownloads.set(rec.id, item);
     // 进度：updated 触发极频 → 节流推送；状态流转（暂停 / 可续传能力变化）恒推。
@@ -161,6 +178,16 @@ export class WebDownloadHost {
   /** 下载明细快照（新的在前）。 */
   downloadSnapshot(sessionId: string): WebDownloadItem[] {
     return this.downloads.list(sessionId).map((r) => this.downloads.toView(r));
+  }
+
+  /** Agent 专用：只读调用方自己 agent 页签产生的下载，不带绝对路径/wcId。 */
+  agentDownloadSnapshot(sessionId: string): Promise<AgentDownloadSnapshotItem[]> {
+    return this.agentDownloads.snapshot(sessionId);
+  }
+
+  /** Agent 专用：仅 completed 且安全落盘时流式计算 SHA-256。 */
+  agentDownloadVerify(sessionId: string, id: string): Promise<AgentDownloadVerifyResult> {
+    return this.agentDownloads.verify(sessionId, id);
   }
 
   /** 打开下载抽屉 = 已读（清零工具条徽标未读计数）。 */
@@ -281,7 +308,7 @@ export class WebDownloadHost {
 
   /** 打开浏览器默认下载目录（Downloads/CyberSlots；路径不出主进程）。 */
   downloadOpenFolder(): boolean {
-    const dir = join(app.getPath('downloads'), 'CyberSlots');
+    const dir = this.downloadDir();
     try { mkdirSync(dir, { recursive: true }); } catch { /* noop */ }
     void shell.openPath(dir);
     return true;

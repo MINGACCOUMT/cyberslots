@@ -512,6 +512,52 @@ describe("E. 生命周期与清理", () => {
     expect(lingering.calls.fulfill).toHaveLength(0);
   });
 
+  it("隐式 block-writes 明示且随最后规则复位；显式策略保留到全量 clear", async () => {
+    // 变异点：注册 message 不披露来源 → receipt 断言红；按 ruleId 清最后规则仍保留隐式策略
+    // → implicitRef.mockUnmatchedPolicy 红；误清显式策略 → explicitRef.mockUnmatchedPolicy 红。
+    const implicit = harness("implicit-policy");
+    const registered = await register(implicit.page, implicit.ref, { ruleId: "only", urlPattern: "/mocked", body: "ok" });
+    const receipt = JSON.parse(textOf(registered)) as { unmatchedPolicy: string; unmatchedPolicySource: string; message: string };
+    expect(receipt).toMatchObject({ unmatchedPolicy: "block-writes", unmatchedPolicySource: "implicit" });
+    expect(receipt.message).toContain("隐式 block-writes");
+    const blocked = await dispatch(implicit.fake, { url: "https://example.com/unmatched", method: "POST" });
+    expect(blocked.calls.fulfill[0]?.status).toBe(499);
+    const listed = JSON.parse(textOf(listMockRoutes(implicit.ref))) as { blockedRequests?: Array<{ method: string }> };
+    expect(listed.blockedRequests?.[0]?.method).toBe("POST");
+
+    await runMockTool("s1", implicit.ref, implicit.page, "clear_mocks", { ruleId: "only" }, () => true);
+    expect(implicit.ref.mockUnmatchedPolicy).toBeUndefined();
+    expect(implicit.ref.mockRuntimes).toBeUndefined();
+
+    const explicit = harness("explicit-policy");
+    await register(explicit.page, explicit.ref, {
+      ruleId: "only",
+      urlPattern: "/mocked",
+      unmatchedPolicy: "block-writes",
+      body: "ok",
+    });
+    await runMockTool("s1", explicit.ref, explicit.page, "clear_mocks", { ruleId: "only" }, () => true);
+    expect(explicit.ref.mockUnmatchedPolicy).toBe("block-writes");
+    expect(explicit.ref.mockUnmatchedPolicyExplicit).toBe(true);
+    expect(explicit.ref.mockRuntimes?.has(explicit.page)).toBe(true);
+    await runMockTool("s1", explicit.ref, explicit.page, "clear_mocks", {}, () => true);
+    expect(explicit.ref.mockUnmatchedPolicy).toBeUndefined();
+
+    const passthrough = harness("explicit-passthrough-policy");
+    await register(passthrough.page, passthrough.ref, {
+      ruleId: "only",
+      urlPattern: "/mocked",
+      unmatchedPolicy: "passthrough",
+      body: "ok",
+    });
+    await runMockTool("s1", passthrough.ref, passthrough.page, "clear_mocks", { ruleId: "only" }, () => true);
+    expect(passthrough.ref.mockUnmatchedPolicyExplicit).toBe(true);
+    expect(earlyMockToolResult("clear_mocks", passthrough.ref, {})).toBeUndefined();
+    const reset = await runMockTool("s1", passthrough.ref, passthrough.page, "clear_mocks", {}, () => true);
+    expect(reset.isError).toBeUndefined();
+    expect(passthrough.ref.mockUnmatchedPolicyExplicit).toBeUndefined();
+  });
+
   it("清空前 drain 在途 handler，unroute 发生在 handler 结束之后", async () => {
     // 删掉 drainRuntime（直接 unroute）→ 59ms 处 unrouteCalls 已变 1，红；同时证明在途请求走 fallback 不双发。
     vi.useFakeTimers();
@@ -963,6 +1009,35 @@ describe("可视化测试增强：大响应、挂起放行与批量注册", () =
     expect(invalid.isError).toBe(true);
     expect(ref.mockRoutes).toHaveLength(before!);
     expect(ref.mockRoutes?.some((entry) => entry.id === "valid")).toBe(false);
+  });
+
+  it("混合 batch 的最终策略与未命中真实行为一致（变异点：文案/策略状态与实际 dispatcher 分叉 → 红）", async () => {
+    const pass = harness("mixed-passthrough");
+    const passRegistration = await register(pass.page, pass.ref, {
+      batch: [
+        { ruleId: "pass-a", urlPattern: "/api/a", unmatchedPolicy: "passthrough", body: "A" },
+        { ruleId: "pass-b", urlPattern: "/api/b", body: "B" },
+      ],
+    });
+    expect(passRegistration.isError).toBeUndefined();
+    expect(pass.ref.mockUnmatchedPolicy).toBeUndefined();
+    const passthrough = await dispatch(pass.fake, { url: "https://example.com/unmatched", method: "POST" });
+    expect(passthrough.calls.fallback).toBe(1);
+    expect(passthrough.calls.abort).toHaveLength(0);
+
+    const block = harness("mixed-block-api");
+    const blockRegistration = await register(block.page, block.ref, {
+      batch: [
+        { ruleId: "block-a", urlPattern: "/api/a", unmatchedPolicy: "block-api", body: "A" },
+        { ruleId: "block-b", urlPattern: "/api/b", body: "B" },
+        ],
+    });
+    expect(blockRegistration.isError).toBeUndefined();
+    expect(block.ref.mockUnmatchedPolicy).toBe("block-api");
+    const blocked = await dispatch(block.fake, { url: "https://example.com/unmatched", method: "POST", resourceType: "xhr" });
+    expect(blocked.calls.fulfill[0]?.status).toBe(499);
+    expect(blocked.calls.abort).toHaveLength(0);
+    expect(blocked.calls.fallback).toBe(0);
   });
 
   it("hold + times=1 放行仍兑现 Mock，绝不因预算耗尽放回真实网络", async () => {

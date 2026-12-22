@@ -36,6 +36,9 @@ export interface BuiltinPageMeta {
   visible?: boolean;
   url: string;
   title: string;
+  /** 页面健康与错误页恢复来源（由宿主目标快照带入，不在工具层另记一份）。 */
+  lastValidUrl?: string;
+  pendingUrl?: string;
 }
 
 /** 裁剪/元素/整页截图的像素→页面 CSS 视口坐标反映射（供 click_at/hover 默认 space='shot' 使用，不污染整页 shotScale）。 */

@@ -648,6 +648,8 @@ export function builtinMetaForTargetImpl(
         ...(typeof t.visible === "boolean" ? { visible: t.visible } : {}),
         url: t.url,
         title: t.title,
+        ...(t.lastValidUrl ? { lastValidUrl: t.lastValidUrl } : {}),
+        ...(t.pendingUrl ? { pendingUrl: t.pendingUrl } : {}),
       }
     : undefined;
 }

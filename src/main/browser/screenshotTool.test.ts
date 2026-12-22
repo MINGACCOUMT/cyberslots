@@ -52,6 +52,18 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
+function resultText(res: Awaited<ReturnType<typeof runTakeScreenshotTool>>): string {
+  return res.content.find((item) => item.type === "text")?.text ?? "";
+}
+
+function structuredEvidence(res: Awaited<ReturnType<typeof runTakeScreenshotTool>>): Record<string, any> {
+  const line = resultText(res)
+    .split("\n")
+    .find((part) => part.startsWith("[screenshotEvidence] "));
+  expect(line, "应输出自描述 screenshotEvidence").toBeDefined();
+  return JSON.parse(line!.slice("[screenshotEvidence] ".length)) as Record<string, any>;
+}
+
 describe("screenshotTool — 参数校验与 filePath 安全准入", () => {
   it("拒绝 png+quality、uid+fullPage、uid+clip、fullPage+clip 与非法 format", () => {
     expect(validateTakeScreenshotArgs({ format: "bmp" })).toContain("format");
@@ -149,6 +161,7 @@ describe("screenshotTool — execution", () => {
     const uid = ref.uidRegistry.getOrAssign("f1_77");
     const cdp = {
       send: vi.fn(async (method: string) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f1", loaderId: "f1" } } };
         if (method === "DOM.resolveNode") return { object: { objectId: "obj-77" } };
         if (method === "Runtime.callFunctionOn") {
           return {
@@ -240,6 +253,7 @@ describe("screenshotTool — execution", () => {
     });
     const cdp = {
       send: vi.fn(async (method: string) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f1", loaderId: "f1" } } };
         if (method === "DOM.resolveNode") return { object: { objectId: "obj-88" } };
         if (method === "Runtime.callFunctionOn") {
           return {
@@ -412,7 +426,318 @@ describe("screenshotTool — execution", () => {
     }
   });
 
-  it("Review 回归：JPEG 转存 .png 时保留原始采集帧 provenance，同帧+DOM变化二次保存仍命中 stale=true", async () => {
+  it("SHOT-01：默认 JPEG 超预算被 legacy 丢弃后重采原生字节并 spill，回执绝不伪称 inline 成功", async () => {
+    // 变异点：删掉 recoverDroppedLegacy 或 spill 分支 → 返回 SCREENSHOT_TOO_LARGE、writer 0 次 → 预期红。
+    const raw = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(256, 7)]);
+    const filePath = "/safe/payload/take_screenshot-p1-artifact.jpeg";
+    const writeBinaryPayload = vi.fn(() => filePath);
+    const page = {
+      url: () => "https://big.example/",
+      evaluate: async () => ({ pageVisible: true, innerWidth: 800, innerHeight: 600, bodyTextLength: 50, domSignature: "big-v1" }),
+    } as unknown as Page;
+    const mixed = new Uint8Array([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]);
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg: vi.fn(async () => undefined),
+      captureImage: vi.fn(async () => ({
+        buffer: raw,
+        base64: raw.toString("base64"),
+        format: "jpeg" as const,
+        mimeType: "image/jpeg",
+        imageSize: { width: 2, height: 2 },
+      })),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: mixed }),
+      isCurrent: () => true,
+      maxInlineChars: 16,
+      pageIdOf: () => "p1",
+      writeBinaryPayload,
+    };
+
+    const res = await runTakeScreenshotTool(host, makeRef(), page, {}, undefined, "s1");
+
+    expect(res.isError).toBeUndefined();
+    expect(host.captureJpeg).toHaveBeenCalledTimes(1);
+    expect(host.captureImage).toHaveBeenCalledTimes(1);
+    expect(writeBinaryPayload).toHaveBeenCalledWith("s1", "take_screenshot", raw, { ext: "jpeg", pageId: "p1" });
+    expect(res.content.some((item) => item.type === "image")).toBe(false);
+    const receipt = JSON.parse(resultText(res)) as Record<string, any>;
+    expect(receipt).toMatchObject({
+      delivery: "spill",
+      dropped: false,
+      spilled: true,
+      filePath,
+      artifactId: "take_screenshot-p1-artifact.jpeg",
+      size: raw.byteLength,
+      format: "jpeg",
+      dimensions: { width: 2, height: 2 },
+      imageSize: { width: 2, height: 2 },
+      md5: computeBufferMd5(raw),
+    });
+  });
+
+  it("SHOT-01：spill 写盘失败时 fail-closed，明确 dropped/spilled/filePath/artifactId 与图像指纹", async () => {
+    // 变异点：writer undefined 仍返回成功或省略 artifact 空值字段 → isError/结构化断言红。
+    const raw = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(128, 3)]);
+    const page = {
+      url: () => "https://big.example/fail",
+      evaluate: async () => ({ pageVisible: true, innerWidth: 800, innerHeight: 600, bodyTextLength: 20, domSignature: "big-fail" }),
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg: vi.fn(),
+      captureImage: vi.fn(async () => ({ buffer: raw, base64: raw.toString("base64"), format: "png" as const, mimeType: "image/png" })),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]) }),
+      isCurrent: () => true,
+      maxInlineChars: 8,
+      writeBinaryPayload: () => undefined,
+    };
+    const res = await runTakeScreenshotTool(host, makeRef(), page, { format: "png" }, undefined, "s1");
+    expect(res.isError).toBe(true);
+    expect(JSON.parse(resultText(res))).toMatchObject({
+      errorCode: "SCREENSHOT_TOO_LARGE",
+      dropped: true,
+      spilled: false,
+      filePath: null,
+      artifactId: null,
+      size: raw.byteLength,
+      format: "png",
+      md5: computeBufferMd5(raw),
+      spillError: "payload-write-failed",
+    });
+  });
+
+  it("SHOT-02：一次合成器刷新与重拍后仍 blankFrame，返回结构化 BLANK_FRAME 且不交付图片", async () => {
+    // 变异点：删掉重拍后的 fail-closed guard → 第二张白帧作为正常 image 返回 → 预期红。
+    const white = Buffer.from("white-frame");
+    const captureJpeg = vi.fn(async () => white.toString("base64"));
+    const refreshCompositor = vi.fn();
+    const page = {
+      url: () => "https://blank.example/",
+      evaluate: async () => ({ pageVisible: false, innerWidth: 800, innerHeight: 600, bodyTextLength: 80, domNodeCount: 20, domSignature: "blank-v1" }),
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg,
+      captureImage: vi.fn(),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array(16).fill(255) }),
+      isCurrent: () => true,
+      maxInlineChars: 10_000,
+      pageIdOf: () => "p-blank",
+      refreshCompositor,
+    };
+    const res = await runTakeScreenshotTool(host, makeRef(), page, {});
+    expect(captureJpeg).toHaveBeenCalledTimes(2);
+    expect(refreshCompositor).toHaveBeenCalledTimes(1);
+    expect(res.isError).toBe(true);
+    expect(res.content.some((item) => item.type === "image")).toBe(false);
+    expect(JSON.parse(resultText(res))).toMatchObject({
+      errorCode: "BLANK_FRAME",
+      captureFailed: true,
+      blankFrame: true,
+      retryAttempted: true,
+      md5: computeBufferMd5(white),
+      checks: { blankFrame: { status: "failed", retried: true } },
+    });
+    expect(resultText(res)).toContain("show_page");
+  });
+
+  it("SHOT-03：同 md5 且 DOM signature 已变，重拍仍 stale 时返回 STALE_FRAME", async () => {
+    // 变异点：重拍后把 isStale 强制 false → 可疑图正常返回、errorCode 断言红。
+    const raw = Buffer.from("stale-frame");
+    const ref = makeRef();
+    ref.lastScreenshotProvenanceRecord = {
+      targetKey: "p-stale",
+      md5: computeBufferMd5(raw),
+      domSignature: "old-dom",
+      screenshotMode: "viewport",
+      format: "jpeg",
+      url: "https://stale.example/",
+      capturedAt: 1,
+    };
+    const captureJpeg = vi.fn(async () => raw.toString("base64"));
+    const page = {
+      url: () => "https://stale.example/",
+      evaluate: async () => ({ pageVisible: false, innerWidth: 800, innerHeight: 600, bodyTextLength: 50, domNodeCount: 30, domSignature: "new-dom" }),
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg,
+      captureImage: vi.fn(),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]) }),
+      isCurrent: () => true,
+      maxInlineChars: 10_000,
+      pageIdOf: () => "p-stale",
+    };
+    const res = await runTakeScreenshotTool(host, ref, page, {});
+    expect(captureJpeg).toHaveBeenCalledTimes(2);
+    expect(res.isError).toBe(true);
+    expect(JSON.parse(resultText(res))).toMatchObject({
+      errorCode: "STALE_FRAME",
+      captureFailed: true,
+      stale: true,
+      retryAttempted: true,
+      checks: { staleFrame: { status: "failed", retried: true, reason: "same-md5-with-changed-dom-signature" } },
+    });
+  });
+
+  it("SHOT-03 生产入口：首拍 stale、重拍发现签名截断时输出 skipped 而非 passed/STALE_FRAME", async () => {
+    // 变异点：首拍或重拍漏传 domSignatureComplete/domSignatureTruncated → 第二次误判 failed（未截断也会 passed），断言红。
+    const raw = Buffer.from("truncated-frame");
+    const ref = makeRef();
+    ref.lastScreenshotProvenanceRecord = {
+      targetKey: "p-truncated",
+      md5: computeBufferMd5(raw),
+      domSignature: "old-dom",
+      screenshotMode: "viewport",
+      format: "jpeg",
+      url: "https://stale.example/",
+      capturedAt: 1,
+    };
+    let probes = 0;
+    const captureJpeg = vi.fn(async () => raw.toString("base64"));
+    const page = {
+      url: () => "https://stale.example/",
+      evaluate: async () => {
+        probes++;
+        return {
+          pageVisible: false,
+          innerWidth: 800,
+          innerHeight: 600,
+          bodyTextLength: 50,
+          domNodeCount: 4001,
+          domSignature: "new-dom",
+          domSignatureComplete: probes === 1,
+          ...(probes > 1 ? { domSignatureTruncated: true } : {}),
+        };
+      },
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg,
+      captureImage: vi.fn(),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]) }),
+      isCurrent: () => true,
+      maxInlineChars: 10_000,
+      pageIdOf: () => "p-truncated",
+    };
+
+    const res = await runTakeScreenshotTool(host, ref, page, {});
+
+    expect(structuredEvidence(res).checks.staleFrame).toMatchObject({
+      status: "skipped",
+      reason: "dom-signature-truncated",
+      retried: true,
+    });
+    expect(captureJpeg).toHaveBeenCalledTimes(2);
+    expect(res.isError).toBeUndefined();
+  });
+
+  it("SHOT-02：canvas 页 bodyTextLength=0 仍按 DOM 内容节点检测白帧；真正无内容空白页不误杀", async () => {
+    // 变异点：内容判据退回只读 bodyTextLength → canvas 用例返回成功；若无内容页被一刀切则会意外重拍/报错。
+    const runWithContentNodes = async (contentNodeCount: number) => {
+      const raw = Buffer.from(`white-${contentNodeCount}`);
+      const captureJpeg = vi.fn(async () => raw.toString("base64"));
+      const page = {
+        url: () => "https://canvas.example/",
+        evaluate: async (expression: unknown) => {
+          const source = String(expression);
+          if (source.includes("contentNodeCount")) return { bodyTextLength: 0, contentNodeCount };
+          return { pageVisible: false, innerWidth: 800, innerHeight: 600, bodyTextLength: 0, domNodeCount: contentNodeCount ? 4 : 3, domSignature: `dom-${contentNodeCount}` };
+        },
+      } as unknown as Page;
+      const host: TakeScreenshotHost = {
+        cdpSession: async () => ({} as CDPSession),
+        captureJpeg,
+        captureImage: vi.fn(),
+        decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array(16).fill(255) }),
+        isCurrent: () => true,
+        maxInlineChars: 10_000,
+      };
+      const res = await runTakeScreenshotTool(host, makeRef(), page, {});
+      return { res, captureJpeg };
+    };
+
+    const canvas = await runWithContentNodes(1);
+    expect(canvas.captureJpeg).toHaveBeenCalledTimes(2);
+    expect(canvas.res.isError).toBe(true);
+    expect(JSON.parse(resultText(canvas.res)).errorCode).toBe("BLANK_FRAME");
+
+    const trueBlank = await runWithContentNodes(0);
+    expect(trueBlank.captureJpeg).toHaveBeenCalledTimes(1);
+    expect(trueBlank.res.isError).toBeUndefined();
+    expect(structuredEvidence(trueBlank.res).checks.blankFrame).toMatchObject({
+      status: "not-applicable",
+      reason: "no-renderable-dom-content",
+    });
+  });
+
+  it("SHOT-04/05：fullPage 回执回显原始 cssContentSize、取整 clip、实际 imageSize 与像素 scale", async () => {
+    // 变异点：structured evidence 丢掉 cssSize/clipCssSize 或用原始小数 100.2 当 scale 分母 → x!==1，断言红。
+    const raw = Buffer.from("full-page-evidence");
+    const bitmap = new Uint8Array(101 * 51 * 4).fill(255);
+    bitmap[0] = 0;
+    const page = {
+      url: () => "https://full.example/evidence",
+      evaluate: async () => ({ pageVisible: true, innerWidth: 100, innerHeight: 50, bodyTextLength: 30, domSignature: "full-evidence" }),
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg: vi.fn(),
+      captureImage: vi.fn(async () => ({
+        buffer: raw,
+        base64: raw.toString("base64"),
+        format: "png" as const,
+        mimeType: "image/png",
+        cssSize: { width: 100.2, height: 50.2 },
+        clipCssSize: { width: 101, height: 51 },
+        imageSize: { width: 101, height: 51 },
+        scale: 1,
+      })),
+      decodeImage: () => ({ width: 101, height: 51, bitmap }),
+      isCurrent: () => true,
+      maxInlineChars: 10_000,
+    };
+    const res = await runTakeScreenshotTool(host, makeRef(), page, { format: "png", fullPage: true });
+    expect(res.isError).toBeUndefined();
+    expect(structuredEvidence(res)).toMatchObject({
+      cssSize: { width: 100.2, height: 50.2 },
+      clipCssSize: { width: 101, height: 51 },
+      imageSize: { width: 101, height: 51 },
+      dimensions: { width: 101, height: 51 },
+      scale: { x: 1, y: 1, requested: 1 },
+    });
+  });
+
+  it("SHOT-02/05：clip 无可靠区域判据时显式 checkSkipped，不伪造 blank/stale 通过", async () => {
+    // 变异点：把 clip 的 skipped 改成 passed 或删掉 checkSkipped → 结构化证据断言红。
+    const raw = Buffer.from("clip-frame");
+    const page = {
+      url: () => "https://clip.example/",
+      evaluate: async () => ({ pageVisible: true, innerWidth: 800, innerHeight: 600, bodyTextLength: 100, domSignature: "clip-dom" }),
+    } as unknown as Page;
+    const host: TakeScreenshotHost = {
+      cdpSession: async () => ({} as CDPSession),
+      captureJpeg: vi.fn(async () => raw.toString("base64")),
+      captureImage: vi.fn(),
+      decodeImage: () => ({ width: 2, height: 2, bitmap: new Uint8Array(16).fill(255) }),
+      isCurrent: () => true,
+      maxInlineChars: 10_000,
+    };
+    const res = await runTakeScreenshotTool(host, makeRef(), page, {
+      clip: { x: 0, y: 0, width: 2, height: 2 },
+    });
+    expect(res.isError).toBeUndefined();
+    const evidence = structuredEvidence(res);
+    expect(evidence.checks.blankFrame).toMatchObject({ status: "skipped", reason: "region-scoped-blank-criterion-unavailable" });
+    expect(evidence.checks.staleFrame).toMatchObject({ status: "skipped", reason: "region-scoped-dom-signature-unavailable" });
+    expect(evidence.checkSkipped).toEqual(expect.arrayContaining([expect.stringContaining("blankFrame:"), expect.stringContaining("staleFrame:")]));
+    expect(evidence.cssSize).toEqual({ width: 2, height: 2 });
+    expect(evidence.imageSize).toEqual({ width: 2, height: 2 });
+    expect(evidence.scale).toMatchObject({ x: 1, y: 1 });
+  });
+
+
+  it("Review 回归：JPEG 转存 .png 时保留原始采集帧 provenance，同帧+DOM变化二次保存仍命中 STALE_FRAME", async () => {
     const dir = makeTmp();
     const outPng = join(dir, "cap.png");
     const ref = makeRef();
@@ -459,9 +784,9 @@ describe("screenshotTool — execution", () => {
 
     domVer = 2;
     const second = await runTakeScreenshotTool(host, ref, page, { format: "png", filePath: outPng }, outPng);
-    expect(second.isError).toBeUndefined();
-    expect(second.content[0]?.type === "text" ? second.content[0].text : "").toContain("stale=true");
-    expect(shotCount).toBe(3); // 首轮 1 次 + 次轮命中 stale 重拍 1 次
+    expect(second.isError).toBe(true);
+    expect(JSON.parse(resultText(second))).toMatchObject({ errorCode: "STALE_FRAME", stale: true, retryAttempted: true });
+    expect(shotCount).toBe(3); // 首轮 1 次 + 次轮命中 stale 重拍 1 次，仍 stale 后拒绝写盘
   });
 
   it("Major #8：内联缩放或按 scale 落盘时证据 md5 匹配交付字节，而 provenance 保留原始帧 md5", async () => {
@@ -501,11 +826,11 @@ describe("screenshotTool — execution", () => {
         surface: "page" as const,
         provenance: "cdp-surface" as const,
       })),
-      decodeImage: () => ({
-        width: 2400,
-        height: 1400,
-        bitmap: new Uint8Array(2400 * 1400 * 4).fill(120),
-      }),
+      decodeImage: () => {
+        const bitmap = new Uint8Array(2400 * 1400 * 4).fill(120);
+        bitmap[0] = 0;
+        return { width: 2400, height: 1400, bitmap };
+      },
       resizeImage: (_buf, opts) => ({
         buffer: opts.width === 1200 ? resizedScaleJpeg : resizedInlineJpeg,
         width: opts.width,

@@ -11,6 +11,42 @@ export type CaptureOrigin = "builtin" | "browser" | "app" | undefined;
 export type CaptureSurfaceLabel = "page" | "offscreen" | "unknown";
 export type CaptureProvenance = "cdp-surface" | "cdp-offscreen" | "cdp-screencast" | "playwright-page";
 
+export interface FullPageCaptureGeometry {
+  /** cssContentSize 原始精确值（可能为小数），仅用于证据回显。 */
+  cssSize: { width: number; height: number };
+  /** CDP clip 与 shotClipMap 共用的取整后 CSS 尺寸。 */
+  clip: { x: 0; y: 0; width: number; height: number; scale: number };
+  imageSize: { width: number; height: number };
+}
+
+/** fullPage 的唯一尺寸/取整真源：cssContentSize → ceil(CSS clip) → round(clip×scale)。 */
+export function fullPageCaptureGeometry(
+  content: { width: number; height: number } | undefined,
+  scale = 1,
+): FullPageCaptureGeometry | undefined {
+  if (
+    !content ||
+    !Number.isFinite(content.width) ||
+    !Number.isFinite(content.height) ||
+    content.width <= 0 ||
+    content.height <= 0 ||
+    !Number.isFinite(scale) ||
+    scale <= 0
+  ) {
+    return undefined;
+  }
+  const width = Math.ceil(content.width);
+  const height = Math.ceil(content.height);
+  return {
+    cssSize: { width: content.width, height: content.height },
+    clip: { x: 0, y: 0, width, height, scale },
+    imageSize: {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+    },
+  };
+}
+
 export interface BuiltinWcvCaptureAttempt {
   readonly fromSurface: boolean;
   readonly timeoutMs: number;

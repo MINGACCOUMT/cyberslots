@@ -5,7 +5,7 @@
 import type { Frame, Page } from "playwright-core";
 
 import { pathBaseName } from "@shared/remote";
-import { cutText } from "@shared/text";
+import { cutTail, cutText } from "@shared/text";
 
 import { L, truncateMain } from "../i18n";
 import { buildTargetIdentity, formatTargetTag, sanitizeTargetTitle } from "./actionTargetEcho";
@@ -617,6 +617,45 @@ function tryPrettyJson(text: string): string | undefined {
   return undefined;
 }
 
+const EVAL_RESULT_SLICE_MAX_CHARS = 16_000;
+
+function evalResultMetadata(source: string, format: "json" | "text"): {
+  valueType: string;
+  format: "json" | "text";
+  encoding: "utf16-code-units";
+  totalLines: number;
+} {
+  let valueType = "string";
+  if (format === "json") {
+    try {
+      const value = JSON.parse(source) as unknown;
+      valueType = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    } catch {
+      valueType = "unknown";
+    }
+  }
+  return { valueType, format, encoding: "utf16-code-units", totalLines: source.split("\n").length };
+}
+
+/** 任意 UTF-16 offset 的安全分片：start 避开低代理项、end 避开高代理项，nextOffset 按真实游标推进。 */
+function sliceEvalResultSafely(source: string, offset: number, limit: number): { text: string; nextOffset: number } {
+  if (offset >= source.length || limit <= 0) return { text: "", nextOffset: offset };
+  let start = offset;
+  const startUnit = source.charCodeAt(start);
+  if (startUnit >= 0xdc00 && startUnit <= 0xdfff) start++;
+  if (start >= source.length) return { text: "", nextOffset: source.length };
+  const prefix = cutText(source, Math.min(source.length, start + limit));
+  const available = Math.max(0, prefix.length - start);
+  const text = available > 0 ? cutTail(prefix, available) : "";
+  let nextOffset = start + text.length;
+  if (!text) {
+    // limit=1 无法容纳一个代理对时跳过该完整码点，保证续读游标绝不原地打转。
+    const unit = source.charCodeAt(start);
+    nextOffset = Math.min(source.length, start + (unit >= 0xd800 && unit <= 0xdbff ? 2 : 1));
+  }
+  return { text, nextOffset };
+}
+
 /** `evaluate_script` 大返回值结构化落盘：支持 resultOffset/resultLimit 分片；超阈值合法 JSON 格式化为 .json 文件。 */
 export function formatEvalResultText(
   sessionId: string,
@@ -635,21 +674,28 @@ export function formatEvalResultText(
     return shrinkDomProbeJsonToBudget(text, BUDGET.evalResultMaxChars, cleanNote || undefined);
   }
   if (sliceOpts && (sliceOpts.resultOffset !== undefined || sliceOpts.resultLimit !== undefined)) {
-    const source = tryPrettyJson(text) ?? text;
-    const offset = Math.max(0, Math.round(sliceOpts.resultOffset ?? 0));
-    const limit = Math.max(1, Math.min(BUDGET.evalResultMaxChars, Math.round(sliceOpts.resultLimit ?? BUDGET.evalResultMaxChars)));
-    const slice = source.slice(offset, offset + limit);
-    const hasMore = offset + slice.length < source.length;
+    const prettyJson = tryPrettyJson(text);
+    const source = prettyJson ?? text;
+    const rawOffset = sliceOpts.resultOffset ?? 0;
+    const rawLimit = sliceOpts.resultLimit ?? BUDGET.evalResultMaxChars;
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(EVAL_RESULT_SLICE_MAX_CHARS, Math.round(rawLimit)))
+      : BUDGET.evalResultMaxChars;
+    const sliced = sliceEvalResultSafely(source, offset, limit);
+    const nextOffset = sliced.nextOffset;
+    const hasMore = nextOffset < source.length;
     return JSON.stringify({
       sliced: true,
       offset,
       limit,
       totalChars: source.length,
+      ...evalResultMetadata(source, prettyJson !== undefined ? "json" : "text"),
       hasMore,
-      ...(hasMore ? { nextOffset: offset + slice.length } : {}),
+      ...(hasMore ? { nextOffset } : {}),
       ...(pageId ? { pageId } : {}),
       ...(cleanNote ? { outcomeNote: cleanNote } : {}),
-      slice,
+      slice: sliced.text,
     });
   }
   if (text.length <= BUDGET.evalResultMaxChars) {
@@ -665,10 +711,13 @@ export function formatEvalResultText(
   if (!filePath) {
     return truncateMain(text, BUDGET.evalResultMaxChars) + outcomeSuffix;
   }
-  const preview = cutText(spilledText, Math.min(2_000, BUDGET.evalResultMaxChars - 600));
+  const previewLimit = Math.max(0, Math.min(2_000, BUDGET.evalResultMaxChars - 600));
+  const preview = cutText(spilledText, previewLimit);
   return JSON.stringify({
     truncated: true,
     totalChars: spilledText.length,
+    ...evalResultMetadata(spilledText, prettyJson !== undefined ? "json" : "text"),
+    previewLimit,
     previewChars: preview.length,
     filePath,
     artifactId: pathBaseName(filePath),

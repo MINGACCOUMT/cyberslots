@@ -27,7 +27,16 @@ export const GLOBAL_NET_BODY_TARGET = 16 * 1024 * 1024;
 /** 单条请求体（postData）保留上限：只是展示/排障用，不占正文预算。 */
 export const POST_DATA_MAX = 8192;
 
-export interface NetBudgetEntry {
+/** 正文被回收的真实原因；与 bodyTruncated（展示兼容标志）分开保存，避免统一误报为 8MiB 预算。 */
+export type NetBodyDropReason = 'tab-budget' | 'old-document' | 'stream-dropped' | 'global-pressure';
+
+export interface NetBodyDropMetadata {
+  bodyDropReason?: NetBodyDropReason;
+  /** tab-budget 触发时的实际上限（agent 2MiB / user 8MiB）。 */
+  bodyDropBudgetBytes?: number;
+}
+
+export interface NetBudgetEntry extends NetBodyDropMetadata {
   id: string;
   body?: string;
   bodyTruncated?: boolean;
@@ -59,6 +68,8 @@ export function appendBodyLine(
   prevTotal: number,
   maxLen: number,
 ): number {
+  e.bodyDropReason = undefined;
+  e.bodyDropBudgetBytes = undefined;
   const prev = bodyBytesOf(e.body);
   const incoming = `${line}\n`;
   if (incoming.length >= maxLen) {
@@ -107,6 +118,8 @@ export function applyResponseBody(
   const capped = redactAndCapText(text, maxLen);
   e.body = capped.text;
   e.bodyTruncated = capped.truncated;
+  e.bodyDropReason = undefined;
+  e.bodyDropBudgetBytes = undefined;
   return Math.max(0, prevTotal - prev + bodyBytesOf(e.body));
 }
 
@@ -119,6 +132,8 @@ export function clearResponseBody(e: NetBudgetEntry, prevTotal: number): number 
   const prev = bodyBytesOf(e.body);
   e.body = undefined;
   e.bodyTruncated = undefined;
+  e.bodyDropReason = undefined;
+  e.bodyDropBudgetBytes = undefined;
   return Math.max(0, prevTotal - prev);
 }
 
@@ -167,6 +182,8 @@ export function trimNetBuffer(
     e.body = undefined;
     // 标记为截断：面板据此显示「正文已丢弃（缓冲预算）」，而不是假装没有响应体
     e.bodyTruncated = true;
+    e.bodyDropReason = 'tab-budget';
+    e.bodyDropBudgetBytes = budget;
   }
   return { evicted, bodyBytes: Math.max(0, bytes) };
 }
@@ -178,6 +195,7 @@ export function dropNetBodiesWhere<T extends NetBudgetEntry>(
   entries: readonly T[],
   bodyBytes: number,
   predicate: (entry: T) => boolean,
+  reason: Exclude<NetBodyDropReason, 'tab-budget' | 'stream-dropped'>,
 ): { bodyBytes: number; droppedCount: number; reclaimedBytes: number } {
   let bytes = bodyBytes;
   let droppedCount = 0;
@@ -190,6 +208,8 @@ export function dropNetBodiesWhere<T extends NetBudgetEntry>(
     droppedCount++;
     e.body = undefined;
     e.bodyTruncated = true;
+    e.bodyDropReason = reason;
+    e.bodyDropBudgetBytes = undefined;
   }
   return { bodyBytes: Math.max(0, bytes), droppedCount, reclaimedBytes };
 }

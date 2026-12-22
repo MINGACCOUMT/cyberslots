@@ -100,6 +100,9 @@ import {
 } from './webContextMenu';
 import { DEBUGGER_BOUND, OFF, POPUP_CHROME_TOTAL_H, type WebGroup, type WebTab } from './webBrowserTypes';
 import { WebDownloadHost } from './webDownloadHost';
+import type { AgentDownloadSnapshotItem, AgentDownloadVerifyResult } from './downloadAgent';
+import { AgentCertificateTrust, type AgentCertificateError, type AgentTabIdentity } from './agentCertificateTrust';
+import { invalidateAgentTab } from './agentCompositor';
 import { WebAgentBridgeHost, type AgentCaptureOptions, type AgentSessionGroupResolver, type AgentViewportOptions } from './webAgentBridgeHost';
 import { WebAnnotationRecorder } from './webAnnotationRecorder';
 import {
@@ -152,6 +155,7 @@ export class WebBrowserService {
     send: (channel, payload) => this.send(channel, payload),
     pushState: (g) => this.pushState(g),
     findTabByWc: (wcId) => this.bridge.findTabByWc(wcId),
+    resolveGroupSessionId: (sessionId) => this.bridge.resolveGroupSessionId(sessionId),
     focusMainWindow: () => this.focusMainWindow(),
     sendPopupShortcut: (popup, evt) => sendToRenderer(popup, IPC.webShortcut, evt, { mode: 'ordered-stream' }),
   });
@@ -232,6 +236,7 @@ export class WebBrowserService {
   private settingsUnsub?: () => void;
   private screenLocked = false;
   private screenLockUnsub?: () => void;
+  private readonly agentCertTrust = new AgentCertificateTrust();
 
   constructor(private settings: SettingsStore, tabRestoreDir?: string | null) {
     this.tabRestore = new WebTabRestoreStore(tabRestoreDir);
@@ -923,6 +928,7 @@ export class WebBrowserService {
     });
     wc.on('did-start-loading', () => {
       tab.status = 'loading';
+      this.agentCertTrust.clearError(tab);
       tab.errorCode = undefined; tab.errorText = undefined; tab.certError = undefined;
       this.pushState(g);
     });
@@ -984,9 +990,11 @@ export class WebBrowserService {
     wc.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
       handleCertificateError({
         trustedCerts: this.cfg().trustedCerts,
+        agentTrusted: this.agentCertTrust.isTrusted(tab, url, certificate.fingerprint),
         g, tab, event, url, error, fingerprint: certificate.fingerprint,
         callback, isMainFrame, pushState: (grp) => this.pushState(grp),
       });
+      if (isMainFrame) this.agentCertTrust.noteError(tab, url, error, certificate.fingerprint);
     });
 
     wc.on('preload-error', (_e, preloadPath, error) => {
@@ -1980,6 +1988,16 @@ export class WebBrowserService {
 
   // ---------- 证书 / 数据清理 ----------
 
+  /** 当前调用方 agent tab 的证书错误（origin 精确匹配，含非默认端口）。 */
+  agentCertificateError(sessionId: string, origin: string, identity: AgentTabIdentity): AgentCertificateError | undefined {
+    return this.agentCertTrust.errorFor(this.groups.get(this.bridge.resolveGroupSessionId(sessionId)), sessionId, origin, identity);
+  }
+
+  /** 审批后登记当前 agent tab 的临时证书信任；不得写全局 trustedCerts。 */
+  agentTrustCertificate(sessionId: string, origin: string, fingerprint: string, identity: AgentTabIdentity) {
+    return this.agentCertTrust.trust(this.groups.get(this.bridge.resolveGroupSessionId(sessionId)), sessionId, origin, fingerprint, identity);
+  }
+
   /** 「信任此站点」：当前 certError 的 host+fingerprint 写入白名单并硬重载 */
   trustCert(sessionId: string): void {
     const g = this.groups.get(sessionId);
@@ -2277,12 +2295,16 @@ export class WebBrowserService {
   agentOopifOn(webContentsId: number, cb: Parameters<WebAgentBridgeHost['agentOopifOn']>[1]): () => void { return this.bridge.agentOopifOn(webContentsId, cb); }
   agentCaptureJpeg(webContentsId: number, qualityOrOpts: number | AgentCaptureOptions): Promise<string> { return this.bridge.agentCaptureJpeg(webContentsId, qualityOrOpts); }
   agentCaptureDiagnostics(sessionId: string, tabId: string): ReturnType<WebAgentBridgeHost['agentCaptureDiagnostics']> { return this.bridge.agentCaptureDiagnostics(sessionId, tabId); }
+  /** 截图重拍前对目标 WCV 的非侵入合成器刷新。 */
+  agentInvalidate(sessionId: string, tabId: string): boolean {
+    return invalidateAgentTab(this.groups.get(this.bridge.resolveGroupSessionId(sessionId)), sessionId, tabId);
+  }
   agentNewTab(
     sessionId: string,
     root: string,
-    opts?: { isolatedContext?: boolean | string },
+    opts?: { isolatedContext?: boolean | string; keepAlive?: boolean },
   ): ReturnType<WebAgentBridgeHost['agentNewTab']> {
-    return opts?.isolatedContext !== undefined
+    return opts && (opts.isolatedContext !== undefined || opts.keepAlive !== undefined)
       ? this.bridge.agentNewTab(sessionId, root, opts)
       : this.bridge.agentNewTab(sessionId, root);
   }
@@ -2323,6 +2345,12 @@ export class WebBrowserService {
   // ---------- 下载（委托 WebDownloadHost） ----------
 
   downloadSnapshot(sessionId: string): WebDownloadItem[] { return this.downloadHost.downloadSnapshot(sessionId); }
+  agentDownloadSnapshot(sessionId: string): Promise<AgentDownloadSnapshotItem[]> {
+    return this.downloadHost.agentDownloadSnapshot(sessionId);
+  }
+  agentDownloadVerify(sessionId: string, id: string): Promise<AgentDownloadVerifyResult> {
+    return this.downloadHost.agentDownloadVerify(sessionId, id);
+  }
   downloadMarkRead(sessionId: string): void { this.downloadHost.downloadMarkRead(sessionId); }
   downloadClear(sessionId: string): WebDownloadItem[] { return this.downloadHost.downloadClear(sessionId); }
   downloadCmd(sessionId: string, id: string, cmd: WebDownloadCmd): boolean { return this.downloadHost.downloadCmd(sessionId, id, cmd); }

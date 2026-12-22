@@ -23,6 +23,7 @@ import { maskSensitiveInlineText, redactTextUrls, redactUrlForTool } from "../ut
 export interface UnserializableEvalSentinel {
   __csEvalErr: "unserializable";
   type: string;
+  path?: string;
 }
 
 export function serializePageFnArgs(args: readonly unknown[]): string {
@@ -581,31 +582,63 @@ export function looksLikeUninvokedFunctionLiteral(script: string): boolean {
   return !hasTopLevelSeparator(s, bodyStart);
 }
 
-/** 页面内统一不可序列化返回值（Node/Window，含跨 iframe realm）哨兵包装片段。 */
+/** 页面内统一不可序列化返回值（嵌套 Node/Window、循环引用与特殊 Primitive）哨兵包装片段。 */
 export function wrapUnserializableReturnJs(varName: string): string {
-  return `if (${varName} && typeof ${varName} === "object") {
+  return `const __csInspect = (value, ancestors, path, depth) => {
+    const primitiveType = typeof value;
+    if (primitiveType === "bigint" || primitiveType === "function" || primitiveType === "symbol") {
+      return { __csEvalErr: "unserializable", type: primitiveType === "bigint" ? "BigInt" : primitiveType === "function" ? "Function" : "Symbol", path };
+    }
+    if (!value || primitiveType !== "object") return null;
     try {
-      if ((typeof Node === "function" && ${varName} instanceof Node) || (typeof ${varName}.nodeType === "number" && typeof ${varName}.nodeName === "string" && typeof ${varName}.cloneNode === "function")) {
-        return { __csEvalErr: "unserializable", type: ${varName}.constructor?.name || ${varName}.nodeName || "Node" };
+      if ((typeof Node === "function" && value instanceof Node) || (typeof value.nodeType === "number" && typeof value.nodeName === "string" && typeof value.cloneNode === "function")) {
+        return { __csEvalErr: "unserializable", type: value.constructor?.name || value.nodeName || "Node", path };
       }
     } catch (e) {
-      if (e && e.name === "SecurityError") {
-        return { __csEvalErr: "unserializable", type: "Window" };
-      }
+      if (e && e.name === "SecurityError") return { __csEvalErr: "unserializable", type: "Window", path };
+      return { __csEvalErr: "unserializable", type: "Object", path };
     }
     try {
-      if ((typeof Window === "function" && ${varName} instanceof Window) || ${varName}.window === ${varName}) {
+      if ((typeof Window === "function" && value instanceof Window) || value.window === value) {
         try {
-          if (typeof ${varName}.document === "object" || (typeof Window === "function" && ${varName} instanceof Window)) {
-            return { __csEvalErr: "unserializable", type: "Window" };
+          if (typeof value.document === "object" || (typeof Window === "function" && value instanceof Window)) {
+            return { __csEvalErr: "unserializable", type: "Window", path };
           }
         } catch {
-          return { __csEvalErr: "unserializable", type: "Window" };
+          return { __csEvalErr: "unserializable", type: "Window", path };
         }
       }
     } catch {
-      /* ignore non-Window proxies */
+      return { __csEvalErr: "unserializable", type: "Window", path };
     }
+    if (ancestors.has(value)) return { __csEvalErr: "unserializable", type: "Circular", path };
+    if (depth > 100) return { __csEvalErr: "unserializable", type: "DeepObject", path };
+    ancestors.add(value);
+    let keys;
+    try { keys = Object.keys(value); } catch {
+      ancestors.delete(value);
+      return { __csEvalErr: "unserializable", type: value.constructor?.name || "Object", path };
+    }
+    for (const key of keys) {
+      let child;
+      try { child = value[key]; } catch {
+        ancestors.delete(value);
+        return { __csEvalErr: "unserializable", type: value.constructor?.name || "Object", path: path + "." + key };
+      }
+      const childPath = /^[A-Za-z_$][\\w$]*$/.test(key) ? path + "." + key : path + "[" + JSON.stringify(key) + "]";
+      const bad = __csInspect(child, ancestors, childPath, depth + 1);
+      if (bad) {
+        ancestors.delete(value);
+        return bad;
+      }
+    }
+    ancestors.delete(value);
+    return null;
+  };
+  const __csBad = __csInspect(${varName}, new WeakSet(), "$", 0);
+  if (__csBad) {
+    if (__csBad.path === "$") delete __csBad.path;
+    return __csBad;
   }
   return ${varName};`;
 }
@@ -625,8 +658,16 @@ export function appendEvalSourceUrl(expr: string): string {
  * - 裸函数字面量直接内联编译为 0 参自调用 `async` IIFE（不使用 eval，兼容严格 CSP），并拦截 DOM `Node`/`Window`。
  */
 export function buildUserEvalExpression(script: string): string {
-  if (!looksLikeUninvokedFunctionLiteral(script)) return script;
   const trimmed = stripTrailingTriviaAndSemis(script);
+  if (!looksLikeUninvokedFunctionLiteral(script)) {
+    // 直接返回 document.body / window 等属性链的普通表达式也必须经过哨兵；
+    // 其他表达式与既有 IIFE 原样透传，避免扩大求值语义重写。
+    if (!/^(?:window|document)(?:\.[A-Za-z_$][\w$]*)*$/.test(trimmed)) return script;
+    return `(async () => {
+  const __csVal = await (${trimmed}\n);
+  ${wrapUnserializableReturnJs("__csVal")}
+})()`;
+  }
   return `(async () => {
   const __csTarget = (${trimmed}\n);
   const __csVal = typeof __csTarget === "function" ? await __csTarget() : await __csTarget;
@@ -634,15 +675,88 @@ export function buildUserEvalExpression(script: string): string {
 })()`;
 }
 
-/** 识别页面求值返回的不可序列化哨兵并转换为结构化错误对象；正常值返回 `undefined`。 */
-export function unwrapUnserializableEvalResult(
+function evalObjectTypeName(value: object): string {
+  try {
+    const name = (value as { constructor?: { name?: unknown } }).constructor?.name;
+    return typeof name === "string" && name ? name : "Object";
+  } catch {
+    return "Object";
+  }
+}
+
+function findUnserializableEvalValue(
   value: unknown,
+  ancestors: WeakSet<object>,
+  path: string,
+  depth = 0,
+): UnserializableEvalSentinel | undefined {
+  const primitiveType = typeof value;
+  if (primitiveType === "bigint" || primitiveType === "function" || primitiveType === "symbol") {
+    return {
+      __csEvalErr: "unserializable",
+      type: primitiveType === "bigint" ? "BigInt" : primitiveType === "function" ? "Function" : "Symbol",
+      ...(path === "$" ? {} : { path }),
+    };
+  }
+  if (!value || primitiveType !== "object") return undefined;
+  const objectValue = value as Record<string, unknown>;
+  try {
+    if (
+      typeof objectValue.nodeType === "number" &&
+      typeof objectValue.nodeName === "string" &&
+      typeof objectValue.cloneNode === "function"
+    ) {
+      return {
+        __csEvalErr: "unserializable",
+        type: evalObjectTypeName(value),
+        ...(path === "$" ? {} : { path }),
+      };
+    }
+    if (objectValue.window === value) {
+      return { __csEvalErr: "unserializable", type: "Window", ...(path === "$" ? {} : { path }) };
+    }
+  } catch {
+    return { __csEvalErr: "unserializable", type: "Window", ...(path === "$" ? {} : { path }) };
+  }
+  if (ancestors.has(value)) {
+    return { __csEvalErr: "unserializable", type: "Circular", ...(path === "$" ? {} : { path }) };
+  }
+  if (depth > 100) {
+    return { __csEvalErr: "unserializable", type: "DeepObject", ...(path === "$" ? {} : { path }) };
+  }
+  ancestors.add(value);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    ancestors.delete(value);
+    return { __csEvalErr: "unserializable", type: evalObjectTypeName(value), ...(path === "$" ? {} : { path }) };
+  }
+  for (const key of keys) {
+    let child: unknown;
+    try {
+      child = objectValue[key];
+    } catch {
+      ancestors.delete(value);
+      return { __csEvalErr: "unserializable", type: evalObjectTypeName(value), path: `${path}.${key}` };
+    }
+    const childPath = /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+    const bad = findUnserializableEvalValue(child, ancestors, childPath, depth + 1);
+    if (bad) {
+      ancestors.delete(value);
+      return bad;
+    }
+  }
+  ancestors.delete(value);
+  return undefined;
+}
+
+function buildUnserializableEvalResult(
+  sentinel: UnserializableEvalSentinel,
   pageId?: string,
-): { error: true; json: string } | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const rec = value as Record<string, unknown>;
-  if (rec.__csEvalErr !== "unserializable") return undefined;
-  const typeName = typeof rec.type === "string" && rec.type ? rec.type : "Object";
+  error?: string,
+): { error: true; json: string } {
+  const typeName = sentinel.type || "Object";
   return {
     error: true,
     json: JSON.stringify({
@@ -650,13 +764,59 @@ export function unwrapUnserializableEvalResult(
       errorCode: "UNSERIALIZABLE_RESULT",
       reason: "unserializable",
       type: typeName,
+      ...(sentinel.path ? { path: sentinel.path } : {}),
       ...(pageId ? { pageId } : {}),
+      ...(error ? { error } : {}),
       hint: L(
         `脚本返回值（${typeName}）不可直接 JSON 序列化；请改用 extract_content、dom-probe 或在脚本内提取所需字符串/数值字段后再返回`,
         `Script return value (${typeName}) is not JSON-serializable; extract primitive fields/strings in the script or use dom-probe / extract_content`,
       ),
     }),
   };
+}
+
+/** 识别页面求值返回的不可序列化哨兵、嵌套 DOM/循环引用与特殊 Primitive；正常值返回 `undefined`。 */
+export function unwrapUnserializableEvalResult(
+  value: unknown,
+  pageId?: string,
+): { error: true; json: string } | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    if (rec.__csEvalErr === "unserializable") {
+      return buildUnserializableEvalResult({
+        __csEvalErr: "unserializable",
+        type: typeof rec.type === "string" && rec.type ? rec.type : "Object",
+        ...(typeof rec.path === "string" && rec.path ? { path: rec.path } : {}),
+      }, pageId);
+    }
+  }
+  const bad = findUnserializableEvalValue(value, new WeakSet(), "$");
+  return bad ? buildUnserializableEvalResult(bad, pageId) : undefined;
+}
+
+/**
+ * `evaluate_script` 的 Node 侧安全 stringify 出口（供 browserToolRunner 接线）。
+ * 不抛 BigInt/circular/toJSON 二次异常；不可序列化时返回同样的结构化错误 JSON。
+ */
+export function stringifyEvalResult(value: unknown, pageId?: string): string {
+  const unserializable = unwrapUnserializableEvalResult(value, pageId);
+  if (unserializable) return unserializable.json;
+  try {
+    const json = JSON.stringify(value ?? null, (_key, nested: unknown) => {
+      if (typeof nested === "bigint") return `${String(nested)}n`;
+      if (typeof nested === "function" || typeof nested === "symbol") return String(nested);
+      return nested;
+    });
+    return json === undefined ? "null" : json;
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err ?? "");
+    const msg = maskSensitiveInlineText(redactTextUrls(raw, "full"));
+    return buildUnserializableEvalResult(
+      { __csEvalErr: "unserializable", type: value && typeof value === "object" ? evalObjectTypeName(value) : typeof value },
+      pageId,
+      msg,
+    ).json;
+  }
 }
 
 function buildStructuredEvalError(
@@ -702,7 +862,7 @@ function buildStructuredEvalError(
       ),
     });
   }
-  if (/Converting circular structure|reference chain is too long|not serializable|JSHandle is not serializable/i.test(msg)) {
+  if (/Converting circular structure|reference chain is too long|not serializable|JSHandle is not serializable|(?:couldn['’]?t|could not) be returned by value/i.test(msg)) {
     return JSON.stringify({
       ok: false,
       errorCode: "UNSERIALIZABLE_RESULT",

@@ -11,6 +11,7 @@ import type {
 } from '../../shared/webBrowser';
 import { POPUP_TABSTRIP_H } from './popupPlacement';
 import type { DocumentScoped } from '../util/documentEvidence';
+import type { NetBodyDropMetadata } from './netBuffer';
 
 /** 单 tab（§4 多 tab 数据模型落地）：一个 WebContentsView 实例 + 全部 per-view 状态。
  *  frozen=true 时 view 已销毁（null）只留 url/title，激活时惰性重建并加载 url。 */
@@ -91,7 +92,7 @@ export interface WebTab {
   /** console 条目 id 自增器 */
   consoleSeq: number;
   /** CDP Network 捕获环形缓冲（最多 100 条；调试抽屉数据源） */
-  netLog: Array<DocumentScoped<WebNetworkEntry>>;
+  netLog: Array<DocumentScoped<WebNetworkEntry> & NetBodyDropMetadata>;
   /** requestId → mimeType（responseReceived 暂存；取体分类要用，交 trim/clear 统一回收）。 */
   netMime: Map<string, string>;
   /** requestId → ExtraInfo 头（**可能在 requestWillBeSent 之前到达**，故先暂存、建条目时合并）。

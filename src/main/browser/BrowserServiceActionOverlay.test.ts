@@ -207,7 +207,7 @@ describe("BrowserService × ActionOverlay 接线", () => {
     anySvc.requestApproval = vi.fn(async () => {
       expect(order.filter((o) => o === "annotate:committed")).toEqual([]);
       order.push("approve");
-      return true;
+      return { approved: true };
     });
 
     const r = await svc.execute("s1", "fill", { selector: "#pwd", value: "secret" });

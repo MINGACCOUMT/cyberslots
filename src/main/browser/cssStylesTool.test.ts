@@ -194,6 +194,7 @@ describe("cssStylesTool — cascade formatting & redaction", () => {
     const ref = makeRef();
     const uid = ref.uidRegistry.getOrAssign("frame1_42");
     let pushCalls = 0;
+    let liveLoader = "frame1";
     const listeners = new Map<string, Set<(ev: unknown) => void>>();
     const cdp = {
       on: (ev: string, fn: (p: unknown) => void) => {
@@ -205,6 +206,10 @@ describe("cssStylesTool — cascade formatting & redaction", () => {
         listeners.get(ev)?.delete(fn);
       },
       send: vi.fn(async (method: string) => {
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "frame1", loaderId: liveLoader } } };
+        }
+        if (method === "DOM.resolveNode") return { object: { objectId: "obj-42" } };
         if (method === "CSS.enable") {
           for (const cb of listeners.get("CSS.styleSheetAdded") ?? []) {
             cb({ header: { styleSheetId: "s1", sourceURL: "https://example.com/main.css?k=1" } });
@@ -251,6 +256,19 @@ describe("cssStylesTool — cascade formatting & redaction", () => {
     const text = res.content[0]?.type === "text" ? res.content[0].text : "";
     expect(text).toContain("[page 1/");
     expect(text).toContain("next: pageIdx=1");
+
+    // LOC-02 反例（变异点：get_css_styles 只解析 backendNodeId、不核对 live loader → 继续读取陈旧节点，本断言红）。
+    liveLoader = "frame2";
+    const cssReadsBeforeStale = vi.mocked(cdp.send).mock.calls.filter(([method]) => method === "CSS.getMatchedStylesForNode").length;
+    const stale = await runGetCssStylesTool(
+      { cdpSession: async () => cdp },
+      ref,
+      {} as Page,
+      { uid },
+    );
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]?.type === "text" ? stale.content[0].text : "").toContain("SNAPSHOT_STALE");
+    expect(vi.mocked(cdp.send).mock.calls.filter(([method]) => method === "CSS.getMatchedStylesForNode")).toHaveLength(cssReadsBeforeStale);
 
     const missing = await runGetCssStylesTool(
       { cdpSession: async () => cdp },

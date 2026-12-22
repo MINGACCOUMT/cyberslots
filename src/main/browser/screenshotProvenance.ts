@@ -8,8 +8,11 @@ import { createHash } from "node:crypto";
 
 import { L } from "../i18n";
 import type { BuiltinCaptureDiagnostics } from "../util/captureSurfacePolicy";
+export { fullPageCaptureGeometry } from "../util/captureSurfacePolicy";
+export type { FullPageCaptureGeometry } from "../util/captureSurfacePolicy";
 import { redactUrlForTool } from "../util/urlRedact";
 import type { PageEnvironment } from "./pageEnvironment";
+import { textResult, type PageToolResult } from "./toolResult";
 import type { ScreenshotErrorCode } from "./screenshot";
 
 export type ScreenshotMode = "full" | "viewport" | "clip" | "element";
@@ -39,6 +42,42 @@ export function classifyScreenshotMode(
   if (args.clip !== undefined) return "clip";
   if (args.fullPage === true || args.captureBeyondViewport === true) return "full";
   return "viewport";
+}
+
+export interface ScreenshotSize {
+  width: number;
+  height: number;
+}
+
+export interface ScreenshotEvidenceScale {
+  x: number;
+  y: number;
+  requested?: number;
+}
+
+export interface ScreenshotFrameCheck {
+  status: "passed" | "failed" | "skipped" | "not-applicable";
+  reason?: string;
+  retried?: boolean;
+}
+
+export function markScreenshotCheckRetried(check: ScreenshotFrameCheck, retried: boolean): ScreenshotFrameCheck {
+  return retried ? { ...check, retried: true } : check;
+}
+
+export function screenshotEvidenceScale(
+  cssSize: ScreenshotSize | undefined,
+  imageSize: ScreenshotSize | undefined,
+  requested?: number,
+): ScreenshotEvidenceScale | undefined {
+  if (cssSize && imageSize && cssSize.width > 0 && cssSize.height > 0) {
+    return {
+      x: imageSize.width / cssSize.width,
+      y: imageSize.height / cssSize.height,
+      ...(requested !== undefined ? { requested } : {}),
+    };
+  }
+  return requested !== undefined ? { x: requested, y: requested, requested } : undefined;
 }
 
 /** 判定 URL 是否属于空白或错误降级页（无有效业务文档内容）。 */
@@ -98,6 +137,86 @@ export function detectStaleScreenshot(
   return prev.domSignature !== next.domSignature;
 }
 
+/** 自描述 stale 检查：凡无可靠判据必须 skipped，不能把 detect=false 伪装成 passed。 */
+export function assessStaleScreenshot(
+  prev: ScreenshotProvenanceRecord | undefined,
+  next: Pick<ScreenshotProvenanceRecord, "targetKey" | "md5" | "domSignature" | "screenshotMode" | "format"> & {
+    domSignatureComplete?: boolean;
+    domSignatureTruncated?: boolean;
+  },
+): ScreenshotFrameCheck {
+  if (next.screenshotMode === "clip" || next.screenshotMode === "element") {
+    return { status: "skipped", reason: "region-scoped-dom-signature-unavailable" };
+  }
+  if (!prev) return { status: "skipped", reason: "no-previous-provenance" };
+  if (prev.targetKey !== next.targetKey) return { status: "skipped", reason: "target-changed" };
+  if (prev.screenshotMode && next.screenshotMode && prev.screenshotMode !== next.screenshotMode) {
+    return { status: "skipped", reason: "screenshot-mode-changed" };
+  }
+  if (prev.format && next.format && prev.format !== next.format) {
+    return { status: "skipped", reason: "image-format-changed" };
+  }
+  if (!prev.domSignature || !next.domSignature) {
+    return { status: "skipped", reason: "dom-signature-unavailable" };
+  }
+  if (next.domSignatureComplete === false || next.domSignatureTruncated === true) {
+    return { status: "skipped", reason: "dom-signature-truncated" };
+  }
+  return detectStaleScreenshot(prev, next)
+    ? { status: "failed", reason: "same-md5-with-changed-dom-signature" }
+    : { status: "passed" };
+}
+
+export interface ScreenshotArtifactFacts {
+  size?: number;
+  format?: string;
+  dimensions?: ScreenshotSize;
+  cssSize?: ScreenshotSize;
+  clipCssSize?: ScreenshotSize;
+  imageSize?: ScreenshotSize;
+  scale?: ScreenshotEvidenceScale;
+  md5?: string;
+}
+
+export function screenshotTooLargeResult(
+  detail?: string,
+  allowQualityHint = false,
+  facts: ScreenshotArtifactFacts = {},
+  spillError?: "session-id-unavailable" | "payload-write-failed",
+): PageToolResult {
+  return textResult(
+    JSON.stringify({
+      errorCode: "SCREENSHOT_TOO_LARGE",
+      error: detail
+        ? L(`截图超出预算上限（${detail}），已丢弃`, `Screenshot exceeded budget limit (${detail}) and was discarded`)
+        : L("截图超出预算上限，已丢弃", "Screenshot exceeded budget limit and was discarded"),
+      dropped: true,
+      spilled: false,
+      filePath: null,
+      artifactId: null,
+      size: facts.size ?? null,
+      format: facts.format ?? null,
+      dimensions: facts.dimensions ?? null,
+      cssSize: facts.cssSize ?? null,
+      clipCssSize: facts.clipCssSize ?? null,
+      imageSize: facts.imageSize ?? null,
+      scale: facts.scale ?? null,
+      md5: facts.md5 ?? null,
+      spillError: spillError ?? "not-attempted",
+      hint: allowQualityHint
+        ? L(
+            "可传入 filePath 保存到工作区/下载目录，或传入 clip/降低 quality/改用 jpeg。",
+            "Pass filePath to save to workspace/downloads, or pass clip, lower quality, or switch to jpeg.",
+          )
+        : L(
+            "可传入 clip 指定局部区域截图，以降低图片大小，或传 filePath 保存到工作区/下载目录。",
+            "Pass clip to capture a smaller region, or pass filePath to save to workspace/downloads.",
+          ),
+    }),
+    true,
+  );
+}
+
 export function buildScreenshotErrorHint(
   code: ScreenshotErrorCode,
   opts?: { fromSurfaceFalse?: boolean; message?: string },
@@ -129,6 +248,18 @@ export function buildScreenshotErrorHint(
       "Background page rendering surface is unavailable or viewport is 0 (possibly minimized window/locked screen or 0x0 viewport); call set_viewport, open the built-in browser panel, or call show_page before retrying. Do not force fromSurface=false on a background tab.",
     );
   }
+  if (code === "BLANK_FRAME") {
+    return L(
+      "页面存在可渲染 DOM 内容，但首次截图与一次合成器重拍均为纯色帧；该图已拒绝作为像素证据。请先 wait_for 等内容就绪，或展开面板并 show_page 后再截图；若这是有意空白画面，请先核对页面实际内容。",
+      "Renderable DOM content exists, but both the initial capture and one compositor retry returned a uniform-color frame; the image was rejected as pixel evidence. Use wait_for until content is ready, or open the panel and call show_page before retrying; if the blank rendering is intentional, verify the page content first.",
+    );
+  }
+  if (code === "STALE_FRAME") {
+    return L(
+      "DOM 签名已变化，但一次合成器重拍后的图像 MD5 仍与上一帧完全相同；该图已拒绝作为最新证据。请 show_page 激活目标页、wait_for 等待渲染，或 reload 后重拍。",
+      "The DOM signature changed, but the image MD5 remained identical after one compositor retry; the image was rejected as current evidence. Call show_page to activate the target, wait_for rendering, or reload before capturing again.",
+    );
+  }
   if (code === "TARGET_MISMATCH") {
     return L(
       "截图前后页面目标或文档已切换；请先调用 list_pages 确认目标 pageId 与页面 URL 后重拍。",
@@ -150,8 +281,37 @@ export function buildScreenshotErrorPayload(params: {
   env?: PageEnvironment;
   diag?: BuiltinCaptureDiagnostics;
   captureFailed?: boolean;
+  md5?: string;
+  format?: string;
+  size?: number;
+  dimensions?: ScreenshotSize;
+  cssSize?: ScreenshotSize;
+  imageSize?: ScreenshotSize;
+  scale?: ScreenshotEvidenceScale;
+  checks?: { blankFrame: ScreenshotFrameCheck; staleFrame: ScreenshotFrameCheck };
+  retryAttempted?: boolean;
 }): Record<string, unknown> {
-  const { code, message, pageId, targetId, url, screenshotMode, fromSurface, env, diag, captureFailed } = params;
+  const {
+    code,
+    message,
+    pageId,
+    targetId,
+    url,
+    screenshotMode,
+    fromSurface,
+    env,
+    diag,
+    captureFailed,
+    md5,
+    format,
+    size,
+    dimensions,
+    cssSize,
+    imageSize,
+    scale,
+    checks,
+    retryAttempted,
+  } = params;
   const hostLocked = diag?.hostLocked === true || code === "HOST_LOCKED";
   const fullPageCompositeFailed =
     diag?.fullPageCompositeFailed === true ||
@@ -170,6 +330,17 @@ export function buildScreenshotErrorPayload(params: {
     ...(fromSurfaceFalse ? { reason: "HIDDEN_TAB_FROM_SURFACE_FALSE" } : {}),
     error: message,
     ...(captureFailed ? { captureFailed: true } : {}),
+    ...(md5 ? { md5 } : {}),
+    ...(format ? { format } : {}),
+    ...(size !== undefined ? { size } : {}),
+    ...(dimensions ? { dimensions } : {}),
+    ...(cssSize ? { cssSize } : {}),
+    ...(imageSize ? { imageSize } : {}),
+    ...(scale ? { scale } : {}),
+    ...(checks ? { checks } : {}),
+    ...(retryAttempted !== undefined ? { retryAttempted } : {}),
+    ...(code === "BLANK_FRAME" ? { blankFrame: true } : {}),
+    ...(code === "STALE_FRAME" ? { stale: true } : {}),
     screenshotMode,
     ...(pageId ? { pageId } : {}),
     ...(targetId ? { targetId } : {}),

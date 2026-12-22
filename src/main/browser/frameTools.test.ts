@@ -341,4 +341,30 @@ describe("frameTools — iframe 穿透 / evaluate_script args / 导航增强（D
     expect(evalOut).toBe("ok");
     expect(expr).toContain("(undefined,undefined)");
   });
+
+  it("SCR-02/契约766：Runtime.evaluate 轻量桩回退仍内联编译，绝不在页面内动态 eval", async () => {
+    // 变异点：恢复 async (fnSrc, fnArgs) => (0, eval)(...) 兼容分支 → seen 含 eval(，本用例红。
+    let seen = "";
+    const page = new FakePage("no-page-eval-fallback", {
+      evaluate: async (source: unknown) => {
+        seen = String(source);
+        return (0, eval)(seen);
+      },
+    });
+    const ref = makeRef(page as unknown as Page);
+    const cdp = fakeCdpSession(page);
+    cdp.send = (async () => ({})) as never;
+    const value = await evaluateWithArgs(
+      async () => cdp as unknown as CDPSession,
+      ref,
+      page as unknown as Page,
+      "(a, b) => a + b",
+      [19, 23],
+      2_000,
+      "timeout",
+    );
+    expect(value).toBe(42);
+    expect(seen).not.toContain("eval(");
+    expect(seen).toContain("const __fn");
+  });
 });

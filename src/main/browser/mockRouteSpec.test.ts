@@ -15,9 +15,11 @@ import {
   matchesMockRequest,
   MOCK_METHODS,
   MOCK_ROUTE_LIMITS,
+  mockRouteGateReason,
   mockRouteRequiresApprovalAnyTier,
   mockRouteSetsCookieHeader,
   parseMockRouteArgs,
+  summarizeMockRouteArgs,
   validateMockClearArgs,
   validateMockEnabledArgs,
   validateMockListArgs,
@@ -523,5 +525,35 @@ describe("A5. 尾段字面量在 URL 中重复出现仍必须命中（回归末�
       ["https://h/api/[id]", true],
       ["https://h/api/7", false],
     ]);
+  });
+});
+
+describe("隐式未命中写保护的审批披露", () => {
+  it("普通注册与 fetchReal 的 summary/gate reason 都明确 implicit block-writes", () => {
+    // 变异点：只在默认 return 补文案 → fetchReal 早退分支不含隐式策略，断言红。
+    const args = { urlPattern: "/api/save", method: "POST", fetchReal: true };
+    expect(summarizeMockRouteArgs(args)).toContain("隐式 block-writes");
+    const reason = mockRouteGateReason(args);
+    expect(reason).toContain("fetchReal");
+    expect(reason).toContain("隐式 block-writes");
+    expect(reason).toContain("499");
+    expect(summarizeMockRouteArgs({ ...args, unmatchedPolicy: "passthrough" })).not.toContain("隐式 block-writes");
+  });
+
+  it("混合 batch 按执行顺序展示最终 passthrough，而非误报隐式 block-writes", () => {
+    // 变异点：任一省略项就泛化追加隐式 block-writes → 本用例红。
+    const args = { batch: [{ urlPattern: "/a", unmatchedPolicy: "passthrough" }, { urlPattern: "/b" }] };
+    expect(summarizeMockRouteArgs(args)).toContain("最终 unmatchedPolicy=passthrough");
+    expect(summarizeMockRouteArgs(args)).not.toContain("隐式 block-writes");
+    expect(mockRouteGateReason(args)).toContain("最终 unmatchedPolicy=passthrough");
+    expect(mockRouteGateReason(args)).not.toContain("隐式 block-writes");
+  });
+
+  it("混合 batch 的显式 block-api 不被后续省略项改写为隐式策略", () => {
+    const args = { batch: [{ urlPattern: "/a", unmatchedPolicy: "block-api" }, { urlPattern: "/b" }] };
+    expect(summarizeMockRouteArgs(args)).toContain("最终 unmatchedPolicy=block-api");
+    expect(summarizeMockRouteArgs(args)).not.toContain("隐式 block-writes");
+    expect(mockRouteGateReason(args)).toContain("最终 unmatchedPolicy=block-api");
+    expect(mockRouteGateReason(args)).not.toContain("隐式 block-writes");
   });
 });

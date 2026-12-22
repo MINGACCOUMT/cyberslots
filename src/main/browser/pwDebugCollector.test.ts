@@ -196,7 +196,7 @@ describe("PwDebugCollector — Playwright 数据采集与脱敏（Deliverable 5�
     expect(JSON.parse(textOf(conRes))).toMatchObject({ count: 1 });
 
     const conErrRes = await runConsoleErrorsTool(host, "s1", ref, page as unknown as Page, {});
-    expect(JSON.parse(textOf(conErrRes))).toMatchObject({ count: 1, entries: ["err-1"] });
+    expect(JSON.parse(textOf(conErrRes))).toMatchObject({ count: 1, entries: ["err-1"], entryDetails: [{ text: "err-1" }] });
 
     const netRes = await runNetworkTool(host, "s1", ref, page as unknown as Page, {
       resourceTypes: ["fetch"],

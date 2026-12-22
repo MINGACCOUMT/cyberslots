@@ -433,7 +433,7 @@ describe('attachCdpApp 接管', () => {
     // 旧 uid 不得在 app 页上误解析（backendNodeId 空间按文档独立）。
     const click = await svc.execute('s1', 'click', { uid });
     expect(click.isError).toBe(true);
-    expect(textOf(click)).toContain('重新调用 snapshot');
+    expect(textOf(click)).toContain('请先调用 snapshot');
   });
 
   it('list_pages 只列本会话 app 页（不暴露其他会话受管页），pageId 稳定', async () => {

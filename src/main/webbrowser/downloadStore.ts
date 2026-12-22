@@ -43,6 +43,8 @@ export interface DownloadRecord {
   unread: boolean;
   /** 发起下载的 webContents id（重试要回到原页面）；0 = 未知或已销毁。 */
   wcId: number;
+  /** 仅 agent 页签下载持有：创建者会话 id（派生会话与宿主组 sessionId 不同）。 */
+  agentOwnerSessionId?: string;
 }
 
 /** 已结束（不再变化，可回收 / 可移除）。 */
@@ -88,6 +90,7 @@ export class WebDownloadStore {
     totalBytes: number;
     wcId: number;
     startedAt: number;
+    agentOwnerSessionId?: string;
   }): DownloadRecord {
     const rec: DownloadRecord = {
       id: `dl-${(++this.seq).toString(36)}-${input.startedAt.toString(36)}`,
@@ -103,6 +106,7 @@ export class WebDownloadStore {
       resumable: false,
       unread: false,
       wcId: input.wcId,
+      ...(input.agentOwnerSessionId ? { agentOwnerSessionId: input.agentOwnerSessionId } : {}),
     };
     this.items.push(rec);
     this.trim();
@@ -119,7 +123,7 @@ export class WebDownloadStore {
   }
 
   /** 增量更新（进度 / 状态流转 / 可续传标记）。返回更新后的记录。 */
-  patch(id: string, patch: Partial<Omit<DownloadRecord, 'id' | 'sessionId'>>): DownloadRecord | undefined {
+  patch(id: string, patch: Partial<Omit<DownloadRecord, 'id' | 'sessionId' | 'agentOwnerSessionId'>>): DownloadRecord | undefined {
     const rec = this.get(id);
     if (!rec) return undefined;
     Object.assign(rec, patch);

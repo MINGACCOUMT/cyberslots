@@ -17,12 +17,13 @@ import { validateAuditArgs } from "./auditTool";
 import { BUDGET } from "./budget";
 import { SOURCE_FILTER_VALUES } from "./consoleSourceKind";
 import { validateCoverageArgs } from "./coverageTool";
+import { validateDownloadsArgs } from "./downloadTool";
 import { validateCssStylesArgs } from "./cssStylesTool";
 import { validateGetIssuesArgs, validateMemorySnapshotArgs } from "./diagnosticsTool";
 import { validateEmulateArgs } from "./emulateTool";
 import { validateDragArgs, validateHandleDialogArgs, validateUploadFileArgs } from "./inputTools";
 import { validateMockClearArgs, validateMockEnabledArgs, validateMockListArgs, validateMockRouteArgs } from "./mockRouteSpec";
-import { validateNavigatePageArgs, validateNewPageArgs, validateReloadArgs } from "./navArgs";
+import { validateHistoryNavArgs, validateNavigatePageArgs, validateNewPageArgs, validateReloadArgs } from "./navArgs";
 import { validatePerfAnalyzeArgs, validatePerfStartArgs, validatePerfStopArgs } from "./performanceTool";
 import { validateScreencastStartArgs, validateScreencastStopArgs } from "./screencastTool";
 import { validateTakeScreenshotArgs } from "./screenshotTool";
@@ -36,6 +37,8 @@ const DELEGATED_VALIDATORS: Readonly<
 > = {
   navigate_page: validateNavigatePageArgs,
   reload: validateReloadArgs,
+  go_back: (args) => validateHistoryNavArgs("go_back", args),
+  go_forward: (args) => validateHistoryNavArgs("go_forward", args),
   new_page: validateNewPageArgs,
   verify_page: validateVerifyPageArgs,
   get_css_styles: validateCssStylesArgs,
@@ -54,6 +57,7 @@ const DELEGATED_VALIDATORS: Readonly<
   get_issues: validateGetIssuesArgs,
   memory_snapshot: validateMemorySnapshotArgs,
   code_coverage: validateCoverageArgs,
+  downloads: validateDownloadsArgs,
   get_storage: validateStorageArgs,
 };
 
@@ -62,7 +66,7 @@ const DELEGATED_VALIDATORS: Readonly<
  * undefined 表示通过。
  */
 export function validateArgs(
-  def: { name: string },
+  def: { name: string; inputSchema?: Record<string, unknown> },
   args: Record<string, unknown>,
 ): string | undefined {
   if (
@@ -85,6 +89,16 @@ export function validateArgs(
         `${def.name} pageId must be a non-empty string`,
       );
     }
+  }
+  const schemaProps = (def.inputSchema?.properties ?? {}) as Record<string, { type?: unknown }>;
+  for (const [key, prop] of Object.entries(schemaProps)) {
+    const needsBoolean = prop.type === "boolean" || key === "includeSnapshot";
+    if (!needsBoolean || args[key] === undefined || typeof args[key] === "boolean") continue;
+    if (key === "includeSnapshot" && args[key] === "diff") continue;
+    return L(
+      `${def.name} 的 ${key} 需要布尔值${key === "includeSnapshot" ? "或 'diff'" : ""}`,
+      `${def.name} ${key} must be a boolean${key === "includeSnapshot" ? " or 'diff'" : ""}`,
+    );
   }
   const delegated = DELEGATED_VALIDATORS[def.name];
   if (delegated) return delegated(args);

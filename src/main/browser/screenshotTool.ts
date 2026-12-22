@@ -10,12 +10,15 @@ import type { FsGuardRule } from "@shared/types";
 import type { CDPSession, Page } from "playwright-core";
 
 import { assertFsEditAllowed, realpathResolved } from "../fs/guard";
+import { withTimeout } from "../util/async";
 import { freshCaptureDiag, type BuiltinCaptureDiagnostics } from "../util/captureSurfacePolicy";
 import { isPathWithin } from "../util/pathFlavor";
 import { sanitizeTargetUrl } from "./actionTargetEcho";
+import { resolveUidObjectId, SnapshotTargetStaleError } from "./browserDomTools";
 import { markSkipErrorEnvProbe, pageEnvironmentNote, probePageEnvironment } from "./pageEnvironment";
 import { invokePageFn } from "./pageEval";
 import type { PageRef } from "./pageRef";
+import { createPayloadSpiller, type BinaryPayloadWriter } from "./payloadSpill";
 import {
   applyStabilizeStyle,
   computeInlinePreviewSize,
@@ -29,17 +32,24 @@ import {
 } from "./pixelSample";
 import {
   classifyScreenshotError,
+  detectImageFormatFromBuffer,
+  mimeTypeForFormat,
   type CapturedImageResult,
   type ScreenshotCaptureOptions,
   type ScreenshotFormat,
 } from "./screenshot";
 import {
+  assessStaleScreenshot,
   buildScreenshotErrorPayload,
   classifyScreenshotMode,
   computeBufferMd5,
-  detectStaleScreenshot,
   isDegradedScreenshotUrl,
   isUniformColorBitmap,
+  markScreenshotCheckRetried,
+  screenshotEvidenceScale,
+  screenshotTooLargeResult,
+  type ScreenshotArtifactFacts,
+  type ScreenshotFrameCheck,
 } from "./screenshotProvenance";
 import { textResult, writeAtomicBinary, type PageToolResult } from "./toolResult";
 import { L } from "../i18n";
@@ -343,6 +353,10 @@ export interface TakeScreenshotHost {
     opts: { width: number; height: number; format: "png" | "jpeg"; quality?: number },
   ) => { buffer: Buffer; width: number; height: number; origWidth: number; origHeight: number };
   pageIdOf?: (page: Page) => string | undefined;
+  /** 测试/宿主可注入二进制 writer；缺省走既有安全 payload 目录。 */
+  writeBinaryPayload?: BinaryPayloadWriter;
+  /** 非侵入合成器刷新（内置宿主接 webContents.invalidate）；不可用时仍保留既有捕获内 nudge。 */
+  refreshCompositor?: (ref: PageRef, page: Page) => void | Promise<void>;
 }
 
 export interface ElementClipProbe {
@@ -359,32 +373,12 @@ export async function resolveUidElementClip(
   opts?: { scrollIntoView?: boolean },
 ): Promise<ElementClipProbe> {
   const shouldScroll = opts?.scrollIntoView !== false;
-  const key = ref.uidRegistry.resolve(uid);
-  if (!key) {
-    return {
-      ok: false,
-      reason: L(
-        `uid=${uid} 已失效或不在最近一次 snapshot 中，请先 snapshot`,
-        `uid=${uid} is stale or not in the latest snapshot; call snapshot first`,
-      ),
-    };
-  }
-  const backendNodeId = Number(key.slice(key.lastIndexOf("_") + 1));
-  if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) {
-    return {
-      ok: false,
-      reason: L(`uid=${uid} 对应的节点编号无效`, `uid=${uid} has an invalid backend node id`),
-    };
-  }
-  const { object } = (await cdp
-    .send("DOM.resolveNode", { backendNodeId })
-    .catch(() => ({}))) as { object?: { objectId?: string } };
-  const objectId = object?.objectId;
-  if (!objectId) {
-    return {
-      ok: false,
-      reason: L(`uid=${uid} 对应元素已从文档卸载`, `Element for uid=${uid} is detached from the document`),
-    };
+  let objectId: string;
+  try {
+    objectId = await resolveUidObjectId(ref, cdp, uid);
+  } catch (err) {
+    if (err instanceof SnapshotTargetStaleError) return { ok: false, reason: err.message };
+    throw err;
   }
 
   const uidMsgs = {
@@ -654,37 +648,71 @@ export async function resolveSelectorElementClip(
   }
 }
 
-function screenshotTooLargeResult(detail?: string, allowQualityHint = false): PageToolResult {
-  return textResult(
-    JSON.stringify({
-      errorCode: "SCREENSHOT_TOO_LARGE",
-      error: detail
-        ? L(`截图超出预算上限（${detail}），已丢弃`, `Screenshot exceeded budget limit (${detail}) and was discarded`)
-        : L("截图超出预算上限，已丢弃", "Screenshot exceeded budget limit and was discarded"),
-      hint: allowQualityHint
-        ? L(
-            "可传入 filePath 保存到工作区/下载目录，或传入 clip/降低 quality/改用 jpeg。",
-            "Pass filePath to save to workspace/downloads, or pass clip, lower quality, or switch to jpeg.",
-          )
-        : L(
-            "可传入 clip 指定局部区域截图，以降低图片大小，或传 filePath 保存到工作区/下载目录。",
-            "Pass clip to capture a smaller region, or pass filePath to save to workspace/downloads.",
-          ),
-    }),
-    true,
-  );
+interface ScreenshotContentProbe {
+  bodyTextLength: number;
+  contentNodeCount: number;
 }
 
-function isBlankRenderedFrame(
-  decodeImage: TakeScreenshotHost["decodeImage"],
-  buf: Buffer,
-  bodyTextLength: number | undefined,
-): boolean {
-  if (!decodeImage || buf.byteLength <= 0 || (bodyTextLength ?? 0) <= 0) return false;
+/** bodyText=0 不代表无内容：canvas/图片/SVG/媒体等 DOM 节点同样是实际页面内容。 */
+async function probeScreenshotContent(page: Page): Promise<ScreenshotContentProbe | undefined> {
   try {
-    return isUniformColorBitmap(decodeImage(buf));
+    const raw = (await withTimeout(
+      invokePageFn(
+        page,
+        `() => ({
+          bodyTextLength: (document.body?.innerText || "").trim().length,
+          contentNodeCount: document.querySelectorAll(
+            "canvas,img,picture,svg,video,audio,iframe,object,embed,input,textarea,select,button,meter,progress,details,dialog,table,[role='img'],[contenteditable='true']"
+          ).length
+        })`,
+      ),
+      350,
+      "screenshot content probe timed out",
+    )) as Partial<ScreenshotContentProbe> | undefined;
+    if (
+      !raw ||
+      typeof raw.bodyTextLength !== "number" ||
+      !Number.isFinite(raw.bodyTextLength) ||
+      typeof raw.contentNodeCount !== "number" ||
+      !Number.isFinite(raw.contentNodeCount)
+    ) {
+      return undefined;
+    }
+    return {
+      bodyTextLength: Math.max(0, raw.bodyTextLength),
+      contentNodeCount: Math.max(0, raw.contentNodeCount),
+    };
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+async function assessBlankFrame(
+  h: TakeScreenshotHost,
+  page: Page,
+  env: Awaited<ReturnType<typeof probePageEnvironment>>,
+  buf: Buffer,
+  shouldCheck: boolean,
+): Promise<ScreenshotFrameCheck> {
+  if (!shouldCheck) return { status: "skipped", reason: "region-scoped-blank-criterion-unavailable" };
+  if (!h.decodeImage || buf.byteLength <= 0) return { status: "skipped", reason: "image-decoder-unavailable" };
+  let bodyTextLength = env?.bodyTextLength ?? 0;
+  let contentNodeCount = 0;
+  if (bodyTextLength <= 0) {
+    const content = await probeScreenshotContent(page);
+    if (!content) return { status: "skipped", reason: "dom-content-probe-unavailable" };
+    bodyTextLength = Math.max(bodyTextLength, content.bodyTextLength);
+    contentNodeCount = content.contentNodeCount;
+  }
+  if (bodyTextLength <= 0 && contentNodeCount <= 0) {
+    return { status: "not-applicable", reason: "no-renderable-dom-content" };
+  }
+  try {
+    return isUniformColorBitmap(h.decodeImage(buf))
+      ? { status: "failed", reason: "uniform-color-with-renderable-dom-content" }
+      : { status: "passed" };
+  } catch {
+    return { status: "skipped", reason: "image-decode-failed" };
   }
 }
 
@@ -698,6 +726,8 @@ async function captureOnceForTool(
     clip?: { x: number; y: number; width: number; height: number; scale?: number };
     captureBeyondViewport?: boolean;
     fromSurface?: boolean;
+    /** legacy JPEG 已因超预算丢 buffer 时，为安全 spill 重采一次原生字节。 */
+    recoverDroppedLegacy?: boolean;
   },
 ): Promise<CapturedImageResult | undefined> {
   const beforePageId = h.pageIdOf?.(page);
@@ -714,12 +744,16 @@ async function captureOnceForTool(
         : undefined;
     const b64 = await h.captureJpeg(ref, page, legacyOpts);
     if (b64 !== undefined) {
+      const buffer = Buffer.from(b64, "base64");
+      const actualFormat = detectImageFormatFromBuffer(buffer, "jpeg");
       result = {
-        buffer: Buffer.from(b64, "base64"),
+        buffer,
         base64: b64,
-        format: "jpeg",
-        mimeType: "image/jpeg",
+        format: actualFormat,
+        mimeType: mimeTypeForFormat(actualFormat),
       };
+    } else if (opts.recoverDroppedLegacy) {
+      result = await h.captureImage(ref, page, opts.captureOpts);
     }
   } else {
     result = await h.captureImage(ref, page, opts.captureOpts);
@@ -745,6 +779,8 @@ export async function runTakeScreenshotTool(
   page: Page,
   args: Record<string, unknown>,
   approvedSavePath?: string,
+  /** 由 browserToolRunner 显式接线；缺失时超预算只能明确失败，绝不写入 anon 跨会话目录。 */
+  sessionId?: string,
 ): Promise<PageToolResult> {
   const format = resolveScreenshotFormat(args);
   const quality = typeof args.quality === "number" ? args.quality : undefined;
@@ -807,7 +843,14 @@ export async function runTakeScreenshotTool(
   };
   const useLegacyJpegPath =
     format === "jpeg" && !approvedSavePath && !fullPage && quality === undefined;
-  const onceOpts = { useLegacyJpegPath, captureOpts, clip, captureBeyondViewport, fromSurface };
+  const onceOpts = {
+    useLegacyJpegPath,
+    captureOpts,
+    clip,
+    captureBeyondViewport,
+    fromSurface,
+    recoverDroppedLegacy: Boolean(sessionId),
+  };
   let attemptStartedAt = Date.now();
   const buildCaptureFailureResult = async (
     err: unknown,
@@ -854,6 +897,9 @@ export async function runTakeScreenshotTool(
   let capturedUrl = "";
   let isBlankFrame = false;
   let isStale = false;
+  let blankFrameCheck: ScreenshotFrameCheck = { status: "skipped", reason: "not-evaluated" };
+  let staleFrameCheck: ScreenshotFrameCheck = { status: "skipped", reason: "not-evaluated" };
+  let retryAttempted = false;
   const shouldCheckBlank = !clip && typeof args.uid !== "number";
   const targetKey = builtinTargetId ?? beforePageId ?? "page";
 
@@ -873,30 +919,34 @@ export async function runTakeScreenshotTool(
     env = await probePageEnvironment(page, { pageId: beforePageId, tabVisible: diag?.tabVisible });
     md5 = computeBufferMd5(captured.buffer);
     capturedUrl = captured.pageUrl ?? (typeof page.url === "function" ? page.url() : beforeUrl);
-    isBlankFrame = shouldCheckBlank && isBlankRenderedFrame(h.decodeImage, captured.buffer, env?.bodyTextLength);
-    isStale = detectStaleScreenshot(ref.lastScreenshotProvenanceRecord, {
+    blankFrameCheck = await assessBlankFrame(h, page, env, captured.buffer, shouldCheckBlank);
+    isBlankFrame = blankFrameCheck.status === "failed";
+    staleFrameCheck = assessStaleScreenshot(ref.lastScreenshotProvenanceRecord, {
       targetKey,
       md5,
       domSignature: env?.domSignature,
+      domSignatureComplete: env?.domSignatureComplete,
+      domSignatureTruncated: env?.domSignatureTruncated,
       screenshotMode,
       format: captured.format,
     });
+    isStale = staleFrameCheck.status === "failed";
 
     if (isBlankFrame || isStale) {
+      retryAttempted = true;
+      try {
+        await h.refreshCompositor?.(ref, page);
+      } catch {
+        /* 刷新失败不伪装成功；后续重拍与最终 fail-closed 判据仍会执行 */
+      }
       await new Promise((resolve) => setTimeout(resolve, 150));
       attemptStartedAt = Date.now();
       let retried: CapturedImageResult | undefined;
       try {
         retried = await captureOnceForTool(h, ref, page, onceOpts);
       } catch (retryErr) {
-        const classified = classifyScreenshotError(retryErr);
-        if (
-          classified.code === "SCREENSHOT_DOCUMENT_CHANGED" ||
-          classified.code === "TARGET_MISMATCH" ||
-          classified.code === "HOST_LOCKED"
-        ) {
-          return buildCaptureFailureResult(retryErr, attemptStartedAt);
-        }
+        // INVALID_CLIP / NO_SURFACE / CAPTURE_TIMEOUT 等结构错不得被 BLANK/STALE 覆盖。
+        return buildCaptureFailureResult(retryErr, attemptStartedAt);
       }
       if (retried) {
         captured = retried;
@@ -905,20 +955,82 @@ export async function runTakeScreenshotTool(
         env = await probePageEnvironment(page, { pageId: beforePageId, tabVisible: diag?.tabVisible });
         md5 = computeBufferMd5(captured.buffer);
         capturedUrl = captured.pageUrl ?? (typeof page.url === "function" ? page.url() : beforeUrl);
-        isBlankFrame = shouldCheckBlank && isBlankRenderedFrame(h.decodeImage, captured.buffer, env?.bodyTextLength);
-        isStale = detectStaleScreenshot(ref.lastScreenshotProvenanceRecord, {
+        blankFrameCheck = await assessBlankFrame(h, page, env, captured.buffer, shouldCheckBlank);
+        isBlankFrame = blankFrameCheck.status === "failed";
+        staleFrameCheck = assessStaleScreenshot(ref.lastScreenshotProvenanceRecord, {
           targetKey,
           md5,
           domSignature: env?.domSignature,
+          domSignatureComplete: env?.domSignatureComplete,
+          domSignatureTruncated: env?.domSignatureTruncated,
           screenshotMode,
           format: captured.format,
         });
+        isStale = staleFrameCheck.status === "failed";
       }
     }
   } finally {
     if (stabilizedApplied) {
       await removeStabilizeStyle(page);
     }
+  }
+
+  const trustChecks = {
+    blankFrame: markScreenshotCheckRetried(blankFrameCheck, retryAttempted),
+    staleFrame: markScreenshotCheckRetried(staleFrameCheck, retryAttempted),
+  };
+  if (isBlankFrame || isStale) {
+    const dimensions =
+      captured.imageSize ??
+      (ref.shotClipMap
+        ? { width: ref.shotClipMap.shotW, height: ref.shotClipMap.shotH }
+        : ref.shotScale
+          ? { width: ref.shotScale.shotW, height: ref.shotScale.shotH }
+          : undefined);
+    const clipCssSize =
+      captured.clipCssSize ??
+      (ref.shotClipMap ? { width: ref.shotClipMap.cssW, height: ref.shotClipMap.cssH } : undefined);
+    const cssSize =
+      captured.cssSize ??
+      clipCssSize ??
+      (ref.shotScale ? { width: ref.shotScale.cssW, height: ref.shotScale.cssH } : undefined);
+    const code = isBlankFrame ? "BLANK_FRAME" : "STALE_FRAME";
+    return markSkipErrorEnvProbe(
+      textResult(
+        JSON.stringify(
+          buildScreenshotErrorPayload({
+            code,
+            message:
+              code === "BLANK_FRAME"
+                ? L(
+                    "BLANK_FRAME: 页面有实际 DOM 内容，但一次重拍后仍为纯色帧，已拒绝返回可疑像素证据",
+                    "BLANK_FRAME: Renderable DOM content exists, but the frame remained uniform after one retry; suspicious pixel evidence was rejected",
+                  )
+                : L(
+                    "STALE_FRAME: DOM 已变化而一次重拍后的图像 MD5 仍未变化，已拒绝返回陈旧像素证据",
+                    "STALE_FRAME: DOM changed while the retried image MD5 remained unchanged; stale pixel evidence was rejected",
+                  ),
+            pageId: beforePageId,
+            targetId: builtinTargetId,
+            url: capturedUrl,
+            screenshotMode,
+            fromSurface,
+            env,
+            diag,
+            captureFailed: true,
+            md5,
+            format: captured.format,
+            size: captured.buffer.byteLength,
+            ...(dimensions ? { dimensions, imageSize: dimensions } : {}),
+            ...(cssSize ? { cssSize } : {}),
+            scale: screenshotEvidenceScale(clipCssSize ?? cssSize, dimensions, captured.scale ?? requestedScale),
+            checks: trustChecks,
+            retryAttempted,
+          }),
+        ),
+        true,
+      ),
+    );
   }
 
   let nativeWidth: number | undefined;
@@ -1003,6 +1115,7 @@ export async function runTakeScreenshotTool(
             base64: resized.buffer.toString("base64"),
             format: outFormat,
             mimeType: outFormat === "png" ? "image/png" : "image/jpeg",
+            imageSize: { width: resized.width, height: resized.height },
           };
           md5 = computeBufferMd5(resized.buffer);
           nativeWidth = resized.origWidth || fallbackW;
@@ -1030,6 +1143,74 @@ export async function runTakeScreenshotTool(
       ? "cdp-screencast"
       : (captured.provenance ?? ref.lastScreenshotProvenance);
   const blankDocument = isDegradedScreenshotUrl(capturedUrl);
+  const downgradedToViewport = Boolean(
+    (fullPage || clip || captureBeyondViewport) &&
+      (diag?.fallbackToViewportClip || (fullPage && diag?.fallbackMethod === "screencast")),
+  );
+  const deliveredDimensions =
+    finalWidth && finalHeight ? { width: finalWidth, height: finalHeight } : undefined;
+  const deliveredClipCssSize = downgradedToViewport
+    ? undefined
+    : captured.clipCssSize ??
+      (ref.shotClipMap
+        ? { width: ref.shotClipMap.cssW, height: ref.shotClipMap.cssH }
+        : clip
+          ? { width: clip.width, height: clip.height }
+          : undefined);
+  const deliveredCssSize = downgradedToViewport
+    ? ref.shotScale
+      ? { width: ref.shotScale.cssW, height: ref.shotScale.cssH }
+      : undefined
+    : captured.cssSize ??
+      deliveredClipCssSize ??
+      (ref.shotScale ? { width: ref.shotScale.cssW, height: ref.shotScale.cssH } : undefined);
+  const deliveredScale = screenshotEvidenceScale(
+    deliveredClipCssSize ?? deliveredCssSize,
+    deliveredDimensions,
+    captured.scale ?? requestedScale,
+  );
+  const checkSkipped = Object.entries(trustChecks)
+    .filter(([, check]) => check.status === "skipped")
+    .map(([name, check]) => `${name}:${check.reason ?? "unspecified"}`);
+  const buildStructuredEvidence = (params: {
+    md5: string;
+    delivery: "inline" | "file" | "spill";
+    size: number;
+    format: string;
+    filePath?: string;
+    artifactId?: string;
+  }): Record<string, unknown> => ({
+    schema: "cyberslots.screenshot-evidence/v1",
+    delivery: params.delivery,
+    dropped: false,
+    spilled: params.delivery === "spill",
+    filePath: params.filePath ?? null,
+    artifactId: params.artifactId ?? null,
+    size: params.size,
+    format: params.format,
+    dimensions: deliveredDimensions ?? null,
+    cssSize: deliveredCssSize ?? null,
+    clipCssSize: deliveredClipCssSize ?? null,
+    imageSize: deliveredDimensions ?? null,
+    scale: deliveredScale ?? null,
+    md5: params.md5,
+    ...(nativeWidth && nativeHeight ? { nativeDimensions: { width: nativeWidth, height: nativeHeight } } : {}),
+    pageId: beforePageId ?? null,
+    targetId: builtinTargetId ?? null,
+    url: sanitizeTargetUrl(capturedUrl),
+    capturedAt,
+    screenshotMode,
+    surface,
+    provenance: provenance ?? null,
+    checks: trustChecks,
+    checkSkipped,
+    retryAttempted,
+    blankFrame: isBlankFrame,
+    stale: isStale,
+    blankDocument,
+    inlineResized,
+    diagnostics: diag ?? null,
+  });
   const buildEvidence = (actualMd5: string): string => {
     const evidenceParts = [
       `surface=${surface}`,
@@ -1050,6 +1231,10 @@ export async function runTakeScreenshotTool(
       ...(blankDocument ? ["blankDocument=true"] : []),
       ...(isStale ? ["stale=true"] : []),
       ...(finalWidth && finalHeight ? [`dimensions=${finalWidth}x${finalHeight}`] : []),
+      ...(deliveredCssSize ? [`cssSize=${deliveredCssSize.width}x${deliveredCssSize.height}`] : []),
+      ...(deliveredDimensions ? [`imageSize=${deliveredDimensions.width}x${deliveredDimensions.height}`] : []),
+      ...(deliveredScale ? [`scale=${deliveredScale.x},${deliveredScale.y}`] : []),
+      ...(checkSkipped.length ? [`checkSkipped=${checkSkipped.join("|")}`] : []),
       ...(inlineResized && nativeWidth && nativeHeight
         ? [`nativeDimensions=${nativeWidth}x${nativeHeight}`, `inlineScale=${(finalWidth! / nativeWidth).toFixed(4)}`]
         : []),
@@ -1082,11 +1267,6 @@ export async function runTakeScreenshotTool(
         "[Warning: full-page compositing failed; returned viewport clip instead] ",
       )
     : "";
-  const downgradedToViewport = Boolean(
-    (fullPage || clip || captureBeyondViewport) &&
-      (diag?.fallbackToViewportClip || (fullPage && diag?.fallbackMethod === "screencast")),
-  );
-
   const clipCoordHint = ref.shotClipMap
     ? L(
         `click_at/hover 默认按本裁剪图坐标自动换算回页面视口坐标；若使用页面 CSS 坐标请传 space:"css"`,
@@ -1161,6 +1341,8 @@ export async function runTakeScreenshotTool(
       // 保留原始采集帧的 md5 与 format，避免缩放或转存 .png/.webp 后下次采得原始帧无法命中 stale 判定
       md5: captureMd5,
       domSignature: env?.domSignature,
+      domSignatureComplete: env?.domSignatureComplete,
+      domSignatureTruncated: env?.domSignatureTruncated,
       screenshotMode,
       format: captureFormat,
       url: capturedUrl,
@@ -1207,11 +1389,73 @@ export async function runTakeScreenshotTool(
               `[screenshot] 已保存截图 [${writeFormat}, ${writeBuf.byteLength} bytes] 至 ${approvedSavePath}`,
               `[screenshot] Saved screenshot [${writeFormat}, ${writeBuf.byteLength} bytes] to ${approvedSavePath}`,
             );
-    return textResult(`${fallbackWarnPrefix}${note}\n${buildEvidence(finalMd5)}${extraBlock}`);
+    const savedEvidence = buildStructuredEvidence({
+      md5: finalMd5,
+      delivery: "file",
+      size: writeBuf.byteLength,
+      format: writeFormat,
+      filePath: approvedSavePath,
+      artifactId: pathBaseName(approvedSavePath),
+    });
+    return textResult(
+      `${fallbackWarnPrefix}${note}\n${buildEvidence(finalMd5)}${extraBlock}\n[screenshotEvidence] ${JSON.stringify(savedEvidence)}`,
+    );
   }
 
   if (captured.base64.length > h.maxInlineChars) {
-    return screenshotTooLargeResult(`${captured.base64.length} chars > ${h.maxInlineChars}`, true);
+    const facts: ScreenshotArtifactFacts = {
+      size: captured.buffer.byteLength,
+      format: captured.format,
+      ...(deliveredDimensions ? { dimensions: deliveredDimensions, imageSize: deliveredDimensions } : {}),
+      ...(deliveredCssSize ? { cssSize: deliveredCssSize } : {}),
+      ...(deliveredClipCssSize ? { clipCssSize: deliveredClipCssSize } : {}),
+      ...(deliveredScale ? { scale: deliveredScale } : {}),
+      md5,
+    };
+    const spillError = sessionId?.trim() ? "payload-write-failed" : "session-id-unavailable";
+    if (sessionId?.trim()) {
+      const spiller = createPayloadSpiller({
+        ...(h.writeBinaryPayload ? { writeBinary: h.writeBinaryPayload } : {}),
+      });
+      const artifact = spiller.spillBinaryPayload(sessionId, "take_screenshot", captured.buffer, {
+        ext: captured.format,
+        ...(beforePageId ? { pageId: beforePageId } : {}),
+      });
+      if (artifact) {
+        ref.lastScreenshotProvenanceRecord = {
+          targetKey,
+          md5: captureMd5,
+          domSignature: env?.domSignature,
+          screenshotMode,
+          format: captureFormat,
+          url: capturedUrl,
+          capturedAt,
+        };
+        return textResult(
+          JSON.stringify({
+            ...buildStructuredEvidence({
+              md5,
+              delivery: "spill",
+              size: artifact.size,
+              format: artifact.format,
+              filePath: artifact.filePath,
+              artifactId: artifact.artifactId,
+            }),
+            inlineBudget: { base64Chars: captured.base64.length, maxChars: h.maxInlineChars },
+            hint: L(
+              "图像超过 inline 预算，已按原生二进制安全落盘；请使用 filePath/artifactId 引用该产物，不要重复截图取全量。",
+              "The image exceeded the inline budget and was safely stored as native binary; reference it by filePath/artifactId instead of repeatedly capturing the full image.",
+            ),
+          }),
+        );
+      }
+    }
+    return screenshotTooLargeResult(
+      `${captured.base64.length} chars > ${h.maxInlineChars}`,
+      true,
+      facts,
+      spillError,
+    );
   }
 
   ref.lastScreenshotProvenanceRecord = {
@@ -1271,10 +1515,19 @@ export async function runTakeScreenshotTool(
             `[screenshot] Captured current page viewport (${captured.format})`,
           );
 
+  const inlineEvidence = buildStructuredEvidence({
+    md5,
+    delivery: "inline",
+    size: captured.buffer.byteLength,
+    format: captured.format,
+  });
   return {
     content: [
       { type: "image", data: captured.base64, mimeType: captured.mimeType },
-      { type: "text", text: `${fallbackWarnPrefix}${note}\n${buildEvidence(md5)}${extraBlock}` },
+      {
+        type: "text",
+        text: `${fallbackWarnPrefix}${note}\n${buildEvidence(md5)}${extraBlock}\n[screenshotEvidence] ${JSON.stringify(inlineEvidence)}`,
+      },
     ],
   };
 }

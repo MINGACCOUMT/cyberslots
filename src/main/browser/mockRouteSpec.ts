@@ -787,6 +787,41 @@ export function mockResponseBodyBytes(step: MockResponseStep): number {
     : Buffer.byteLength(step.body ?? "", "utf8");
 }
 
+function implicitMockGuardSummary(args: Record<string, unknown>): string {
+  if (Array.isArray(args.batch)) {
+    let finalPolicy: string | undefined;
+    let explicit = false;
+    for (const raw of args.batch) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const value = (raw as Record<string, unknown>).unmatchedPolicy;
+      if (value !== undefined) {
+        finalPolicy = String(value);
+        explicit = true;
+      } else if (finalPolicy === undefined && !explicit) {
+        finalPolicy = "block-writes";
+      }
+    }
+    if (explicit) {
+      return L(
+        `；最终 unmatchedPolicy=${finalPolicy ?? "passthrough"}（显式策略）`,
+        `; final unmatchedPolicy=${finalPolicy ?? "passthrough"} (explicit policy)`,
+      );
+    }
+    return finalPolicy
+      ? L(
+          "；未传 unmatchedPolicy：隐式 block-writes（未命中写请求默认以 499 本地阻断）",
+          "; unmatchedPolicy omitted: implicit block-writes (unmatched write requests are blocked locally with 499 by default)",
+        )
+      : "";
+  }
+  return typeof args.urlPattern === "string" && args.unmatchedPolicy === undefined
+    ? L(
+        "；未传 unmatchedPolicy：隐式 block-writes（未命中写请求默认以 499 本地阻断）",
+        "; unmatchedPolicy omitted: implicit block-writes (unmatched write requests are blocked locally with 499 by default)",
+      )
+    : "";
+}
+
 export function summarizeMockRouteArgs(args: Record<string, unknown>): string {
   if (Array.isArray(args.batch)) {
     const perPatternMax = args.batch.length > 5 ? 40 : 80;
@@ -806,8 +841,8 @@ export function summarizeMockRouteArgs(args: Record<string, unknown>): string {
       return `#${index + 1} ${method}${pattern}${flags ? L(`（${flags}）`, ` (${flags})`) : ""}`;
     }).join(L("；", "; "));
     return L(
-      `批量注册 ${args.batch.length} 个 Mock 规则（一次审批）：${details}`,
-      `Batch register ${args.batch.length} mock rules (single approval): ${details}`,
+      `批量注册 ${args.batch.length} 个 Mock 规则（一次审批）：${details}${implicitMockGuardSummary(args)}`,
+      `Batch register ${args.batch.length} mock rules (single approval): ${details}${implicitMockGuardSummary(args)}`,
     );
   }
   if (typeof args.unmatchedPolicy === "string" && typeof args.urlPattern !== "string") {
@@ -826,12 +861,15 @@ export function summarizeMockRouteArgs(args: Record<string, unknown>): string {
     const fails = args.sequence.filter((step) => !!step && typeof step === "object" && "fail" in step).length;
     const failText = fails > 0 ? L(`，其中 ${fails} 步为失败`, `, ${fails} fail step(s)`) : "";
     return L(
-      `拦截 ${method}${pattern} → ${args.sequence.length} 步响应${failText}${real}`,
-      `Mock ${method}${pattern} -> ${args.sequence.length} sequence steps${failText}${real}`,
+      `拦截 ${method}${pattern} → ${args.sequence.length} 步响应${failText}${real}${implicitMockGuardSummary(args)}`,
+      `Mock ${method}${pattern} -> ${args.sequence.length} sequence steps${failText}${real}${implicitMockGuardSummary(args)}`,
     );
   }
   if (typeof args.fail === "string") {
-    return L(`拦截 ${method}${pattern} → 失败 ${args.fail}`, `Mock ${method}${pattern} -> fail ${args.fail}`);
+    return L(
+      `拦截 ${method}${pattern} → 失败 ${args.fail}${implicitMockGuardSummary(args)}`,
+      `Mock ${method}${pattern} -> fail ${args.fail}${implicitMockGuardSummary(args)}`,
+    );
   }
   const headerEntries = args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
     ? Object.entries(args.headers as Record<string, unknown>)
@@ -863,8 +901,8 @@ export function summarizeMockRouteArgs(args: Record<string, unknown>): string {
     ? L(`，延迟 ${args.delayMs}ms`, `, delay ${args.delayMs}ms`)
     : "";
   return L(
-    `拦截 ${method}${pattern} → ${status}（body ${bodyChars}${scriptable}${headers}${delay}${real}）`,
-    `Mock ${method}${pattern} -> ${status} (body ${bodyChars}${scriptable}${headers}${delay}${real})`,
+    `拦截 ${method}${pattern} → ${status}（body ${bodyChars}${scriptable}${headers}${delay}${real}）${implicitMockGuardSummary(args)}`,
+    `Mock ${method}${pattern} -> ${status} (body ${bodyChars}${scriptable}${headers}${delay}${real})${implicitMockGuardSummary(args)}`,
   );
 }
 
@@ -902,31 +940,31 @@ export function mockRouteGateReason(args: Record<string, unknown>): string {
     }
     if (clauses.length > 0) {
       return L(
-        `批量 Mock 中 ${clauses.join("；")}；必须逐次审批`,
-        `In batch mock: ${clauses.join("; ")}; requires per-call approval`,
+        `批量 Mock 中 ${clauses.join("；")}；必须逐次审批${implicitMockGuardSummary(args)}`,
+        `In batch mock: ${clauses.join("; ")}; requires per-call approval${implicitMockGuardSummary(args)}`,
       );
     }
     return L(
-      "批量拦截并改写网络响应必须经用户逐次审批",
-      "Batch intercepting and modifying network responses requires per-call approval",
+      `批量拦截并改写网络响应必须经用户逐次审批${implicitMockGuardSummary(args)}`,
+      `Batch intercepting and modifying network responses requires per-call approval${implicitMockGuardSummary(args)}`,
     );
   }
   if (args.fetchReal === true) {
     const method = typeof args.method === "string" ? args.method.toUpperCase() : L("(页面的任意方法)", "(any page method)");
     const times = typeof args.times === "number" ? L(`${args.times} 次`, `${args.times} time(s)`) : L("不限次数", "unlimited");
     return L(
-      `拦截并改写网络响应必须经用户逐次审批；fetchReal 将携带浏览器 Cookie 向真实服务器重发 ${method} 请求（${times}）并回传真实正文`,
-      `Intercepting and modifying network responses requires per-call approval; fetchReal replays ${method} requests (${times}) with browser cookies and returns the real response`,
+      `拦截并改写网络响应必须经用户逐次审批；fetchReal 将携带浏览器 Cookie 向真实服务器重发 ${method} 请求（${times}）并回传真实正文${implicitMockGuardSummary(args)}`,
+      `Intercepting and modifying network responses requires per-call approval; fetchReal replays ${method} requests (${times}) with browser cookies and returns the real response${implicitMockGuardSummary(args)}`,
     );
   }
   if (mockRouteSetsCookieHeader(args)) {
     return L(
-      "拦截并改写网络响应必须经用户逐次审批；响应头会写入 Set-Cookie（可覆盖真实站点的 Cookie，含 HttpOnly）",
-      "Intercepting and modifying network responses requires per-call approval; response headers write Set-Cookie (can overwrite real site cookies including HttpOnly)",
+      `拦截并改写网络响应必须经用户逐次审批；响应头会写入 Set-Cookie（可覆盖真实站点的 Cookie，含 HttpOnly）${implicitMockGuardSummary(args)}`,
+      `Intercepting and modifying network responses requires per-call approval; response headers write Set-Cookie (can overwrite real site cookies including HttpOnly)${implicitMockGuardSummary(args)}`,
     );
   }
   return L(
-    "拦截并改写网络响应必须经用户逐次审批",
-    "Intercepting and modifying network responses requires per-call approval",
+    `拦截并改写网络响应必须经用户逐次审批${implicitMockGuardSummary(args)}`,
+    `Intercepting and modifying network responses requires per-call approval${implicitMockGuardSummary(args)}`,
   );
 }

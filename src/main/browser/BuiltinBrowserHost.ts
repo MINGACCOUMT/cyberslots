@@ -25,7 +25,7 @@ import type { AgentCaptureOptions, AgentViewportOptions } from '../webbrowser/we
 import type { WebBrowserService } from '../webbrowser/WebBrowserService';
 import { BuiltinCdpBridge, type BuiltinBridgeBackend, type BuiltinOopifBridgeEvent } from './builtinCdpBridge';
 import { BuiltinTracingCoordinator, type BuiltinTraceOutput, type ContentTracingDriver } from './builtinTracing';
-import type { BuiltinAgentTabTarget, BuiltinBrowserHostLike } from './hostTypes';
+import type { BuiltinAgentNewTabOptions, BuiltinAgentTabTarget, BuiltinBrowserHostLike } from './hostTypes';
 
 async function resolveElectronContentTracing(): Promise<ContentTracingDriver | undefined> {
   try {
@@ -148,10 +148,10 @@ export class BuiltinBrowserHost implements BuiltinBrowserHostLike {
   async agentNewTab(
     sessionId: string,
     root: string,
-    opts?: { isolatedContext?: boolean | string },
+    opts?: BuiltinAgentNewTabOptions,
   ): Promise<{ targetId: string; tabId: string } | null> {
     if (!this.webBrowser) return null;
-    const tab = opts?.isolatedContext !== undefined
+    const tab = opts && (opts.isolatedContext !== undefined || opts.keepAlive !== undefined)
       ? await this.webBrowser.agentNewTab(sessionId, root, opts)
       : await this.webBrowser.agentNewTab(sessionId, root);
     if (!tab) return null;
@@ -167,6 +167,15 @@ export class BuiltinBrowserHost implements BuiltinBrowserHostLike {
   /** 关闭该会话全部 agent tab（幂等；用户 tab 永不触碰；turnEnded 可传入 preserveTabIds 豁免保活页）。 */
   closeAgentTabs(sessionId: string, opts?: { preserveTabIds?: ReadonlySet<string> }): void {
     this.webBrowser?.closeAgentTabs(sessionId, opts);
+  }
+
+  /** 当前调用方 agent 页签的下载只读投影（绝对路径不出主进程）。 */
+  agentDownloadSnapshot(sessionId: string) {
+    return this.webBrowser?.agentDownloadSnapshot(sessionId) ?? Promise.resolve([]);
+  }
+
+  agentDownloadVerify(sessionId: string, id: string) {
+    return this.webBrowser?.agentDownloadVerify(sessionId, id) ?? Promise.resolve({ ok: false as const, id, reason: 'not-found' as const });
   }
 
   /** 后台 agent tab 保活降级：未挂载 WCV 挂到零 bounds 视口区。 */

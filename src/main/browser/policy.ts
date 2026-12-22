@@ -77,6 +77,8 @@ import {
   CODE_COVERAGE_TOOL_DEF,
   summarizeCoverageArgs,
 } from "./coverageTool";
+import { GET_CAPABILITIES_TOOL_DEF } from "./capabilitiesTool";
+import { DOWNLOADS_TOOL_DEF } from "./downloadTool";
 import { parseStorageType, storageLabel, summarizeStorageArgs } from "./storageArgs";
 import {
   summarizeNavigatePageArgs,
@@ -128,6 +130,8 @@ export const BROWSER_TOOLS: BrowserToolDef[] = [
   GET_ISSUES_TOOL_DEF,
   MEMORY_SNAPSHOT_TOOL_DEF,
   CODE_COVERAGE_TOOL_DEF,
+  GET_CAPABILITIES_TOOL_DEF,
+  DOWNLOADS_TOOL_DEF,
 ];
 
 const DELEGATED_SUMMARIZERS: Readonly<
@@ -224,6 +228,7 @@ export function requiresPerCallApproval(
   mode?: PermissionMode,
   planMode?: boolean,
 ): boolean {
+  if (def.name === "navigate_page" && typeof args.certificateFingerprint === "string" && args.certificateFingerprint.trim()) return true;
   if (def.name === "get_storage" && args.values === true) return true;
   if (def.name === "memory_snapshot" && args.mode === "heap") return true;
   if (def.name === "mock_route") {
@@ -245,8 +250,22 @@ export function requiresPerCallApproval(
  * 写在这个函数里 —— 执行段（BrowserService）会用同一个谓词重算 `forcedApproval`
  * 决定是否吃免审批档，两处不同源会出现「gate 说必须审批、执行段却直通」的静默旁路。
  */
+function navigateApprovalReason(
+  def: BrowserToolDef,
+  args: Record<string, unknown>,
+): string | undefined {
+  if (def.name !== "navigate_page" || typeof args.certificateFingerprint !== "string" || !args.certificateFingerprint.trim()) return undefined;
+  let origin = "https://(invalid)";
+  try { origin = new URL(String(args.url ?? "")).origin; } catch { /* 参数校验会在前置出口拒绝 */ }
+  return L(
+    `临时信任 ${origin} 的证书指纹 ${args.certificateFingerprint.trim()} 必须逐次审批；仅当前 agent 标签页与该 origin/指纹生效，不写全局设置`,
+    `Trusting certificate fingerprint ${args.certificateFingerprint.trim()} for ${origin} requires per-call approval; it applies only to this agent tab and exact origin/fingerprint and is not written to global settings`,
+  );
+}
+
 export const decideGate = createBrowserDecideGate<BrowserToolDef>({
   requiresPerCallApproval,
+  navigateApprovalReason,
   mockRouteGateReason,
   storageLabel,
   parseStorageType,

@@ -307,5 +307,58 @@ describe("hitTestProbe (B-08)", () => {
       ok: false,
       errorCode: "CLICK_TARGET_MISMATCH",
     });
+
+    // LOC-05/06 反例（变异点：回显沿用 sourceSpace=shot 或 probe 失败时静默省略 → 下列断言红）。
+    let viewport = { width: 0, height: 600 };
+    const coordPage = new FakePage("coord-validation", {
+      evaluate: async (fn) => {
+        const src = String(fn);
+        if (src.includes("innerWidth")) return viewport;
+        return undefined; // 模拟命中探针不可用，但视口探针可独立工作。
+      },
+    });
+    const coordClick = vi.spyOn(coordPage.mouse, "click");
+    const zeroRes = await runClickAtTool(
+      makeHost(),
+      makeRef(coordPage as unknown as Page),
+      coordPage as unknown as Page,
+      { x: 20, y: 30, space: "shot" },
+      { write: true },
+    );
+    expect(zeroRes.isError).toBe(true);
+    expect(JSON.parse(zeroRes.content[0]?.type === "text" ? zeroRes.content[0].text : "{}")).toMatchObject({
+      errorCode: "INVALID_CLICK_COORDINATES",
+      reason: "zero-viewport",
+      space: "css",
+    });
+    expect(coordClick).not.toHaveBeenCalled();
+
+    viewport = { width: 800, height: 600 };
+    const coordOk = await runClickAtTool(
+      makeHost(),
+      makeRef(coordPage as unknown as Page),
+      coordPage as unknown as Page,
+      { x: 20, y: 30, space: "shot" },
+      { write: true },
+    );
+    const coordText = coordOk.content[0]?.type === "text" ? coordOk.content[0].text : "";
+    expect(coordText).toContain("space=css sourceSpace=shot");
+    expect(coordText).toContain("hit=UNAVAILABLE");
+    expect(coordText).toContain("hit-test unavailable");
+    expect(coordClick).toHaveBeenCalledWith(20, 30);
+
+    // 变异点：删掉有限数/视口边界校验 → NaN 或越界坐标会直接进入 mouse.click，本断言红。
+    for (const badArgs of [{ x: Number.NaN, y: 30 }, { x: 900, y: 30 }]) {
+      coordClick.mockClear();
+      const badRes = await runClickAtTool(
+        makeHost(),
+        makeRef(coordPage as unknown as Page),
+        coordPage as unknown as Page,
+        badArgs,
+        { write: true },
+      );
+      expect(badRes.isError).toBe(true);
+      expect(coordClick).not.toHaveBeenCalled();
+    }
   });
 });

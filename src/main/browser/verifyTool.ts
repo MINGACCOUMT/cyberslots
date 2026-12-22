@@ -23,6 +23,7 @@ import {
   requireIntRangeArg,
 } from "./argValidation";
 import { BUDGET } from "./budget";
+import { resolveUidObjectId, SnapshotTargetStaleError } from "./browserDomTools";
 import { probePageEnvironment } from "./pageEnvironment";
 import { invokePageFn } from "./pageEval";
 import type { PageRef } from "./pageRef";
@@ -79,6 +80,7 @@ export interface VerifyCheckOutcome {
   expected?: unknown;
   actual?: unknown;
   reason?: string;
+  errorCode?: "SNAPSHOT_STALE";
   message?: string;
   componentName?: string;
   sourceFile?: string;
@@ -429,6 +431,7 @@ interface DomCheckEvalResult {
   actual?: unknown;
   expected?: unknown;
   reason?: string;
+  errorCode?: "SNAPSHOT_STALE";
 }
 
 async function evaluateUidCheck(
@@ -437,34 +440,16 @@ async function evaluateUidCheck(
   spec: VerifyCheckSpec,
 ): Promise<DomCheckEvalResult> {
   const uid = spec.uid!;
-  const key = ref.uidRegistry.resolve(uid);
-  if (!key) {
-    if (spec.kind === "element_hidden" || spec.kind === "text_absent") {
-      return { passed: true, actual: "not_present" };
+  let objectId: string;
+  try {
+    objectId = await resolveUidObjectId(ref, cdp, uid);
+  } catch (err) {
+    if (err instanceof SnapshotTargetStaleError) {
+      return { passed: false, errorCode: "SNAPSHOT_STALE", reason: err.message };
     }
     return {
       passed: false,
-      reason: L(`uid=${uid} 不在最近一次 snapshot 中`, `uid=${uid} is not in the latest snapshot`),
-    };
-  }
-  const backendNodeId = Number(key.slice(key.lastIndexOf("_") + 1));
-  if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) {
-    return {
-      passed: false,
-      reason: L(`uid=${uid} 节点编号无效`, `uid=${uid} has an invalid backend node id`),
-    };
-  }
-  const resolved = (await cdp.send("DOM.resolveNode", { backendNodeId }).catch(() => ({}))) as {
-    object?: { objectId?: string };
-  };
-  const objectId = resolved.object?.objectId;
-  if (!objectId) {
-    if (spec.kind === "element_hidden" || spec.kind === "text_absent") {
-      return { passed: true, actual: "detached" };
-    }
-    return {
-      passed: false,
-      reason: L(`uid=${uid} 对应元素已脱离文档`, `Element for uid=${uid} is detached from the document`),
+      reason: L(`uid=${uid} 节点解析失败`, `Failed to resolve node for uid=${uid}`),
     };
   }
 
@@ -796,6 +781,7 @@ async function runSingleAssertionPass(
       ...(res.expected !== undefined ? { expected: res.expected } : {}),
       ...(res.actual !== undefined ? { actual: res.actual } : {}),
       ...(res.reason ? { reason: res.reason } : {}),
+      ...(res.errorCode ? { errorCode: res.errorCode } : {}),
       ...(spec.message ? { message: spec.message } : {}),
     };
   }
@@ -848,7 +834,7 @@ async function enrichFailedAttribution(
   if (!host.resolveSourceAttribution) return;
   for (let i = 0; i < outcomes.length; i++) {
     const out = outcomes[i]!;
-    if (out.passed) continue;
+    if (out.passed || out.errorCode === "SNAPSHOT_STALE") continue;
     const spec = checks[i]!;
     if (!spec.selector && typeof spec.uid !== "number") continue;
     const attr = await host.resolveSourceAttribution(page, spec.selector, spec.uid).catch(() => undefined);

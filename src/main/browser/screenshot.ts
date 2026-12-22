@@ -16,6 +16,7 @@ import {
   type CaptureSurfaceLabel,
 } from "../util/captureSurfacePolicy";
 import type { PageRef } from "./pageRef";
+import { fullPageCaptureGeometry } from "./screenshotProvenance";
 import { BUDGET } from "./budget";
 import { L } from "../i18n";
 
@@ -50,6 +51,13 @@ export interface CapturedImageResult {
   provenance?: CaptureProvenance;
   pageUrl?: string;
   capturedAt?: number;
+  /** fullPage 的 cssContentSize 原始值；imageSize 始终是实际返回 buffer 的像素尺寸。 */
+  cssSize?: ImageSize;
+  /** fullPage/clip 实际用于坐标映射的取整 CSS 尺寸。 */
+  clipCssSize?: ImageSize;
+  imageSize?: ImageSize;
+  /** CDP clip 请求 scale（不含后续 inline resize）。 */
+  scale?: number;
 }
 
 export function mimeTypeForFormat(format: ScreenshotFormat): string {
@@ -97,6 +105,8 @@ export type ScreenshotErrorCode =
   | "CAPTURE_TIMEOUT"
   | "CAPTURE_EMPTY"
   | "SCREENSHOT_DOCUMENT_CHANGED"
+  | "BLANK_FRAME"
+  | "STALE_FRAME"
   | "INVALID_CLIP"
   | "SCREENSHOT_TOO_LARGE"
   | "SCREENSHOT_FAILED";
@@ -110,6 +120,8 @@ const KNOWN_SHOT_CODES: readonly ScreenshotErrorCode[] = [
   "CAPTURE_TIMEOUT",
   "CAPTURE_EMPTY",
   "SCREENSHOT_DOCUMENT_CHANGED",
+  "BLANK_FRAME",
+  "STALE_FRAME",
 ];
 
 export function classifyScreenshotError(err: unknown): { code: ScreenshotErrorCode; message: string } {
@@ -224,6 +236,8 @@ export class BrowserScreenshot {
     let resolvedClip: { x: number; y: number; width: number; height: number } | undefined = opts?.clip
       ? { x: opts.clip.x, y: opts.clip.y, width: opts.clip.width, height: opts.clip.height }
       : undefined;
+    let resolvedScale = opts?.clip?.scale;
+    let resolvedCssSize: ImageSize | undefined;
     const cdpPlan = planBrowserCdpCapture({
       origin: ref.origin,
       requestedFromSurface: opts?.fromSurface,
@@ -231,6 +245,7 @@ export class BrowserScreenshot {
     });
     const forceCdp =
       ref.origin === "builtin" ||
+      opts?.fullPage === true ||
       opts?.captureBeyondViewport === true ||
       opts?.clip?.scale !== undefined ||
       opts?.fromSurface !== undefined;
@@ -241,6 +256,8 @@ export class BrowserScreenshot {
           if (off?.buf) {
             buf = off.buf;
             if (off.clip) resolvedClip = off.clip;
+            if (off.cssSize) resolvedCssSize = off.cssSize;
+            if (off.scale !== undefined) resolvedScale = off.scale;
             const desc = describeCaptureSurface("cdp", fromSurface);
             surface = desc.surface;
             requestedFromSurface = desc.requestedFromSurface;
@@ -335,6 +352,10 @@ export class BrowserScreenshot {
       ...(provenance ? { provenance } : {}),
       pageUrl: initialUrl,
       capturedAt: Date.now(),
+      ...(resolvedCssSize ? { cssSize: resolvedCssSize } : {}),
+      ...(resolvedClip ? { clipCssSize: { width: resolvedClip.width, height: resolvedClip.height } } : {}),
+      imageSize: { ...size },
+      ...(resolvedClip ? { scale: resolvedScale ?? 1 } : {}),
     };
   }
 
@@ -429,7 +450,12 @@ export class BrowserScreenshot {
     format: ScreenshotFormat,
     quality: number,
     fromSurface = false,
-  ): Promise<{ buf: Buffer; clip?: { x: number; y: number; width: number; height: number } } | undefined> {
+  ): Promise<{
+    buf: Buffer;
+    clip?: { x: number; y: number; width: number; height: number };
+    cssSize?: ImageSize;
+    scale?: number;
+  } | undefined> {
     const useEphemeralCdp =
       ref.page !== undefined &&
       ref.page !== page &&
@@ -442,24 +468,24 @@ export class BrowserScreenshot {
     try {
       let clip = opts?.clip ? { ...opts.clip, scale: opts.clip.scale ?? 1 } : undefined;
       let beyond = opts?.captureBeyondViewport === true;
+      let fullPageCssSize: ImageSize | undefined;
       if (opts?.fullPage && !clip) {
         const metrics = (await withTimeout(
           session.send("Page.getLayoutMetrics"),
           2_000,
           "getLayoutMetrics timed out",
-        ).catch(() => undefined)) as
-          | { cssContentSize?: { width: number; height: number }; contentSize?: { width: number; height: number } }
-          | undefined;
-        const content = metrics?.cssContentSize ?? metrics?.contentSize;
-        if (content && content.width > 0 && content.height > 0) {
-          clip = {
-            x: 0,
-            y: 0,
-            width: Math.ceil(content.width),
-            height: Math.ceil(content.height),
-            scale: 1,
-          };
+        )) as { cssContentSize?: { width: number; height: number } };
+        const geometry = fullPageCaptureGeometry(metrics?.cssContentSize, 1);
+        if (!geometry) {
+          throw new Error(
+            L(
+              "INVALID_CLIP: fullPage 需要 Page.getLayoutMetrics.cssContentSize 的正数精确尺寸，宿主未提供",
+              "INVALID_CLIP: fullPage requires positive Page.getLayoutMetrics.cssContentSize dimensions, which the host did not provide",
+            ),
+          );
         }
+        clip = geometry.clip;
+        fullPageCssSize = geometry.cssSize;
         beyond = true;
       }
       const timeoutMs = ref.origin === "builtin" ? 18_000 : 6_000;
@@ -482,7 +508,8 @@ export class BrowserScreenshot {
       if (!res?.data) return undefined;
       return {
         buf: Buffer.from(res.data, "base64"),
-        ...(clip ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } } : {}),
+        ...(clip ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height }, scale: clip.scale } : {}),
+        ...(fullPageCssSize ? { cssSize: fullPageCssSize } : {}),
       };
     } finally {
       if (timer !== undefined) clearTimeout(timer);

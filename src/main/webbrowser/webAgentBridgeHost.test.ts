@@ -587,6 +587,54 @@ describe("WebAgentBridgeHost 目标页截图证据", () => {
       });
     });
 
+    it("agentNewTab keepAlive 同步写入 WebTab，供冻结/LRU 与 turnEnded 共用（变异点：仍恒 keepAlive:false → 红）", async () => {
+      const g = {
+        sessionId: "s1",
+        epoch: 1,
+        tabSeq: 0,
+        tabs: [],
+        activeTabId: "",
+      } as unknown as WebGroup;
+      const env = {
+        groups: new Map([["s1", g]]),
+        getWin: () => null,
+        tabLimit: () => 8,
+        activeTab: () => undefined,
+        createGroup: () => g,
+        activateTab: vi.fn(),
+        tabClose: vi.fn(),
+        recreateTab: vi.fn(),
+        buildView: (_grp: WebGroup, _t: WebTab) => ({
+          webContents: {
+            id: 89,
+            isDestroyed: () => false,
+            getURL: () => "about:blank",
+            loadURL: async () => undefined,
+            setBackgroundThrottling: vi.fn(),
+            enableDeviceEmulation: vi.fn(),
+          },
+          getBounds: () => ({ x: 0, y: 0, width: 0, height: 0 }),
+          setBounds: vi.fn(),
+        }),
+        ensureDebugger: vi.fn(async () => {
+          g.tabs[0]!.mainFrameId = "F1";
+          return {};
+        }),
+        captureFlags: () => ({ dbgAttached: true, captureReady: true, frameReady: true, layerReady: false, mainFrameId: "F1" }),
+        markAgentInput: vi.fn(),
+        onLayerMessage: vi.fn(),
+        onNotifyMessage: vi.fn(),
+        pushState: vi.fn(),
+        send: vi.fn(),
+      } as unknown as WebAgentBridgeEnv;
+      const host = new WebAgentBridgeHost(env);
+
+      const created = await host.agentNewTab("s1", "", { keepAlive: true });
+
+      expect(created).toEqual({ targetId: "F1", tabId: "tab-1" });
+      expect(g.tabs[0]?.keepAlive).toBe(true);
+    });
+
     it("后台/不可见 agent 页请求的 clipboard-read 立即拒绝（绝不挂起 permPending）", async () => {
       const svc = new WebBrowserService({
         get: () => ({

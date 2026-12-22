@@ -253,6 +253,7 @@ export function formatErrorEntriesResult(
     }
     return true;
   });
+  const total = filtered.length;
   const sliced = filtered.slice(-20);
   const kinds = sliced.map(classifyErrorKind);
   const hasExplicitSource = sliced.some(
@@ -261,7 +262,15 @@ export function formatErrorEntriesResult(
   const sourceSummary = hasExplicitSource ? summarizeSourceKinds(kinds) : undefined;
   const redacted = sliced.map((entry) => redactErrorEntry(entry.text));
   const hasAnyTs = sliced.some((e) => typeof e.ts === "number");
-  const items = sliced.map((e, i) => ({
+  const errorEntries = sliced.map((e, i) => ({
+    text: redacted[i]!,
+    ts: typeof e.ts === "number" ? e.ts : 0,
+    sourceKind: kinds[i] ?? "unknown",
+    navigationId: e.navigationId ?? snap.navigationId ?? 0,
+    fromPreviousDocument: isPreviousDocument(e, snap.navigationId),
+  }));
+  // 旧 items 仅恢复原有条件字段；entryDetails 才提供统一、完整的现代投影。
+  const legacyItems = sliced.map((e, i) => ({
     text: redacted[i]!,
     ...(typeof e.ts === "number" ? { ts: e.ts } : {}),
     ...(e.source !== undefined || e.initiatorType !== undefined || e.initiatorUrl !== undefined
@@ -269,9 +278,10 @@ export function formatErrorEntriesResult(
       : {}),
     ...navigationFields(e, snap.navigationId),
   }));
+  const omitted = total - errorEntries.length;
   const maxTs = sliced.reduce((acc, e) => (typeof e.ts === "number" && e.ts > acc ? e.ts : acc), 0);
   return {
-    count: redacted.length,
+    count: errorEntries.length,
     text: JSON.stringify(
       {
         ...(filter?.pageId ? { pageId: filter.pageId } : {}),
@@ -289,10 +299,16 @@ export function formatErrorEntriesResult(
               previousDocumentOmittedCount,
             }
           : {}),
-        count: redacted.length,
+        count: errorEntries.length,
+        total,
+        returned: errorEntries.length,
+        omitted,
+        truncated: omitted > 0,
         ...(sourceSummary && Object.keys(sourceSummary).length > 0 ? { sourceSummary } : {}),
         entries: redacted,
-        ...(hasAnyTs ? { items, nextSince: maxTs > 0 ? maxTs : Date.now() } : {}),
+        entryDetails: errorEntries,
+        ...(hasAnyTs ? { items: legacyItems } : {}),
+        ...(hasAnyTs ? { nextSince: maxTs > 0 ? maxTs : Date.now() } : {}),
         ...(legacyOmitted > 0 ? { legacyOmitted } : {}),
       },
       null,
@@ -341,6 +357,7 @@ export function formatConsoleResult(
     return true;
   });
   const kinds: SourceKind[] = [];
+  const total = filtered.length;
   const entries = filtered.slice(-limit).map((e) => {
     const ext = e as typeof e & { mappedSource?: string; mappedStack?: string[]; navigationId?: number };
     const sourceKind = classifyConsoleEntrySource(
@@ -367,6 +384,7 @@ export function formatConsoleResult(
   });
   const sourceSummary = summarizeSourceKinds(kinds);
   const maxTs = entries.reduce((acc, e) => (e.ts > acc ? e.ts : acc), 0);
+  const omitted = total - entries.length;
   return {
     count: entries.length,
     text: JSON.stringify(
@@ -387,6 +405,10 @@ export function formatConsoleResult(
             }
           : {}),
         count: entries.length,
+        total,
+        returned: entries.length,
+        omitted,
+        truncated: omitted > 0,
         ...(Object.keys(sourceSummary).length > 0 ? { sourceSummary } : {}),
         ...(maxTs > 0 ? { nextSince: maxTs } : {}),
         entries,
@@ -451,6 +473,7 @@ export function filterNetworkEntries(
 export interface NetworkResultMeta {
   pageId?: string;
   includeShape?: boolean;
+  includeHeaders?: boolean;
   crossOriginFilteredCount?: number;
   crossOriginFilteredHosts?: string[];
   inactivePageMockCount?: number;
@@ -486,6 +509,7 @@ export function formatNetworkResult(
   const filtered = effectiveFilter?.includePreviousDocument === false
     ? candidates.filter((e) => !isPreviousDocument(e as typeof e & { navigationId?: number }, snap.navigationId))
     : candidates;
+  const total = filtered.length;
   const sliced = filtered.slice(-limit);
   const netKinds: SourceKind[] = [];
   for (const e of sliced) {
@@ -504,8 +528,9 @@ export function formatNetworkResult(
       type: e.type,
       status: e.status,
       error: typeof e.error === "string" ? redactErrorEntry(e.error) : e.error,
-      reqHeaders: redactHeaders(e.reqHeaders),
-      resHeaders: redactHeaders(e.resHeaders),
+      ...(meta?.includeHeaders === true
+        ? { reqHeaders: redactHeaders(e.reqHeaders), resHeaders: redactHeaders(e.resHeaders) }
+        : {}),
       ...(omitRawPayloadForShape ? {} : { postData: redactPostDataLike(e.postData) }),
       bodyTruncated: e.bodyTruncated,
       initiatorType: initAttr.initiatorType,
@@ -609,6 +634,7 @@ export function formatNetworkResult(
   }
   const netSourceSummary = summarizeSourceKinds(netKinds);
   const maxTs = sliced.reduce((acc, e) => (e.ts > acc ? e.ts : acc), 0);
+  const omitted = total - entries.length;
   const evidenceWarnings: string[] = [];
   if (previousDocumentOmittedCount > 0) {
     evidenceWarnings.push(
@@ -668,6 +694,10 @@ export function formatNetworkResult(
         ...(meta?.mockUnmatchedPassthroughCount ? { unmatchedPassthroughCount: meta.mockUnmatchedPassthroughCount } : {}),
         ...(meta?.mockMethodMismatches?.length ? { mockMethodMismatches: meta.mockMethodMismatches.slice(-10) } : {}),
         count: entries.length,
+        total,
+        returned: entries.length,
+        omitted,
+        truncated: omitted > 0,
         ...(Object.keys(netSourceSummary).length > 0 ? { sourceSummary: netSourceSummary } : {}),
         ...(maxTs > 0 ? { nextSince: maxTs } : {}),
         ...(meta?.crossOriginFilteredCount

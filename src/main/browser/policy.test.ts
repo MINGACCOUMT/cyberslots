@@ -35,7 +35,7 @@ import {
 } from './policy';
 
 describe('工具清单与分级元数据', () => {
-  it('五十个原语齐备且每个都带 tier', () => {
+  it('五十二个原语齐备且每个都带 tier', () => {
     const names = BROWSER_TOOLS.map((t) => t.name).sort();
     expect(names).toEqual([
       'audit_page',
@@ -45,6 +45,7 @@ describe('工具清单与分级元数据', () => {
       'click_at',
       'close_page',
       'code_coverage',
+      'downloads',
       'drag',
       'emulate',
       'evaluate_script',
@@ -52,6 +53,7 @@ describe('工具清单与分级元数据', () => {
       'fill',
       'fill_form',
       'find',
+      'get_capabilities',
       'get_console',
       'get_console_errors',
       'get_css_styles',
@@ -100,6 +102,8 @@ describe('工具清单与分级元数据', () => {
     expect(toolDef('verify_page')!.tier).toBe('read');
     expect(toolDef('get_css_styles')!.tier).toBe('read');
     expect(toolDef('list_pages')!.tier).toBe('read');
+    expect(toolDef('get_capabilities')!.tier).toBe('read');
+    expect(toolDef('downloads')!.tier).toBe('read');
     expect(toolDef('list_mocks')!.tier).toBe('read');
     expect(toolDef('select_page')!.tier).toBe('read');
     expect(toolDef('show_page')!.tier).toBe('read');
@@ -155,7 +159,7 @@ describe('网络 Mock 工具策略', () => {
     for (const mode of [undefined, 'default'] as const) {
       expect(decideGate(toolDef('mock_route')!, { urlPattern: '*' }, [], mode)).toEqual({
         decision: 'approve',
-        reason: '拦截并改写网络响应必须经用户逐次审批',
+        reason: '拦截并改写网络响应必须经用户逐次审批；未传 unmatchedPolicy：隐式 block-writes（未命中写请求默认以 499 本地阻断）',
       });
     }
     for (const mode of ['auto', 'yolo'] as const) {
@@ -958,6 +962,32 @@ describe("可视化测试新原语与参数", () => {
     const summary = summarizeArgs("mock_route", batchArgs);
     expect(summary).toContain("/api/secret");
     expect(summary).toContain("fetchReal");
+  });
+
+  it("顶层布尔 schema 统一拒绝字符串布尔；includeSnapshot 仅额外允许 diff（变异点：恢复 ===true 静默忽略字符串 → 本用例红）", () => {
+    expect(validateArgs(toolDef("find")!, { query: "x", regex: "true" })).toContain("布尔值");
+    expect(validateArgs(toolDef("click")!, { uid: 1, includeSnapshot: "false" })).toContain("includeSnapshot");
+    expect(validateArgs(toolDef("click")!, { uid: 1, includeSnapshot: "true" })).toContain("includeSnapshot");
+    expect(validateArgs(toolDef("click")!, { uid: 1, includeSnapshot: "diff" })).toBeUndefined();
+    expect(validateArgs(toolDef("click")!, { uid: 1, includeSnapshot: true })).toBeUndefined();
+    expect(validateArgs(toolDef("find")!, { query: "x", pageId: "p1" })).toBeUndefined();
+    expect(validateArgs(toolDef("go_back")!, { initScript: "globalThis.x=1", persistInitScript: true, waitUntil: "commit" })).toBeUndefined();
+    expect(validateArgs(toolDef("go_forward")!, { initScript: "x=1", initScriptPath: "/tmp/x.js" })).toContain("不能同时提供");
+    expect(validateArgs(toolDef("new_page")!, { url: "https://a.example", html: "<p>x</p>" })).toContain("不能同时提供");
+  });
+
+  it("自签证书指纹只在 https 下可用且所有权限档逐次审批（变异点：auto/yolo 直通或丢失指纹 → 红）", () => {
+    const args = { url: "https://localhost:9531/app?token=secret", certificateFingerprint: "sha256/fp-current" };
+    expect(validateArgs(toolDef("navigate_page")!, args)).toBeUndefined();
+    expect(validateArgs(toolDef("navigate_page")!, { ...args, url: "http://localhost:9531/app" })).toContain("https");
+    for (const mode of ["default", "auto", "yolo"] as const) {
+      const gate = decideGate(toolDef("navigate_page")!, args, ["localhost"], mode);
+      expect(gate.decision).toBe("approve");
+      if (gate.decision !== "approve") throw new Error("expected approval");
+      expect(gate.reason).toContain("https://localhost:9531");
+      expect(gate.reason).toContain("sha256/fp-current");
+      expect(gate.reason).not.toContain("token=secret");
+    }
   });
 
   it("verify_page 校验断言规范、matrix 边界与安全摘要", () => {

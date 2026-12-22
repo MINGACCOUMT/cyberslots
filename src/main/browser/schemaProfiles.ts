@@ -25,6 +25,8 @@ export const CORE_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
   "list_pages",
   "select_page",
   "handle_dialog",
+  "get_capabilities",
+  "downloads",
   "reload",
   "go_back",
 ]);

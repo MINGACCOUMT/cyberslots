@@ -113,7 +113,7 @@ export const EMULATE_TOOL_DEF: BrowserToolDef = {
   name: "emulate",
   tier: "write",
   description:
-    "Emulate CSS media features, network/CPU throttling, geolocation, userAgent, headers, viewport, touch, or orientation; use reset to clear overrides.",
+    "Emulate media/network/CPU/geolocation/UA/headers/viewport/touch/orientation; reset clears overrides.",
   inputSchema: {
     type: "object",
     properties: {
@@ -121,31 +121,25 @@ export const EMULATE_TOOL_DEF: BrowserToolDef = {
       colorScheme: {
         type: "string",
         enum: ["dark", "light", "auto"],
-        description: "'auto' resets.",
       },
       forcedColors: {
         type: "string",
         enum: ["active", "none", "auto"],
-        description: "'auto' resets.",
       },
       prefersContrast: {
         type: "string",
         enum: ["more", "less", "custom", "no-preference", "auto"],
-        description: "'auto' resets.",
       },
       prefersReducedMotion: {
         type: "string",
         enum: ["reduce", "no-preference", "auto"],
-        description: "'auto' resets.",
       },
       networkConditions: {
         type: "string",
         enum: ["No emulation", "Offline", "Slow 3G", "Fast 3G", "Slow 4G", "Fast 4G", "none"],
-        description: "Network preset ('none' resets).",
       },
       cpuThrottlingRate: {
         type: "number",
-        description: "1..20 (1 resets).",
       },
       geolocation: {
         type: "object",
@@ -162,7 +156,6 @@ export const EMULATE_TOOL_DEF: BrowserToolDef = {
       },
       extraHttpHeaders: {
         oneOf: [{ type: "object", additionalProperties: { type: "string" } }],
-        description: 'Extra request headers {"Name":"value"}.',
       },
       viewport: {
         type: "object",
@@ -189,11 +182,9 @@ export const EMULATE_TOOL_DEF: BrowserToolDef = {
           type: "string",
           enum: ["geolocation", "userAgent", "extraHttpHeaders", "viewport", "all"],
         },
-        description: "Clear specified overrides.",
       },
       emulateFocus: {
         type: "boolean",
-        description: "Force focused page (default false).",
       },
     },
     additionalProperties: false,

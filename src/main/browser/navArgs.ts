@@ -17,7 +17,7 @@ const VALID_WAIT_UNTIL = new Set(["commit", "domcontentloaded", "load", "network
 export const NAV_WAIT_UNTIL_PROP = {
   type: "string",
   enum: ["commit", "domcontentloaded", "load", "networkidle"],
-  description: "Wait stage (default 'domcontentloaded').",
+  description: "Wait stage (default domcontentloaded); networkidle can time out on polling/heartbeat pages.",
 } as const;
 
 export const STATIC_HTML_PROP = {
@@ -89,6 +89,14 @@ export function validateNavigatePageArgs(args: Record<string, unknown>): string 
       "Only http(s), about:blank, or data:text/html navigation is allowed (file:/javascript: etc. are forbidden)",
     );
   }
+  if (args.certificateFingerprint !== undefined) {
+    if (typeof args.certificateFingerprint !== "string" || !args.certificateFingerprint.trim() || args.certificateFingerprint.length > 512) {
+      return L("certificateFingerprint 需为非空且不超过 512 字符的字符串", "certificateFingerprint must be a non-empty string of at most 512 characters");
+    }
+    if (!/^https:\/\//i.test(url)) {
+      return L("certificateFingerprint 仅可用于 https 导航", "certificateFingerprint is only allowed for https navigation");
+    }
+  }
   return firstValidationError(
     validateWaitUntil("navigate_page", args.waitUntil),
     optionalBooleanArg("navigate_page", "ignoreCache", args.ignoreCache),
@@ -104,8 +112,22 @@ export function validateReloadArgs(args: Record<string, unknown>): string | unde
   );
 }
 
+export function validateHistoryNavArgs(
+  toolName: "go_back" | "go_forward",
+  args: Record<string, unknown>,
+): string | undefined {
+  return firstValidationError(
+    validateWaitUntil(toolName, args.waitUntil),
+    validateInitScriptCombo(toolName, args),
+  );
+}
+
 export function validateNewPageArgs(args: Record<string, unknown>): string | undefined {
   const url = typeof args.url === "string" ? args.url : "";
+  const hasHtml = typeof args.html === "string" && args.html.trim().length > 0;
+  if (url && hasHtml) {
+    return L("new_page 的 url 与 html 参数不能同时提供", "new_page url and html cannot both be provided");
+  }
   if (url && !isAllowedPolicyNavUrl(url)) {
     return L(
       "new_page 的 url 仅允许 http(s)、about:blank 或 data:text/html",

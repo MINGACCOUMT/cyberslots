@@ -304,4 +304,36 @@ describe("readAuthorizedScriptFile（initScriptPath / scriptPath 安全读取）
     expect(admitAuthorizedScriptFile(outFile, { roots: [root], maxBytes: 128, label: "scriptPath" }).ok).toBe(false);
     expect(admitAuthorizedScriptFile(bigFile, { roots: [root], maxBytes: 128, label: "scriptPath" }).ok).toBe(false);
   });
+
+  it("SCR-06：scriptPath/initScriptPath 统一 trim，拒绝文案带参数标签与可操作 reason 且不泄路径", () => {
+    // 变异点：去掉 rawPath.trim() → 两个带白名单内合法路径的用例都会红。
+    const root = tmpDir("script-trim");
+    const outside = tmpDir("script-label-out");
+    const file = join(root, "trim-me.js");
+    writeFileSync(file, "globalThis.__trimmed = true;", "utf8");
+    expect(readAuthorizedScriptFile(` \n${file}\t `, { roots: [root], maxBytes: 128, label: "scriptPath" })).toMatchObject({
+      ok: true,
+      realPath: file,
+    });
+    expect(admitAuthorizedScriptFile(`\t${file}  `, { roots: [root], maxBytes: 128, label: "initScriptPath" })).toEqual({
+      ok: true,
+      realPath: file,
+    });
+
+    // 变异点：继续复用 Upload rejected 或不带 reason → 下列标签/reason 断言红；拼入原始路径 → 泄漏断言红。
+    const outsideFile = join(outside, "secret-do-not-leak.js");
+    writeFileSync(outsideFile, "1", "utf8");
+    const deniedRead = readAuthorizedScriptFile(outsideFile, { roots: [root], maxBytes: 128, label: "scriptPath" });
+    const deniedAdmit = admitAuthorizedScriptFile(outsideFile, { roots: [root], maxBytes: 128, label: "initScriptPath" });
+    for (const [label, denied] of [["scriptPath", deniedRead], ["initScriptPath", deniedAdmit]] as const) {
+      expect(denied.ok).toBe(false);
+      if (!denied.ok) {
+        expect(denied.error).toContain(label);
+        expect(denied.error).toContain("outside");
+        expect(denied.error).not.toContain("Upload rejected");
+        expect(denied.error).not.toContain(outside);
+        expect(denied.error).not.toContain("secret-do-not-leak");
+      }
+    }
+  });
 });

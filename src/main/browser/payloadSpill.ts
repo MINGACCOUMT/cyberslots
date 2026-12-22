@@ -27,6 +27,7 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -35,7 +36,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { app } from "electron";
 
@@ -61,6 +62,28 @@ export type PayloadWriter = (
   text: string,
   opts?: PayloadWriteOptions,
 ) => string | undefined;
+
+export type PayloadBinaryExtension = "png" | "jpeg" | "webp";
+
+export interface BinaryPayloadWriteOptions {
+  /** 扩展名必须由图像 buffer 魔数识别后的实际格式决定。 */
+  ext: PayloadBinaryExtension;
+  pageId?: string;
+}
+
+export type BinaryPayloadWriter = (
+  sessionId: string,
+  tool: string,
+  data: Buffer,
+  opts: BinaryPayloadWriteOptions,
+) => string | undefined;
+
+export interface BinaryPayloadSpill {
+  filePath: string;
+  artifactId: string;
+  size: number;
+  format: PayloadBinaryExtension;
+}
 
 /** 落盘目录（`<userData>/browser-payloads/<sanitize(sessionId)>`；与 SessionManager
  *  会话删除清理的 sanitize 规则同源）。 */
@@ -113,23 +136,25 @@ export function ensureSafePayloadDir(dir: string): string {
   return realDir;
 }
 
-/** 完整载荷写盘实现；成功返回绝对路径，失败返回 undefined。
- *  只记路径/字符数摘要，payload 正文绝不入日志。 */
-export function writePayloadFile(
+/** 文本/二进制共用的安全原子写：先在会话目录内写唯一 tmp，再以 hard-link 原子发布，
+ *  目标已存在（含 symlink）时 EEXIST 换名，绝不覆盖；权限与目录规则完全一致。 */
+function writePayloadData(
   sessionId: string,
   tool: string,
-  text: string,
-  opts?: PayloadWriteOptions,
+  data: string | Buffer,
+  opts: { ext: string; pageId?: string },
 ): string | undefined {
+  const size = typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength;
+  const chars = typeof data === "string" ? data.length : undefined;
   try {
     const dir = payloadDirOf(sessionId);
     const safeDir = ensureSafePayloadDir(dir);
     const safeTool = String(tool).replace(/[^A-Za-z0-9_-]/g, "_") || "tool";
     const safePageId =
-      typeof opts?.pageId === "string"
+      typeof opts.pageId === "string"
         ? opts.pageId.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16)
         : "";
-    const ext = opts?.ext === "json" ? "json" : "txt";
+    const ext = opts.ext.replace(/[^A-Za-z0-9]/g, "") || "bin";
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     let file = "";
     const flags =
@@ -142,24 +167,28 @@ export function writePayloadFile(
         safeDir,
         `${safeTool}${safePageId ? `-${safePageId}` : ""}-${stamp}-${randomBytes(16).toString("hex")}.${ext}`,
       );
-      if (!isPathWithin(candidate, safeDir)) {
+      const tmp = resolve(
+        safeDir,
+        `.cs-payload-${process.pid}-${randomBytes(16).toString("hex")}.tmp`,
+      );
+      if (!isPathWithin(candidate, safeDir) || !isPathWithin(tmp, safeDir)) {
         throw new Error(L("payload 文件路径越界，拒绝写入", "Payload file path escapes allowed directory; write rejected"));
       }
-      try {
-        const cur = lstatSync(candidate);
-        if (cur.isSymbolicLink()) continue;
-      } catch {
-        /* ENOENT expected */
-      }
       let fd: number | undefined;
+      let published = false;
       try {
-        fd = openSync(candidate, flags, 0o600);
+        fd = openSync(tmp, flags, 0o600);
         try {
           fchmodSync(fd, 0o600);
         } catch {
           /* best-effort POSIX 0600 */
         }
-        writeFileSync(fd, text, { encoding: "utf8" });
+        writeFileSync(fd, data);
+        closeSync(fd);
+        fd = undefined;
+        // link 而非 rename：已存在的 final（含并发创建与 symlink）必须 EEXIST，不能被替换。
+        linkSync(tmp, candidate);
+        published = true;
         file = candidate;
         break;
       } catch (err) {
@@ -173,6 +202,19 @@ export function writePayloadFile(
             /* ignore */
           }
         }
+        if (!published) {
+          try {
+            rmSync(tmp, { force: true });
+          } catch {
+            /* ignore */
+          }
+        } else {
+          try {
+            rmSync(tmp, { force: true });
+          } catch {
+            /* final 已原子发布；tmp 清理失败不影响回执 */
+          }
+        }
       }
     }
     if (!file) return undefined;
@@ -180,7 +222,8 @@ export function writePayloadFile(
     log.info("browser", "payload spilled to file", {
       sessionId,
       tool,
-      chars: text.length,
+      ...(chars !== undefined ? { chars } : {}),
+      bytes: size,
       file,
     });
     return file;
@@ -188,11 +231,35 @@ export function writePayloadFile(
     log.warn("browser", "payload 落盘失败，调用方回落既有出口", {
       sessionId,
       tool,
-      chars: text.length,
+      ...(chars !== undefined ? { chars } : {}),
+      bytes: size,
       error: err instanceof Error ? err.message : String(err),
     });
     return undefined;
   }
+}
+
+/** 完整文本载荷写盘实现；成功返回绝对路径，失败返回 undefined。 */
+export function writePayloadFile(
+  sessionId: string,
+  tool: string,
+  text: string,
+  opts?: PayloadWriteOptions,
+): string | undefined {
+  return writePayloadData(sessionId, tool, text, {
+    ext: opts?.ext === "json" ? "json" : "txt",
+    ...(opts?.pageId !== undefined ? { pageId: opts.pageId } : {}),
+  });
+}
+
+/** 原生图像二进制写盘：调用方必须先按魔数确定 ext，绝不写 base64 文本冒充图片。 */
+export function writeBinaryPayloadFile(
+  sessionId: string,
+  tool: string,
+  data: Buffer,
+  opts: BinaryPayloadWriteOptions,
+): string | undefined {
+  return writePayloadData(sessionId, tool, data, opts);
 }
 
 /** 落盘目录只保留最近 PAYLOAD_KEEP_PER_SESSION 份（mtime 淘汰最旧，防无限堆积；
@@ -201,7 +268,7 @@ export function prunePayloadDir(dir: string): void {
   try {
     const files: Array<{ f: string; mtime: number }> = [];
     for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".txt") && !f.endsWith(".json")) continue;
+      if (!/\.(?:txt|json|png|jpe?g|webp)$/i.test(f)) continue;
       try {
         const st = lstatSync(join(dir, f));
         if (st.isSymbolicLink() || !st.isFile()) continue;
@@ -222,6 +289,8 @@ export interface PayloadSpillerDeps {
   /** 完整载荷写盘；缺省 = `writePayloadFile`。
    *  注入点用于「磁盘写失败 → 回落既有出口」用例（不 mock 整个 node:fs）。 */
   write?: PayloadWriter;
+  /** 原生二进制写盘；独立于文本 writer，避免既有文本调用方面被 Buffer 联合类型污染。 */
+  writeBinary?: BinaryPayloadWriter;
 }
 
 export interface PayloadSpiller {
@@ -236,10 +305,21 @@ export interface PayloadSpiller {
   ): string | undefined;
 }
 
+export interface BinaryPayloadSpiller extends PayloadSpiller {
+  /** 已由调用方判定超 inline 预算的原生二进制落盘；失败返回 undefined，绝不伪造 artifact。 */
+  spillBinaryPayload(
+    sessionId: string,
+    tool: string,
+    data: Buffer,
+    opts: BinaryPayloadWriteOptions,
+  ): BinaryPayloadSpill | undefined;
+}
+
 export function createPayloadSpiller(
   deps: PayloadSpillerDeps = {},
-): PayloadSpiller {
+): BinaryPayloadSpiller {
   const write = deps.write ?? writePayloadFile;
+  const writeBinary = deps.writeBinary ?? writeBinaryPayloadFile;
   return {
     spillPayloadResult(sessionId, tool, text, headMaxChars, opts) {
       if (text.length <= BUDGET.payloadSpillMinChars) return undefined;
@@ -253,6 +333,17 @@ export function createPayloadSpiller(
         `${head}\n\n[spilled] Full content (${text.length} chars; excerpt contains first ${head.length} chars) written to:\n${file}\n` +
           `Use file-reading tools with line/offset pagination to inspect it; do not re-call this tool for the full payload.`,
       );
+    },
+    spillBinaryPayload(sessionId, tool, data, opts) {
+      if (data.byteLength <= 0) return undefined;
+      const filePath = writeBinary(sessionId, tool, data, opts);
+      if (!filePath) return undefined;
+      return {
+        filePath,
+        artifactId: basename(filePath),
+        size: data.byteLength,
+        format: opts.ext,
+      };
     },
   };
 }

@@ -8,6 +8,7 @@ import { L } from "../i18n";
 import type { ActionKind, ActionScope } from "./actionScope";
 import { buildTargetIdentity, formatTargetTag } from "./actionTargetEcho";
 import { isIncludeSnapshotRequested } from "./actionDeltaHeader";
+import { resolveUidObjectId, SnapshotTargetStaleError } from "./browserDomTools";
 import {
   diffDragSnapshots,
   probeDragEndpoints,
@@ -512,26 +513,14 @@ export async function runUploadFileTool(
   const errMsg = await h.scoped(sessionId, ref, scope, execution, async (): Promise<string | undefined> => {
     try {
       if (uid !== undefined) {
-        const key = ref.uidRegistry.resolve(uid);
-        if (!key)
-          return L(
-            `uid=${uid} 元素已失效，请重新调用 snapshot`,
-            `Element uid=${uid} is stale; call snapshot again`,
-          );
-        const backendNodeId = Number(key.slice(key.lastIndexOf("_") + 1));
-        if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) {
-          return L(`uid=${uid} 对应节点编号无效`, `Invalid backend node id for uid=${uid}`);
-        }
         const cdp = await h.cdpSession(ref, page);
-        const { object } = (await cdp
-          .send("DOM.resolveNode", { backendNodeId })
-          .catch(() => ({}))) as { object?: { objectId?: string } };
-        const objectId = object?.objectId;
-        if (!objectId)
-          return L(
-            `uid=${uid} 元素已从当前文档移除，请重新 snapshot`,
-            `Element uid=${uid} detached from current document; call snapshot again`,
-          );
+        let objectId: string;
+        try {
+          objectId = await resolveUidObjectId(ref, cdp, uid);
+        } catch (err) {
+          if (err instanceof SnapshotTargetStaleError) return err.message;
+          throw err;
+        }
         let isFileInput = false;
         try {
           const check = (await cdp.send("Runtime.callFunctionOn", {

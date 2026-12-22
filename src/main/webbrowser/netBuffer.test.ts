@@ -15,9 +15,10 @@ import { describe, expect, it } from 'vitest';
 import {
   appendBodyLine, applyPostData, applyResponseBody, clearResponseBody, dropNetBodiesWhere,
   POST_DATA_MAX, redactAndCapText, trimNetBuffer,
+  type NetBudgetEntry,
 } from './netBuffer';
 
-const e = (id: string, body?: string): { id: string; body?: string; bodyTruncated?: boolean } => ({ id, body });
+const e = (id: string, body?: string): NetBudgetEntry => ({ id, body });
 
 describe('trimNetBuffer · 条目上限', () => {
   it('超上限丢最旧，并按 FIFO 顺序回报被丢 id', () => {
@@ -45,6 +46,8 @@ describe('trimNetBuffer · 正文预算', () => {
     expect(entries.map((x) => x.id)).toEqual(['a', 'b', 'c']);
     expect(entries[0]?.body).toBeUndefined();   // 最旧的正文先丢
     expect(entries[0]?.bodyTruncated).toBe(true);
+    expect(entries[0]?.bodyDropReason).toBe('tab-budget');
+    expect(entries[0]?.bodyDropBudgetBytes).toBe(10);
     expect(entries[1]?.body).toBe('abcdefgh');  // 丢到 ≤ 预算即止（10 ≤ 10），不动更新的
     expect(entries[2]?.body).toBe('xy');
     expect(r.bodyBytes).toBe(10);
@@ -235,12 +238,14 @@ describe('父串剥离与按条件释放正文', () => {
 
   it('dropNetBodiesWhere：只清理命中条目的正文并按 UTF-8 字节扣净（保留条目元数据）', () => {
     const entries = [e('a', '中文'), e('b', '😀'), e('c', 'keep')]; // 6 + 4 + 4 = 14
-    const res = dropNetBodiesWhere(entries, 14, (x) => x.id !== 'c');
+    const res = dropNetBodiesWhere(entries, 14, (x) => x.id !== 'c', 'old-document');
     expect(res).toEqual({ bodyBytes: 4, droppedCount: 2, reclaimedBytes: 10 });
     expect(entries[0]?.body).toBeUndefined();
     expect(entries[0]?.bodyTruncated).toBe(true);
+    expect(entries[0]?.bodyDropReason).toBe('old-document');
     expect(entries[1]?.body).toBeUndefined();
     expect(entries[1]?.bodyTruncated).toBe(true);
+    expect(entries[1]?.bodyDropReason).toBe('old-document');
     expect(entries[2]?.body).toBe('keep');
     expect(entries[2]?.bodyTruncated).toBeUndefined();
   });

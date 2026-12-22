@@ -533,6 +533,8 @@ export function handleDidFailNavigation(tab: WebTab, isMainFrame: boolean): void
 
 export function handleCertificateError(params: {
   trustedCerts: WebBrowserSettings['trustedCerts'] | undefined;
+  /** 当前 agent tab 经显式审批的 origin+fingerprint 临时信任。 */
+  agentTrusted?: boolean;
   g: WebGroup;
   tab: WebTab;
   event: Electron.Event;
@@ -547,7 +549,7 @@ export function handleCertificateError(params: {
   const host = safeHost(params.url);
   const trusted = params.trustedCerts ?? [];
   const hit = trusted.find((t) => t.host === host && t.fingerprint === params.fingerprint);
-  if (hit) { params.callback(true); return; }
+  if (hit || params.agentTrusted === true) { params.callback(true); return; }
   params.callback(false);
   if (!params.isMainFrame) return;
   params.tab.status = 'error';

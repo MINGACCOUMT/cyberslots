@@ -524,6 +524,23 @@ describe('内置浏览器模式（browserUseMode=builtin）', () => {
       expect(textOf(created)).toContain('单页模式');
     });
 
+    it('单页/配额能力预检先于审批（变异点：仍先 requestApproval → spy 与结构化错误断言红）', async () => {
+      const { svc } = harness({ agentTabs: false });
+      svc.bindSessionResolver(((id: string) => ({ engine: 'kimi', permissionMode: 'default', root: `D:/root/${id}` })) as never);
+      const approval = vi.fn(async () => ({ approved: false, denialReason: 'denied' }));
+      (svc as unknown as { requestApproval: unknown }).requestApproval = approval;
+
+      const created = await svc.execute('s1', 'new_page', {});
+
+      expect(created.isError).toBe(true);
+      expect(approval).not.toHaveBeenCalled();
+      expect(JSON.parse(textOf(created))).toMatchObject({
+        ok: false,
+        errorCode: 'CAPABILITY_UNSUPPORTED',
+        action: 'new_page',
+      });
+    });
+
     it('单页模式（agentTabs=false）list_pages：只列本会话活动 tab 一行，不建页/不 mount', async () => {
       // 变异点：runListPages 无条件走 runBuiltinListPages（旧实现）→ 把 agent+user
       // 全量目标列出（本用例行数/owner 断言红）。

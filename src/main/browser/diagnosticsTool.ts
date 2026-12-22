@@ -78,9 +78,9 @@ export const GET_ISSUES_TOOL_DEF: BrowserToolDef = {
     type: "object",
     properties: {
       pageId: PAGE_ID_GUARD_PROP,
-      limit: { type: "integer", minimum: 1, maximum: 200, description: "Max issues (default 50)." },
-      code: { type: "string", description: "Issue code filter (e.g. Cookie, CORS, CSP)." },
-      clear: { type: "boolean", description: "Clear after reading (default false)." },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      code: { type: "string" },
+      clear: { type: "boolean" },
     },
   },
 };
@@ -89,7 +89,7 @@ export const MEMORY_SNAPSHOT_TOOL_DEF: BrowserToolDef = {
   name: "memory_snapshot",
   tier: "inspect",
   description:
-    "Inspect memory/DOM metrics ('metrics'), force GC ('gc'), sample V8 allocations ('sampling'), or export .heapsnapshot ('heap', per-call approval).",
+    "Memory/DOM metrics, GC, V8 allocation sampling, or .heapsnapshot export (heap needs per-call approval).",
   inputSchema: {
     type: "object",
     properties: {
@@ -97,13 +97,11 @@ export const MEMORY_SNAPSHOT_TOOL_DEF: BrowserToolDef = {
       mode: {
         type: "string",
         enum: ["metrics", "gc", "sampling", "heap"],
-        description: "Mode: 'metrics' (default), 'gc', 'sampling', 'heap'.",
       },
       durationMs: {
         type: "integer",
         minimum: 0,
         maximum: 5000,
-        description: "Sampling ms (default 1200).",
       },
       filePath: {
         type: "string",

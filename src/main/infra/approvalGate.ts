@@ -81,6 +81,8 @@ export interface ComputerGateToolLike {
 
 export interface BrowserDecideGateHooks<TDef extends BrowserGateToolLike = BrowserGateToolLike> {
   requiresPerCallApproval(def: TDef, args: Record<string, unknown>, mode?: PermissionMode, planMode?: boolean): boolean;
+  /** 特定导航参数的强制审批理由；返回 undefined 走通用域名白名单逻辑。 */
+  navigateApprovalReason?(def: TDef, args: Record<string, unknown>): string | undefined;
   mockRouteGateReason(args: Record<string, unknown>): string;
   storageLabel(storageType: string): string;
   parseStorageType(raw: unknown): string;
@@ -185,6 +187,8 @@ export function createBrowserDecideGate<TDef extends BrowserGateToolLike>(
     }
 
     if (def.tier === 'navigate') {
+      const customReason = hooks.navigateApprovalReason?.(def, args);
+      if (customReason) return { decision: 'approve', reason: customReason };
       const url = typeof args.url === 'string' ? args.url : '';
       let host = '';
       try {

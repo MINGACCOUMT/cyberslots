@@ -48,8 +48,19 @@ describe('formatConsoleResult', () => {
     const console = Array.from({ length: 10 }, (_, i) => consoleEntry({ id: i, ts: i }));
     const out = formatConsoleResult({ url: 'https://a.example/', title: 't', console }, 3);
     expect(out.count).toBe(3);
-    const parsed = JSON.parse(out.text) as { count: number; entries: Array<{ id: number }> };
+    const parsed = JSON.parse(out.text) as {
+      count: number;
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
+      entries: Array<{ id: number }>;
+    };
     expect(parsed.count).toBe(3);
+    expect(parsed.total).toBe(10);
+    expect(parsed.returned).toBe(3);
+    expect(parsed.omitted).toBe(7);
+    expect(parsed.truncated).toBe(true);
     expect(parsed.entries.map((e) => e.id)).toEqual([7, 8, 9]);
   });
 
@@ -133,16 +144,55 @@ describe('formatErrorEntriesResult', () => {
     const parsed = JSON.parse(out.text) as {
       url: string;
       count: number;
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
       entries: string[];
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
     };
     expect(out.count).toBe(20);
     expect(parsed.count).toBe(20);
+    expect(parsed.total).toBe(21);
+    expect(parsed.returned).toBe(20);
+    expect(parsed.omitted).toBe(1);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.entryDetails[0]).toMatchObject({
+      text: expect.stringContaining('err-1') as string,
+      ts: 0,
+      sourceKind: 'unknown',
+      navigationId: 0,
+      fromPreviousDocument: false,
+    });
+    expect(parsed.entryDetails[19]!.text).toContain('err-20');
     expect(parsed.entries[0]).toContain('err-1');
     expect(parsed.entries[19]).toContain('err-20');
+    expect(parsed.items).toBeUndefined();
     expect(out.text).not.toContain('hunter2');
     expect(out.text).not.toContain('URLSECRET');
     expect(out.text).not.toContain('api_key=SECRET');
     expect(out.text).not.toContain('#frag');
+  });
+  it("混合 legacy/structured 输入时 items 保留旧条件字段，entryDetails 才统一补齐（变异点：items 复用统一对象 → 精确深等红）", () => {
+    const out = formatErrorEntriesResult(
+      { url: "https://a.example/", title: "t" },
+      ["legacy", { text: "new", ts: 300 }],
+    );
+    const parsed = JSON.parse(out.text) as {
+      entries: string[];
+      items: Array<Record<string, unknown>>;
+      entryDetails: Array<Record<string, unknown>>;
+    };
+    expect(parsed.entries).toEqual(["legacy", "new"]);
+    expect(parsed.items).toEqual([
+      { text: "legacy" },
+      { text: "new", ts: 300 },
+    ]);
+    expect(parsed.entryDetails).toEqual([
+      { text: "legacy", ts: 0, sourceKind: "unknown", navigationId: 0, fromPreviousDocument: false },
+      { text: "new", ts: 300, sourceKind: "unknown", navigationId: 0, fromPreviousDocument: false },
+    ]);
   });
 });
 
@@ -165,6 +215,10 @@ describe('formatNetworkResult：脱敏', () => {
       },
       10,
       false,
+      undefined,
+      undefined,
+      undefined,
+      { includeHeaders: true },
     );
     expect(out.text).not.toContain('Bearer T');
     expect(out.text).not.toContain('hunter2');
@@ -183,6 +237,45 @@ describe('formatNetworkResult：脱敏', () => {
     expect(e.resHeaders['Set-Cookie']).toBe('***');
     expect(e.postData).toContain('"password":"***"');
     expect(e.postData).toContain('"q":"1"');
+  });
+
+  it('默认精简输出 method/url/status/timing，includeHeaders=true 才脱敏展开 headers', () => {
+    // 变异点：默认仍无条件挂 reqHeaders/resHeaders → 两个 `not.toHaveProperty` 红；
+    // includeHeaders 分支绕过 redactHeaders → Authorization 断言红。
+    const snap = {
+      url: 'https://a.example/',
+      title: 't',
+      network: [netEntry({
+        reqHeaders: { Authorization: 'Bearer T', Accept: 'application/json' },
+        resHeaders: { 'Content-Type': 'application/json' },
+        postData: '{"q":"1"}',
+      })],
+      timings: { n1: { totalMs: 12 } },
+    };
+    const compact = JSON.parse(formatNetworkResult(snap, 10, false).text) as {
+      entries: Array<Record<string, unknown>>;
+    };
+    expect(compact.entries[0]).toMatchObject({
+      method: 'GET',
+      url: 'https://a.example/api',
+      status: 200,
+      timings: { totalMs: 12 },
+      postData: '{"q":"1"}',
+    });
+    expect(compact.entries[0]).not.toHaveProperty('reqHeaders');
+    expect(compact.entries[0]).not.toHaveProperty('resHeaders');
+
+    const detailed = JSON.parse(formatNetworkResult(
+      snap,
+      10,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      { includeHeaders: true },
+    ).text) as { entries: Array<{ reqHeaders: Record<string, string>; resHeaders: Record<string, string> }> };
+    expect(detailed.entries[0]!.reqHeaders).toEqual({ Authorization: '***', Accept: 'application/json' });
+    expect(detailed.entries[0]!.resHeaders).toEqual({ 'Content-Type': 'application/json' });
   });
 
   it('includeBody=false：条目不挂 body / bodyUnavailable', () => {
@@ -212,10 +305,18 @@ describe('formatNetworkResult：脱敏', () => {
     );
     const parsed = JSON.parse(out.text) as {
       count: number;
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
       entries: Array<{ id: string }>;
     };
     expect(out.count).toBe(2);
     expect(parsed.count).toBe(2);
+    expect(parsed.total).toBe(3);
+    expect(parsed.returned).toBe(2);
+    expect(parsed.omitted).toBe(1);
+    expect(parsed.truncated).toBe(true);
     expect(parsed.entries.map((e) => e.id)).toEqual(['n2', 'n3']);
   });
 
@@ -247,6 +348,10 @@ describe('formatNetworkResult：脱敏', () => {
       },
       10,
       false,
+      undefined,
+      undefined,
+      undefined,
+      { includeHeaders: true },
     );
     const parsed = JSON.parse(out.text) as {
       entries: Array<{
@@ -625,11 +730,19 @@ describe('时间戳游标 / 过滤与清空基线（P1-5 / P2-6）', () => {
       count: number;
       nextSince?: number;
       entries: string[];
-      items?: Array<{ text: string; ts: number }>;
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
     };
     expect(out.count).toBe(1);
-    expect(parsed.entries).toEqual(['POST https://a.example/api/save — 500']);
+    expect(parsed.entryDetails).toEqual([{
+      text: 'POST https://a.example/api/save — 500',
+      ts: 300,
+      sourceKind: 'unknown',
+      navigationId: 0,
+      fromPreviousDocument: false,
+    }]);
     expect(parsed.items).toEqual([{ text: 'POST https://a.example/api/save — 500', ts: 300 }]);
+    expect(parsed.entries).toEqual(['POST https://a.example/api/save — 500']);
     expect(parsed.nextSince).toBe(300);
   });
 
@@ -716,7 +829,20 @@ describe("导航证据与跨源过滤可信度", () => {
         { text: "TypeError: current", ts: 2, navigationId: 4 },
       ],
       { includePreviousDocument: false },
-    ).text) as { entries: string[]; previousDocumentOmittedCount: number };
+    ).text) as {
+      entries: string[];
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: Array<Record<string, unknown>>;
+      previousDocumentOmittedCount: number;
+    };
+    expect(out.entryDetails).toEqual([{
+      text: "TypeError: current",
+      ts: 2,
+      sourceKind: "unknown",
+      navigationId: 4,
+      fromPreviousDocument: false,
+    }]);
+    expect(out.items).toEqual([{ text: "TypeError: current", ts: 2, navigationId: 4 }]);
     expect(out.entries).toEqual(["TypeError: current"]);
     expect(out.previousDocumentOmittedCount).toBe(1);
   });

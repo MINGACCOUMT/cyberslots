@@ -23,6 +23,7 @@ vi.mock("electron", () => ({
     createFromBuffer: () => ({
       getSize: () => ({ width: 600, height: 300 }),
       toPNG: () => Buffer.from("png"),
+      toBitmap: () => Buffer.alloc(600 * 300 * 4, 255),
     }),
   },
 }));
@@ -736,8 +737,8 @@ describe("BVT 实测问题单端到端回归（#3 / #4 / #5 / #6 / #7 / #9 / #10
       lastValidUrl: "http://localhost:5173/prev-valid",
     });
 
-    // 先把 agentNewTab 设为返回 null + TAB_LIMIT_REACHED 验证配额错误
-    agentNewTab.mockResolvedValueOnce(null);
+    // 配额预检必须直接返回 TAB_LIMIT_REACHED 且不再创建页（不得给下一次 new_page 留一次性 null）。
+    const newTabCallsBeforeLimit = agentNewTab.mock.calls.length;
     agentTabQuota.mockReturnValueOnce({
       current: 8,
       limit: 8,
@@ -749,6 +750,7 @@ describe("BVT 实测问题单端到端回归（#3 / #4 / #5 / #6 / #7 / #9 / #10
     const limitErr = await svc.execute("s1", "new_page", { url: "http://localhost:5173/x" });
     expect(limitErr.isError).toBe(true);
     expect(textOf(limitErr)).toContain("TAB_LIMIT_REACHED");
+    expect(agentNewTab.mock.calls.length).toBe(newTabCallsBeforeLimit);
 
     // 5) pageViewports 逐页隔离：Page A set_viewport 不串台到 Page B，切回 Page A 自动恢复
     const pSecond = addPage(
@@ -799,7 +801,7 @@ describe("BVT 实测问题单端到端回归（#3 / #4 / #5 / #6 / #7 / #9 / #10
     ]);
     agentNewTab.mockResolvedValueOnce({ targetId: "target-agent-2", tabId: "tab-agent-2" });
     const createdSecond = await svc.execute("s1", "new_page", { url: "http://localhost:5173/second" });
-    expect(createdSecond.isError).toBeUndefined();
+    expect(createdSecond.isError, textOf(createdSecond)).toBeUndefined();
     const refS1 = (svc as unknown as { pages: Map<string, { emulation?: { viewport?: unknown } }> }).pages.get("s1")!;
     const tabsListed = JSON.parse(textOf(await svc.execute("s1", "list_pages", {}))) as Array<{ pageId?: string; tabId: string }>;
     const pAgentId = tabsListed.find((t) => t.tabId === "tab-agent")!.pageId!;
@@ -833,5 +835,54 @@ describe("BVT 实测问题单端到端回归（#3 / #4 / #5 / #6 / #7 / #9 / #10
       errorCode: "DEGRADED_PAGE",
       url: "chrome-error://chromewebdata/",
     });
+  });
+
+  it("生产截图接缝：白帧重拍前调用目标 invalidate，仍白帧则 BLANK_FRAME（变异点：删 refreshCompositor 注入或顺序错误 → 红）", async () => {
+    const { svc, addPage } = createBuiltinService();
+    const events: string[] = [];
+    addPage(new FakePage("blank-shot", {
+      url: "http://localhost:5173/blank",
+      evaluate: (fn) => String(fn).includes("getElementsByTagName")
+        ? {
+            pageVisible: false,
+            documentVisible: false,
+            innerWidth: 1920,
+            innerHeight: 1080,
+            devicePixelRatio: 1,
+            readyState: "complete",
+            url: "http://localhost:5173/blank",
+            domNodeCount: 1,
+            bodyTextLength: 10,
+            domSignature: "visible",
+          }
+        : true,
+    }));
+    agentListTabs.mockReturnValue([
+      {
+        targetId: "blank-shot",
+        tabId: "tab-blank",
+        epoch: 1,
+        sessionId: "s1",
+        webContentsId: 88,
+        url: "http://localhost:5173/blank",
+        title: "Blank",
+        owner: "agent",
+        active: true,
+        visible: false,
+      },
+    ]);
+    (svc as unknown as { captureJpeg: unknown }).captureJpeg = async () => {
+      events.push("capture");
+      return Buffer.from("blank").toString("base64");
+    };
+    (svc as unknown as { builtinWebBrowser: unknown }).builtinWebBrowser = () => ({
+      agentInvalidate: () => { events.push("invalidate"); return true; },
+    });
+
+    const result = await svc.execute("s1", "take_screenshot", {});
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("BLANK_FRAME");
+    expect(events).toEqual(["capture", "invalidate", "capture"]);
   });
 });

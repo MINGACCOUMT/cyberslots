@@ -10,6 +10,7 @@ import type { CDPSession, Page } from "playwright-core";
 
 import { L } from "../i18n";
 import { redactUrlForTool } from "../util/urlRedact";
+import { parseUidKey, resolveUidObjectId, SnapshotTargetStaleError } from "./browserDomTools";
 import type { PageRef } from "./pageRef";
 import type { BrowserToolDef } from "./policy";
 import { PAGE_ID_GUARD_PROP } from "./policyCoreSchemas";
@@ -695,19 +696,13 @@ export async function runGetCssStylesTool(
 ): Promise<PageToolResult> {
   const uid = args.uid as number;
   const key = ref.uidRegistry.resolve(uid);
-  if (!key) {
+  const backendNodeId = key ? parseUidKey(key).backendNodeId : 0;
+  if (key && (!Number.isInteger(backendNodeId) || backendNodeId <= 0)) {
     return textResult(
       L(
-        `uid=${uid} 已失效或不在最近一次 snapshot 中，请先重新调用 snapshot`,
-        `uid=${uid} is stale or not in the latest snapshot; call snapshot again`,
+        `SNAPSHOT_STALE: uid=${uid} 对应的 backendNodeId 无效，请重新 snapshot`,
+        `SNAPSHOT_STALE: invalid backendNodeId for uid=${uid}; call snapshot again`,
       ),
-      true,
-    );
-  }
-  const backendNodeId = Number(key.slice(key.lastIndexOf("_") + 1));
-  if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) {
-    return textResult(
-      L(`uid=${uid} 对应的 backendNodeId 无效`, `Invalid backendNodeId for uid=${uid}`),
       true,
     );
   }
@@ -717,6 +712,17 @@ export async function runGetCssStylesTool(
   const pageIdx = typeof args.pageIdx === "number" ? args.pageIdx : 0;
 
   const cdp = await deps.cdpSession(ref, page);
+  let resolvedObjectId: string | undefined;
+  try {
+    resolvedObjectId = await resolveUidObjectId(ref, cdp, uid);
+  } catch (err) {
+    if (err instanceof SnapshotTargetStaleError) return textResult(err.message, true);
+    throw err;
+  } finally {
+    if (resolvedObjectId) {
+      await cdp.send("Runtime.releaseObject", { objectId: resolvedObjectId }).catch(() => undefined);
+    }
+  }
   const headers = new Map<string, StyleSheetHeader>();
   const onSheetAdded = (ev: unknown): void => {
     const header = (ev as { header?: StyleSheetHeader } | undefined)?.header;

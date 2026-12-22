@@ -3,9 +3,11 @@
  * 规则遮蔽（shadowedBy）检测与脱敏环形记录叶子（S-2 P1）。
  */
 
+import type { Page } from "playwright-core";
+
 import { L } from "../i18n";
 import { redactUrlForTool } from "../util/urlRedact";
-import type { MockRouteEntry } from "./mockRouteSpec";
+import type { MockRouteBucket, MockRouteEntry } from "./mockRouteSpec";
 
 export const MOCK_UNMATCHED_POLICIES = ["passthrough", "block-writes", "block-api"] as const;
 export type MockUnmatchedPolicy = (typeof MOCK_UNMATCHED_POLICIES)[number];
@@ -32,6 +34,8 @@ export interface MockBlockedRequestRecord {
 export interface MockShadowWarning {
   ruleId: string;
   shadowedBy: string;
+  /** 遮蔽结论生效范围：page winner 只在当前页遮蔽，不能外推到其他标签页。 */
+  scope: "page" | "session";
   reason: string;
 }
 
@@ -144,15 +148,30 @@ function patternSubsumes(winner: MockRouteEntry, lp: string): boolean {
   return false;
 }
 
+/** 当前页真实生效判定：登记态、启用态、dispatcher 与页面归属缺一不可。 */
+export function isMockRuleActiveOnCurrentPage(
+  ref: Pick<MockRouteBucket, "mockRuntimes">,
+  entry: MockRouteEntry,
+  page: Page | undefined,
+): boolean {
+  if (entry.active !== true || entry.enabled !== true || !page || page.isClosed()) return false;
+  const currentPage = entry.scope === "session" || entry.page === page;
+  if (!currentPage) return false;
+  const runtimePage = entry.scope === "session" ? page : entry.page;
+  return !runtimePage.isClosed() && ref.mockRuntimes?.has(runtimePage) === true;
+}
+
 /** 仅保留当前仍活跃（启用且 expectedMethod 未变更、尚未成功命中）的规则对应 method 不符告警。 */
 export function filterActiveMethodMismatches(
   mismatches: readonly MockMethodMismatchRecord[] | undefined,
   entries: readonly MockRouteEntry[] | undefined,
+  ref: Pick<MockRouteBucket, "mockRuntimes">,
+  page: Page | undefined,
 ): MockMethodMismatchRecord[] {
   if (!mismatches?.length || !entries?.length) return [];
   const expectedByRule = new Map<string, string | undefined>();
   for (const e of entries) {
-    if (e.active !== false && e.enabled && e.hitCount === 0) {
+    if (isMockRuleActiveOnCurrentPage(ref, e, page) && e.hitCount === 0) {
       expectedByRule.set(e.id, e.config.match.method);
     }
   }
@@ -163,9 +182,7 @@ export function filterActiveMethodMismatches(
 
 function ruleSubsumes(winner: MockRouteEntry, loser: MockRouteEntry): boolean {
   if (winner.remainingTimes !== undefined) return false; // 有限次数规则（如 times=1 首轮 500 回退 200）不判永久遮蔽
-  const scopeOverlap =
-    winner.scope === "session" ||
-    (loser.scope !== "session" && winner.page === loser.page);
+  const scopeOverlap = winner.scope === "session" || winner.page === loser.page;
   if (!scopeOverlap) return false;
 
   const lp = loser.urlPattern.trim();
@@ -189,6 +206,8 @@ function ruleSubsumes(winner: MockRouteEntry, loser: MockRouteEntry): boolean {
 export function detectShadowedMockRules(
   entries: readonly MockRouteEntry[],
   specificityOf: (entry: MockRouteEntry) => number,
+  ref: Pick<MockRouteBucket, "mockRuntimes">,
+  page: Page | undefined,
 ): Map<string, MockShadowWarning> {
   const ordered = entries
     .map((entry, order) => ({
@@ -197,7 +216,10 @@ export function detectShadowedMockRules(
       specificity: specificityOf(entry),
       order,
     }))
-    .filter((item) => item.entry.active && item.entry.enabled && item.entry.remainingTimes !== 0)
+    .filter((item) =>
+      isMockRuleActiveOnCurrentPage(ref, item.entry, page) &&
+      item.entry.remainingTimes !== 0
+    )
     .sort((a, b) => b.priority - a.priority || b.specificity - a.specificity || b.order - a.order);
 
   const shadowed = new Map<string, MockShadowWarning>();
@@ -206,13 +228,20 @@ export function detectShadowedMockRules(
     for (let j = 0; j < i; j++) {
       const winner = ordered[j]!.entry;
       if (!ruleSubsumes(winner, loser)) continue;
+      const warningScope = winner.scope === "session" ? (loser.scope ?? "page") : "page";
       shadowed.set(loser.id, {
         ruleId: loser.id,
         shadowedBy: winner.id,
-        reason: L(
-          `规则 ${loser.id} 被同 URL 更高优先级或同优先级后注册的无界规则 ${winner.id} 永久遮蔽`,
-          `Rule ${loser.id} is permanently shadowed by higher-priority or later unbounded rule ${winner.id}`,
-        ),
+        scope: warningScope,
+        reason: winner.scope !== "session"
+          ? L(
+              `规则 ${loser.id} 在当前标签页被 scope='page' 的更高优先级或同优先级后注册无界规则 ${winner.id} 永久遮蔽；该结论仅限此页`,
+              `Rule ${loser.id} is permanently shadowed on the current tab by higher-priority or later unbounded scope='page' rule ${winner.id}; this verdict is page-scoped`,
+            )
+          : L(
+              `规则 ${loser.id} 被同 URL 更高优先级或同优先级后注册的无界 session 规则 ${winner.id} 永久遮蔽`,
+              `Rule ${loser.id} is permanently shadowed by higher-priority or later unbounded session rule ${winner.id}`,
+            ),
       });
       break;
     }

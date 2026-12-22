@@ -185,8 +185,21 @@ describe("runNetworkErrorsTool 四态出口", () => {
     const result = await runNetworkErrorsTool(host, "s1", ref, page);
     expect(result.isError).toBeUndefined();
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-    const payload = JSON.parse(text) as { count: number; entries: string[] };
+    const payload = JSON.parse(text) as {
+      count: number;
+      entries: string[];
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: unknown;
+    };
     expect(payload.count).toBe(1);
+    expect(payload.entryDetails).toEqual([{
+      text: "net boom",
+      ts: 0,
+      sourceKind: "unknown",
+      navigationId: 0,
+      fromPreviousDocument: false,
+    }]);
+    expect(payload.items).toBeUndefined();
     expect(payload.entries).toEqual(["net boom"]);
     expect(spillSpy).not.toHaveBeenCalled();
   });
@@ -293,8 +306,18 @@ describe("runNetworkErrorsTool 四态出口", () => {
       count: number;
       nextSince: number;
       entries: string[];
+      entryDetails: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
+      items?: Array<{ text: string; ts: number; sourceKind: string; navigationId: number; fromPreviousDocument: boolean }>;
     };
     expect(parsed.count).toBe(1);
+    expect(parsed.entryDetails).toEqual([{
+      text: "POST https://a.example/save — 500",
+      ts: 300,
+      sourceKind: "unknown",
+      navigationId: 0,
+      fromPreviousDocument: false,
+    }]);
+    expect(parsed.items).toEqual([{ text: "POST https://a.example/save — 500", ts: 300 }]);
     expect(parsed.entries).toEqual(["POST https://a.example/save — 500"]);
     expect(parsed.nextSince).toBe(300);
     expect(clearSpy).toHaveBeenCalledWith("s1", "tab-1", "network");
@@ -428,5 +451,68 @@ describe("runNetworkErrorsTool 四态出口", () => {
     };
     expect(allJson.count).toBe(2);
     expect(allJson.entries[0]).toMatchObject({ id: "prev-doc", fromPreviousDocument: true });
+  });
+});
+
+describe("network 默认窗口 / headers / legacy 文档边界", () => {
+  it("get_network 默认 100 条显式披露截断，includeHeaders=true 才输出脱敏 headers", async () => {
+    // 变异点：默认仍展开 headers → compactEntry 属性断言红；忽略 includeHeaders → detailedEntry 断言红。
+    const { page, ref } = pageAndRef();
+    const entries = Array.from({ length: 101 }, (_, i) => ({
+      id: `n-${i}`,
+      method: "GET",
+      url: `https://a.example/item/${i}`,
+      type: "XHR",
+      status: 200,
+      reqHeaders: { Authorization: "Bearer TOPSECRET", Accept: "application/json" },
+      resHeaders: { "X-Request-Id": `req-${i}` },
+      ts: i + 1,
+      navigationId: 1,
+    }));
+    const { host } = makeHost({
+      snapshot: async () => ({
+        url: "https://a.example/",
+        title: "t",
+        navigationId: 1,
+        network: entries,
+        netErrors: [],
+      }),
+    });
+    const compactResult = await runNetworkTool(host, "s1", ref, page, {});
+    const compact = JSON.parse((compactResult.content[0] as { text: string }).text) as {
+      total: number;
+      returned: number;
+      omitted: number;
+      truncated: boolean;
+      entries: Array<Record<string, unknown>>;
+    };
+    expect(compact).toMatchObject({ total: 101, returned: 100, omitted: 1, truncated: true });
+    expect(compact.entries[0]?.id).toBe("n-1");
+    expect(compact.entries[0]).not.toHaveProperty("reqHeaders");
+    expect(compact.entries[0]).not.toHaveProperty("resHeaders");
+
+    const detailedResult = await runNetworkTool(host, "s1", ref, page, { includeHeaders: true, limit: 1 });
+    const detailed = JSON.parse((detailedResult.content[0] as { text: string }).text) as {
+      entries: Array<{ reqHeaders: Record<string, string>; resHeaders: Record<string, string> }>;
+    };
+    expect(detailed.entries[0]?.reqHeaders).toEqual({ Authorization: "***", Accept: "application/json" });
+    expect(detailed.entries[0]?.resHeaders).toEqual({ "X-Request-Id": "req-100" });
+  });
+
+  it("get_network_errors 在 navigationId>1 时不以 legacy netErrors 填补空结构化缓冲", async () => {
+    // 变异点：空结构化缓冲无条件回退 legacy → 旧文档错误泄漏，count/entries 红。
+    const { page, ref } = pageAndRef();
+    const { host } = makeHost({
+      snapshot: async () => ({
+        url: "https://a.example/",
+        title: "t",
+        navigationId: 2,
+        network: [],
+        netErrors: ["stale network error"],
+        netErrorEntries: [],
+      }),
+    });
+    const result = await runNetworkErrorsTool(host, "s1", ref, page, { includePreviousDocument: true });
+    expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ count: 0, entries: [] });
   });
 });

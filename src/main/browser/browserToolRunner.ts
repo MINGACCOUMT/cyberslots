@@ -5,8 +5,10 @@
 
 import type { CDPSession, Page } from "playwright-core";
 
+import type { AgentCertificateError, AgentCertificateTrustResult, AgentTabIdentity } from "../util/certificateTrust";
+import { httpsOriginOf } from "../util/certificateTrust";
 import { L, mainLang } from "../i18n";
-import { sleep, withTimeout } from "../util/async";
+import { withTimeout } from "../util/async";
 import { inspectOriginChangedText } from "./approvalText";
 import {
   actionConfirmationText,
@@ -30,13 +32,12 @@ import {
   evaluateWithArgs,
   extractContentInFrames,
   fillInFrames,
-  hoverInFrames,
-  resolveSelectorPointInFrames,
   resolveTargetFrameForEval,
   waitForSelectorInFrames,
   withNavEnhancements,
 } from "./frameTools";
 import { runClickAtTool } from "./hitTestProbe";
+import { runHoverAction } from "./hoverAction";
 import { isBuiltinHost, type BrowserHostLike } from "./hostTypes";
 import {
   isDialogBlockedTool,
@@ -50,8 +51,10 @@ import {
   degradedNavErrorResult,
   historyNavResolvingLostLifecycle,
   isAllowedNavUrl,
+  nextNavInitMarker,
   parseNavWaitUntil,
   runNavOrReloadAction,
+  verifyPostNavigationState,
 } from "./navProbe";
 import { withNavCoverageMigration } from "./coverageMigration";
 import { maskSensitiveInlineText, redactTextUrls, redactUrlForTool } from "../util/urlRedact";
@@ -87,6 +90,7 @@ import {
   buildEvalTimeoutResult,
   buildUserEvalExpression,
   classifyStructuredEvalError,
+  stringifyEvalResult,
   unwrapUnserializableEvalResult,
   waitForPagePredicate,
 } from "./pageEval";
@@ -96,6 +100,50 @@ export const TOOL_TIMEOUT_MS = 30_000;
 
 function safeErrMsg(err: unknown): string {
   return maskSensitiveInlineText(redactTextUrls(err instanceof Error ? err.message : String(err), "full"));
+}
+
+async function appendCertificateEvidence(
+  h: BrowserToolRunHost,
+  sessionId: string,
+  result: PageToolResult,
+  origin: string,
+  identity: AgentTabIdentity | undefined,
+): Promise<PageToolResult> {
+  if (!origin || !identity || !result.isError || !h.certificateError) return result;
+  const first = result.content.findIndex((item) => item.type === "text");
+  if (first < 0) return result;
+  const item = result.content[first]!;
+  if (item.type !== "text") return result;
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(item.text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return result;
+  }
+  if (payload.errorCode !== "DEGRADED_PAGE") return result;
+  const certificate = await h.certificateError(sessionId, origin, identity);
+  if (!certificate) return result;
+  const safeCertificate = {
+    origin: certificate.origin,
+    host: certificate.host,
+    fingerprint: certificate.fingerprint,
+    error: maskSensitiveInlineText(redactTextUrls(certificate.error, "full")),
+    retryUrl: redactUrlForTool(certificate.retryUrl),
+  };
+  const hint = L(
+    "如确认这是你的自签开发站点，请用相同 navigate_page 调用并传 certificateFingerprint=certificate.fingerprint；将逐次审批，仅当前 agent 标签页、当前 origin、当前指纹在本次生命周期内生效。",
+    "If this is your self-signed development site, retry the same navigate_page with certificateFingerprint=certificate.fingerprint. Per-call approval is required; trust is limited to this agent tab, origin, and fingerprint for this tab lifetime.",
+  );
+  return {
+    ...result,
+    content: result.content.map((entry, index) =>
+      index === first && entry.type === "text"
+        ? { ...entry, text: JSON.stringify({ ...payload, certificate: safeCertificate, trustCertificateHint: hint }) }
+        : entry,
+    ),
+  };
 }
 
 /** 审批后页面身份失配的统一文案。 */
@@ -135,6 +183,12 @@ export interface BrowserToolRunHost {
     execution?: ExecutionContext,
   ) => PageExecutionGuard;
   runListPages: (sessionId: string, args?: Record<string, unknown>) => Promise<PageToolResult>;
+  runGetCapabilities: (sessionId: string) => PageToolResult;
+  runDownloads: (
+    sessionId: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<PageToolResult>;
   runSelectPage: (
     sessionId: string,
     args: Record<string, unknown>,
@@ -238,6 +292,18 @@ export interface BrowserToolRunHost {
     opts?: ScreenshotCaptureOptions,
   ) => Promise<CapturedImageResult>;
   cdpSession: (ref: PageRef, page: Page) => Promise<CDPSession>;
+  certificateError?: (
+    sessionId: string,
+    origin: string,
+    identity: AgentTabIdentity,
+  ) => AgentCertificateError | undefined | Promise<AgentCertificateError | undefined>;
+  invalidateBuiltinTab?: (sessionId: string, tabId: string) => boolean | void;
+  trustCertificate?: (
+    sessionId: string,
+    origin: string,
+    fingerprint: string,
+    identity: AgentTabIdentity,
+  ) => AgentCertificateTrustResult | Promise<AgentCertificateTrustResult>;
   isCurrentPage: (ref: PageRef, page: Page) => boolean;
   awaitDialogSettle?: (sessionId: string) => Promise<void>;
   runConsoleErrors: (
@@ -396,6 +462,8 @@ async function runBrowserToolBodyDispatch(
     return h.runClosePage(sessionId, args, guard);
   if (def.name === "new_page")
     return h.runNewPageScoped(sessionId, args, execution, guard);
+  if (def.name === "get_capabilities") return h.runGetCapabilities(sessionId);
+  if (def.name === "downloads") return h.runDownloads(sessionId, args, signal);
 
   const ref = h.refFor(sessionId);
   const inspectGuardError = (targetPage: Page | undefined): string | undefined => {
@@ -599,6 +667,7 @@ async function runBrowserToolBodyDispatch(
           ? args.initScript
           : undefined;
       const pageId = h.ledger.idOf(page);
+      const builtinMeta = ref.builtinPageMeta.get(page);
       const pinnedVp = getPinnedPageViewport(ref, page);
       const scope = h.beginActionScope(
         sessionId,
@@ -614,7 +683,25 @@ async function runBrowserToolBodyDispatch(
         isReload ||
         (typeof args.html === "string" && args.html.trim().length > 0) ||
         isAllowedNavUrl(String(args.url ?? ""));
-      return withNavCoverageMigration(
+      const certificateOrigin = isReload ? "" : httpsOriginOf(String(args.url ?? ""));
+      const certificateIdentity = builtinMeta ? { epoch: builtinMeta.epoch, tabId: builtinMeta.tabId } : undefined;
+      if (!isReload && typeof args.certificateFingerprint === "string") {
+        const trusted = h.trustCertificate && certificateIdentity
+          ? await h.trustCertificate(sessionId, certificateOrigin, args.certificateFingerprint.trim(), certificateIdentity)
+          : { ok: false as const, reason: "not-found" as const };
+        if (!trusted.ok) {
+          return textResult(JSON.stringify({
+            ok: false,
+            errorCode: trusted.reason === "fingerprint-mismatch" ? "CERTIFICATE_FINGERPRINT_MISMATCH" : "CERTIFICATE_ERROR_NOT_FOUND",
+            origin: certificateOrigin,
+            hint: L(
+              "先导航到该自签 origin 获取当前证书错误与指纹，再原样回传 certificateFingerprint；不接受其他 origin 或旧指纹。",
+              "Navigate to the self-signed origin first to obtain its current certificate error and fingerprint, then pass that exact certificateFingerprint; other origins and stale fingerprints are rejected.",
+            ),
+          }), true);
+        }
+      }
+      const result = await withNavCoverageMigration(
         { cdpSession: (r, p) => h.cdpSession(r, p), refreshPageInfo: (r, p) => h.refreshPageInfo(r, p) },
         ref,
         page,
@@ -647,6 +734,9 @@ async function runBrowserToolBodyDispatch(
               getCdp: (p) => h.cdpSession(ref, p),
               getDroppedMocks: () => ref.droppedPageMockIds ?? [],
               clearSnapshotCaches: () => clearSnapshotCaches(ref),
+              ...(isReload && (builtinMeta?.pendingUrl || builtinMeta?.lastValidUrl)
+                ? { recoveryUrl: builtinMeta.pendingUrl ?? builtinMeta.lastValidUrl }
+                : {}),
             },
             page,
             {
@@ -661,6 +751,7 @@ async function runBrowserToolBodyDispatch(
           ),
         shouldMigrateCoverage,
       );
+      return appendCertificateEvidence(h, sessionId, result, certificateOrigin, certificateIdentity);
     }
     case "snapshot": {
       try {
@@ -715,9 +806,18 @@ async function runBrowserToolBodyDispatch(
     case "find": {
       const query = String(args.query ?? "");
       if (!query) return textResult(L("find 需要 query 参数", "find requires query parameter"), true);
-      const searchable = ref.lastSnapshotFullText ?? ref.lastSnapshotText;
+      let searchable = ref.lastSnapshotFullText ?? ref.lastSnapshotText;
+      if (!searchable) {
+        await h.snapshotResilient(sessionId, ref, page, {});
+        searchable = ref.lastSnapshotFullText ?? ref.lastSnapshotText;
+      }
       if (!searchable)
-        return textResult(L("尚无快照可搜索：请先调用 snapshot", "No snapshot available to search; call snapshot first"), true);
+        return textResult(JSON.stringify({
+          ok: false,
+          errorCode: "SNAPSHOT_REQUIRED",
+          items: [],
+          hint: L("自动快照未产生可搜索内容；请先调用 snapshot 核对页面状态", "Automatic snapshot produced no searchable content; call snapshot to inspect the page first"),
+        }), true);
       let found;
       try {
         found = searchSnapshot(searchable, query, {
@@ -903,6 +1003,13 @@ async function runBrowserToolBodyDispatch(
       const isBack = def.name === "go_back";
       const label = isBack ? L("后退", "Back") : L("前进", "Forward");
       const pageId = h.ledger.idOf(page);
+      const waitUntil = parseNavWaitUntil(args.waitUntil) ?? "domcontentloaded";
+      const initScript =
+        typeof args.initScript === "string" && args.initScript.trim()
+          ? args.initScript
+          : undefined;
+      const persistInitScript = args.persistInitScript === true;
+      const initMarker = initScript ? nextNavInitMarker() : undefined;
       const pinnedVp = getPinnedPageViewport(ref, page);
       const scope = h.beginActionScope(
         sessionId,
@@ -926,7 +1033,19 @@ async function runBrowserToolBodyDispatch(
               ref,
               scope,
               execution,
-              () => historyNavResolvingLostLifecycle(page, isBack ? "back" : "forward", timeout),
+              () =>
+                withNavEnhancements(
+                  (r, p) => h.cdpSession(r, p),
+                  ref,
+                  page,
+                  {
+                    initScript,
+                    persistInitScript,
+                    tagSourceUrl: true,
+                    ...(initMarker ? { initMarkerKey: initMarker.key, initMarkerValue: initMarker.value } : {}),
+                  },
+                  () => historyNavResolvingLostLifecycle(page, isBack ? "back" : "forward", timeout, waitUntil),
+                ),
               { skipWait: () => true },
             );
           } catch (err) {
@@ -951,18 +1070,22 @@ async function runBrowserToolBodyDispatch(
           }
           await h.refreshPageInfo(ref, page);
           clearSnapshotCaches(ref);
-          const curUrl = typeof page.url === "function" ? page.url() : "";
-          if (curUrl.toLowerCase().startsWith("chrome-error://")) {
-            return degradedNavErrorResult(pageId, redactUrlForTool(curUrl));
+          const postNav = await verifyPostNavigationState(page, initMarker?.key, initMarker?.value, { waitUntil });
+          const curUrl = postNav.currentUrl;
+          if (postNav.degradedPage) {
+            return degradedNavErrorResult(pageId, postNav.redactedUrl);
           }
           const pageIdNote = pageId ? ` pageId=${pageId}` : "";
+          const markerNote = postNav.initScriptExecuted !== undefined
+            ? ` initScriptExecuted=${postNav.initScriptExecuted}`
+            : "";
           const safeUrl = redactUrlForTool(curUrl);
           const safeTitle = maskSensitiveInlineText(redactTextUrls(ref.pageTitle ?? "", "full"));
           return textResult(
             actionConfirmationText(
               L(
-                `已${label}到 ${safeUrl}（${safeTitle}）${pageIdNote}`,
-                `Navigated ${isBack ? "back" : "forward"} to ${safeUrl} (${safeTitle})${pageIdNote}`,
+                `已${label}到 ${safeUrl}（${safeTitle}）${pageIdNote}${markerNote}`,
+                `Navigated ${isBack ? "back" : "forward"} to ${safeUrl} (${safeTitle})${pageIdNote}${markerNote}`,
               ),
               outcomeSuffix(scope, { skipNav: true }),
               BUDGET.confirmMaxChars,
@@ -1198,14 +1321,6 @@ async function runBrowserToolBodyDispatch(
         execution,
       );
     case "hover": {
-      const uid = typeof args.uid === "number" ? args.uid : undefined;
-      const selector = typeof args.selector === "string" && args.selector ? args.selector : undefined;
-      const offsetX = typeof args.offsetX === "number" ? args.offsetX : undefined;
-      const offsetY = typeof args.offsetY === "number" ? args.offsetY : undefined;
-      const waitMs =
-        typeof args.waitMs === "number" && Number.isFinite(args.waitMs)
-          ? Math.max(0, Math.min(5000, Math.round(args.waitMs)))
-          : 0;
       const scope = h.beginActionScope(
         sessionId,
         ref,
@@ -1213,38 +1328,15 @@ async function runBrowserToolBodyDispatch(
         "hover",
         isIncludeSnapshotRequested(args.includeSnapshot),
       );
-      const err = await h.scoped(sessionId, ref, scope, execution, async (): Promise<string | undefined> => {
-        if (uid !== undefined) {
-          const rect = await h.rectByUid(ref, page, uid);
-          if (!rect)
-            return L(
-              `uid=${uid} 元素已失效，请重新调用 snapshot`,
-              `Element uid=${uid} is stale; call snapshot again`,
-            );
-          await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        } else if (selector && (offsetX !== undefined || offsetY !== undefined)) {
-          const pt = await resolveSelectorPointInFrames(page, selector, offsetX, offsetY);
-          if (!pt)
-            return L(
-              `未找到选择器元素或元素无坐标：${selector}`,
-              `Element not found or has no bounding box: ${selector}`,
-            );
-          if ("error" in pt) return `${selector}: ${pt.error}`;
-          await page.mouse.move(pt.x, pt.y);
-        } else if (selector) {
-          await hoverInFrames(page, selector, {
-            timeout: 10_000,
-            force: h.isBackgroundAgentPage(sessionId, ref, page),
-          });
-        } else {
-          const point = h.pointerCoords(ref, args);
-          await page.mouse.move(point.x, point.y);
-        }
-        if (waitMs > 0) await sleep(waitMs);
-        return undefined;
-      });
-      if (err) return textResult(err, true);
-      const base = L("已悬停", "Hovered") + outcomeSuffix(scope) + targetTagOf(scope.activePage);
+      const result = await h.scoped(sessionId, ref, scope, execution, () =>
+        runHoverAction(sessionId, ref, page, args, {
+          rectByUid: (r, p, uid) => h.rectByUid(r, p, uid),
+          pointerCoords: (r, a) => h.pointerCoords(r, a),
+          isBackgroundAgentPage: (sid, r, p) => h.isBackgroundAgentPage(sid, r, p),
+        }),
+      );
+      if (result.error) return textResult(result.error, true);
+      const base = L("已悬停", "Hovered") + outcomeSuffix(scope) + targetTagOf(scope.activePage) + (result.hitEcho ?? "");
       return textResult(await h.maybeAppendSnapshot(ref, scope.activePage, base, args));
     }
     case "upload_file":
@@ -1365,11 +1457,17 @@ async function runBrowserToolBodyDispatch(
             const tabId = r.builtinPageMeta.get(p)?.tabId;
             return tabId ? h.host.agentCaptureDiagnostics?.(sessionId, tabId) : undefined;
           },
+          refreshCompositor: (r, p) => {
+            if (!isBuiltinHost(h.host)) return;
+            const tabId = r.builtinPageMeta.get(p)?.tabId;
+            if (tabId) h.invalidateBuiltinTab?.(sessionId, tabId);
+          },
         },
         ref,
         page,
         args,
         uploadRealPath,
+        sessionId,
       );
     }
     case "evaluate_script": {
@@ -1553,7 +1651,7 @@ async function runBrowserToolBodyDispatch(
       const unserializable = unwrapUnserializableEvalResult(value, activePageId);
       if (unserializable) return textResult(unserializable.json, true);
       const normalized = args.mode === "dom-probe" ? redactDomProbeResult(value) : value;
-      const text = typeof normalized === "string" ? normalized : JSON.stringify(normalized ?? null);
+      const text = typeof normalized === "string" ? normalized : stringifyEvalResult(normalized, activePageId);
       const sliceOpts =
         resultOffset !== undefined || resultLimit !== undefined
           ? { resultOffset, resultLimit }

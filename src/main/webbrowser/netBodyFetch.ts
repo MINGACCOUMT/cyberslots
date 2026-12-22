@@ -15,7 +15,12 @@
 import { maskSensitiveInlineText } from '@shared/sensitiveText';
 import { withDeadline } from '../util/async';
 import { redactTextUrls } from '../util/urlRedact';
-import { NET_BODY_BUDGET, NET_LOG_CAP } from './netBuffer';
+import {
+  AGENT_NET_BODY_BUDGET,
+  NET_BODY_BUDGET,
+  NET_LOG_CAP,
+  type NetBodyDropMetadata,
+} from './netBuffer';
 import { L } from '../i18n';
 
 /** 并发取体上限。 */
@@ -31,6 +36,9 @@ export const NET_BODY_MAX_ERROR_CHARS = 120;
 export type NetBodyFailureCode =
   | 'entry-evicted'
   | 'body-dropped'
+  | 'old-document'
+  | 'stream-dropped'
+  | 'global-pressure'
   | 'still-loading'
   | 'binary'
   | 'type-unsupported'
@@ -47,10 +55,12 @@ export interface NetBodyFailure {
   code: NetBodyFailureCode;
   /** 附加事实（mime / 错误正文 / 说明），`bodyFailureText` 负责裁剪与拼装。 */
   detail?: string;
+  /** 实际触发回收的字节预算；未知时不猜 2/8MiB。 */
+  budgetBytes?: number;
 }
 
 /** 规划输入的最小条目面（结构兼容 shared `WebNetworkEntry`）。 */
-export interface NetBodyCandidate {
+export interface NetBodyCandidate extends NetBodyDropMetadata {
   id: string;
   body?: string;
   bodyTruncated?: boolean;
@@ -134,6 +144,29 @@ function clipDetail(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, NET_BODY_MAX_ERROR_CHARS);
 }
 
+/** 已丢正文条目 → 类型化失败；流与 HTTP 共用回收原因，不让旧文档/全局压力落入页签预算文案。 */
+export function droppedNetBodyFailure(
+  entry: Pick<NetBodyCandidate, 'bodyDropReason' | 'bodyDropBudgetBytes'>,
+  stream = false,
+): NetBodyFailure {
+  const budgetBytes = entry.bodyDropBudgetBytes;
+  switch (entry.bodyDropReason) {
+    case 'old-document':
+      return { code: 'old-document' };
+    case 'global-pressure':
+      return { code: 'global-pressure' };
+    case 'stream-dropped':
+      return { code: 'stream-dropped', ...(budgetBytes !== undefined ? { budgetBytes } : {}) };
+    case 'tab-budget':
+      return { code: 'body-dropped', ...(budgetBytes !== undefined ? { budgetBytes } : {}) };
+    default:
+      return {
+        code: stream ? 'stream-dropped' : 'body-dropped',
+        ...(budgetBytes !== undefined ? { budgetBytes } : {}),
+      };
+  }
+}
+
 /**
  * 单条目失败分类（单一真源）。返回 null = 可走 CDP 取体。
  *
@@ -149,7 +182,7 @@ export function classifyNetBodyFailure(
   if (!entry) return { code: 'entry-evicted' };
   // 缓冲优先：有正文（哪怕被截断）就直接交付，不再回 CDP 重取。
   if (entry.body !== undefined) return null;
-  if (entry.bodyTruncated) return { code: 'body-dropped' };
+  if (entry.bodyTruncated) return droppedNetBodyFailure(entry);
   if (entry.error) return { code: 'request-failed', detail: entry.error };
   const sid = entry.sessionId;
   if (sid) {
@@ -344,10 +377,44 @@ export function bodyFailureText(failure: NetBodyFailure): string {
         `条目已滑出采集缓冲（上限 ${NET_LOG_CAP}）或页面已导航；需要正文请重新触发该请求`,
         `Entry evicted from capture buffer (cap ${NET_LOG_CAP}) or page navigated; re-trigger the request if body is needed`,
       );
-    case 'body-dropped':
+    case 'body-dropped': {
+      if (failure.budgetBytes === AGENT_NET_BODY_BUDGET) {
+        return L(
+          '该条正文因 agent 标签页 2 MiB 正文预算被丢弃（条目与 navigationId 保留）；减少读取条数或重新触发',
+          'Body dropped by the 2 MiB agent-tab body budget (entry and navigationId kept); fetch fewer items or re-trigger',
+        );
+      }
+      if (failure.budgetBytes === NET_BODY_BUDGET) {
+        return L(
+          '该条正文因 user 标签页 8 MiB 正文预算被丢弃（条目与 navigationId 保留）；减少读取条数或重新触发',
+          'Body dropped by the 8 MiB user-tab body budget (entry and navigationId kept); fetch fewer items or re-trigger',
+        );
+      }
+      if (typeof failure.budgetBytes === 'number') {
+        return L(
+          `该条正文因 ${failure.budgetBytes} 字节页签预算被丢弃（条目保留）；减少读取条数或重新触发`,
+          `Body dropped by the ${failure.budgetBytes}-byte tab budget (entry kept); fetch fewer items or re-trigger`,
+        );
+      }
       return L(
-        `该条正文因 ${NET_BODY_BUDGET / (1024 * 1024)}MB 预算被丢弃（条目仍在）；减少读取条数或重新触发`,
-        `Body dropped due to ${NET_BODY_BUDGET / (1024 * 1024)}MB budget (entry kept); fetch fewer items or re-trigger`,
+        '该条正文已从采集缓冲回收（条目仍在，具体预算未知）；请重新触发请求',
+        'Body was reclaimed from the capture buffer (entry kept; exact budget unknown); re-trigger the request',
+      );
+    }
+    case 'old-document':
+      return L(
+        '跨文档导航已回收旧文档正文（条目与 navigationId 保留）；请在新文档重新触发请求',
+        'Previous-document cleanup reclaimed this body (entry and navigationId kept); re-trigger the request in the new document',
+      );
+    case 'stream-dropped':
+      return L(
+        `流帧因流缓冲预算被丢弃${typeof failure.budgetBytes === 'number' ? `（${failure.budgetBytes} 字节）` : ''}；条目与累计帧数保留`,
+        `Stream frames were dropped by the stream buffer budget${typeof failure.budgetBytes === 'number' ? ` (${failure.budgetBytes} bytes)` : ''}; entry and cumulative frame count kept`,
+      );
+    case 'global-pressure':
+      return L(
+        '全局网络缓冲内存压力回收了该条正文（条目与 navigationId 保留）；请重新触发请求',
+        'Global network-buffer memory pressure reclaimed this body (entry and navigationId kept); re-trigger the request',
       );
     case 'still-loading':
       return L(

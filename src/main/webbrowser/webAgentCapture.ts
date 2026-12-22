@@ -12,6 +12,7 @@ import type { BrowserWindow } from 'electron';
 
 import { WEB_AGENT_DEFAULT_VIEWPORT } from '../../shared/webBrowser';
 import { L } from '../i18n';
+import { fullPageCaptureGeometry } from '../util/captureSurfacePolicy';
 import { withTimeout } from '../util/async';
 import {
   BUILTIN_WCV_NUDGE_INITIAL_MS,
@@ -218,7 +219,13 @@ function encodeCaptureWithClip(
   const expectedHeight = Math.max(1, Math.round(clip.height * scale));
   const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'));
   const size = image.getSize();
-  if (Math.abs(size.width - expectedWidth) <= 1 && Math.abs(size.height - expectedHeight) <= 1) return data;
+  if (size.width <= 0 || size.height <= 0) {
+    throw new Error(
+      L('NO_SURFACE: 截图解码后尺寸为 0', 'NO_SURFACE: Decoded screenshot has zero dimensions'),
+    );
+  }
+  // 1px 也不属于舍入噪声：要么真实裁剪到期望尺寸，要么明确 INVALID_CLIP，绝不原样冒充。
+  if (size.width === expectedWidth && size.height === expectedHeight) return data;
   if (format === 'webp') {
     throw new Error(
       L(
@@ -291,7 +298,8 @@ export async function captureAgentTabImpl(
   const opts: AgentCaptureOptions = typeof qualityOrOpts === 'number' ? { quality: qualityOrOpts } : qualityOrOpts;
   const format = opts.format === 'png' || opts.format === 'webp' ? opts.format : 'jpeg';
   const q = Math.max(0, Math.min(100, Math.round(opts.quality ?? (format === 'webp' ? 80 : 50))));
-  const clip = opts.clip;
+  const captureBeyondViewport = opts.captureBeyondViewport === true || opts.fullPage === true;
+  let clip = opts.clip;
   validateCaptureClip(clip);
 
   let lastCdpError: unknown;
@@ -345,7 +353,7 @@ export async function captureAgentTabImpl(
       hostWindow,
       ...(typeof opts.fromSurface === 'boolean' ? { requestedFromSurface: opts.fromSurface } : {}),
       usedClip: Boolean(clip),
-      captureBeyondViewport: Boolean(opts.captureBeyondViewport),
+      captureBeyondViewport: Boolean(captureBeyondViewport),
       attempts,
       nudges,
       fallbackClipTried,
@@ -490,6 +498,10 @@ export async function captureAgentTabImpl(
     (b.width > 0 && b.height > 0
       ? { width: b.width, height: b.height, deviceScaleFactor: 1, mobile: false }
       : undefined);
+  const clipErrorCode = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /INVALID_CLIP|NO_SURFACE|CAPTURE_TIMEOUT|CAPTURE_EMPTY|HOST_LOCKED/.exec(msg)?.[0] ?? 'INVALID_CLIP';
+  };
   const finalizeEncoded = (
     raw: string,
     fmt: 'png' | 'jpeg' | 'webp',
@@ -500,7 +512,7 @@ export async function captureAgentTabImpl(
       recordDiag(true);
       return encoded;
     } catch (clipErr) {
-      recordDiag(false, 'INVALID_CLIP');
+      recordDiag(false, clipErrorCode(clipErr));
       throw clipErr;
     }
   };
@@ -529,16 +541,36 @@ export async function captureAgentTabImpl(
           enabledTempFocus = true;
         }
       }
+      if (opts.fullPage && !clip) {
+        const metrics = (await withTimeout(
+          dbg.sendCommand('Page.getLayoutMetrics', {}) as Promise<{
+            cssContentSize?: { width: number; height: number };
+          }>,
+          1_000,
+          'getLayoutMetrics timed out',
+        )) as { cssContentSize?: { width: number; height: number } };
+        const geometry = fullPageCaptureGeometry(metrics?.cssContentSize, 1);
+        if (!geometry) {
+          throw new Error(
+            L(
+              'INVALID_CLIP: fullPage 缺少有效 cssContentSize，拒绝返回未标定整页图',
+              'INVALID_CLIP: fullPage lacks valid cssContentSize; refusing an uncalibrated full-page image',
+            ),
+          );
+        }
+        clip = geometry.clip;
+        validateCaptureClip(clip);
+      }
       const cdpParams: Record<string, unknown> = {
         format,
         ...(format !== 'png' ? { quality: q } : {}),
         ...(clip ? { clip: { ...clip, scale: clip.scale ?? 1 } } : {}),
-        ...(opts.captureBeyondViewport ? { captureBeyondViewport: true } : {}),
+        ...(captureBeyondViewport ? { captureBeyondViewport: true } : {}),
       };
       const isFullPageExpandedClip =
         Boolean(opts.fullPage) ||
         (Boolean(clip) &&
-          Boolean(opts.captureBeyondViewport) &&
+          Boolean(captureBeyondViewport) &&
           Boolean(effectiveVp) &&
           clip!.x === 0 &&
           clip!.y === 0 &&
@@ -571,7 +603,7 @@ export async function captureAgentTabImpl(
           tabVisible,
           fromSurface,
           hasExplicitClip: explicitNarrowClip,
-          captureBeyondViewport: Boolean(opts.captureBeyondViewport),
+          captureBeyondViewport: Boolean(captureBeyondViewport),
           hasVirtualViewport: Boolean(effectiveVp),
           format,
         });
@@ -656,11 +688,11 @@ export async function captureAgentTabImpl(
           );
           if (frameData) {
             fallbackMethod = 'screencast';
-            if (opts.captureBeyondViewport) {
+            if (captureBeyondViewport) {
               fallbackToViewportClip = true;
               fullPageCompositeFailed = true;
             }
-            const cropClip = opts.captureBeyondViewport ? undefined : clip;
+            const cropClip = captureBeyondViewport ? undefined : clip;
             const conv = convertFallbackDataToRequestedFormat(frameData, format, 'jpeg', host.reencodeJpegToPng);
             return finalizeEncoded(conv.data, conv.format, cropClip);
           }

@@ -251,11 +251,12 @@ describe("BVT Round 3 端到端回归（B-01 ~ B-19）", () => {
     expect(textOf(navDenied)).not.toContain(outsideDir);
   });
 
-  it("B-03/B-04：pageId 防串页守卫拦截错误活动页，一致时追加 [target pageId=... url=... title=...] 回显", async () => {
+  it("B-03/B-04：pageId 直接绑定真实目标，自动切回后仍追加 [target pageId=... url=... title=...] 回显", async () => {
     const { svc, addPage } = createBuiltinService();
     const pageA = addPage(new FakePage("target-a", { url: "http://localhost:5173/page-a", title: "Page A", evaluate: () => true }));
     const pageB = addPage(new FakePage("target-b", { url: "http://localhost:5173/page-b", title: "Page B", evaluate: () => true }));
     const clickSpyA = vi.spyOn(pageA.mouse, "click");
+    const clickSpyB = vi.spyOn(pageB.mouse, "click");
     const moveSpyA = vi.spyOn(pageA.mouse, "move");
 
     agentNewTab.mockResolvedValue({ targetId: "target-a", tabId: "tab-a" });
@@ -269,15 +270,11 @@ describe("BVT Round 3 端到端回归（B-01 ~ B-19）", () => {
     const pageIdA = pagesList.find((p) => p.url.includes("/page-a"))!.pageId;
     const pageIdB = pagesList.find((p) => p.url.includes("/page-b"))!.pageId;
 
-    const blocked = await svc.execute("s1", "click_at", { x: 25, y: 35, pageId: pageIdB });
-    expect(blocked.isError).toBe(true);
+    const targeted = await svc.execute("s1", "click_at", { x: 25, y: 35, pageId: pageIdB });
+    expect(targeted.isError).toBeUndefined();
+    expect(clickSpyB).toHaveBeenCalledWith(25, 35);
     expect(clickSpyA).not.toHaveBeenCalled();
-    expect(JSON.parse(textOf(blocked))).toMatchObject({
-      ok: false,
-      errorCode: "PAGE_TARGET_MISMATCH",
-      expectedPageId: pageIdB,
-      actualPageId: pageIdA,
-    });
+    expect(textOf(targeted)).toContain(`pageId=${pageIdB}`);
 
     const okHover = await svc.execute("s1", "hover", { x: 40, y: 50, pageId: pageIdA });
     expect(okHover.isError).toBeUndefined();
@@ -462,12 +459,14 @@ describe("BVT Round 3 端到端回归（B-01 ~ B-19）", () => {
           if (!el) return undefined;
           const callArgs = ((params as { arguments?: Array<{ value?: unknown }> })?.arguments ?? []).map((a) => a.value);
           const fn = new Function(
+            "document",
             "window",
             "HTMLInputElement",
             "HTMLTextAreaElement",
             "Event",
             `return (${decl})`,
           )(
+            fakeDoc,
             fakeDoc.defaultView,
             function HTMLInputElement() {},
             function HTMLTextAreaElement() {},
@@ -1259,7 +1258,7 @@ describe("BVT Round 3 端到端回归（B-01 ~ B-19）", () => {
         if (method === "Runtime.callFunctionOn") {
           const decl = String((params as { functionDeclaration?: string })?.functionDeclaration ?? "");
           if (decl.includes('"file"')) return { result: { value: true } };
-          return { result: { value: { kind: "cs-uid-fp", connected: true, tagName: "input", inputType: "file", role: "button" } } };
+          return { result: { value: { kind: "cs-uid-fp", connected: true, tagName: "input", inputType: "file", role: "button", name: "Choose File" } } };
         }
         if (method === "DOM.setFileInputFiles") {
           stagedCalls.push({ files: (params as { files?: string[] }).files });
@@ -1318,7 +1317,7 @@ describe("BVT Round 3 端到端回归（B-01 ~ B-19）", () => {
         if (method === "Runtime.callFunctionOn") {
           const decl = String((params as { functionDeclaration?: string })?.functionDeclaration ?? "");
           if (decl.includes('"file"')) return { result: { value: true } };
-          return { result: { value: { kind: "cs-uid-fp", connected: true, tagName: "input", inputType: "file", role: "button" } } };
+          return { result: { value: { kind: "cs-uid-fp", connected: true, tagName: "input", inputType: "file", role: "button", name: "Choose" } } };
         }
         if (method === "DOM.setFileInputFiles") {
           if (failNextUpload) throw new Error("Simulated DOM.setFileInputFiles failure");

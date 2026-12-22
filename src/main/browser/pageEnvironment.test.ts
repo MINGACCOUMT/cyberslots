@@ -23,6 +23,17 @@ describe("pageEnvironment", () => {
     expect(textOf(plain)).toContain('"zeroViewport":true');
   });
 
+  it("env.title 与实时 document.title 同源，并在主进程统一截到 60 字符（变异点：页内先切 40 → 长度断言红）", async () => {
+    const liveTitle = `target-${"x".repeat(100)}`;
+    const page = {
+      isClosed: () => false,
+      evaluate: async () => ({ title: liveTitle, readyState: "complete" }),
+    } as unknown as Page;
+    const env = await probePageEnvironment(page);
+    expect(env?.title).toBe(`target-${"x".repeat(53)}`);
+    expect(env?.title).toHaveLength(60);
+  });
+
   it("探针失败不遮蔽原始错误", async () => {
     const page = { isClosed: () => false, evaluate: async () => { throw new Error("navigation"); } } as unknown as Page;
     const original = textResult("original", true);

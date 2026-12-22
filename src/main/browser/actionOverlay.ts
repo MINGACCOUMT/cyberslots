@@ -174,6 +174,8 @@ export const NO_OVERLAY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "get_issues",
   "memory_snapshot",
   "code_coverage",
+  "get_capabilities",
+  "downloads",
 ]);
 
 function jsonLiteral(value: unknown): string {

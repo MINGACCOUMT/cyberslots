@@ -338,7 +338,7 @@ export function builtinUrlHealthFields(
 
 export function formatBuiltinNewPageError(quota?: BuiltinAgentTabQuota): string {
   const reason = quota?.lastFailure?.reason;
-  if (reason === "tab-limit" || (quota && quota.remaining <= 0)) {
+  if (reason === "tab-limit" || (!reason && quota && quota.remaining <= 0)) {
     const cur = quota?.current ?? quota?.lastFailure?.current ?? 0;
     const lim = quota?.limit ?? quota?.lastFailure?.limit ?? 0;
     const ag = quota?.agentCount ?? quota?.lastFailure?.agentCount ?? 0;

@@ -821,17 +821,14 @@ export async function evaluateWithArgs(
       }
       return res.result?.value;
     }
-    // 兼容未罐装 Runtime.evaluate 的轻量测试桩
+    // 兼容未罐装 Runtime.evaluate 的轻量测试桩：仍使用同一内联编译表达式，绝不在页面内 eval。
     return withTimeout(
-      invokePageFn(
-        page,
-        `async (fnSrc, fnArgs) => {
-          const fn = (0, eval)(\`(\${fnSrc}\\n)\`);
-          const __csVal = typeof fn === 'function' ? await fn(...fnArgs) : await fn;
+      page.evaluate(
+        appendEvalSourceUrl(`(async (...__args) => {
+          const __fn = (${cleaned}\n);
+          const __csVal = typeof __fn === "function" ? await __fn(...__args) : await __fn;
           ${guardBody}
-        }`,
-        cleaned,
-        [...args],
+        })(${serialized})`),
       ),
       timeoutMs,
       timeoutText,

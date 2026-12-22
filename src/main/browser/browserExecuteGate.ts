@@ -18,6 +18,7 @@ import { log } from "../log/logger";
 import { actionFailureReceipt, actionOutcomeSuffix, type ActionScope } from "./actionScope";
 import { approvalPageChangedText } from "./browserToolRunner";
 import {
+  formatBuiltinNewPageError,
   sameBuiltinTargetIdentity,
   type BuiltinTargetIdentity,
 } from "./builtinTargetPlan";
@@ -66,6 +67,17 @@ export type SessionInfoResolver = (
     }
   | undefined;
 
+export type ApprovalDenialReason = "denied" | "timeout" | "cancelled" | "unavailable";
+export interface BrowserApprovalResult {
+  approved: boolean;
+  denialReason?: ApprovalDenialReason;
+}
+export interface ApprovalDenialDetails {
+  action: string;
+  denialReason?: ApprovalDenialReason;
+  policyReason?: string;
+}
+
 export interface BrowserExecuteHost {
   readonly settings: SettingsStore;
   readonly sessionGate: SessionGate;
@@ -110,8 +122,20 @@ export interface BrowserExecuteHost {
     args: Record<string, unknown>,
     reason: string,
     memKey?: string,
-  ) => Promise<boolean>;
-  deniedByApproval: (summary: string, hint?: string) => { error: string; result: PageToolResult };
+  ) => Promise<BrowserApprovalResult>;
+  deniedByApproval: (
+    summary: string,
+    hint: string | undefined,
+    details: ApprovalDenialDetails,
+  ) => { error: string; result: PageToolResult };
+  /** 显式 pageId 在审批探测前绑定真实目标；成功继续原动作，失败返回结构化页错误。 */
+  preparePageTarget?: (
+    sessionId: string,
+    def: BrowserToolDef,
+    args: Record<string, unknown>,
+    execution: ExecutionContext,
+    signal: AbortSignal,
+  ) => Promise<PageToolResult | undefined>;
   recordAction: (
     def: BrowserToolDef,
     summary: string,
@@ -144,6 +168,52 @@ const SAVE_PATH_TOOLS: ReadonlySet<string> = new Set([
   "performance_stop_trace",
   "memory_snapshot",
 ]);
+
+function precheckCapability(
+  h: BrowserExecuteHost,
+  sessionId: string,
+  def: BrowserToolDef,
+): PageToolResult | undefined {
+  if (def.name !== "new_page") return undefined;
+  const ref = h.pages.get(sessionId);
+  if (ref?.origin === "app") {
+    return textResult(JSON.stringify({
+      ok: false,
+      errorCode: "CAPABILITY_UNSUPPORTED",
+      action: def.name,
+      reason: L("桌面应用接管会话不支持 new_page", "new_page is not supported in desktop app takeover sessions"),
+    }), true);
+  }
+  if (!isBuiltinHost(h.host)) return undefined;
+  if (!h.settings.get().browserUse.agentTabs) {
+    return textResult(JSON.stringify({
+      ok: false,
+      errorCode: "CAPABILITY_UNSUPPORTED",
+      action: def.name,
+      reason: L("内置浏览器单页模式不支持 new_page", "new_page is not supported in built-in single-tab mode"),
+    }), true);
+  }
+  const quota = h.host.agentTabQuota?.(sessionId);
+  if (quota && quota.remaining <= 0) {
+    return textResult(JSON.stringify({
+      ok: false,
+      errorCode: "TAB_LIMIT_REACHED",
+      action: def.name,
+      quota,
+      error: formatBuiltinNewPageError({
+        ...quota,
+        lastFailure: {
+          reason: "tab-limit",
+          current: quota.current,
+          limit: quota.limit,
+          agentCount: quota.agentCount,
+          userCount: quota.userCount,
+        },
+      }),
+    }), true);
+  }
+  return undefined;
+}
 
 /** browser use 统一执行入口（校验 → 上传准入 → 审批 → 串行锁执行 → 失败收口审计）。 */
 export async function executeBrowserToolImpl(
@@ -205,7 +275,7 @@ export async function executeBrowserToolImpl(
     }
   }
   if (
-    (def.name === "navigate_page" || def.name === "reload" || def.name === "new_page") &&
+    (def.name === "navigate_page" || def.name === "reload" || def.name === "new_page" || def.name === "go_back" || def.name === "go_forward") &&
     typeof args.initScriptPath === "string" &&
     args.initScriptPath.trim()
   ) {
@@ -306,8 +376,26 @@ export async function executeBrowserToolImpl(
       error = L(`受管浏览器未就绪：${h.getError() ?? h.getStatus()}`, `Managed browser is not ready: ${h.getError() ?? h.getStatus()}`);
       return textResult(error, true);
     }
+    const capabilityError = precheckCapability(h, sessionId, def);
+    if (capabilityError) {
+      error = capabilityError.content[0]?.type === "text" ? capabilityError.content[0].text : "capability unsupported";
+      return capabilityError;
+    }
     inFlightToken = h.beginInFlightAction?.(sessionId, def.name, summary);
     actingGeneration = h.beginActing(sessionId);
+    if (h.preparePageTarget) {
+      const targetError = await h.preparePageTarget(
+        sessionId,
+        def,
+        args,
+        execution,
+        abortCtl.signal,
+      );
+      if (targetError) {
+        error = targetError.content[0]?.type === "text" ? targetError.content[0].text : "target page unavailable";
+        return targetError;
+      }
+    }
     let sensitiveApproved = false;
 
     const sessInfo = h.getSessionInfo(sessionId);
@@ -394,14 +482,14 @@ export async function executeBrowserToolImpl(
           const probe = await h.resolveProbePage(sessionId, def.name, args);
           retryTarget = probe ? await captureRetryTarget(probe) : undefined;
         }
-        const approved = await h.requestApproval(
+        const approval = await h.requestApproval(
           sessionId,
           def,
           args,
           gate.reason,
           memKey,
         );
-        if (!approved) {
+        if (!approval.approved) {
           const denied = h.deniedByApproval(
             summary,
             networkBody
@@ -410,6 +498,11 @@ export async function executeBrowserToolImpl(
                   "Reading network response bodies is guarded by permission policy; use includeBody=false for headers/status codes, add the domain to devtoolsWhitelist in Built-in Browser settings, or approve the prompt",
                 )
               : undefined,
+            {
+              action: networkBody ? "readResponseBody" : def.name,
+              denialReason: approval.denialReason,
+              policyReason: gate.reason,
+            },
           );
           error = denied.error;
           return denied.result;
@@ -420,15 +513,19 @@ export async function executeBrowserToolImpl(
       if (await h.probeActionSensitive(sessionId, def, args)) {
         const probe = await h.resolveProbePage(sessionId, def.name, args);
         retryTarget = probe ? await captureRetryTarget(probe) : undefined;
-        const approved = await h.requestApproval(
+        const approval = await h.requestApproval(
           sessionId,
           def,
           args,
           L("敏感字段（password/支付）必须逐次审批", "Sensitive fields (password/payment) require per-call approval"),
           grantKey(sessionId, def, args),
         );
-        if (!approved) {
-          const denied = h.deniedByApproval(summary);
+        if (!approval.approved) {
+          const denied = h.deniedByApproval(summary, undefined, {
+            action: "fillSensitiveField",
+            denialReason: approval.denialReason,
+            policyReason: L("敏感字段（password/支付）必须逐次审批", "Sensitive fields (password/payment) require per-call approval"),
+          });
           error = denied.error;
           return denied.result;
         }
@@ -643,15 +740,19 @@ export async function executeBrowserToolImpl(
           error = L("敏感审批前页面已变化，未执行写入；请重新核对后再试", "Page changed before sensitive approval; write skipped. Please re-verify and retry");
           return textResult(error, true);
         }
-        const approved = await h.requestApproval(
+        const approval = await h.requestApproval(
           sessionId,
           def,
           args,
           L("敏感字段（password/支付）必须逐次审批", "Sensitive fields (password/payment) require per-call approval"),
           grantKey(sessionId, def, args),
         );
-        if (!approved) {
-          const denied = h.deniedByApproval(summary);
+        if (!approval.approved) {
+          const denied = h.deniedByApproval(summary, undefined, {
+            action: "fillSensitiveField",
+            denialReason: approval.denialReason,
+            policyReason: L("敏感字段（password/支付）必须逐次审批", "Sensitive fields (password/payment) require per-call approval"),
+          });
           error = denied.error;
           return denied.result;
         }

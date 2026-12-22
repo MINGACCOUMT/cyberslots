@@ -37,7 +37,7 @@ vi.mock("../log/logger", () => ({
 }));
 
 import { BrowserService } from "./BrowserService";
-import { FakePage } from "./__fixtures__/fakePage";
+import { FakePage, fakeCdpSession } from "./__fixtures__/fakePage";
 import { summarizeArgs, toolDef, validateArgs } from "./policy";
 
 type Send = ReturnType<typeof vi.fn>;
@@ -89,7 +89,7 @@ function harness(initial: FakePage[] = []): Harness {
     pages.push(p);
     return p;
   });
-  const ctx = { pages: () => pages.filter((p) => !p.closed), newPage };
+  const ctx = { pages: () => pages.filter((p) => !p.closed), newPage, newCDPSession: async (page: FakePage) => fakeCdpSession(page) };
   (svc as unknown as { pwBrowser: unknown }).pwBrowser = {
     isConnected: () => true,
     contexts: () => [ctx],
@@ -300,6 +300,61 @@ describe("close 策略分档（managed / everyday）", () => {
     expect(page.closed).toBe(false);
     expect(page.closeCalls).toBe(0);
     expect(page.listenerCount("close")).toBe(1);
+  });
+
+  it("pageid.action-auto-target：显式 pageId 在审批/执行前后台绑定目标，不要求额外 select_page（变异点：仍在 sessionPage 后才校验 mismatch → 红）", async () => {
+    const first = new FakePage("first");
+    const second = new FakePage("second");
+    const { svc, newPage } = harness([first, second]);
+    const listed = await list(svc, "s1");
+    const firstId = listed.find((entry) => entry.url === "about:blank" && entry.title === "first-title")!.pageId;
+    const secondId = listed.find((entry) => entry.title === "second-title")!.pageId;
+    expect((await svc.execute("s1", "select_page", { pageId: secondId })).isError).toBeUndefined();
+
+    const result = await svc.execute("s1", "navigate_page", {
+      pageId: firstId,
+      url: "https://a.example/target",
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(textOf(result)).not.toContain("PAGE_TARGET_MISMATCH");
+    expect(first.gotoCalls).toContain("https://a.example/target");
+    expect(second.gotoCalls).not.toContain("https://a.example/target");
+    expect(bucket(svc, "s1")!.page).toBe(first);
+    expect(newPage).not.toHaveBeenCalled();
+  });
+
+  it("pageid.implicit-preserve-owned：只读绑定与审批拒绝均不得关闭旧自建页（变异点：复用显式 select 的 oldOwns 清理 → closeCalls>0）", async () => {
+    const other = new FakePage("other");
+    const { svc, pages } = harness([other]);
+    await svc.execute("s1", "new_page", { url: "https://a.example/owned" });
+    const ownedFake = pages.find((page) => page !== other)!;
+    const listed = await list(svc, "s1");
+    const ownedId = listed.find((entry) => entry.owned)!.pageId;
+    const otherId = listed.find((entry) => !entry.owned)!.pageId;
+    expect(ownedId).toBeTruthy();
+
+    const snapshot = await svc.execute("s1", "snapshot", { pageId: otherId });
+    expect(snapshot.isError).toBeUndefined();
+    expect(ownedFake.closeCalls).toBe(0);
+
+    svc.bindSessionResolver((() => ({ engine: "kimi", permissionMode: "default" })) as never);
+    (svc as unknown as { requestApproval: unknown }).requestApproval = vi.fn(async () => ({ approved: false, denialReason: "denied" }));
+    const denied = await svc.execute("s1", "navigate_page", {
+      pageId: otherId,
+      url: "https://blocked.example/",
+    });
+    expect(denied.isError).toBe(true);
+    expect(ownedFake.closeCalls).toBe(0);
+
+    // 公开 select_page 即使夹带同名参数，仍走显式选择原有的 owned 清理语义。
+    expect((await svc.execute("s1", "select_page", { pageId: ownedId })).isError).toBeUndefined();
+    const explicit = await svc.execute("s1", "select_page", {
+      pageId: otherId,
+      preserveOwnedPage: true,
+    });
+    expect(explicit.isError).toBeUndefined();
+    expect(ownedFake.closeCalls).toBe(1);
   });
 });
 

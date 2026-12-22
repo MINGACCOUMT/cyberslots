@@ -159,7 +159,11 @@ describe("runVerifyPageTool 全量能力与守卫", () => {
     const uid = ref.uidRegistry.getOrAssign("L1_77");
 
     let resolvedCalls = 0;
+    let liveLoader = "L1";
     const cdpSend = vi.fn(async (method: string) => {
+      if (method === "Page.getFrameTree") {
+        return { frameTree: { frame: { id: "L1", loaderId: liveLoader } } };
+      }
       if (method === "DOM.resolveNode") return { object: { objectId: "obj-77" } };
       if (method === "Runtime.callFunctionOn") {
         resolvedCalls++;
@@ -220,6 +224,22 @@ describe("runVerifyPageTool 全量能力与守卫", () => {
     expect(payload.results[1]).toMatchObject({ kind: "console_clean", passed: false });
     expect(payload.recentActions?.[0]?.tool).toBe("click");
     expect(cdpSend).toHaveBeenCalledWith("Runtime.releaseObject", { objectId: "obj-77" });
+
+    // LOC-02 反例（变异点：verify_page 直接 DOM.resolveNode → loader 过期仍执行断言并做源码归因，本断言红）。
+    liveLoader = "L2";
+    const callsBeforeStale = resolvedCalls;
+    const attributionBeforeStale = vi.mocked(host.resolveSourceAttribution!).mock.calls.length;
+    const staleRes = await runVerifyPageTool(host, "s1", ref, page, {
+      timeoutMs: 0,
+      checks: [{ kind: "element_hidden", uid }],
+    });
+    const stalePayload = JSON.parse(staleRes.content[0]?.type === "text" ? staleRes.content[0].text : "{}") as {
+      results: Array<{ passed: boolean; errorCode?: string; reason?: string }>;
+    };
+    expect(stalePayload.results[0]).toMatchObject({ passed: false, errorCode: "SNAPSHOT_STALE" });
+    expect(stalePayload.results[0]?.reason).toContain("SNAPSHOT_STALE");
+    expect(resolvedCalls).toBe(callsBeforeStale);
+    expect(vi.mocked(host.resolveSourceAttribution!).mock.calls).toHaveLength(attributionBeforeStale);
   });
 
   it("严格禁止在 builtin user tab (owner=user) 执行 matrix 响应式检查", async () => {

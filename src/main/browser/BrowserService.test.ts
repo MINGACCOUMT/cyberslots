@@ -2072,15 +2072,17 @@ describe('Agent 网络 Mock 生产路径', () => {
 
     const consoleOut = JSON.parse(
       toolText(await svc.execute('s1', 'get_console_errors', {})),
-    ) as { count: number; entries: string[] };
+    ) as { count: number; entries: string[]; entryDetails: Array<{ text: string }> };
     expect(consoleOut.count).toBe(1);
     expect(consoleOut.entries).toEqual(['console boom']);
+    expect(consoleOut.entryDetails.map((entry) => entry.text)).toEqual(['console boom']);
 
     const networkOut = JSON.parse(
       toolText(await svc.execute('s1', 'get_network_errors', {})),
-    ) as { count: number; entries: string[] };
+    ) as { count: number; entries: string[]; entryDetails: Array<{ text: string }> };
     expect(networkOut.count).toBe(1);
     expect(networkOut.entries).toEqual(['net boom']);
+    expect(networkOut.entryDetails.map((entry) => entry.text)).toEqual(['net boom']);
   });
 });
 

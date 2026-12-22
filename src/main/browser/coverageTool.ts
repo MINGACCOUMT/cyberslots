@@ -48,6 +48,18 @@ export interface CssRuleUsageEntry {
   used: boolean;
 }
 
+export interface CoverageFunctionSummary {
+  totalFunctions: number;
+  calledFunctions: number;
+  uncalledFunctions: number;
+  callCount: number;
+}
+
+export interface CoverageFunctionState {
+  called: boolean;
+  callCount: number;
+}
+
 export interface CoverageResourceReport {
   type: "js" | "css";
   url: string;
@@ -58,6 +70,10 @@ export interface CoverageResourceReport {
   rangesCount: number;
   unit?: "utf8-bytes" | "utf16-code-units";
   protocolAnomaly?: boolean;
+  /** callCount=true 时的函数级汇总；仍不宣称行/分支覆盖率。 */
+  functionCoverage?: CoverageFunctionSummary;
+  /** 内部字段：按 functionName+range 的调用身份，供跨段求并集；对外剥除。 */
+  functionStates?: Record<string, CoverageFunctionState>;
   /** 内部字段：已覆盖区间与源版本签名（供跨导航多段归并去重，对外报告剥除）。 */
   usedIntervals?: Array<[number, number]>;
   sourceSig?: string;
@@ -69,6 +85,7 @@ export interface CodeCoverageSession {
   js: boolean;
   css: boolean;
   callCount?: boolean;
+  exclude?: readonly string[];
   jsStarted?: boolean;
   cssStarted?: boolean;
   metaTruncated?: boolean;
@@ -112,7 +129,7 @@ export const CODE_COVERAGE_TOOL_DEF: BrowserToolDef = {
   name: "code_coverage",
   tier: "inspect",
   description:
-    "Measure JS/CSS byte coverage via CDP Profiler/CSS tracking ('snapshot' with optional reload, or 'start'/'stop').",
+    "JS/CSS byte coverage (not line/branch coverage) via CDP; snapshot/start/stop.",
   inputSchema: {
     type: "object",
     properties: {
@@ -120,14 +137,10 @@ export const CODE_COVERAGE_TOOL_DEF: BrowserToolDef = {
       action: {
         type: "string",
         enum: ["snapshot", "start", "stop"],
-        description: "Mode: 'snapshot' (default), 'start', or 'stop'.",
       },
       js: { type: "boolean", description: "Track JS (default true)." },
       css: { type: "boolean", description: "Track CSS (default true)." },
-      reload: {
-        type: "boolean",
-        description: "Reload after start (snapshot/start, default false).",
-      },
+      reload: { type: "boolean" },
       callCount: {
         type: "boolean",
         description: "Include JS call counts (default false).",
@@ -137,6 +150,12 @@ export const CODE_COVERAGE_TOOL_DEF: BrowserToolDef = {
         minimum: 1,
         maximum: 100,
         description: "Max entries sorted by unusedBytes desc (default 30).",
+      },
+      exclude: {
+        type: "array",
+        maxItems: 20,
+        items: { type: "string", maxLength: 200 },
+        description: "Exclude URL substrings.",
       },
     },
   },
@@ -156,6 +175,11 @@ export function validateCoverageArgs(args: Record<string, unknown>): string | un
     (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)
   ) {
     return L("code_coverage 的 limit 需为 1-100 的整数", "code_coverage limit must be an integer between 1 and 100");
+  }
+  if (args.exclude !== undefined) {
+    if (!Array.isArray(args.exclude) || args.exclude.length > 20 || args.exclude.some((item) => typeof item !== "string" || !item.trim() || item.length > 200)) {
+      return L("code_coverage 的 exclude 需为最多 20 个非空 URL 子串（每个不超过 200 字符）", "code_coverage exclude must contain at most 20 non-empty URL substrings of at most 200 characters each");
+    }
   }
   if (args.js === false && args.css === false) {
     return L("code_coverage 的 js 与 css 不能同时为 false", "code_coverage js and css cannot both be false");
@@ -531,7 +555,7 @@ export async function beginCoverageSession(
   host: CoverageToolHost,
   ref: PageRef,
   page: Page,
-  opts: { js: boolean; css: boolean; callCount: boolean; reload: boolean },
+  opts: { js: boolean; css: boolean; callCount: boolean; reload: boolean; exclude?: readonly string[] },
   timeout: number,
   signal?: AbortSignal,
   guardOpts?: CoverageGuardOptions,
@@ -561,6 +585,7 @@ export async function beginCoverageSession(
     js: opts.js,
     css: opts.css,
     callCount: opts.callCount,
+    ...(opts.exclude?.length ? { exclude: [...opts.exclude] } : {}),
     expectedOrigin: initialOrigin,
     startedAt: Date.now(),
     scripts,
@@ -703,9 +728,49 @@ function mergeNormalizedIntervals(
 }
 
 function stripInternalCoverageFields(item: CoverageResourceReport): CoverageResourceReport {
-  if (item.usedIntervals === undefined && item.sourceSig === undefined) return item;
-  const { usedIntervals: _ui, sourceSig: _ss, ...clean } = item;
+  if (item.usedIntervals === undefined && item.sourceSig === undefined && item.functionStates === undefined) return item;
+  const { usedIntervals: _ui, sourceSig: _ss, functionStates: _fs, ...clean } = item;
   return clean;
+}
+
+export function summarizeJsFunctionStates(
+  states: Readonly<Record<string, CoverageFunctionState>>,
+): CoverageFunctionSummary {
+  const values = Object.values(states);
+  const calledFunctions = values.filter((state) => state.called).length;
+  return {
+    totalFunctions: values.length,
+    calledFunctions,
+    uncalledFunctions: Math.max(0, values.length - calledFunctions),
+    callCount: values.reduce((sum, state) => sum + state.callCount, 0),
+  };
+}
+
+export function computeJsFunctionStates(
+  functions: readonly ScriptCoverageFunction[],
+): Record<string, CoverageFunctionState> {
+  const states: Record<string, CoverageFunctionState> = {};
+  for (const fn of functions) {
+    const root = fn.ranges[0];
+    const key = `${fn.functionName || "<anonymous>"}@${root?.startOffset ?? 0}:${root?.endOffset ?? 0}`;
+    states[key] = {
+      called: fn.ranges.some((range) => range.count > 0),
+      callCount: Math.max(0, root?.count ?? 0),
+    };
+  }
+  return states;
+}
+
+export function computeJsFunctionSummary(
+  functions: readonly ScriptCoverageFunction[],
+): CoverageFunctionSummary {
+  return summarizeJsFunctionStates(computeJsFunctionStates(functions));
+}
+
+export function coverageUrlExcluded(rawUrl: string, exclude?: readonly string[]): boolean {
+  if (!exclude?.length) return false;
+  const url = rawUrl.toLowerCase();
+  return exclude.some((pattern) => pattern.trim() && url.includes(pattern.trim().toLowerCase()));
 }
 
 function sourceSignatureOf(sourceText: string | undefined): string | undefined {
@@ -750,6 +815,16 @@ export function mergeCarryoverResourcesIntoReport(
       usedBytes = Math.min(totalBytes, Math.max(prev.usedBytes, item.usedBytes));
     }
     const unusedBytes = Math.max(0, totalBytes - usedBytes);
+    let functionStates = prev.functionStates ? { ...prev.functionStates } : item.functionStates ? { ...item.functionStates } : undefined;
+    if (prev.functionStates && item.functionStates) {
+      for (const [name, state] of Object.entries(item.functionStates)) {
+        const existing = functionStates![name];
+        functionStates![name] = existing
+          ? { called: existing.called || state.called, callCount: existing.callCount + state.callCount }
+          : { ...state };
+      }
+    }
+    const functionCoverage = functionStates ? summarizeJsFunctionStates(functionStates) : undefined;
     byKey.set(key, {
       ...prev,
       totalBytes,
@@ -757,6 +832,8 @@ export function mergeCarryoverResourcesIntoReport(
       unusedBytes,
       usedPct: totalBytes > 0 ? round1((usedBytes / totalBytes) * 100) : 0,
       rangesCount: prev.rangesCount + item.rangesCount,
+      ...(functionCoverage ? { functionCoverage } : {}),
+      ...(functionStates ? { functionStates } : {}),
       ...(usedIntervals ? { usedIntervals } : {}),
       ...(prev.protocolAnomaly || item.protocolAnomaly ? { protocolAnomaly: true } : {}),
     });
@@ -829,6 +906,7 @@ export async function finalizeCoverageSession(
         if (rawUrl.startsWith("extensions::") || rawUrl.startsWith("chrome-extension://") || rawUrl.startsWith("devtools://")) {
           continue;
         }
+        if (coverageUrlExcluded(rawUrl, session.exclude)) continue;
         if (processedResources >= MAX_COVERAGE_RESOURCES) {
           resourcesTruncated = true;
           break;
@@ -866,6 +944,8 @@ export async function finalizeCoverageSession(
           usedPct: totalBytes > 0 ? round1((clampedUsed / totalBytes) * 100) : 0,
           rangesCount: computed.rangesCount,
           unit,
+          ...(session.callCount ? { functionCoverage: computeJsFunctionSummary(sc.functions ?? []) } : {}),
+          ...(session.callCount ? { functionStates: computeJsFunctionStates(sc.functions ?? []) } : {}),
           ...(anomaly ? { protocolAnomaly: true } : {}),
           usedIntervals: computed.usedIntervals,
           ...(sourceSig ? { sourceSig } : {}),
@@ -901,6 +981,7 @@ export async function finalizeCoverageSession(
         const meta = session.stylesheets.get(sheetId);
         const rawUrl = (meta?.url ?? "").trim();
         if (rawUrl.startsWith("devtools://") || rawUrl.startsWith("chrome-extension://")) continue;
+        if (coverageUrlExcluded(rawUrl, session.exclude)) continue;
         if (processedResources >= MAX_COVERAGE_RESOURCES) {
           resourcesTruncated = true;
           break;
@@ -1025,6 +1106,9 @@ export async function runCodeCoverageTool(
   const reload = args.reload === true;
   const callCount = args.callCount === true;
   const limit = typeof args.limit === "number" ? args.limit : 30;
+  const exclude = Array.isArray(args.exclude)
+    ? args.exclude.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    : undefined;
 
   try {
     if (action === "stop") {
@@ -1092,7 +1176,7 @@ export async function runCodeCoverageTool(
     ref.lastCoverageLostReason = undefined;
     ref.pendingCoverageMigration = undefined;
 
-    const session = await beginCoverageSession(host, ref, page, { js, css, callCount, reload }, timeout, signal, guardOpts);
+    const session = await beginCoverageSession(host, ref, page, { js, css, callCount, reload, exclude }, timeout, signal, guardOpts);
     if (action === "start") {
       const target = buildTargetIdentity(page, guardOpts?.pageId, ref.pageTitle);
       return textResult(

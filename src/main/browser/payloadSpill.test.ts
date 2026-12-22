@@ -42,6 +42,7 @@ import {
   createPayloadSpiller,
   payloadDirOf,
   prunePayloadDir,
+  writeBinaryPayloadFile,
   writePayloadFile,
 } from './payloadSpill';
 
@@ -107,6 +108,53 @@ describe('spillPayloadResult：阈值与回执', () => {
     expect(readFileSync(m![1]!, 'utf8')).toBe(full);
   });
 });
+
+describe('spillBinaryPayload：原生二进制与同会话安全落盘', () => {
+  it('PNG buffer 原样原子发布，artifactId/尺寸/格式/扩展名与魔数一致', () => {
+    // 变异点：writeFileSync 改为 utf8 字符串或 base64 文本 → readFileSync.equals 与 size 同时红。
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x80, 0x41]);
+    const out = createPayloadSpiller().spillBinaryPayload('s/bin space', 'take_screenshot', png, {
+      ext: 'png',
+      pageId: 'p/1',
+    });
+    expect(out).toBeDefined();
+    expect(out!.filePath).toBe(join(state.userDataDir, 'browser-payloads', 's_bin_space', basename(out!.filePath)));
+    expect(basename(out!.filePath)).toMatch(/^take_screenshot-p1-.+-[0-9a-f]{32}\.png$/);
+    expect(out).toMatchObject({ artifactId: basename(out!.filePath), size: png.byteLength, format: 'png' });
+    expect(readFileSync(out!.filePath).equals(png)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(out!.filePath).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(out!.filePath)).mode & 0o777).toBe(0o700);
+    }
+    expect(readdirSync(dirname(out!.filePath)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('空 buffer 不写盘', () => {
+    // 变异点：删掉 byteLength<=0  guard → writer 被调用且产生伪 artifact → 预期红。
+    const writeBinary = vi.fn(() => '/tmp/empty.png');
+    const spiller = createPayloadSpiller({ writeBinary });
+    expect(spiller.spillBinaryPayload('s1', 'take_screenshot', Buffer.alloc(0), { ext: 'png' })).toBeUndefined();
+    expect(writeBinary).not.toHaveBeenCalled();
+  });
+
+  it('writer 失败返回 undefined，不伪造 filePath/artifactId', () => {
+    // 变异点：删掉 `if (!filePath) return undefined` → 回执出现 undefined 路径 → 预期红。
+    const spiller = createPayloadSpiller({ writeBinary: () => undefined });
+    expect(
+      spiller.spillBinaryPayload('s1', 'take_screenshot', Buffer.from([0x89, 0x50]), { ext: 'png' }),
+    ).toBeUndefined();
+  });
+
+  it('独立 writeBinaryPayloadFile 默认出口也保留原始字节', () => {
+    // 变异点：默认 binary writer 改走文本 writer → 非 UTF-8 字节 0xff/0x80 被替换 → 预期红。
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x80, 0xff, 0xd9]);
+    const file = writeBinaryPayloadFile('s1', 'take_screenshot', jpeg, { ext: 'jpeg' });
+    expect(file).toBeDefined();
+    expect(basename(file!)).toMatch(/\.jpeg$/);
+    expect(readFileSync(file!).equals(jpeg)).toBe(true);
+  });
+});
+
 
 describe('payloadDirOf：目录名 sanitize 与 anon 兜底', () => {
   it('非 [A-Za-z0-9_-] 字符逐个替换为下划线（点号也在白名单外，防 `..` 穿越）', () => {
@@ -210,6 +258,23 @@ describe('prunePayloadDir：按 mtime 只留最近 N 份', () => {
     expect(left).toContain('f21.txt');
     expect(left).toContain('keep.log');
   });
+
+  it('二进制图片与文本共享 retention，最旧 png 也会被淘汰', () => {
+    // 变异点：prune 扩展名过滤改回只认 txt/json → 21 张 png 全留，数量与最旧文件断言红。
+    const dir = join(state.userDataDir, 'prune-binary');
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < PAYLOAD_KEEP_PER_SESSION + 1; i++) {
+      const f = join(dir, `shot-${String(i).padStart(2, '0')}.png`);
+      writeFileSync(f, Buffer.from([0x89, 0x50, 0x4e, 0x47, i]));
+      utimesSync(f, 1_700_000_000 + i, 1_700_000_000 + i);
+    }
+    prunePayloadDir(dir);
+    const left = readdirSync(dir);
+    expect(left).toHaveLength(PAYLOAD_KEEP_PER_SESSION);
+    expect(left).not.toContain('shot-00.png');
+    expect(left).toContain('shot-20.png');
+  });
+
 
   it('目录不存在 → 静默跳过（best-effort，不影响主流程）', () => {
     // 变异点：去掉 prune 的 try/catch → ENOENT 抛出 → 预期红。

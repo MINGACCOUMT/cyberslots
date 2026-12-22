@@ -21,8 +21,16 @@ export interface SpecialFillProbe {
   reason?: string;
   x?: number;
   y?: number;
+  /** 元素所属文档的 frame-local CSS 坐标；x/y 始终是顶层鼠标 CSS 坐标。 */
+  localX?: number;
+  localY?: number;
+  crossOriginFrame?: boolean;
   wantChecked?: boolean;
   currentChecked?: boolean;
+}
+
+export interface SpecialFillExecutionOptions {
+  localPoint?: { x: number; y: number };
 }
 
 const CUSTOM_OPTION_SELECTOR =
@@ -136,6 +144,65 @@ const PREDICATE_OPTION_READY = `function(sel, expectedValue, triggerPt){
   });
 }`;
 
+const SCOPED_CANDIDATE_SIGNATURE_FN = `
+  const scopedCandidateSignature = (items) => items.slice(0, 200).map((el) => {
+    const text = String(el.textContent ?? '').replace(/\\s+/g, ' ').trim();
+    const value = el.getAttribute ? (el.getAttribute('data-value') ?? el.getAttribute('value') ?? '') : '';
+    return text + '\\u0000' + value;
+  }).join('\\u0001');
+`;
+
+const PREPARE_DROPDOWN_FILTER_FN = `function(sel, triggerPt){
+  ${SCOPED_DROPDOWN_HELPERS}
+  ${SCOPED_CANDIDATE_SIGNATURE_FN}
+  const trig = triggerPt ? piercePoint(triggerPt.x, triggerPt.y) : null;
+  const owner = findTriggerOwner(trig);
+  if (!owner) return { kind: 'cs-dropdown-filter', found: false, reason: 'missing-owner' };
+  const roots = [owner];
+  for (const id of readControlIds(owner)) {
+    const pop = document.getElementById ? document.getElementById(id) : null;
+    if (pop) roots.push(pop);
+  }
+  const candidates = [];
+  for (const root of roots) {
+    if (!root || !root.querySelectorAll) continue;
+    const inputs = root.matches && root.matches('input, textarea, [contenteditable="true"], [contenteditable=""]')
+      ? [root]
+      : Array.from(root.querySelectorAll('input.el-select__input, .ant-select-selection-search-input input, input[role="combobox"], input[type="search"], input:not([type="hidden"]), textarea, [contenteditable="true"], [contenteditable=""]'));
+    for (const input of inputs) {
+      if (candidates.includes(input) || !isVis(input) || input.disabled || input.readOnly) continue;
+      const tag = input.tagName ? String(input.tagName).toLowerCase() : '';
+      const editableAttr = input.getAttribute ? input.getAttribute('contenteditable') : null;
+      const editable = tag === 'input' || tag === 'textarea' || Boolean(input.isContentEditable) || editableAttr === 'true' || editableAttr === '';
+      const inputType = tag === 'input' && input.getAttribute ? String(input.getAttribute('type') || 'text').toLowerCase() : '';
+      if (!editable || inputType === 'hidden' || inputType === 'checkbox' || inputType === 'radio' || inputType === 'file') continue;
+      if (input.getAttribute && (input.getAttribute('aria-disabled') === 'true' || input.getAttribute('aria-readonly') === 'true')) continue;
+      candidates.push(input);
+    }
+  }
+  const input = candidates[0];
+  const items = collectScopedItems(sel, triggerPt);
+  if (!input) {
+    return { kind: 'cs-dropdown-filter', found: false, candidateSignature: scopedCandidateSignature(items), candidateCount: items.length };
+  }
+  const r = input.getBoundingClientRect();
+  return {
+    kind: 'cs-dropdown-filter',
+    found: true,
+    x: r.left + r.width / 2,
+    y: r.top + r.height / 2,
+    candidateSignature: scopedCandidateSignature(items),
+    candidateCount: items.length,
+  };
+}`;
+
+const PREDICATE_CANDIDATES_REFRESHED = `function(sel, triggerPt, previousSignature){
+  ${SCOPED_DROPDOWN_HELPERS}
+  ${SCOPED_CANDIDATE_SIGNATURE_FN}
+  const items = collectScopedItems(sel, triggerPt);
+  return items.length > 0 && scopedCandidateSignature(items) !== previousSignature;
+}`;
+
 const PROBE_DROPDOWN_OPTION_FN = `function(sel, expectedValue, triggerPt, ownerToken){
   ${SCOPED_DROPDOWN_HELPERS}
   const trigBefore = triggerPt ? piercePoint(triggerPt.x, triggerPt.y) : null;
@@ -158,7 +225,13 @@ const PROBE_DROPDOWN_OPTION_FN = `function(sel, expectedValue, triggerPt, ownerT
     return raw === want || (dv !== '' && dv === want);
   });
   if (!match) {
-    return { kind: 'cs-custom-select', found: false, options: labels };
+    return {
+      kind: 'cs-custom-select',
+      found: false,
+      reason: items.length === 0 ? 'candidates-not-loaded' : 'no-match',
+      candidateCount: items.length,
+      options: labels,
+    };
   }
   if (typeof match.scrollIntoView === 'function') {
     try { match.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' }); } catch {}
@@ -337,7 +410,13 @@ export async function trySelectCustomDropdown(
   triggerPoint: { x: number; y: number },
   value: string,
   evalTarget: Page | Frame = page,
+  options: SpecialFillExecutionOptions = {},
 ): Promise<{ ok: true; selectedText: string } | { ok: false; error: string }> {
+  const localTriggerPoint = options.localPoint ?? triggerPoint;
+  const frameOffset = {
+    x: triggerPoint.x - localTriggerPoint.x,
+    y: triggerPoint.y - localTriggerPoint.y,
+  };
   if (typeof page.mouse?.move === "function") {
     await page.mouse.move(triggerPoint.x, triggerPoint.y);
   }
@@ -347,13 +426,52 @@ export async function trySelectCustomDropdown(
     isClosed?: () => boolean;
     isDetached?: () => boolean;
   };
+  let filterRefreshTimedOut = false;
+  let filterApplied = false;
   if (typeof waitTarget.evaluate === "function") {
-    await waitForPagePredicate(
-      waitTarget,
-      PREDICATE_OPTION_READY,
-      [CUSTOM_OPTION_SELECTOR, value, triggerPoint],
-      { timeout: 1_500 },
-    ).catch(() => undefined);
+    const filter = (await invokePageFn<{
+      kind?: string;
+      found?: boolean;
+      x?: number;
+      y?: number;
+      candidateSignature?: string;
+    } | null>(
+      evalTarget,
+      PREPARE_DROPDOWN_FILTER_FN,
+      CUSTOM_OPTION_SELECTOR,
+      localTriggerPoint,
+    ).catch(() => null));
+    if (filter?.kind === "cs-dropdown-filter" && filter.found && typeof filter.x === "number" && typeof filter.y === "number") {
+      filterApplied = true;
+      const filterTopPoint = { x: filter.x + frameOffset.x, y: filter.y + frameOffset.y };
+      if (typeof page.mouse?.move === "function") await page.mouse.move(filterTopPoint.x, filterTopPoint.y);
+      await page.mouse.click(filterTopPoint.x, filterTopPoint.y);
+      const selectAllKey = process.platform === "darwin" ? "Meta+A" : "Control+A";
+      await page.keyboard.press(selectAllKey);
+      await page.keyboard.press("Backspace");
+      if (value.length > 0) {
+        if (typeof page.keyboard.type === "function") {
+          await page.keyboard.type(value);
+        } else {
+          for (const char of Array.from(value)) await page.keyboard.insertText(char);
+        }
+      }
+      await waitForPagePredicate(
+        waitTarget,
+        PREDICATE_CANDIDATES_REFRESHED,
+        [CUSTOM_OPTION_SELECTOR, localTriggerPoint, filter.candidateSignature ?? ""],
+        { timeout: 1_500 },
+      ).catch(() => {
+        filterRefreshTimedOut = true;
+      });
+    } else {
+      await waitForPagePredicate(
+        waitTarget,
+        PREDICATE_OPTION_READY,
+        [CUSTOM_OPTION_SELECTOR, value, localTriggerPoint],
+        { timeout: 1_500 },
+      ).catch(() => undefined);
+    }
   }
 
   const ownerToken = `cs-owner-${++ownerTokenSeq}-${Math.random().toString(36).slice(2, 10)}`;
@@ -366,6 +484,8 @@ export async function trySelectCustomDropdown(
     occluded?: boolean;
     selectedText?: string;
     options?: string[];
+    reason?: string;
+    candidateCount?: number;
     ownerBound?: boolean;
     ownerTag?: string;
     ownerId?: string;
@@ -374,7 +494,7 @@ export async function trySelectCustomDropdown(
     PROBE_DROPDOWN_OPTION_FN,
     CUSTOM_OPTION_SELECTOR,
     value,
-    triggerPoint,
+    localTriggerPoint,
     ownerToken,
   ).catch(() => null));
 
@@ -397,14 +517,33 @@ export async function trySelectCustomDropdown(
     };
   }
   if (!probe.found || typeof probe.x !== "number" || typeof probe.y !== "number") {
+    if (filterApplied && filterRefreshTimedOut && (probe.reason === "candidates-not-loaded" || probe.candidateCount === 0)) {
+      return {
+        ok: false,
+        error: L(
+          `CANDIDATES_NOT_LOADED: 已输入过滤词 "${value}"，但候选列表未在预算内刷新；请等待远程加载后重试`,
+          `CANDIDATES_NOT_LOADED: filter "${value}" was typed, but candidates did not refresh within the wait budget; retry after remote loading completes`,
+        ),
+      };
+    }
+    const candidatesMissing = probe.reason === "candidates-not-loaded" || probe.candidateCount === 0;
+    if (candidatesMissing) {
+      return {
+        ok: false,
+        error: L(
+          `CANDIDATES_NOT_LOADED: 下拉候选尚未加载（当前可见候选为 0）；请检查菜单是否展开及远程加载状态`,
+          `CANDIDATES_NOT_LOADED: no visible dropdown candidates are loaded; check whether the menu opened and remote loading completed`,
+        ),
+      };
+    }
     const avail = Array.isArray(probe.options) && probe.options.length > 0
       ? probe.options.join(", ")
       : L("无可见选项", "no visible options");
     return {
       ok: false,
       error: L(
-        `未找到匹配下拉选项 "${value}"；当前可见选项：[${avail}]`,
-        `No matching dropdown option for "${value}"; visible options: [${avail}]`,
+        `NO_MATCH: 未找到匹配下拉选项 "${value}"；当前可见选项：[${avail}]`,
+        `NO_MATCH: No matching dropdown option for "${value}"; visible options: [${avail}]`,
       ),
     };
   }
@@ -426,10 +565,11 @@ export async function trySelectCustomDropdown(
       ),
     };
   }
+  const optionTopPoint = { x: probe.x + frameOffset.x, y: probe.y + frameOffset.y };
   if (typeof page.mouse?.move === "function") {
-    await page.mouse.move(probe.x, probe.y);
+    await page.mouse.move(optionTopPoint.x, optionTopPoint.y);
   }
-  await page.mouse.click(probe.x, probe.y);
+  await page.mouse.click(optionTopPoint.x, optionTopPoint.y);
 
   const verified = (await invokePageFn<{
     kind?: string;
@@ -438,7 +578,7 @@ export async function trySelectCustomDropdown(
   } | null>(
     evalTarget,
     VERIFY_CUSTOM_SELECT_FN,
-    triggerPoint,
+    localTriggerPoint,
     probe.selectedText ?? value,
     value,
     {
@@ -478,7 +618,9 @@ export async function runTrustedTextFill(
   wantChecked?: boolean,
   currentChecked?: boolean,
   evalTarget: Page | Frame = page,
+  options: SpecialFillExecutionOptions = {},
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const localPoint = options.localPoint ?? point;
   if (kind === "toggle") {
     if (currentChecked !== wantChecked) {
       if (typeof page.mouse?.move === "function") {
@@ -489,7 +631,7 @@ export async function runTrustedTextFill(
     const verified = (await invokePageFn<{ kind?: string; applied?: boolean } | null>(
       evalTarget,
       VERIFY_POINT_CONTROL_FN,
-      point,
+      localPoint,
       "toggle",
       value,
       Boolean(wantChecked),
@@ -524,7 +666,7 @@ export async function runTrustedTextFill(
   const verified = (await invokePageFn<{ kind?: string; applied?: boolean; reason?: string } | null>(
     evalTarget,
     VERIFY_POINT_CONTROL_FN,
-    point,
+    localPoint,
     "text",
     value,
     false,
@@ -557,6 +699,7 @@ export async function executeSpecialFillOutcome(
   value: string,
   outcome: SpecialFillProbe,
   evalTarget: Page | Frame = page,
+  options: SpecialFillExecutionOptions = {},
 ): Promise<{ handled: boolean; error?: string }> {
   const reason = outcome.reason;
   if (reason !== "custom-select" && reason !== "trusted-text" && reason !== "trusted-toggle") {
@@ -570,7 +713,7 @@ export async function executeSpecialFillOutcome(
   }
   const pt = { x: outcome.x, y: outcome.y };
   if (reason === "custom-select") {
-    const res = await trySelectCustomDropdown(page, pt, value, evalTarget);
+    const res = await trySelectCustomDropdown(page, pt, value, evalTarget, options);
     if (!res.ok) return { handled: true, error: res.error };
     return { handled: true };
   }
@@ -583,9 +726,10 @@ export async function executeSpecialFillOutcome(
       outcome.wantChecked === true,
       outcome.currentChecked === true,
       evalTarget,
+      options,
     );
     return res.ok ? { handled: true } : { handled: true, error: res.error };
   }
-  const res = await runTrustedTextFill(page, pt, value, "text", undefined, undefined, evalTarget);
+  const res = await runTrustedTextFill(page, pt, value, "text", undefined, undefined, evalTarget, options);
   return res.ok ? { handled: true } : { handled: true, error: res.error };
 }

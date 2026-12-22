@@ -75,7 +75,7 @@ import {
   type ClickUidOptions,
 } from "./browserDomTools";
 import type { FillOptions } from "./fillTrusted";
-import { executeBrowserToolImpl, type BrowserExecuteHost, type SessionInfoResolver } from "./browserExecuteGate";
+import { executeBrowserToolImpl, type ApprovalDenialDetails, type BrowserApprovalResult, type BrowserExecuteHost, type SessionInfoResolver } from "./browserExecuteGate";
 import {
   TOOL_TIMEOUT_MS,
   runBrowserToolBody,
@@ -176,6 +176,8 @@ import { recentVerifyFailureContext, resolveDomSourceAttribution } from "./sourc
 import { disposeIssuesCollector } from "./diagnosticsTool";
 import { recordCoverageLost, stashCoverageMigrationBeforeGone } from "./coverageMigration";
 import { disposeCodeCoverage } from "./coverageTool";
+import { runGetCapabilitiesTool } from "./capabilitiesTool";
+import { runDownloadsTool, type DownloadsToolHost } from "./downloadTool";
 import { disposePerfTrace } from "./performanceTool";
 import { disposeAgentRecording } from "./screencastTool";
 import { cleanupSessionUploads, cleanupStagedUpload, clearAllInlineUploadTimers } from "./inlineUpload";
@@ -1913,7 +1915,9 @@ export class BrowserService {
         this.resolveProbePage(sessionId, toolName, args),
       requestApproval: (sessionId, def, args, reason, memKey) =>
         this.requestApproval(sessionId, def, args, reason, memKey),
-      deniedByApproval: (summary, hint) => this.deniedByApproval(summary, hint),
+      deniedByApproval: (summary, hint, details) => this.deniedByApproval(summary, hint, details),
+      preparePageTarget: (sid, def, args, execution, signal) =>
+        this.prepareExplicitPageTarget(sid, def, args, execution, signal),
       recordAction: (def, summary, ms, ok, error, sessionId, turnStale) =>
         this.recordAction(def, summary, ms, ok, error, sessionId, turnStale),
       trackStagedUpload: (sessionId, stagingDir) => {
@@ -1964,10 +1968,51 @@ export class BrowserService {
     return executeBrowserToolImpl(this.executeHost(), sessionId, name, args);
   }
 
+  /**
+   * 显式 pageId 是动作目标本身，不是“执行后再核对”的提示：在敏感探测/审批预览前
+   * 复用 select_page 的归属、stale、解冻与零抢焦绑定链。这样审批与执行看到的必是同一页。
+   */
+  private async prepareExplicitPageTarget(
+    sessionId: string,
+    def: BrowserToolDef,
+    args: Record<string, unknown>,
+    execution: ExecutionContext,
+    signal: AbortSignal,
+  ): Promise<ToolResult | undefined> {
+    if (def.name === "list_pages" || def.name === "select_page" || def.name === "show_page" || def.name === "close_page" || def.name === "new_page") return undefined;
+    const schema = def.inputSchema as { properties?: Record<string, unknown> };
+    if (!schema.properties?.pageId || typeof args.pageId !== "string") return undefined;
+    const pageId = args.pageId.trim();
+    if (!pageId) return undefined;
+    const bound = this.pages.get(sessionId)?.page;
+    if (bound && this.ledger.idOf(bound) === pageId) return undefined;
+    return this.sessionGate.withLock(
+      sessionId,
+      async () => {
+        const ref = this.refFor(sessionId);
+        if (ref.page && this.ledger.idOf(ref.page) === pageId) return undefined;
+        const selected = await this.runSelectPage(
+          sessionId,
+          { pageId },
+          this.pageGuard(sessionId, this.sessionGate.epochOf(sessionId), signal, execution),
+          { preserveOwnedPage: true },
+        );
+        return selected.isError ? selected : undefined;
+      },
+      signal,
+      execution,
+    );
+  }
+
   /** 上传授权集（spec §5.8）：会话工作区根 + 应用下载目录（应用自建自写，常量
    *  授权，无需 UI；空串/不存在由准入侧跳过，绝不回落 cwd）。 */
   private uploadRoots(sessionId: string): string[] {
-    return [this.sessionInfo?.(sessionId)?.root ?? "", join(app.getPath("downloads"), "CyberSlots")];
+    const info = this.sessionInfo?.(sessionId);
+    return [
+      info?.root ?? "",
+      info?.hostRoot ?? "",
+      join(app.getPath("downloads"), "CyberSlots"),
+    ];
   }
 
   private toolRunHost(): BrowserToolRunHost {
@@ -1983,6 +2028,17 @@ export class BrowserService {
       pageGuard: (sessionId, epoch, signal, execution) =>
         this.pageGuard(sessionId, epoch, signal, execution),
       runListPages: (sessionId, args) => this.runListPages(sessionId, args),
+      runGetCapabilities: (sessionId) => runGetCapabilitiesTool({
+        sessionId,
+        host: this.host,
+        browserUse: this.settings.get().browserUse,
+        permissionMode: this.sessionInfo?.(sessionId)?.permissionMode,
+        planMode: this.sessionInfo?.(sessionId)?.planMode,
+        appTakeover: this.pages.get(sessionId)?.origin === "app",
+        approvalChannelAvailable: Boolean(this.target && !this.target.isDestroyed()),
+      }),
+      runDownloads: (sessionId, args, signal) =>
+        runDownloadsTool(this.host as DownloadsToolHost, sessionId, args, signal),
       runSelectPage: (sessionId, args, guard) =>
         this.runSelectPage(sessionId, args, guard),
       runShowPage: (sessionId, args, guard) =>
@@ -2079,6 +2135,12 @@ export class BrowserService {
         },
       },
       cdpSession: (ref, page) => this.getPageCdp(ref, page),
+      certificateError: (sessionId, origin, identity) =>
+        this.builtinWebBrowser()?.agentCertificateError(sessionId, origin, identity),
+      invalidateBuiltinTab: (sessionId, tabId) =>
+        this.builtinWebBrowser()?.agentInvalidate(sessionId, tabId),
+      trustCertificate: (sessionId, origin, fingerprint, identity) =>
+        this.builtinWebBrowser()?.agentTrustCertificate(sessionId, origin, fingerprint, identity) ?? { ok: false, reason: "not-found" },
       isCurrentPage: (ref, page) =>
         [...this.pages.values()].includes(ref) && ref.page === page,
       awaitDialogSettle: (sessionId) => this.sessionGate.awaitSessionSettled(sessionId),
@@ -2217,12 +2279,14 @@ export class BrowserService {
     sessionId: string,
     args: Record<string, unknown>,
     guard?: PageExecutionGuard,
+    options?: { preserveOwnedPage?: boolean },
   ): Promise<ToolResult> {
     return runSelectPage(
       this as unknown as PageToolHost,
       sessionId,
       args,
       guard,
+      options,
     );
   }
 
@@ -2822,14 +2886,16 @@ export class BrowserService {
     args: Record<string, unknown>,
     reason: string,
     memKey?: string,
-  ): Promise<boolean> {
+  ): Promise<BrowserApprovalResult> {
+    const startedAt = Date.now();
+    const startEpoch = this.sessionGate.epochOf(sessionId);
     if (!sessionId || !this.target || this.target.isDestroyed()) {
       log.warn(
         "browser",
         "write action denied: no session context for approval",
         { tool: def.name },
       );
-      return false;
+      return { approved: false, denialReason: "unavailable" };
     }
     // 审批面摘要（title + preview.summary）与审计面分离：upload 只给 basename，
     // 完整路径不出主进程（手机端 ActionPreview 渲染 summary，spec §5.8）。
@@ -2840,7 +2906,7 @@ export class BrowserService {
         tool: def.name,
         sessionId,
       });
-      return false;
+      return { approved: false, denialReason: "unavailable" };
     }
     // 卡片选项恒按「无会话记忆」口径取（省略 mode）：能走到这里的 mock_route 要么是
     // 默认档、要么是免审批档下的 fetchReal / Set-Cookie 凭据级规则，两者 memKey 均为
@@ -2889,7 +2955,7 @@ export class BrowserService {
       !forcedApproval &&
       this.settings.get().browserUse.devtoolsReadPolicy === "session";
     // 发送/挂起/超时收尾统一交给 ApprovalBroker（叶子模块，见 infra/approvalBroker）。
-    const approved = this.broker.request({
+    const approved = await this.broker.request({
       sessionId,
       envelope,
       summary: approvalText,
@@ -2902,12 +2968,36 @@ export class BrowserService {
       tool: def.name,
       tier: def.tier,
     });
-    return approved;
+    if (approved) return { approved: true };
+    const cancelled = this.sessionGate.epochOf(sessionId) !== startEpoch || !this.pwBrowser?.isConnected();
+    return {
+      approved: false,
+      denialReason: cancelled
+        ? "cancelled"
+        : Date.now() - startedAt >= APPROVAL_TIMEOUT_MS
+          ? "timeout"
+          : "denied",
+    };
   }
   /** 审批未通过出口（断连/拒绝文案见 approvalText.ts）。 */
-  private deniedByApproval(summary: string, hint?: string): { error: string; result: ToolResult } {
+  private deniedByApproval(
+    summary: string,
+    hint: string | undefined,
+    details: ApprovalDenialDetails,
+  ): { error: string; result: ToolResult } {
     const d = approvalDenial(summary, !!this.pwBrowser?.isConnected(), hint);
-    return { error: d.error, result: textResult(d.text, true) };
+    return {
+      error: d.error,
+      result: textResult(JSON.stringify({
+        ok: false,
+        errorCode: "POLICY_DENIED",
+        action: details.action,
+        denialReason: details.denialReason ?? "denied",
+        ...(details.policyReason ? { policyReason: details.policyReason } : {}),
+        ...(hint ? { hint } : {}),
+        error: d.text,
+      }), true),
+    };
   }
 
   /** SessionManager 应答路由的落点（requestId 前缀 `browser:` 已被拦截判定）。

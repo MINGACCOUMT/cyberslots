@@ -100,7 +100,9 @@ export async function runConsoleTool(
     if (inspectOriginChanged(page, snap.url, pageOriginBefore, opts?.expectedOrigin)) {
       return markSkipErrorEnvProbe(textResult(inspectOriginChangedText(), true));
     }
-    targetSnap = { ...snap, console: resolved };
+    // 只解析候选，但把结果合并回原快照：若直接用 resolved 替换 console，total 会被预先 slice 的 limit 截小。
+    const resolvedById = new Map(resolved.map((entry) => [entry.id, entry]));
+    targetSnap = { ...snap, console: snap.console.map((entry) => resolvedById.get(entry.id) ?? entry) };
   }
   const out = formatConsoleResult(
     targetSnap,
@@ -165,7 +167,10 @@ export async function runConsoleErrorsTool(
   }
   const since = typeof args.since === "number" && Number.isFinite(args.since) ? args.since : undefined;
   const sourceFilter = parseSourceArg(args.source);
-  const entriesSource = snap.consoleErrorEntries?.length ? snap.consoleErrorEntries : snap.consoleErrors;
+  const hasStructuredErrors = (snap.consoleErrorEntries?.length ?? 0) > 0;
+  const entriesSource = hasStructuredErrors || (snap.navigationId ?? 0) > 1
+    ? (snap.consoleErrorEntries ?? [])
+    : snap.consoleErrors;
   const out = formatErrorEntriesResult(
     snap,
     entriesSource,
@@ -231,7 +236,11 @@ export async function readRecentConsoleSummary(
           ? await pwDebug.consoleSnapshot(page).catch(() => null)
           : null;
     if (!snap?.console?.length) return undefined;
-    return snap.console.slice(-Math.max(1, limit)).map((entry) => ({
+    const currentDocument = typeof snap.navigationId === "number"
+      ? snap.console.filter((entry) => (entry as typeof entry & { navigationId?: number }).navigationId === snap.navigationId)
+      : snap.console;
+    if (currentDocument.length === 0) return undefined;
+    return currentDocument.slice(-Math.max(1, limit)).map((entry) => ({
       level: entry.level,
       text: truncate(maskSensitiveInlineText(redactTextUrls(entry.text, "full")), 160),
       ts: entry.ts,

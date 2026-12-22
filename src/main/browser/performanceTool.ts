@@ -82,24 +82,22 @@ export const PERFORMANCE_START_TRACE_TOOL_DEF: BrowserToolDef = {
   name: "performance_start_trace",
   tier: "write",
   description:
-    "Start Chrome Performance Tracing & Core Web Vitals (FCP, LCP, CLS, INP, TBT, Long Tasks); reload=true for cold load, autoStop=true to auto-finish.",
+    "Start performance tracing + Core Web Vitals; reload=cold load, autoStop=auto-finish.",
   inputSchema: {
     type: "object",
     properties: {
       pageId: PAGE_ID_GUARD_PROP,
-      reload: { type: "boolean", description: "Reload after start (default false)." },
-      autoStop: { type: "boolean", description: "Settle and stop automatically (default false)." },
-      ignoreCache: { type: "boolean", description: "Bypass cache on reload (default false)." },
+      reload: { type: "boolean" },
+      autoStop: { type: "boolean" },
+      ignoreCache: { type: "boolean" },
       waitMs: {
         type: "integer",
         minimum: 0,
         maximum: 15000,
-        description: "Settle wait ms before autoStop.",
       },
       categories: {
         type: "array",
         items: { type: "string" },
-        description: "Custom Chromium tracing categories.",
       },
     },
   },
@@ -109,7 +107,7 @@ export const PERFORMANCE_STOP_TRACE_TOOL_DEF: BrowserToolDef = {
   name: "performance_stop_trace",
   tier: "write",
   description:
-    "Stop active performance trace and parse CWV / Long Tasks / Layout Shifts / Main Thread breakdown; optionally save raw trace JSON.",
+    "Stop trace and parse CWV/Long Tasks/Layout Shifts/Main Thread; optional raw JSON.",
   inputSchema: {
     type: "object",
     properties: {
@@ -119,7 +117,6 @@ export const PERFORMANCE_STOP_TRACE_TOOL_DEF: BrowserToolDef = {
       },
       saveRawTrace: {
         type: "boolean",
-        description: "Save raw trace JSON in browser-payloads (default false).",
       },
     },
   },
@@ -136,9 +133,8 @@ export const PERFORMANCE_ANALYZE_INSIGHT_TOOL_DEF: BrowserToolDef = {
       section: {
         type: "string",
         enum: ["all", "cwv", "lcp-breakdown", "long-tasks", "layout-shifts", "breakdown", "network", "critical-chain", "insights"],
-        description: "Report section (default 'all').",
       },
-      limit: { type: "integer", minimum: 1, maximum: 50, description: "Max items per section (default 15)." },
+      limit: { type: "integer", minimum: 1, maximum: 50 },
     },
   },
 };

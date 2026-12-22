@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setMainLang } from '../i18n';
+import { AGENT_NET_BODY_BUDGET, NET_BODY_BUDGET } from './netBuffer';
 
 import {
   AUTO_BODY_MAX_BYTES_ASSET,
@@ -150,6 +151,22 @@ describe('classifyNetBodyFailure · 失败码单一真源', () => {
 
   it('body-dropped：正文因预算被丢（bodyTruncated 且无 body）', () => {
     expect(classifyNetBodyFailure(entry({ bodyTruncated: true }), ctx())).toEqual({ code: 'body-dropped' });
+  });
+
+  it('正文回收按真实原因分类，并保留实际页签预算', () => {
+    // 变异点：所有 bodyTruncated 仍折叠成 body-dropped → 下面四个 code 断言红；
+    // 丢掉 bodyDropBudgetBytes → 2/8MiB 文案测试红。
+    expect(classifyNetBodyFailure(entry({
+      bodyTruncated: true,
+      bodyDropReason: 'tab-budget',
+      bodyDropBudgetBytes: AGENT_NET_BODY_BUDGET,
+    }), ctx())).toEqual({ code: 'body-dropped', budgetBytes: AGENT_NET_BODY_BUDGET });
+    expect(classifyNetBodyFailure(entry({ bodyTruncated: true, bodyDropReason: 'old-document' }), ctx()))
+      .toEqual({ code: 'old-document' });
+    expect(classifyNetBodyFailure(entry({ bodyTruncated: true, bodyDropReason: 'stream-dropped', bodyDropBudgetBytes: 128 }), ctx()))
+      .toEqual({ code: 'stream-dropped', budgetBytes: 128 });
+    expect(classifyNetBodyFailure(entry({ bodyTruncated: true, bodyDropReason: 'global-pressure' }), ctx()))
+      .toEqual({ code: 'global-pressure' });
   });
 
   it('bodyTruncated 但仍有正文 → 缓冲优先，不算失败', () => {
@@ -349,6 +366,9 @@ describe('bodyFailureText · 可行动文案', () => {
   const codes: NetBodyFailure[] = [
     { code: 'entry-evicted' },
     { code: 'body-dropped' },
+    { code: 'old-document' },
+    { code: 'stream-dropped' },
+    { code: 'global-pressure' },
     { code: 'still-loading' },
     { code: 'binary', detail: 'image/png' },
     { code: 'type-unsupported' },
@@ -373,6 +393,23 @@ describe('bodyFailureText · 可行动文案', () => {
     expect(bodyFailureText({ code: 'timeout' })).toContain('2s');
     const text = bodyFailureText({ code: 'cdp-error', detail: 'x'.repeat(500) });
     expect(text).toBe(`CDP 错误：${'x'.repeat(NET_BODY_MAX_ERROR_CHARS)}`);
+  });
+
+  it('预算文案区分 agent 2MiB / user 8MiB，旧文档与全局压力绝不冒充 8MB', () => {
+    const agent = bodyFailureText({ code: 'body-dropped', budgetBytes: AGENT_NET_BODY_BUDGET });
+    const user = bodyFailureText({ code: 'body-dropped', budgetBytes: NET_BODY_BUDGET });
+    const oldDocument = bodyFailureText({ code: 'old-document' });
+    const stream = bodyFailureText({ code: 'stream-dropped', budgetBytes: 128 });
+    const global = bodyFailureText({ code: 'global-pressure' });
+    expect(agent).toContain('2 MiB');
+    expect(agent).not.toContain('8 MiB');
+    expect(user).toContain('8 MiB');
+    expect(oldDocument).toContain('旧文档');
+    expect(oldDocument).not.toMatch(/8\s*(?:MiB|MB)/);
+    expect(stream).toContain('流帧');
+    expect(stream).toContain('128');
+    expect(global).toContain('全局');
+    expect(global).not.toMatch(/8\s*(?:MiB|MB)/);
   });
 
   it('budget 与 circuit-open 同文案；request-failed 带脱敏后的错误正文', () => {
