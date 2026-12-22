@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { EngineEvent, PlanEntry } from '@shared/types';
 import { TurnLifecycleKernel } from '../ir';
+import { CLAUDE_PROTOCOL_PROFILE } from '../plugins/claude.plugin';
 import { TurnUsageAccumulator } from '../turnUsage';
 import { ClaudeAgentInit } from './claudeAgentInit';
 import { ClaudeMessageRouter } from './claudeMessageRouter';
@@ -68,6 +69,7 @@ function setup() {
     cancelOpenMonitorCards: (cb) => workflows.cancelOpenMonitorCards(cb),
     countAliveMonitors: () => workflows.countAliveMonitors(),
     emitBackgroundStatus: (s) => events.push({ type: 'background.status', ...s }),
+    backgroundProfile: CLAUDE_PROTOCOL_PROFILE.background,
     finishTurn: vi.fn(),
   });
   const router = new ClaudeMessageRouter({
@@ -141,5 +143,197 @@ describe('ClaudeMessageRouter', () => {
     );
     const planEv = events.filter((e) => e.type === 'plan.update').at(-1);
     expect(planEv && 'entries' in planEv ? planEv.entries : []).toEqual([{ content: 'Write tests', status: 'pending' }]);
+  });
+
+  it('registers explicit async agent receipt in bg ledger so keyed termination updates alive and preserves title', () => {
+    const { router, subagents, events } = setup();
+    router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'agent-implicit-1', name: 'Agent', input: { description: 'Audit async path', prompt: 'check' } },
+          ],
+        },
+      }),
+    );
+    router.handleMessage(
+      decodeKind('user', {
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'agent-implicit-1', content: 'Async agent launched successfully. Task ID: t-imp-1' },
+          ],
+        },
+      }),
+    );
+    expect(subagents.bg.alive).toBe(1);
+    expect(subagents.bg.isAlive('agent-implicit-1')).toBe(true);
+    expect(subagents.bgTaskToolUses.has('agent-implicit-1')).toBe(true);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'started',
+      alive: 1,
+      pending: 0,
+      title: 'Audit async path',
+    });
+
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 't-imp-1',
+      toolUseId: 'agent-implicit-1',
+      status: 'completed',
+      summary: 'done',
+    });
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bg.pending).toBe(1);
+    expect(subagents.bg.isAlive('agent-implicit-1')).toBe(false);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 1,
+      title: 'Audit async path',
+    });
+  });
+
+  it('registers structuredAsyncLaunched without English receipt prefix in bg ledger and settles by key', () => {
+    const { router, subagents, events } = setup();
+    router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'agent-struct-1', name: 'Agent', input: { description: 'Structured async launch', prompt: 'check' } },
+          ],
+        },
+      }),
+    );
+    router.handleMessage(
+      decodeKind('user', {
+        type: 'user',
+        tool_use_result: { isAsync: true, status: 'async_launched', agentId: 'a-struct-1' },
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'agent-struct-1', content: 'Launched.' }],
+        },
+      }),
+    );
+    expect(subagents.bg.alive).toBe(1);
+    expect(subagents.bg.isAlive('agent-struct-1')).toBe(true);
+    expect(subagents.bgTaskToolUses.has('agent-struct-1')).toBe(true);
+
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 't-struct-1',
+      toolUseId: 'agent-struct-1',
+      status: 'completed',
+      summary: 'done',
+    });
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bg.pending).toBe(1);
+    expect(subagents.bg.isAlive('agent-struct-1')).toBe(false);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 1,
+      title: 'Structured async launch',
+    });
+  });
+
+  it('does not register or re-add asyncTaskIds when is_error tool_result carries async markers', () => {
+    // Without run_in_background
+    const h1 = setup();
+    h1.router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'agent-err-1', name: 'Agent', input: { description: 'Err async 1', prompt: 'x' } }],
+        },
+      }),
+    );
+    h1.router.handleMessage(
+      decodeKind('user', {
+        type: 'user',
+        tool_use_result: { isAsync: true, status: 'async_launched' },
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'agent-err-1', content: 'Async agent launched successfully: failed', is_error: true }],
+        },
+      }),
+    );
+    expect(h1.subagents.bg.alive).toBe(0);
+    expect(h1.subagents.asyncTaskIds.has('agent-err-1')).toBe(false);
+    expect(h1.subagents.bgTaskToolUses.has('agent-err-1')).toBe(false);
+    expect(h1.events.some((e) => e.type === 'tool.upsert' && e.toolCallId === 'agent-err-1' && e.content?.background === true)).toBe(false);
+
+    // With run_in_background
+    const h2 = setup();
+    h2.router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'agent-err-2', name: 'Agent', input: { description: 'Err async 2', prompt: 'x', run_in_background: true } }],
+        },
+      }),
+    );
+    h2.router.handleMessage(
+      decodeKind('user', {
+        type: 'user',
+        tool_use_result: { isAsync: true, status: 'async_launched' },
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'agent-err-2', content: 'Async agent launched successfully: denied', is_error: true }],
+        },
+      }),
+    );
+    expect(h2.subagents.bg.alive).toBe(0);
+    expect(h2.subagents.asyncTaskIds.has('agent-err-2')).toBe(false);
+    expect(h2.subagents.bgTaskToolUses.has('agent-err-2')).toBe(false);
+    expect(h2.subagents.bgTaskTitles.has('agent-err-2')).toBe(false);
+    expect(h2.events.some((e) => e.type === 'tool.upsert' && e.toolCallId === 'agent-err-2' && e.content?.background === true)).toBe(false);
+  });
+
+  it('does not leak bgTaskTitles on foreground or tombstoned tool_use and sanitizes ANSI/multiline bg titles', () => {
+    const { router, subagents, events } = setup();
+    // Foreground Agent must not populate bgTaskTitles.
+    router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'agent-fg-1', name: 'Agent', input: { description: 'Foreground check', prompt: 'x' } }],
+        },
+      }),
+    );
+    expect(subagents.bgTaskTitles.has('agent-fg-1')).toBe(false);
+
+    // Background Agent with ANSI + multiline description gets sanitized and tombstoned tool_use does not re-leak title.
+    router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'agent-ansi-1', name: 'Agent', input: { description: '\u001b[36mAudit\u001b[0m\nline two', prompt: 'x', run_in_background: true } }],
+        },
+      }),
+    );
+    expect(subagents.bgTaskTitles.get('agent-ansi-1')).toBe('Audit line two');
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'started',
+      title: 'Audit line two',
+    });
+
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 't-ansi-1',
+      toolUseId: 'agent-ansi-1',
+      status: 'completed',
+    });
+    expect(subagents.bgTaskTitles.has('agent-ansi-1')).toBe(false);
+
+    router.handleMessage(
+      decodeKind('assistant', {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'agent-ansi-1', name: 'Agent', input: { description: 'Late replay', prompt: 'x', run_in_background: true } }],
+        },
+      }),
+    );
+    expect(subagents.bgTaskTitles.has('agent-ansi-1')).toBe(false);
+    expect(subagents.bg.alive).toBe(0);
   });
 });

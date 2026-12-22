@@ -282,6 +282,7 @@ function applyRevoke(
 
 function applyContinuationClaim(
   state: BackgroundKernelState,
+  profile: BackgroundKernelProfile,
   settleAliveOnEmptyPending: boolean,
 ): BackgroundKernelStepResult {
   if (state.pendingCount > 0) {
@@ -299,9 +300,18 @@ function applyContinuationClaim(
     };
   }
   if (settleAliveOnEmptyPending && state.aliveCount > 0) {
+    // Move cleared live keys into retired so aliveCount/live stay consistent:
+    // late started is still rejected and a late completion for an old key
+    // cannot decrement a newer task's aliveCount.
+    let nextRetired = state.retired;
+    for (const key of state.live.keys()) {
+      nextRetired = appendRetired(nextRetired, key, profile.retiredMax);
+    }
     const nextState: BackgroundKernelState = {
       ...state,
       aliveCount: 0,
+      live: new Map(),
+      retired: nextRetired,
     };
     return {
       state: nextState,
@@ -348,7 +358,9 @@ function applyTtlSweep(
   }
 
   if (expiredKeys.length === 0 && !pendingExpired) {
-    return { state, events: [], expiredKeys: [], nextDeadlineMs: undefined };
+    // Early wakeups (CLOCK_MONOTONIC vs CLOCK_REALTIME skew / manual early sweep)
+    // must keep the earliest remaining deadline armed instead of silently dropping it.
+    return { state, events: [], expiredKeys: [], nextDeadlineMs: nextWakeupMs(state) };
   }
 
   const nextState: BackgroundKernelState = {
@@ -430,7 +442,7 @@ export function reduceBackgroundKernel(
       case 'quiet-reset':
         return applyEpochReset(true);
       case 'settle-on-continuation':
-        return applyContinuationClaim(state, true);
+        return applyContinuationClaim(state, profile, true);
       case 'snapshot-reconcile': {
         let cur = state;
         const events: BackgroundStatusConclusion[] = [];
@@ -466,7 +478,7 @@ export function reduceBackgroundKernel(
     case 'revoked':
       return applyRevoke(state, profile, evidence.key, evidence.title);
     case 'continuation-claimed':
-      return applyContinuationClaim(state, false);
+      return applyContinuationClaim(state, profile, false);
     case 'ttl-sweep':
       return applyTtlSweep(state, profile, nowMs, evidence.key);
     case 'epoch-reset':

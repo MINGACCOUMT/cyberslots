@@ -22,7 +22,7 @@ import {
 } from '../ir';
 import type { ToolCardController } from '../lifecycle/toolCardController';
 import { buildToolContent } from '../toolCard';
-import { API_ERROR_NOTICE_THRESHOLD } from './claudeWire';
+import { API_ERROR_NOTICE_THRESHOLD, stripAnsi } from './claudeWire';
 
 const DEFAULT_CLAUDE_COMPACTION_PROFILE: CompactionKernelProfile = {
   mode: 'prompt-command',
@@ -463,11 +463,24 @@ export class ClaudeSystemRouter {
       return;
     }
     const isForeground = ev.isBackgrounded === false;
-    if (toolUseId && !isForeground) this.host.subagents.asyncTaskIds.add(toolUseId);
-    if (toolUseId && taskId) this.host.subagents.taskIdToToolUse.set(taskId, toolUseId);
     if (toolUseId && ev.isBackgrounded === true) {
+      const existingTitle =
+        this.host.subagents.bgTaskTitles.get(toolUseId) ??
+        (this.host.subagents.subagentCards.has(toolUseId) ? this.host.toolCards.get(toolUseId)?.title : undefined);
+      const rawTitle = existingTitle ?? ev.description;
+      const title = rawTitle ? truncateOneLine(stripAnsi(rawTitle), 60) : undefined;
+      const registered = this.host.subagents.bg.register(toolUseId, title ? { title } : undefined);
+      if (!registered && !this.host.subagents.bg.isAlive(toolUseId)) return;
+      if (title && !this.host.subagents.bgTaskTitles.has(toolUseId)) {
+        this.host.subagents.bgTaskTitles.set(toolUseId, title);
+      }
+      this.host.subagents.asyncTaskIds.add(toolUseId);
+      if (taskId) this.host.subagents.taskIdToToolUse.set(taskId, toolUseId);
       this.host.subagents.bgTaskToolUses.add(toolUseId);
       this.host.subagents.recordBgToolTurn(toolUseId);
+    } else {
+      if (toolUseId && !isForeground) this.host.subagents.asyncTaskIds.add(toolUseId);
+      if (toolUseId && taskId) this.host.subagents.taskIdToToolUse.set(taskId, toolUseId);
     }
     if (
       toolUseId &&
@@ -475,13 +488,13 @@ export class ClaudeSystemRouter {
       ev.taskType === 'local_bash' &&
       !this.host.subagents.bgSniffedToolUses.has(toolUseId)
     ) {
-      const description = ev.description;
+      const description = ev.description ? truncateOneLine(stripAnsi(ev.description), 60) : undefined;
       this.host.toolCards.emitOpen({
         turnId: this.host.subagents.ownerTurnOf(toolUseId),
         toolCallId: toolUseId,
         mode: 'patch',
         ...(description && !this.host.messageRouter.emittedToolIds.has(toolUseId)
-          ? { title: truncateOneLine(description, 60) }
+          ? { title: description }
           : {}),
         content: buildToolContent({ background: true }),
       });

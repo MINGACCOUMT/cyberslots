@@ -9,7 +9,7 @@
 import type { PlanEntry, ToolCallContent } from '@shared/types';
 import { shellCommandTitle } from '@shared/shellCommand';
 import type { captureTaskPrompt as CaptureTaskPromptFn } from '@shared/subagentTranscript';
-import { cutDetachedText } from '@shared/text';
+import { cutDetachedText, truncateOneLine } from '@shared/text';
 
 import { L } from '../../i18n';
 import { log } from '../../log/logger';
@@ -27,6 +27,7 @@ import {
   MAX_SUBAGENT_TOOL_IDS,
   MAX_TOOL_SUMMARIES,
   normalizeTodoStatus,
+  stripAnsi,
   toSubagentMeta,
 } from './claudeWire';
 import type {
@@ -421,15 +422,18 @@ export class ClaudeMessageRouter {
       return;
     }
 
-    const bgTitle = block.bgTitle;
-    if (bgTitle) this.host.subagents.bgTaskTitles.set(id, bgTitle);
+    const rawBgTitle = block.bgTitle;
+    const bgTitle = rawBgTitle ? truncateOneLine(stripAnsi(rawBgTitle), 60) : undefined;
     if (block.isMonitor || (block.isRunInBackground && (/^bash$/i.test(name) || block.isSubagent))) {
-      const settledTitle = bgTitle ?? baseTitle;
-      if (this.host.subagents.bg.register(id, { title: settledTitle })) {
+      const settledTitle = bgTitle ?? truncateOneLine(stripAnsi(baseTitle), 60);
+      const registered = this.host.subagents.bg.register(id, { title: settledTitle });
+      if (registered || this.host.subagents.bg.isAlive(id)) {
         this.host.subagents.bgSniffedToolUses.add(id);
         this.host.subagents.bgTaskToolUses.add(id);
         this.host.subagents.recordBgToolTurn(id, turnId);
-        this.host.subagents.bgTaskTitles.set(id, settledTitle);
+        if (registered || !this.host.subagents.bgTaskTitles.has(id)) {
+          this.host.subagents.bgTaskTitles.set(id, settledTitle);
+        }
       }
     }
     this.toolCallSeen.add(id);
@@ -554,10 +558,20 @@ export class ClaudeMessageRouter {
       return;
     }
     if (this.host.workflows.handleMonitorToolResult(id, turnId, isError, content, block.monitorResult)) return;
-    if (isError && this.host.subagents.bgSniffedToolUses.delete(id)) {
+    if (
+      isError &&
+      (this.host.subagents.bgSniffedToolUses.delete(id) ||
+        this.host.subagents.bgTaskToolUses.has(id) ||
+        this.host.subagents.asyncTaskIds.has(id) ||
+        this.host.subagents.bg.isAlive(id))
+    ) {
       this.host.subagents.bgTaskTitles.delete(id);
       this.host.subagents.bgTaskToolUses.delete(id);
       this.host.subagents.bgToolTurnIds.delete(id);
+      this.host.subagents.asyncTaskIds.delete(id);
+      for (const [tid, mappedId] of this.host.subagents.taskIdToToolUse) {
+        if (mappedId === id) this.host.subagents.taskIdToToolUse.delete(tid);
+      }
       this.host.subagents.bg.revoke(id);
       log.info('engine.claude', 'sniffed background launch rejected/failed — start rolled back', {
         alive: this.host.subagents.bg.alive,
@@ -643,11 +657,19 @@ export class ClaudeMessageRouter {
     }
     this.host.agentInit.auditSubagentModelDrift(id, subCard);
     const explicitAsyncReceipt = !block.structuredSyncResult && (content ?? '').startsWith('Async agent launched successfully');
-    if (this.host.subagents.asyncTaskIds.has(id) || block.structuredAsyncLaunched || explicitAsyncReceipt) {
+    if (!isError && (this.host.subagents.asyncTaskIds.has(id) || block.structuredAsyncLaunched || explicitAsyncReceipt)) {
       this.host.subagents.asyncTaskIds.add(id);
-      if (explicitAsyncReceipt) {
-        this.host.subagents.bgTaskToolUses.add(id);
-        this.host.subagents.recordBgToolTurn(id, turnId);
+      if (block.structuredAsyncLaunched || explicitAsyncReceipt) {
+        const rawTitle = this.host.subagents.bgTaskTitles.get(id) ?? this.host.toolCards.get(id)?.title;
+        const title = rawTitle ? truncateOneLine(stripAnsi(rawTitle), 60) : undefined;
+        const registered = this.host.subagents.bg.register(id, title ? { title } : undefined);
+        if (registered || this.host.subagents.bg.isAlive(id)) {
+          this.host.subagents.bgTaskToolUses.add(id);
+          this.host.subagents.recordBgToolTurn(id, turnId);
+          if (title && (registered || !this.host.subagents.bgTaskTitles.has(id))) {
+            this.host.subagents.bgTaskTitles.set(id, title);
+          }
+        }
       }
       if (meta?.outputFile && meta.canReadOutputFile !== false && !this.host.subagents.isForwardSubagentTextSupported()) {
         this.host.subagents.startOutputPolling(id, meta.outputFile);

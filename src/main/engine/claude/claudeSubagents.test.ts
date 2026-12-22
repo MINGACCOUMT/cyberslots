@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { foldMessages } from '@shared/messageFold';
 import type { EngineEvent, UnifiedMessage } from '@shared/types';
 import { TurnLifecycleKernel } from '../ir';
+import { CLAUDE_PROTOCOL_PROFILE } from '../plugins/claude.plugin';
 import { ClaudeOutputPoller, OUTPUT_POLL_CHUNK_BYTES, OUTPUT_POLL_MAX_LINE_CHARS } from './claudeOutputPoller';
 import { ClaudeSubagents } from './claudeSubagents';
 
@@ -33,6 +34,7 @@ function setup(opts?: { supportsForwardSubagentText?: boolean }) {
     cancelOpenMonitorCards: () => {},
     countAliveMonitors: () => 0,
     emitBackgroundStatus: (status) => events.push({ type: 'background.status', ...status }),
+    backgroundProfile: CLAUDE_PROTOCOL_PROFILE.background,
     ...(opts?.supportsForwardSubagentText !== undefined
       ? { supportsForwardSubagentText: () => opts.supportsForwardSubagentText! }
       : {}),
@@ -79,10 +81,99 @@ describe('ClaudeSubagents', () => {
       totalDurationMs: 450,
     });
     expect(subagents.bg.pending).toBe(1);
+    expect(subagents.bg.isAlive('tu-1')).toBe(false);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 1,
+      title: 'Audit logs',
+    });
+
+    // On keyed: true profiles, key: toolUseId makes duplicate/unregistered notifications idempotent no-ops.
+    const bgBeforeDup = events.filter((e) => e.type === 'background.status').length;
+    subagents.bgTaskToolUses.add('tu-1');
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 'task-1',
+      toolUseId: 'tu-1',
+      status: 'completed',
+    });
+    subagents.bgTaskToolUses.add('tu-unregistered');
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 'task-unregistered',
+      toolUseId: 'tu-unregistered',
+      status: 'completed',
+    });
+    expect(subagents.bg.pending).toBe(1);
+    expect(events.filter((e) => e.type === 'background.status')).toHaveLength(bgBeforeDup);
 
     const merged = subagents.mergeHeldUsage({ inputTokens: 10, outputTokens: 5, apiCalls: 1 }, 200);
     expect(merged.durationMs).toBe(700);
     expect(merged.usage?.apiCalls).toBe(2);
+  });
+
+  it('preserves newer taskIdToToolUse mapping when task_id is reused and falls back on empty toolUseId', () => {
+    const { subagents, events } = setup();
+    subagents.bg.register('send-1', { title: 'First send' });
+    subagents.bgTaskToolUses.add('send-1');
+    subagents.asyncTaskIds.add('send-1');
+    subagents.taskIdToToolUse.set('agent-shared', 'send-1');
+
+    // Second SendMessage reuses the same task_id while send-1 is still in flight.
+    subagents.bg.register('send-2', { title: 'Second send' });
+    subagents.bgTaskToolUses.add('send-2');
+    subagents.asyncTaskIds.add('send-2');
+    subagents.taskIdToToolUse.set('agent-shared', 'send-2');
+
+    // send-1 finishes with explicit toolUseId: must NOT delete agent-shared -> send-2.
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 'agent-shared',
+      toolUseId: 'send-1',
+      status: 'completed',
+    });
+    expect(subagents.taskIdToToolUse.get('agent-shared')).toBe('send-2');
+    expect(subagents.bg.isAlive('send-1')).toBe(false);
+    expect(subagents.bg.isAlive('send-2')).toBe(true);
+
+    // send-2 finishes with empty string toolUseId: must fall back to taskIdToToolUse and settle send-2.
+    subagents.handleTaskNotification({
+      subtype: 'task_notification',
+      taskId: 'agent-shared',
+      toolUseId: '',
+      status: 'completed',
+    });
+    expect(subagents.taskIdToToolUse.has('agent-shared')).toBe(false);
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bg.pending).toBe(2);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 2,
+      title: 'Second send',
+    });
+  });
+
+  it('resetBackgroundLedger clears asyncTaskIds and all companion tracking maps', () => {
+    const { subagents } = setup();
+    subagents.bg.register('bg-1', { title: 'Job' });
+    subagents.bgTaskTitles.set('bg-1', 'Job');
+    subagents.bgTaskToolUses.add('bg-1');
+    subagents.bgSniffedToolUses.add('bg-1');
+    subagents.recordBgToolTurn('bg-1', 2);
+    subagents.asyncTaskIds.add('bg-1');
+    subagents.taskIdToToolUse.set('t-bg-1', 'bg-1');
+
+    subagents.resetBackgroundLedger('interrupted');
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bg.pending).toBe(0);
+    expect(subagents.bgTaskTitles.size).toBe(0);
+    expect(subagents.bgTaskToolUses.size).toBe(0);
+    expect(subagents.bgSniffedToolUses.size).toBe(0);
+    expect(subagents.bgToolTurnIds.size).toBe(0);
+    expect(subagents.asyncTaskIds.size).toBe(0);
+    expect(subagents.taskIdToToolUse.size).toBe(0);
   });
 
   it('triggers agent settle fallback after silent idle window when turnHeld', () => {

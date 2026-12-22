@@ -194,11 +194,23 @@ describe('backgroundLedger 动词语义', () => {
     expect(changes()).toEqual(['started:1:0', 'terminated:0:1', 'reset:0:0']);
   });
 
-  it('settleOnContinuation：无 pending 可领时把存活任务一并清掉（接续回合即完成信号）', () => {
-    const { ledger, changes } = makeLedger({ pendingChannel: true });
+  it('settleOnContinuation：无 pending 可领时把存活任务一并清掉并 retire 旧 key（不误扣新任务）', () => {
+    const { ledger, changes } = makeLedger({ pendingChannel: true, retiredMax: 64 });
     ledger.register('a');
-    ledger.settleOnContinuation();
-    expect(changes()).toEqual(['started:1:0', 'terminated:0:0']);
+    ledger.register('b');
+    ledger.settle({ key: 'a', onUnderflow: 'ignore' }); // alive=1, pending=1, live={b}
+    ledger.settleOnContinuation(); // claim pending -> alive=1, pending=0, live={b}
+    ledger.settleOnContinuation(); // clear alive -> alive=0, pending=0, live={}, retired={a,b}
+    expect(changes()).toEqual(['started:1:0', 'started:2:0', 'terminated:1:1', 'reset:1:0', 'terminated:0:0']);
+    expect(ledger.isAlive('b')).toBe(false);
+    expect(ledger.register('b')).toBe(false);
+
+    // New task C starts; late completion for old key B must not steal C's aliveCount or bump pending.
+    expect(ledger.register('c')).toBe(true);
+    expect(ledger.alive).toBe(1);
+    expect(ledger.settle({ key: 'b', onUnderflow: 'compensate' })).toBe(false);
+    expect(ledger.alive).toBe(1);
+    expect(ledger.pending).toBe(0);
   });
 
   it('claimPending：中间档保持静默，pending 归零必须补发 reset（KAP 徽章不滞留）', () => {
@@ -298,6 +310,109 @@ describe('backgroundLedger A 级迁移等价判据', () => {
     expect(changes().some((c) => c.startsWith('timeout'))).toBe(false);
     vi.advanceTimersByTime(1_000);
     expect(changes().at(-1)).toBe('timeout:0:0');
+  });
+
+  it('pending TTL：定时器提前 1ms 触发时必须重排剩余时长（严禁静默丢表永久卡住 pending）', () => {
+    let nowMs = 1_000;
+    let nextId = 1;
+    const scheduled = new Map<number, { fn: () => void; ms: number }>();
+    const events: BackgroundStatusSnapshot[] = [];
+    const logs: string[] = [];
+    const ledger = new BackgroundLedger(
+      {
+        emit: (s) => events.push(s),
+        log: (msg) => logs.push(msg),
+      },
+      {
+        pendingChannel: true,
+        pendingTtlMs: 30_000,
+        clock: {
+          now: () => nowMs,
+          setTimeout: (fn, ms) => {
+            const id = nextId++;
+            scheduled.set(id, { fn, ms });
+            return id;
+          },
+          clearTimeout: (handle) => {
+            scheduled.delete(handle as number);
+          },
+        },
+      },
+    );
+
+    ledger.register('a');
+    ledger.settle({ key: 'a', onUnderflow: 'ignore' });
+    expect(ledger.pending).toBe(1);
+    expect([...scheduled.values()]).toHaveLength(1);
+    expect([...scheduled.values()][0]!.ms).toBe(30_000);
+
+    // Simulate CLOCK_MONOTONIC firing 1ms ahead of CLOCK_REALTIME (29_999ms elapsed).
+    nowMs = 30_999;
+    const [firstId, firstTimer] = [...scheduled.entries()][0]!;
+    scheduled.delete(firstId);
+    firstTimer.fn();
+
+    expect(ledger.pending).toBe(1);
+    expect([...scheduled.values()]).toHaveLength(1);
+    expect([...scheduled.values()][0]!.ms).toBe(1);
+
+    // Re-armed tick fires at deadline (31_000ms) and clears pending exactly once.
+    nowMs = 31_000;
+    const [secondId, secondTimer] = [...scheduled.entries()][0]!;
+    scheduled.delete(secondId);
+    secondTimer.fn();
+
+    expect(ledger.pending).toBe(0);
+    expect(events.at(-1)).toMatchObject({ change: 'timeout', alive: 0, pending: 0 });
+    expect(logs).toContain('background continuation never started — pending count reset');
+    expect(scheduled.size).toBe(0);
+  });
+
+  it('perJobCeilingMs：定时器提前 1ms 触发时必须重排直至到期结算', () => {
+    let nowMs = 1_000;
+    let nextId = 1;
+    const scheduled = new Map<number, { fn: () => void; ms: number }>();
+    const expired: string[] = [];
+    const ledger = new BackgroundLedger(
+      {
+        emit: () => {},
+        onCeilingExpired: (items) => expired.push(...items.map((x) => x.key)),
+      },
+      {
+        perJobCeilingMs: 60_000,
+        clock: {
+          now: () => nowMs,
+          setTimeout: (fn, ms) => {
+            const id = nextId++;
+            scheduled.set(id, { fn, ms });
+            return id;
+          },
+          clearTimeout: (handle) => {
+            scheduled.delete(handle as number);
+          },
+        },
+      },
+    );
+
+    ledger.register('job-1');
+    nowMs = 60_999;
+    const [firstId, firstTimer] = [...scheduled.entries()][0]!;
+    scheduled.delete(firstId);
+    firstTimer.fn();
+
+    expect(ledger.alive).toBe(1);
+    expect(expired).toEqual([]);
+    expect([...scheduled.values()]).toHaveLength(1);
+    expect([...scheduled.values()][0]!.ms).toBe(1);
+
+    nowMs = 61_000;
+    const [secondId, secondTimer] = [...scheduled.entries()][0]!;
+    scheduled.delete(secondId);
+    secondTimer.fn();
+
+    expect(ledger.alive).toBe(0);
+    expect(expired).toEqual(['job-1']);
+    expect(scheduled.size).toBe(0);
   });
 
   it('rollback 拆掉 pending 定时器：到点不动作', () => {

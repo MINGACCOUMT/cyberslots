@@ -207,7 +207,8 @@ export class ClaudeSubagents {
   onTaskTerminated(toolUseId: string): void {
     const title = this.bgTaskTitles.get(toolUseId);
     this.bgTaskTitles.delete(toolUseId);
-    this.bg.settle({ title, onUnderflow: 'compensate' });
+    // keyed: true 档位靠 key 判定幂等与忽略未登记通知；onUnderflow 仅作 non-keyed 兜底。
+    this.bg.settle({ key: toolUseId, title, onUnderflow: 'ignore' });
   }
 
   /** 注入/接续回合开始 = 认领一个待接续结果。 */
@@ -221,6 +222,10 @@ export class ClaudeSubagents {
     this.bg.rollback();
     this.bgTaskTitles.clear();
     this.bgTaskToolUses.clear();
+    this.bgSniffedToolUses.clear();
+    this.bgToolTurnIds.clear();
+    this.asyncTaskIds.clear();
+    this.taskIdToToolUse.clear();
     if (had) log.info('engine.claude', 'background ledger reset', { reason });
   }
 
@@ -235,7 +240,7 @@ export class ClaudeSubagents {
   handleTaskNotification(ev: Extract<ClaudeDecodedSystemEvent, { subtype: 'task_notification' }>): void {
     if (this.host.tryHandleMonitorNotification(ev)) return;
     const taskId = ev.taskId;
-    const toolUseId = ev.toolUseId ?? (taskId ? this.taskIdToToolUse.get(taskId) : undefined);
+    const toolUseId = ev.toolUseId || (taskId ? this.taskIdToToolUse.get(taskId) : undefined);
     if (!toolUseId) return;
     const card = this.subagentCards.get(toolUseId);
     if (!ev.summary && card && this.poller.has(toolUseId)) {
@@ -271,7 +276,7 @@ export class ClaudeSubagents {
     taskId: string | undefined,
   ): void {
     this.asyncTaskIds.delete(toolUseId);
-    if (taskId) this.taskIdToToolUse.delete(taskId);
+    if (taskId && this.taskIdToToolUse.get(taskId) === toolUseId) this.taskIdToToolUse.delete(taskId);
     const wasBackground = this.bgTaskToolUses.delete(toolUseId);
     if (wasBackground) this.onTaskTerminated(toolUseId);
     this.bgTaskTitles.delete(toolUseId);

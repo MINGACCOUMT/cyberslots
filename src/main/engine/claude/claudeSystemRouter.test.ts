@@ -83,6 +83,7 @@ function setup(options?: {
     cancelOpenMonitorCards: (cb) => workflows.cancelOpenMonitorCards(cb),
     countAliveMonitors: () => workflows.countAliveMonitors(),
     emitBackgroundStatus: (s) => events.push({ type: 'background.status', ...s }),
+    backgroundProfile: CLAUDE_PROTOCOL_PROFILE.background,
     finishTurn: vi.fn(),
   });
   const questionKernel = new QuestionKernelController(CLAUDE_PROTOCOL_PROFILE.question, kernel);
@@ -368,5 +369,265 @@ describe('ClaudeSystemRouter', () => {
     expect(abortEsc).toHaveBeenCalledTimes(2);
     expect(abortEsc).toHaveBeenNthCalledWith(2, 1, { escalate: true });
     expect(hEsc.events.filter((e) => e.type === 'error')).toHaveLength(1);
+  });
+
+  it('registers auto-backgrounded/resumed task_started with description title and settles by key without resurrecting settled ids', () => {
+    const { systemRouter, events, subagents } = setup();
+    const started = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-resumed',
+      tool_use_id: 'send-msg-1',
+      task_type: 'local_agent',
+      is_backgrounded: true,
+      description: 'Review final browser implementation\nfollow-up check',
+    });
+    systemRouter.handleSystem(started.system, started.sessionId);
+    expect(subagents.bg.alive).toBe(1);
+    expect(subagents.bg.isAlive('send-msg-1')).toBe(true);
+    expect(subagents.bgTaskToolUses.has('send-msg-1')).toBe(true);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'started',
+      alive: 1,
+      pending: 0,
+      title: 'Review final browser implementation follow-up check',
+    });
+
+    const notified = decodeSystem({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 't-resumed',
+      tool_use_id: 'send-msg-1',
+      status: 'completed',
+    });
+    systemRouter.handleSystem(notified.system, notified.sessionId);
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bg.pending).toBe(1);
+    expect(subagents.bg.isAlive('send-msg-1')).toBe(false);
+    expect(events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 1,
+      title: 'Review final browser implementation follow-up check',
+    });
+
+    // Late task_started for a tombstoned/already-settled toolUseId must not re-track it or leak titles/cards.
+    const upsertsBeforeLate = events.filter((e) => e.type === 'tool.upsert').length;
+    systemRouter.handleSystem(started.system, started.sessionId);
+    expect(subagents.bg.alive).toBe(0);
+    expect(subagents.bgTaskToolUses.has('send-msg-1')).toBe(false);
+    expect(subagents.bgTaskTitles.has('send-msg-1')).toBe(false);
+    expect(subagents.asyncTaskIds.has('send-msg-1')).toBe(false);
+    expect(subagents.taskIdToToolUse.has('t-resumed')).toBe(false);
+    expect(events.filter((e) => e.type === 'tool.upsert')).toHaveLength(upsertsBeforeLate);
+  });
+
+  it('keeps bgSniffedToolUses intact when task_started arrives before run_in_background tool_use (receipt & revoke)', () => {
+    const hErr = setup();
+    const bashStartErr = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-early-err',
+      tool_use_id: 'bash-early-err',
+      task_type: 'local_bash',
+      is_backgrounded: true,
+      description: 'Early started bash rejected',
+    });
+    hErr.systemRouter.handleSystem(bashStartErr.system, bashStartErr.sessionId);
+    const useErr = decodeClaudeInboundObject({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'bash-early-err', name: 'Bash', input: { command: 'npm test', run_in_background: true } },
+        ],
+      },
+    }).event;
+    if (useErr.kind !== 'assistant') throw new Error('expected assistant');
+    hErr.messageRouter.handleMessage(useErr);
+    expect(hErr.subagents.bgSniffedToolUses.has('bash-early-err')).toBe(true);
+    expect(hErr.subagents.bgTaskTitles.get('bash-early-err')).toBe('Early started bash rejected');
+
+    const resErr = decodeClaudeInboundObject({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'bash-early-err', content: 'denied', is_error: true }] },
+    }).event;
+    if (resErr.kind !== 'user') throw new Error('expected user');
+    hErr.messageRouter.handleMessage(resErr);
+    expect(hErr.subagents.bg.alive).toBe(0);
+    expect(hErr.subagents.bgTaskTitles.has('bash-early-err')).toBe(false);
+    expect(hErr.events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'reset',
+      alive: 0,
+      pending: 0,
+    });
+
+    // Late task_started after revoke must not emit a ghost background card or leak maps.
+    const upsertsBeforeLate = hErr.events.filter((e) => e.type === 'tool.upsert').length;
+    hErr.systemRouter.handleSystem(bashStartErr.system, bashStartErr.sessionId);
+    expect(hErr.subagents.bg.alive).toBe(0);
+    expect(hErr.subagents.bgTaskTitles.has('bash-early-err')).toBe(false);
+    expect(hErr.subagents.asyncTaskIds.has('bash-early-err')).toBe(false);
+    expect(hErr.subagents.taskIdToToolUse.has('t-early-err')).toBe(false);
+    expect(hErr.events.filter((e) => e.type === 'tool.upsert')).toHaveLength(upsertsBeforeLate);
+
+    // Same early-arrival ordering with successful receipt: must stay background receipt, not complete early.
+    const hOk = setup();
+    const bashStartOk = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-early-ok',
+      tool_use_id: 'bash-early-ok',
+      task_type: 'local_bash',
+      is_backgrounded: true,
+      description: 'Early started bash running',
+    });
+    hOk.systemRouter.handleSystem(bashStartOk.system, bashStartOk.sessionId);
+    const useOk = decodeClaudeInboundObject({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'bash-early-ok', name: 'Bash', input: { command: 'npm test', run_in_background: true } },
+        ],
+      },
+    }).event;
+    if (useOk.kind !== 'assistant') throw new Error('expected assistant');
+    hOk.messageRouter.handleMessage(useOk);
+    const resOk = decodeClaudeInboundObject({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'bash-early-ok', content: 'Command running in background', is_error: false }] },
+    }).event;
+    if (resOk.kind !== 'user') throw new Error('expected user');
+    hOk.messageRouter.handleMessage(resOk);
+    const cardFrames = hOk.events.filter(
+      (e): e is Extract<EngineEvent, { type: 'tool.upsert' }> => e.type === 'tool.upsert' && e.toolCallId === 'bash-early-ok',
+    );
+    expect(cardFrames.at(-1)?.status).not.toBe('completed');
+    expect(cardFrames.at(-1)?.content).toMatchObject({ background: true, receipt: true });
+    expect(hOk.subagents.bg.alive).toBe(1);
+  });
+
+  it('rolls back and keeps receipt/title sanitized for auto-backgrounded local_bash and local_agent without run_in_background', () => {
+    // A: local_bash auto-backgrounded (no run_in_background) rejected by tool_result(is_error: true)
+    const hBashErr = setup();
+    const useBashErr = decodeClaudeInboundObject({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'bash-auto-err', name: 'Bash', input: { command: 'npm run dev' } }] },
+    }).event;
+    if (useBashErr.kind !== 'assistant') throw new Error('expected assistant');
+    hBashErr.messageRouter.handleMessage(useBashErr);
+    const startBashErr = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-auto-err',
+      tool_use_id: 'bash-auto-err',
+      task_type: 'local_bash',
+      is_backgrounded: true,
+      description: '\u001b[32mAuto bash\u001b[0m\nfailed launch',
+    });
+    hBashErr.systemRouter.handleSystem(startBashErr.system, startBashErr.sessionId);
+    expect(hBashErr.subagents.bgTaskTitles.get('bash-auto-err')).toBe('Auto bash failed launch');
+    expect(hBashErr.subagents.bgSniffedToolUses.has('bash-auto-err')).toBe(false);
+    expect(hBashErr.subagents.bgTaskToolUses.has('bash-auto-err')).toBe(true);
+
+    const resBashErr = decodeClaudeInboundObject({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'bash-auto-err', content: 'denied', is_error: true }] },
+    }).event;
+    if (resBashErr.kind !== 'user') throw new Error('expected user');
+    hBashErr.messageRouter.handleMessage(resBashErr);
+    expect(hBashErr.subagents.bg.alive).toBe(0);
+    expect(hBashErr.subagents.bgTaskToolUses.has('bash-auto-err')).toBe(false);
+    expect(hBashErr.subagents.bgTaskTitles.has('bash-auto-err')).toBe(false);
+    expect(hBashErr.subagents.asyncTaskIds.has('bash-auto-err')).toBe(false);
+    expect(hBashErr.subagents.taskIdToToolUse.has('t-auto-err')).toBe(false);
+    expect(hBashErr.subagents.bgSniffedToolUses.has('bash-auto-err')).toBe(false);
+    expect(hBashErr.events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'reset',
+      alive: 0,
+      pending: 0,
+    });
+
+    // B: local_bash auto-backgrounded (no run_in_background) — real completion tool_result flips background back to false (matches ClaudeAdapter contract), and task_notification settles bg with sanitized title
+    const hBashOk = setup();
+    const useBashOk = decodeClaudeInboundObject({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'bash-auto-ok', name: 'Bash', input: { command: 'npm run dev' } }] },
+    }).event;
+    if (useBashOk.kind !== 'assistant') throw new Error('expected assistant');
+    hBashOk.messageRouter.handleMessage(useBashOk);
+    const startBashOk = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-auto-ok',
+      tool_use_id: 'bash-auto-ok',
+      task_type: 'local_bash',
+      is_backgrounded: true,
+      description: '\u001b[33mAuto bash ok\u001b[0m',
+    });
+    hBashOk.systemRouter.handleSystem(startBashOk.system, startBashOk.sessionId);
+    const resBashOk = decodeClaudeInboundObject({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'bash-auto-ok', content: 'done', is_error: false }] },
+    }).event;
+    if (resBashOk.kind !== 'user') throw new Error('expected user');
+    hBashOk.messageRouter.handleMessage(resBashOk);
+    const midFrame = hBashOk.events
+      .filter((e): e is Extract<EngineEvent, { type: 'tool.upsert' }> => e.type === 'tool.upsert' && e.toolCallId === 'bash-auto-ok')
+      .at(-1);
+    expect(midFrame?.status).toBe('completed');
+    expect(midFrame?.content).toMatchObject({ background: false, text: 'done' });
+
+    const doneBashOk = decodeSystem({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 't-auto-ok',
+      tool_use_id: 'bash-auto-ok',
+      status: 'completed',
+      summary: 'server exited 0',
+    });
+    hBashOk.systemRouter.handleSystem(doneBashOk.system, doneBashOk.sessionId);
+    expect(hBashOk.subagents.bg.alive).toBe(0);
+    expect(hBashOk.subagents.bg.pending).toBe(1);
+    expect(hBashOk.events.filter((e) => e.type === 'background.status').at(-1)).toMatchObject({
+      change: 'terminated',
+      alive: 0,
+      pending: 1,
+      title: 'Auto bash ok',
+    });
+
+    // C: local_agent auto-backgrounded (no run_in_background, no description on task_started) -> falls back to card title, and is_error revokes cleanly
+    const hAgentErr = setup();
+    const useAgentErr = decodeClaudeInboundObject({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'agent-auto-err', name: 'Agent', input: { description: 'Fallback agent title', prompt: 'go' } }] },
+    }).event;
+    if (useAgentErr.kind !== 'assistant') throw new Error('expected assistant');
+    hAgentErr.messageRouter.handleMessage(useAgentErr);
+    const startAgentErr = decodeSystem({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't-agent-err',
+      tool_use_id: 'agent-auto-err',
+      task_type: 'local_agent',
+      is_backgrounded: true,
+    });
+    hAgentErr.systemRouter.handleSystem(startAgentErr.system, startAgentErr.sessionId);
+    expect(hAgentErr.subagents.bgTaskTitles.get('agent-auto-err')).toBe('Fallback agent title');
+
+    const resAgentErr = decodeClaudeInboundObject({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'agent-auto-err', content: 'agent failed', is_error: true }] },
+    }).event;
+    if (resAgentErr.kind !== 'user') throw new Error('expected user');
+    hAgentErr.messageRouter.handleMessage(resAgentErr);
+    expect(hAgentErr.subagents.bg.alive).toBe(0);
+    expect(hAgentErr.subagents.asyncTaskIds.has('agent-auto-err')).toBe(false);
+    expect(hAgentErr.subagents.bgTaskToolUses.has('agent-auto-err')).toBe(false);
+    expect(hAgentErr.subagents.bgTaskTitles.has('agent-auto-err')).toBe(false);
+    expect(hAgentErr.subagents.taskIdToToolUse.has('t-agent-err')).toBe(false);
+    const agentFrames = hAgentErr.events.filter(
+      (e): e is Extract<EngineEvent, { type: 'tool.upsert' }> => e.type === 'tool.upsert' && e.toolCallId === 'agent-auto-err',
+    );
+    expect(agentFrames.some((f) => f.content?.background === true)).toBe(false);
   });
 });
