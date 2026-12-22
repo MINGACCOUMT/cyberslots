@@ -47,20 +47,25 @@ beforeEach(() => {
   dirs.push(tmpState.dir);
 });
 
-afterEach(async () => {
-  while (managers.length > 0) {
-    const sm = managers.pop()!;
-    try {
-      await sm.disposeAll();
-    } catch {
-      /* ignore */
+afterEach(
+  async () => {
+    // 先还原真实时钟再 dispose：disposeAll 的原子落盘/清理在 Windows 偶发 EPERM/占用
+    // 会走 setTimeout 退避重试，fake timers 下永远等不到重试而卡死 hook（10s 超时）。
+    vi.useRealTimers();
+    while (managers.length > 0) {
+      const sm = managers.pop()!;
+      try {
+        await sm.disposeAll();
+      } catch {
+        /* ignore */
+      }
     }
-  }
-  vi.useRealTimers();
-  for (const d of dirs.splice(0)) {
-    rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-});
+    for (const d of dirs.splice(0)) {
+      rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  },
+  60_000,
+);
 
 function makeSM(opts?: { enableRetry?: boolean }): SessionManager {
   const { sm } = createTestSessionManager(tmpState.dir, {
