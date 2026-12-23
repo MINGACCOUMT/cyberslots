@@ -51,6 +51,7 @@ import FadeScroll from './FadeScroll';
 import { IconButton } from './IconButton';
 import { Select } from './Select';
 import { SettingGroup, SettingInfoTip, SettingRow, Toggle, applySettingsSearchHighlights, clearSettingsSearchHighlights } from './SettingRow';
+import { CliAccounts } from './CliAccounts';
 import { EngineCliVersionSection } from './EngineCliVersionSection';
 import { engineCliReadingFromSnapshot } from '@shared/engineCliReadings';
 import { ENGINE_CONFIG_CARDS, ENGINE_DEFAULTS_HINTS, useEngineCatalogReload } from './SettingsPi';
@@ -1666,6 +1667,7 @@ function EnginePane({ engine }: { engine: EngineId }): JSX.Element {
       </div>
 
       {/* 本程序侧每引擎新会话默认（模型/思考深度）。 */}
+      {engine !== 'codex' && <CliAccounts key={engine} engine={engine} />}
       <EngineDefaultsCard engine={engine} />
       {subagentCard?.(engine, { snap })}
 

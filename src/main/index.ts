@@ -91,6 +91,7 @@ import {
   type AntigravityAccountSlotId,
 } from '@shared/antigravity';
 import { antigravityPoolCatalogSignature } from '@shared/antigravityPoolCache';
+import { bootCliProfiles } from './providers/cliAccounts';
 import { defaultAntigravityWarmupSettings } from '@shared/antigravityWarmup';
 import { isBackgroundRunning } from '@shared/boardSessions';
 import { antigravityAccountPool } from './providers/antigravity/accountPool';
@@ -987,6 +988,9 @@ function startApp(): void {
 
   void app.whenReady().then(async () => {
     initLogger();
+    await bootCliProfiles(app.getPath('userData'), () =>
+      opencodeHost?.getIntegrationsSnapshot(false) ?? Promise.resolve({ integrations: [], serverStopped: true }),
+    );
     // Chromium 的 ShutdownDetector 会在 ready 期间以 C++ sigaction 覆盖早期注册的 SIGTERM/SIGINT；
     // 在此重绑以夺回控制权，保证外部终止信号能进入 JS 回调置位 osSessionEnding 绕过退出确认。
     posixSignals?.rebindAfterReady();

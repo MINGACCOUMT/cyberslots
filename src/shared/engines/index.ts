@@ -55,6 +55,17 @@ export const ENGINE_MANIFESTS = {
   pi: PI_MANIFEST,
 } as const satisfies Record<EngineId, EngineManifest>;
 
+// CLI profile variable, default directory and sign-in command. Native pools keep their own UI.
+export const CLI_PROFILE_SPECS = {
+  dsh: ['DSH_HOME', '.dsh', 'dsh web'],
+  codex: ['CODEX_HOME', '.codex', 'codex login --device-auth'],
+  claude: ['CLAUDE_CONFIG_DIR', '.claude', 'claude auth login'],
+  kimi: ['KIMI_CODE_HOME', '.kimi-code', 'kimi'],
+  opencode: ['XDG_DATA_HOME', '.local/share', 'opencode auth login'],
+  pi: ['PI_CODING_AGENT_DIR', '.pi/agent', 'pi'],
+  omp: ['OMP_PROFILE', '.omp/agent', 'omp'],
+  antigravity: null,
+} satisfies Record<EngineId, [string, string, string] | null>;
 export const ENGINE_IDS: readonly EngineId[] = Object.keys(ENGINE_MANIFESTS) as EngineId[];
 
 export function mapEngineManifests<T>(pick: (m: EngineManifest) => T): Record<EngineId, T> {

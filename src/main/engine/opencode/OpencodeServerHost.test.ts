@@ -164,6 +164,21 @@ afterEach(() => {
 });
 
 describe('OpencodeServerHost 共享 server 配置语义', () => {
+  it('isolates OpenCode account storage from other CLI processes', async () => {
+    const { setScopedProfile } = await import('../../providers/cliProfileEnv');
+    const parent = process.env.XDG_DATA_HOME;
+    setScopedProfile('opencode', '/isolated');
+    const host = new OpencodeServerHost();
+    try {
+      state.spawn.mockImplementation(() => fakeChild(41234));
+      await host.ensure(undefined, '/proj');
+      expect(spawnEnvOf(0).XDG_DATA_HOME).toBe('/isolated');
+      expect(process.env.XDG_DATA_HOME).toBe(parent);
+    } finally {
+      setScopedProfile('opencode', '');
+      host.stop();
+    }
+  });
   it('spawn 用 provider 当前值；provider 变空后下次 spawn 只余 feature-scoped experimental，不再注入旧 agents', async () => {
     // B 案启用（2.2.2）：空角色表后仍允许 `experimental`（todo），但**绝不**再带 agents。
     state.version = '2.2.2';

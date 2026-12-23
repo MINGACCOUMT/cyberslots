@@ -2,6 +2,7 @@
  * Session read/control, trust, sidechat, approval, and XAgent RPC route definitions & orchestration helpers.
  */
 
+import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { antigravityAccountPoolSupported } from '@shared/antigravity';
 import {
@@ -700,6 +701,11 @@ export function createSessionRoutes(getHost: () => RpcSessionRouteHost): RpcRout
   };
 
   return defineRpcRoutes({
+    'session.pcHandoff': async () => {
+      const adapter = '/runtime/resources/app/handoff.mjs';
+      if (process.platform !== 'linux' || !existsSync(adapter)) return null;
+      return (await import(/* @vite-ignore */ adapter)).sync(getHost().deps.sessions);
+    },
     'session.list': (_params, ctx) => sessionReadHandlers.sessionList(getHost().sessionReadHost(), ctx),
     'session.listArchived': () => sessionReadHandlers.sessionListArchived(getHost().sessionReadHost()),
     'session.digests': (params, ctx) => sessionReadHandlers.sessionDigests(getHost().sessionReadHost(), params, ctx),

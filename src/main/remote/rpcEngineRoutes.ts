@@ -3,6 +3,7 @@ import { codexAccounts } from '../engine/codex/accountPool';
  * Engine discovery, catalog, Antigravity account pool/warmup, usage & quota RPC route definitions.
  */
 
+import { cliAccounts } from '../providers/cliAccounts';
 import type { EngineInfo, RemoteEngineSettingsCatalog } from '@shared/remote';
 import { ENGINE_IDS } from '@shared/engines';
 import type { EngineId } from '@shared/types';
@@ -51,6 +52,7 @@ export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
     'usage.providerQuota': (params) => getProviderQuotas(params.force === true),
     'usage.ompQuota': (params) => queryOmpQuota(params.force === true),
     'codex.accounts': params => codexAccounts(params),
+    'engine.cliAccounts': params => cliAccounts(params),
     'antigravity.accounts': accountRpc('antigravity.accounts'),
     'antigravity.accountRefresh': accountRpc('antigravity.accountRefresh'),
     'antigravity.accountAdd': accountRpc('antigravity.accountAdd'),
