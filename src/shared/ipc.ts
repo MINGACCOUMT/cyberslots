@@ -329,6 +329,7 @@ export const IPC = {
   /** 按指定 Codex Provider ID 发现可用模型目录（只读发现态，不改动会话状态）。 */
   codexProviderCatalog: 'codex:provider-catalog',
   antigravityCatalogGet: 'antigravity:catalog-get',
+  cliAccounts: 'engine:cli-accounts',
   antigravityAccountsGet: 'antigravity:accounts-get',
   antigravityAccountRefresh: 'antigravity:account-refresh',
   antigravityAccountsUpdated: 'antigravity:accounts-updated',
@@ -2386,6 +2387,7 @@ export interface CyberSlotsApi {
   codexProviderCatalog(providerId: string, opts?: { force?: boolean }): Promise<import('./codexProvider').CodexProviderCatalog>;
   /** Antigravity ACP 模型目录：不传 slot 返回跨账号池级总集（供跨引擎选型），传数字或 `'active'` 返回对应单槽目录（供对话内模型选择器）。 */
   antigravityCatalogGet(force?: boolean, slot?: number | 'active'): Promise<AntigravityCatalogSnapshot>;
+  cliAccounts(request: import('./cliAccounts').CliAccountRequest): Promise<import('./cliAccounts').CliAccountsSnapshot>;
   antigravityAccountsGet(refresh?: boolean, prioritySlot?: AntigravityAccountSlotId): Promise<AntigravityAccountPoolSnapshot>;
   antigravityAccountRefresh(slot: AntigravityAccountSlotId): Promise<AntigravityAccountPoolSnapshot>;
   onAntigravityAccountsUpdated(listener: (snapshot: AntigravityAccountPoolSnapshot) => void): () => void;

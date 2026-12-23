@@ -2,6 +2,7 @@
  * Engine config/CLI update, catalog, Antigravity account pool, usage, pricing & quota IPC domain registration.
  */
 
+import { cliAccounts } from '../providers/cliAccounts';
 import { app } from 'electron';
 import { join } from 'node:path';
 import { antigravityAccountPoolSupported, isAntigravityAccountSlot, type AntigravityAccountSlotId } from '@shared/antigravity';
@@ -523,6 +524,7 @@ export function registerEngineIpc({
     }
     return cat;
   });
+  handle(IPC.cliAccounts, (_e, request: unknown) => cliAccounts(request));
   handle(IPC.antigravityAccountsGet, (_e, refresh?: boolean, prioritySlot?: unknown) =>
     accountPool().queryAll(
       !!refresh,

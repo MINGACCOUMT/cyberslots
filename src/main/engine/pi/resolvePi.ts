@@ -16,6 +16,7 @@
  * 语法/API 不支持，且错误看起来像「Pi 坏了」）。
  */
 
+import { scopedProfileEnv } from '../../providers/cliProfileEnv';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -305,7 +306,7 @@ export function piCliIdentity(explicitPath?: string, opts?: { timeoutMs?: number
  *  （会话级生效、不写用户全局设置：1.6.0 的 RPC 面 `set_thinking_level` 直接调
  *  `session.setThinkingLevel()`，没有持久化开关，`modes/rpc/rpc-mode.js` 实证）。 */
 export function piSpawnEnv(): NodeJS.ProcessEnv {
-  return { ...process.env };
+  return { ...process.env, ...scopedProfileEnv('pi') };
 }
 
 /** 版本探测（共享状态机；缓存键 = 显式 CLI 路径）。 */
@@ -412,7 +413,7 @@ export function piSessionsDir(userDataDir: string): string {
 
 /** Pi 的全局 agent 目录（只用于**展示/诊断**，本程序不读写其中文件）。 */
 export function piAgentDir(): string {
-  return join(homedir(), '.pi', 'agent');
+  return scopedProfileEnv('pi').PI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
 }
 
 // ------------------------------------------------------------- MCP 注入扩展

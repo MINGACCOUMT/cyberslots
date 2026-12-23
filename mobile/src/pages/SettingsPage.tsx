@@ -32,6 +32,7 @@ import {
 } from '@shared/deviceMetrics';
 
 import { BrandSpinner } from '../components/BrandSpinner';
+import { CliAccounts } from '../components/settings/CliAccounts';
 import { AntigravityAccounts } from '../components/settings/AntigravityAccounts';
 import { AntigravityWarmup } from '../components/settings/AntigravityWarmup';
 import { XAgentSettings } from '../components/settings/XAgentSettings';
@@ -1327,6 +1328,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                 </>
               )}
             </Section>
+            <CliAccounts key={selectedEngine} engine={selectedEngine} />
             {antigravityAccountPoolSupported(selectedEngine) && antigravityMultiAccountSupported(antigravityPool) && (
               <div className="mt-4">
                 <SettingGroup>

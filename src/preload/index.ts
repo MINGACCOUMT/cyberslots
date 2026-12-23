@@ -352,6 +352,7 @@ const api: CyberSlotsApi = {
   codexProviderCatalog: (providerId, opts) =>
     ipcRenderer.invoke(IPC.codexProviderCatalog, providerId, opts),
   antigravityCatalogGet: (force, slot) => ipcRenderer.invoke(IPC.antigravityCatalogGet, force, slot),
+  cliAccounts: (request) => ipcRenderer.invoke(IPC.cliAccounts, request),
   antigravityAccountsGet: (refresh, prioritySlot) => ipcRenderer.invoke(IPC.antigravityAccountsGet, refresh, prioritySlot),
   antigravityAccountRefresh: (slot) => ipcRenderer.invoke(IPC.antigravityAccountRefresh, slot),
   onAntigravityAccountsUpdated: (listener) => {
