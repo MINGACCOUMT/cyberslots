@@ -1,3 +1,4 @@
+import { rotateCodex } from '../codex/accountPool';
 /**
  * sessionRetryRouter —— 会话级自动重试状态机路由器（Scheduled / Fire / Cancel / Recover / Exhausted）。
  * 从 sessionEventRouter.ts 抽出。
@@ -351,6 +352,12 @@ export class SessionRetryRouter {
         message: '',
       };
       const quota = event.quotaExhausted === true || err.quotaExhausted === true;
+      if (s.meta.engine==='codex' && event.stopReason==='error' && (quota || /you.ve hit your usage limit|usage_limit_reached|usageLimitExceeded/i.test(err.message))) {
+        if (!pending && !event.backgroundPending && rotateCodex(sessionId)) {
+          this.startTurnRetry(sessionId,event.turnId,{...err,retryMaxAttempts:1,retryDelayMs:1500,retryDisplayText:'额度已用完，切换账号继续一次'});
+        } else if(pending) this.retryAttemptFailed(sessionId,err,false);
+        return;
+      }
       if (quota) {
         this.cancelTurnRetry(sessionId, 'superseded', pending !== undefined);
         return;

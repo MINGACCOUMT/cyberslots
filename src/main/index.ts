@@ -1,3 +1,4 @@
+import { codexAccounts } from './engine/codex/accountPool';
 /**
  * CyberSlots (赛博老虎机) — Electron main entry.
  * Window management, single-instance lock, engine lifecycle & cleanup.
@@ -637,6 +638,10 @@ function queueOrSendExternalFolder(folder: string, source: ExternalFolderSource 
   externalFolderWindow.queueOrSend(folder, source);
 }
 
+ipcMain.handle('codex:accounts',(event,req)=>{
+  if(!mainWindow || event.sender!==mainWindow.webContents || event.senderFrame!==event.sender.mainFrame)throw Error('Invalid sender');
+  return codexAccounts(req);
+});
 ipcMain.on(IPC.appOpenExternalFolderAck, (event, id: unknown) => {
   externalFolderWindow.ack(event.sender, id);
 });

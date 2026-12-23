@@ -5,7 +5,7 @@ $env:Path="$env:JAVA_HOME/bin;$env:Path"
 $tools="$env:ANDROID_HOME/build-tools/35.0.0"
 $jar="$env:ANDROID_HOME/platforms/android-35/android.jar"
 $work="$PWD/dist/android-$PID"
-$out="$PWD/dist/CyberSlots-1.3.1-debug.apk"
+$out="$PWD/dist/CyberSlots-1.3.1-accounts.apk"
 if (!(Test-Path mobile/dist/index.html)) { throw 'Build mobile first' }
 New-Item -ItemType Directory -Force "$work/classes" | Out-Null
 & "$tools/aapt2.exe" compile --dir android-client/res -o "$work/res.zip"

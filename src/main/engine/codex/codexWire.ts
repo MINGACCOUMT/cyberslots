@@ -109,6 +109,7 @@ export interface CodexInboundFrame {
 }
 
 export interface CodexAdapterOptions {
+  accountHome?: string;
   cwd: string;
   modelId?: string;
   /** 会话显式绑定的 Codex `model_provider` ID（经进程级 `-c model_provider=...` 注入，openThread 回包校对）。 */

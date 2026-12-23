@@ -431,15 +431,16 @@ export class CodexAdapter
       this.opts.cliEntry,
     );
     this.readOnlySpawnArgs = [...spec.args];
+    const accountEnv = this.opts.accountHome ? { CODEX_HOME: this.opts.accountHome } : {};
     const child = (this.child = this.opts.createProcess
       ? this.opts.createProcess({
           command: spec.command,
           args: spec.args,
           cwd: this.opts.cwd,
-          env: codexSpawnEnv(spec.managedRoot, spec.command),
+          env: { ...codexSpawnEnv(spec.managedRoot, spec.command), ...accountEnv },
           shell: spec.shell ?? false,
         })
-      : spawnCodexProcess(spec, this.opts.cwd));
+      : spawnCodexProcess(spec, this.opts.cwd, accountEnv));
     log.info('engine.codex', 'engine spawned', {
       command: spec.command,
       args: spec.args.join(' '),

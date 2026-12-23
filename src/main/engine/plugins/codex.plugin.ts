@@ -1,3 +1,4 @@
+import { pinCodex } from '../codex/accountPool';
 import { buildCodexSessionProviderScope } from '@shared/codexProvider';
 import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engineCapabilities';
 import { ENGINE_CERTIFIED_VERSIONS } from '@shared/engineCertification';
@@ -173,6 +174,7 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     }
     return new CodexAdapter(
       {
+        accountHome: pinCodex(meta.id, launchPlan.effectiveProviderId),
         ...(runtimeWire ? { createProcess: createRuntimeRecordingProcess(spawn, runtimeWire) } : {}),
         cwd: meta.cwd,
         modelId: configuredModelId,

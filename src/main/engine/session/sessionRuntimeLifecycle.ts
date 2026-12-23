@@ -1,3 +1,4 @@
+import { codexChanged } from '../codex/accountPool';
 import { mkdirSync } from 'node:fs';
 import { mkdir as mkdirAsync } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -306,6 +307,11 @@ export class SessionRuntimeLifecycle {
       )
     ) {
       return;
+    }
+    if (s.adapter && s.meta.engine === 'codex' && !['running','starting','awaiting'].includes(s.meta.status) && codexChanged(s.meta.id)) {
+      const previous=this.detachAdapter(s);
+      if(previous)await this.trackStarting(s,previous.dispose());
+      return this.ensureRuntime(s,opts);
     }
     if (s.adapter) return;
     await this.trackStarting(s, this.host.startRuntime(s, opts));

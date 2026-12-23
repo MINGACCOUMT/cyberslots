@@ -1,3 +1,4 @@
+import { CodexAccounts } from '@shared-ui/components/CodexAccounts';
 /** SettingsPage — 查看 + 修改桌面公开设置（像素级对齐桌面设置页的分段控件/开关/卡片行）。 */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -633,6 +634,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
   // 深链（如会话内「去引擎设置修改」）在**初值**就落到引擎页 —— 若等 effect 再改，
   // 首帧会先画出旧分类页与旧滚动位置、下一帧才切走（可见地闪一下）。
   const [category, setCategory] = useState<Category>(focusEngine ? 'engines' : savedCategory);
+  const accountSessions=useRemoteStore(s=>s.sessions);
   const [selectedEngine, setSelectedEngine] = useState<string>(focusEngine ?? filterKnownEngineIds(settings?.engineOrder ?? [])[0] ?? 'codex');
   // 引擎页两处列表（排序行 / 默认模型胶囊）同源收敛：旧宿主投影的已退役 id
   // 字形与展示名都已删除，留着就是「原始 id + 空白图标」的幽灵行（契约 447）。
@@ -1327,6 +1329,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                 </>
               )}
             </Section>
+            {selectedEngine==='codex'&&<CodexAccounts sessions={accountSessions} request={p=>client.call('codex.accounts',p,25000)}/>}
             {antigravityAccountPoolSupported(selectedEngine) && antigravityMultiAccountSupported(antigravityPool) && (
               <div className="mt-4">
                 <SettingGroup>

@@ -1,3 +1,5 @@
+import { DesktopCodexAccounts } from '@shared-ui/components/CodexAccounts';
+import { useChatStore as useAccountSessions } from '../store/chatStore';
 /**
  * SettingsEngineCards — 设置页各引擎配置快照、模型可见性与审计/日志卡片。
  */
@@ -62,9 +64,11 @@ export function CodexConfigCard({ snap }: { snap: CodexConfigSnapshot }): JSX.El
     snap.model ??
     snap.catalogModels?.find((m) => m.isDefault)?.slug ??
     snap.catalogModels?.[0]?.slug;
+  const accountSessions=useAccountSessions(s=>s.sessions);
   const probeUnknown = snap.probeState === 'unknown';
   return (
     <CardShell title="Codex" configPath={snap.configPath}>
+      <DesktopCodexAccounts sessions={accountSessions}/>
       {!hasCliOrAuth ? (
         <div className="text-ui text-ink-faint">{probeUnknown ? t('onboardingEngineChecking') : t('cfgNotFound')}</div>
       ) : snap.error ? (

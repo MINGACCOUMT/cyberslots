@@ -893,4 +893,5 @@ const api: CyberSlotsApi = {
   getPathForFile: (file) => webUtils.getPathForFile(file),
 };
 
+contextBridge.exposeInMainWorld('codexAccounts',(req:unknown)=>ipcRenderer.invoke('codex:accounts',req));
 contextBridge.exposeInMainWorld('cyberslots', api);
