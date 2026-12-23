@@ -150,6 +150,15 @@ afterEach(() => {
 });
 
 describe('手机端设置页 soft keep-alive：离开再返回保留位置', () => {
+  it('设置分类导航与内容区选中状态一致', async () => {
+    await mount();
+    expect(host.querySelectorAll('.preferences-nav button')).toHaveLength(8);
+    await openCategory('通知');
+    expect(host.querySelector('.preferences-nav [aria-current=page]')?.textContent).toBe('通知');
+    expect(scroller().dataset.category).toBe('notifications');
+    expect(scroller().querySelector('.preferences-group')).toBeTruthy();
+  });
+
   it('返回设置页仍在离开前的分类（不再回「通用」）', async () => {
     await mount();
     await openCategory('通知');

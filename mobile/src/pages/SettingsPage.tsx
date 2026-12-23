@@ -2,7 +2,7 @@ import { CodexAccounts } from '@shared-ui/components/CodexAccounts';
 /** SettingsPage — 查看 + 修改桌面公开设置（像素级对齐桌面设置页的分段控件/开关/卡片行）。 */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, RotateCw } from 'lucide-react';
+import { SlidersHorizontal, ShieldCheck, BookOpen, Cpu, Trophy, Bell, Wrench, Monitor, ArrowDown, ArrowUp, ChevronRight, RotateCw } from 'lucide-react';
 import { useAutoUpdate } from '../hooks/useAutoUpdate';
 import { useScrollRestore } from '../hooks/useScrollRestore';
 
@@ -115,6 +115,7 @@ export function resetSettingsBrowseStateForTest(): void {
   savedScrollByCategory.clear();
 }
 
+const categoryIcons = { general: SlidersHorizontal, permissions: ShieldCheck, context: BookOpen, engines: Cpu, race: Trophy, notifications: Bell, tools: Wrench, info: Monitor };
 const CATEGORIES: CategoryItem[] = [
   { id: 'general', key: 'catGeneral' },
   { id: 'permissions', key: 'catPermissions' },
@@ -261,7 +262,7 @@ export function applyPublicSettingsPatch(prev: PublicSettings, patch: PublicSett
 
 function Section({ title, children }: { title: string; children: ReactNode }): JSX.Element {
   return (
-    <section className="mt-5 first:mt-1">
+    <section className="preferences-section mt-5 first:mt-1">
       <div className="mb-2 px-1 text-[12px] font-semibold text-ink-soft">
         {title}
       </div>
@@ -851,10 +852,10 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
       : undefined;
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-md flex-col text-ink">
+    <div className="preferences mx-auto flex h-full w-full max-w-md flex-col text-ink">
       {/* 顶部 Header：大标题行 + Tab 条（20px 高通透毛玻璃 + 零分割线，完全吸顶） */}
       <div
-        className="shrink-0 select-none z-20"
+        className="preferences-header shrink-0 select-none z-20"
         style={{
           background: 'color-mix(in srgb, var(--bg) 88%, transparent)',
           backdropFilter: 'blur(20px)',
@@ -873,10 +874,11 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
           </button>
         </div>
 
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto px-5 pb-2.5 pt-0.5">
+        <nav aria-label={t("settingsTitle")} className="preferences-nav no-scrollbar flex gap-1.5 overflow-x-auto px-5 pb-2.5 pt-0.5">
           {CATEGORIES.map((c) => (
             <button
               key={c.id}
+              aria-current={category === c.id ? "page" : undefined}
               type="button"
               onClick={() => {
                 hapticSelection();
@@ -891,13 +893,14 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                 background: category === c.id ? 'var(--bg-active)' : 'var(--bg-panel)',
               }}
             >
+              {(() => { const Icon = categoryIcons[c.id]; return <Icon className="preferences-icon" aria-hidden size={17} />; })()}
               {t(c.key)}
             </button>
           ))}
-        </div>
+        </nav>
       </div>
 
-      <div ref={scrollerRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pb-16 pt-1">
+      <div ref={scrollerRef} data-category={category} onScroll={handleScroll} className="preferences-content min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pb-16 pt-1">
         <SettingAccordionScope resetKey={category}>
         {category === 'general' && (
           <>
@@ -1176,11 +1179,12 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
             </Section>
 
             <Section title={t('engineDefaults')}>
-              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+              <div className="preferences-engines no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
                 {engineOrder.map((id) => (
                   <button
                     key={id}
                     type="button"
+                    aria-pressed={selectedEngine === id}
                     onClick={() => setSelectedEngine(id)}
                     className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] transition active:scale-95 ${
                       selectedEngine === id
@@ -1329,7 +1333,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                 </>
               )}
             </Section>
-            {selectedEngine==='codex'&&<CodexAccounts sessions={accountSessions} request={p=>client.call('codex.accounts',p,25000)}/>}
+            {selectedEngine==='codex'&&<div className="preferences-accounts"><CodexAccounts sessions={accountSessions} request={p=>client.call('codex.accounts',p,25000)}/></div>}
             {antigravityAccountPoolSupported(selectedEngine) && antigravityMultiAccountSupported(antigravityPool) && (
               <div className="mt-4">
                 <SettingGroup>

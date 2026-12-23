@@ -39,6 +39,14 @@ it('rotates only opted-in official sessions to a logged-in account and leaves de
   expect(pinCodex('retry','relay')).toBeUndefined();
   expect(rotateCodex('retry')).toBe(false);
 });
+it('prefers the selected default on quota exhaustion without moving other sessions',async()=>{
+  add(2);add(3);
+  pinCodex('first','openai');pinCodex('other','openai');
+  await send('select',3);
+  await codexAccounts({action:'auto',enabled:true});
+  expect(rotateCodex('first')).toBe(true);
+  expect((await send('list')).pins).toMatchObject({first:3,other:1});
+});
 it('rejects invalid inputs and protects default and pinned accounts',async()=>{
   await expect(send('select',4)).rejects.toThrow();
   await expect(send('select',2)).rejects.toThrow();

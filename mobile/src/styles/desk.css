@@ -1,0 +1,96 @@
+.desk-tabs {display:flex;flex:none;margin:2px 14px 8px;padding:3px;background:var(--bg-panel);border-radius:12px;gap:2px}
+.desk-tabs button {flex:1 0 auto;min-height:34px;padding:0 5px;font-size:13px;color:var(--ink-soft);border-radius:9px}
+.desk-tabs button[aria-pressed=true] {background:var(--bg);color:var(--ink);font-weight:600;box-shadow:0 1px 4px #0001}
+.desk-group {display:flex;align-items:center}
+.desk-add {display:none}
+.web-desk {height:100%;display:grid;grid-template-columns:min(var(--desk-side,326px),39vw) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;color:var(--ink)}
+.web-desk button {cursor:pointer}
+.web-desk button:focus-visible,.desk-welcome a:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.desk-side,.desk-nav {grid-column:1;min-width:0;border-right:1px solid var(--line);background:var(--bg-canvas)}
+.desk-side {grid-row:1;min-height:0;position:relative}
+.desk-grip {position:absolute;top:0;bottom:0;right:-3px;width:6px;cursor:col-resize;touch-action:none;z-index:35}
+.desk-grip:hover,.desk-grip:active {background:color-mix(in srgb,var(--accent) 40%,transparent)}
+.desk-nav {grid-row:2}
+.desk-side .desk-dock {position:absolute;bottom:10px;right:16px}
+.desk-side .desk-add {display:block;flex:none;width:29px;height:29px;color:var(--ink-soft);font-size:19px;border-radius:8px}
+.desk-side .desk-add:hover {background:var(--bg-hover);color:var(--ink)}
+.desk-side .no-scrollbar::-webkit-scrollbar {display:block;width:4px}
+.desk-side .no-scrollbar {scrollbar-width:thin}
+.desk-side .session-collapsible {border-radius:14px}
+.desk-side [data-current=true] {box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-soft)}
+.web-desk .desk-main {grid-column:2;grid-row:1/3;min-width:0;position:relative;animation:none;overflow:hidden}
+.desk-welcome {height:100%;overflow:auto;display:flex;padding:36px}
+.desk-welcome section {margin:auto;width:min(100%,620px);min-width:0}
+.desk-welcome h1 {font-size:29px;font-weight:650;margin:12px 0 24px;letter-spacing:-.04em}
+.desk-actions,.desk-actions button,.desk-welcome a,.desk-info,.desk-panel button,.desk-panel h3,.desk-toggle {display:flex;align-items:center;gap:10px}
+.desk-actions {flex-wrap:wrap}
+.desk-actions button {border-radius:12px;padding:12px 18px;background:var(--bg-panel);font-size:14px}
+.desk-actions button:first-child {background:var(--ink);color:var(--bg)}
+.desk-actions kbd,.desk-welcome small,.desk-panel small {margin-left:auto;color:var(--ink-soft);white-space:nowrap;font-size:12px}
+.desk-welcome h3,.desk-panel h3 {font-weight:600;color:var(--ink-soft);font-size:13px;margin:32px 0 10px}
+.desk-welcome a {padding:15px 6px;border-bottom:1px solid var(--line);font-size:14px;color:var(--ink)}
+.desk-welcome a:hover,.desk-panel button:hover,.desk-actions button:hover {background:var(--bg-hover);color:var(--ink)}
+.desk-panel {padding:22px 18px;height:100%;overflow-y:auto;background:var(--bg-canvas);border-left:1px solid var(--line);font-size:13px}
+.desk-panel h2 {font-weight:650;font-size:16px;margin-bottom:18px}
+.desk-info {padding-bottom:14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.desk-panel p {color:var(--ink-soft);overflow-wrap:anywhere;font-size:12px;line-height:1.7;margin-bottom:10px}
+.desk-panel button {padding:10px 6px;text-align:left;width:100%;border-radius:9px}
+.desk-panel h3 button {margin-left:auto;width:auto;padding:5px}
+.desk-tools {position:absolute;inset:0 0 0 auto;width:clamp(236px,20vw,340px)}
+.desk-toggle {display:none}
+@media(min-width:1200px){
+ .desk-chat:has(+.desk-tools) {margin-right:clamp(236px,20vw,340px)}
+ .desk-chat .session-scroll>div {max-width:950px;margin-inline:auto}
+}
+@media(max-width:1199px){
+ .desk-tools {top:62px;bottom:0;pointer-events:none;z-index:20}
+ .desk-tools .desk-panel {display:none}
+ .desk-tools.expanded .desk-panel {display:block;pointer-events:auto;box-shadow:-10px 4px 40px #0001}
+ .desk-toggle {display:flex;position:absolute;right:8px;top:4px;background:var(--bg-panel);padding:6px 10px;border-radius:12px;font-size:12px;pointer-events:auto}
+}
+@media(min-width:768px) and (max-width:900px){.web-desk {grid-template-columns:280px minmax(0,1fr)}}
+
+
+/* Settings adapts to the space left after resizing the workspace rail. */
+.preferences .preferences-icon { display:none }
+.web-desk .preferences { max-width:none; container:preferences / inline-size; background:var(--bg-canvas) }
+.web-desk .preferences-content { padding:20px clamp(18px,4cqw,56px) 64px; min-width:0 }
+.web-desk .preferences-section { margin:0 auto 26px; max-width:940px }
+.web-desk .preferences-section > div:first-child { font-size:17px; color:var(--ink); margin-bottom:12px; padding:0; letter-spacing:-.02em }
+.web-desk .preferences-group, .web-desk .preferences-accounts section {
+  border:1px solid var(--line); border-radius:18px; background:var(--bg); box-shadow:0 2px 6px #10182804
+}
+.web-desk .preferences-group > div { padding:16px 20px; min-height:56px }
+.web-desk .preferences-group > div > :first-child > div:first-child { font-size:14px }
+.web-desk .preferences-group > div > .shrink-0 { max-width:100% }
+.web-desk .preferences-engines { flex-wrap:wrap; gap:7px; padding-bottom:6px }
+.web-desk .preferences-engines button { border-radius:10px; font-size:13px; padding:8px 14px; background:var(--bg)!important }
+.web-desk .preferences-engines button[aria-pressed=true] { background:var(--ink)!important; color:var(--bg) }
+.web-desk .preferences-accounts { width:100%; max-width:940px; margin:0 auto 26px; min-width:0 }
+.web-desk .preferences-accounts section { margin:0; padding:20px }
+.web-desk .preferences-accounts select { background:var(--bg-canvas); max-width:100%; text-overflow:ellipsis; padding:12px; border-radius:12px }
+.web-desk .preferences-accounts .text-ink-faint { color:var(--ink-soft) }
+.web-desk .preferences-accounts section > div.border-t { padding:16px 0 }
+.web-desk .preferences-accounts section > div:first-child strong { font-size:16px }
+.web-desk .preferences-content[data-category=engines] { display:flex; flex-direction:column }
+.web-desk .preferences-content[data-category=engines] > * { flex:none; width:100%; max-width:940px; margin-inline:auto }
+.web-desk .preferences-content[data-category=engines] > section:first-child { order:1 }
+@container preferences (min-width: 700px) {
+  .preferences-header { position:absolute; inset:0 auto 0 0; width:clamp(180px,20cqw,238px); border-right:1px solid var(--line); display:flex; flex-direction:column }
+  .preferences-header > div:first-child { padding:28px 18px 22px; gap:8px }
+  .preferences-header h1 { font-size:22px }
+  .preferences-header .preferences-nav { flex-direction:column; overflow-y:auto; padding:0 12px 20px; gap:4px }
+  .preferences-nav button { display:flex; align-items:center; gap:12px; border-radius:12px; font-size:14px; padding:13px 14px; background:transparent!important }
+  .preferences-nav button:hover { background:var(--bg-hover)!important }
+  .preferences-nav button[aria-current=page] { background:var(--accent-soft)!important; color:var(--ink); font-weight:600; box-shadow:none }
+  .preferences-nav button[aria-current=page] svg { color:var(--accent) }
+  .preferences .preferences-icon { display:block }
+  .web-desk .preferences-content { margin-left:clamp(180px,20cqw,238px); padding-top:30px }
+  .web-desk .preferences-section > div:first-child { font-size:19px }
+}
+@container preferences (min-width: 1020px) {
+  .web-desk .preferences-group > div { padding:18px 24px }
+  .web-desk .preferences-accounts section { padding:24px }
+  .web-desk .preferences-group > div > :first-child > div:first-child { font-size:15px }
+}
+.web-desk .preferences { position:relative }

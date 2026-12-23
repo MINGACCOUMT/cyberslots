@@ -19,6 +19,9 @@ export function CodexAccounts({request,sessions}:{request:Request;sessions:Sessi
     lock(true);error('');
     try{
       const data=await request({action,slot,session,enabled:!pool?.auto});
+      if (!Array.isArray(data?.rows) || !data.pins || !Number.isInteger(data.active)) {
+        throw new Error('Invalid account response');
+      }
       setPool(data);
       if(pool?.login&&!data.login&&!data.rows.find(r=>r.slot===pool.login?.slot)?.ready)error('授权未完成，请重新添加。');
     }catch{error(action==='remove'?'请先切换默认账号和已绑定的会话。':'无法更新账号，请检查服务端版本或连接后重试。')}
@@ -37,9 +40,10 @@ export function CodexAccounts({request,sessions}:{request:Request;sessions:Sessi
       <button className={button} disabled={busy} onClick={()=>void act(pool?'refresh':'list')}>{busy?'更新中…':'刷新额度'}</button></div>
     {err&&<p role="alert" className="mt-2 text-xs text-err">{err}</p>}
     {pool&&<>
+      <p className="mt-3 text-xs text-ink-soft">{session?'只切换所选会话，下一次发送生效。':'这里只更改新会话。要切换旧对话，请在下方选中对应会话。'}</p>
       <select aria-label="切换范围" className="my-3 w-full rounded-lg border border-line bg-bg p-2" value={session} onChange={e=>{choose(e.target.value);confirmRemove(0)}}>
         <option value="">新会话的默认账号</option>
-        {sessions.filter(s=>s.engine==='codex'&&(!s.codexProviderId||s.codexProviderId==='openai')).map(s=><option key={s.id} value={s.id}>{s.title||s.id}</option>)}
+        {sessions.filter(s=>s.engine==='codex'&&(!s.codexProviderId||s.codexProviderId==='openai')).map(s=><option key={s.id} value={s.id}>{s.title||s.id} · {s.id.slice(0,8)} · {pool.pins[s.id] ? '账号 '+pool.pins[s.id] : '跟随默认'}</option>)}
       </select>
       {pool.rows.map(({slot,ready,quota})=><div key={slot} className="flex flex-wrap items-center justify-between gap-2 border-t border-line py-3">
         <div><strong>账号 {slot}</strong> {selected===slot&&ready&&<span className="text-xs text-accent">已选中</span>}
@@ -47,7 +51,7 @@ export function CodexAccounts({request,sessions}:{request:Request;sessions:Sessi
           '剩余 · 5 小时 '+(quota.short==null?'—':quota.short+'%')+' · 每周 '+(quota.week==null?'—':quota.week+'%')+' · '+new Date(quota.at).toLocaleTimeString():'已授权 · 点击刷新查看额度'}</div></div>
         <div className="flex gap-2">
         {!ready?<button className={button} disabled={!!pool.login||busy} onClick={()=>void act('login',slot)}>添加账号</button>:
-        selected!==slot&&<button className={button} disabled={busy} onClick={()=>void act('select',slot)}>切换</button>}
+        selected!==slot&&<button className={button} disabled={busy} onClick={()=>void act('select',slot)}>{session?'切换此会话':'设为默认'}</button>}
         {ready&&slot!==1&&slot!==pool.active&&<button className={button} disabled={busy} onClick={()=>{
           if(remove===slot){void act('remove',slot);confirmRemove(0)}else confirmRemove(slot);
         }}>{remove===slot?'确认移除登录':'移除'}</button>}

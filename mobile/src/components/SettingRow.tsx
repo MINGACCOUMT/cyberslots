@@ -49,7 +49,7 @@ export function SettingGroup({
 }): JSX.Element {
   return (
     <div
-      className={`divide-y divide-[color-mix(in_srgb,var(--line)_40%,transparent)] overflow-hidden rounded-2xl bg-bg-panel/75 ${className}`}
+      className={`preferences-group divide-y divide-[color-mix(in_srgb,var(--line)_40%,transparent)] overflow-hidden rounded-2xl bg-bg-panel/75 ${className}`}
     >
       {children}
     </div>

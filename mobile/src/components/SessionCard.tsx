@@ -456,7 +456,7 @@ export function SessionCard({
 
   return (
     /* 行高合拢壳：grid-template-rows 1fr→0fr，任意内容高度自适应 */
-    <div className={`collapsible session-collapsible ${collapsed ? '' : 'open'}`}>
+    <div data-current={location.hash.split('?')[0]==='#session/'+session.id || undefined} className={`collapsible session-collapsible ${collapsed ? '' : 'open'}`}>
       <div>
         <div
           ref={rootRef}

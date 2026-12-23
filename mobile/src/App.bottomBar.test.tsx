@@ -36,6 +36,20 @@ describe('App 移动端底部栏用量与设置常驻导航', () => {
     vi.restoreAllMocks();
   });
 
+  it('宽屏工作台显示常驻导航，手机不重复渲染会话列表', async () => {
+    const root = createRoot(container);
+    vi.stubGlobal('matchMedia', (query:string) => ({matches:query.includes('768px'),addEventListener(){},removeEventListener(){}}));
+    try {
+      await act(async()=>root.render(<App/>));
+      expect(container.querySelector('.desk-side .desk-tabs')).toBeTruthy();
+      expect(container.querySelector('.desk-welcome')).toBeTruthy();
+      expect(container.querySelectorAll('.desk-tabs')).toHaveLength(1);
+    } finally {
+      await act(async()=>root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('底部栏左下角常驻渲染用量与设置两颗按钮，用量位于设置左侧', async () => {
     const root = createRoot(container);
     await act(async () => {

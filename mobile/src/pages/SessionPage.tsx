@@ -124,6 +124,8 @@ import { useBackIntercept, useSessionSearchReturn } from './sessionSearchReturn'
 import { useMessageLightbox, useStableMessageKeys } from '../hooks/useMessageLightbox';
 import { SessionComposerFooter } from './session/SessionComposerFooter';
 import { SessionHeader } from './session/SessionHeader';
+import { DeskTools, useWideScreen } from '../components/WebDesk';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { SessionOverlays } from './session/SessionOverlays';
 import {
   EMPTY_ARR,
@@ -146,6 +148,7 @@ import { useSessionActivity } from '../hooks/useSessionActivity';
 
 export default function SessionPage({ sessionId, archivedView = false }: { sessionId: string; archivedView?: boolean }): JSX.Element {
   const t = useT();
+  const wide = useWideScreen();
   const locale = useI18nStore((s) => s.locale);
   const isZh = locale === 'zh';
   const sessionActivity = useSessionActivity(sessionId);
@@ -609,6 +612,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
     editQueuedItem,
     steerQueuedItem,
     cancelQueuedItem,
+    sendTrust,
   } = useSessionSendAndQueue({
     sessionId,
     session,
@@ -1928,7 +1932,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   const usedReactKeys = new Set<string>();
 
   return (
-    <div className="flex h-full flex-col">
+    <><div className="desk-chat flex h-full flex-col">
       <SessionHeader
         session={session}
         dshModeLabel={dshModeLabel}
@@ -2328,6 +2332,16 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       />
 
       <Lightbox {...lightboxProps} />
+      <ConfirmDialog
+        open={!!sendTrust}
+        title={t('trustAskTitle')}
+        message={t('trustAskBody')}
+        confirmLabel={t('trustContinue')}
+        onClose={() => sendTrust?.answer(false)}
+        onConfirm={() => sendTrust?.answer(true)}
+      >
+        <div className="break-all font-mono text-sm">{sendTrust?.engine} · {sendTrust?.cwd}</div>
+      </ConfirmDialog>
       <SessionOverlays
         sessionId={sessionId}
         session={session}
@@ -2524,5 +2538,10 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
         onOpenFileRef={canOpenFileRef}
       />
     </div>
+    {wide && session && !effectiveArchivedView && <DeskTools key={sessionId} id={sessionId}
+      folder={session.chatMode==='work'?session.cwd || '':''} model={session.modelId || session.engine}
+      state={session.status} changes={changes} files={()=>void openFilesSheet()} diff={()=>void openChangesSheet()}
+      terminal={()=>setShowTerm(true)} usage={()=>document.querySelector<HTMLButtonElement>('[data-desk-usage]')?.click()}/>}
+    </>
   );
 }

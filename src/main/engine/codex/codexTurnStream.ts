@@ -100,6 +100,7 @@ export interface CodexTurnStreamHost {
 export class CodexTurnStream {
   lastTurnUsage: UsageInfo | undefined;
   latestTotalUsage: CumulativeUsageSnapshot | undefined;
+  private quotaNoticeTurn?: number;
   private readonly blockedRetries = new BlockedRetryTurnGuard();
   turnUsageBaseline: CumulativeUsageSnapshot | undefined;
   turnApiCalls = 0;
@@ -175,6 +176,7 @@ export class CodexTurnStream {
 
   resetOnExit(): void {
     this.bgTurns.clear();
+    this.quotaNoticeTurn = undefined;
     this.blockedRetries.clear();
     this.backgroundCodexTurnId = '';
     this.backgroundLocalTurnId = 0;
@@ -611,7 +613,10 @@ export class CodexTurnStream {
     }
     const promptTurnId = this.host.turnSettlement.activeTurn?.turnId ?? turnId;
     const blockedAbort = this.blockedRetries.consume(promptTurnId);
-    if (status === 'failed' && error && !blockedAbort) {
+    const notified = this.quotaNoticeTurn === promptTurnId;
+    this.quotaNoticeTurn = undefined;
+    const quotaFailure = status === 'failed' && (notified || error?.code === 'usageLimitExceeded' || /you.ve hit your usage limit|usage_limit_reached/i.test(error?.message ?? ''));
+    if (status === 'failed' && error && !blockedAbort && !notified) {
       this.host.kernel.applyIntent({
         kind: 'error',
         turnId: promptTurnId,
@@ -645,7 +650,7 @@ export class CodexTurnStream {
       kind: 'turn.settlement',
       op: 'turn-finished',
       turnId: promptTurnId,
-      stopReason: blockedAbort ? 'error' : status === 'completed' ? 'end_turn' : status,
+      stopReason: blockedAbort || quotaFailure ? 'error' : status === 'completed' ? 'end_turn' : status,
       usage: this.subagents.mergeSubagentUsage(usage, promptTurnId),
       durationMs: this.turnDurationMs(durationMs),
       ...(apiDurationMs !== undefined && apiDurationMs > 0 ? { apiDurationMs } : {}),
@@ -703,6 +708,10 @@ export class CodexTurnStream {
         },
       });
       return;
+    }
+    if (n.code === 'usageLimitExceeded' || /you.ve hit your usage limit|usage_limit_reached/i.test(n.message)) {
+      if (this.quotaNoticeTurn === n.turnId) return;
+      this.quotaNoticeTurn = n.turnId;
     }
     this.host.kernel.applyIntent({
       kind: 'error',

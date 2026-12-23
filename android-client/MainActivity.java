@@ -16,7 +16,9 @@ public class MainActivity extends Activity {
     ValueCallback<Uri[]> files;
     public void onCreate(Bundle state){
         super.onCreate(state);
+        Ota ota=new Ota(this);
         w=new WebView(this);
+        w.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         setContentView(w);
 
         WebSettings s=w.getSettings();
@@ -46,7 +48,7 @@ public class MainActivity extends Activity {
                 String mime=ext.equals("js")?"application/javascript":ext.equals("css")?"text/css":MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
                 try{
                     if(path.contains(".."))throw new IOException();
-                    return new WebResourceResponse(mime,"utf-8",getAssets().open(path));
+                    return new WebResourceResponse(mime,"utf-8",ota.open(path));
                 }catch(IOException ex){return new WebResourceResponse("text/plain","utf-8",404,"Missing",null,null);}
             }
         });
@@ -67,6 +69,15 @@ public class MainActivity extends Activity {
             }
         });
         w.loadUrl(LOCAL);
+        if(ota.archive!=null) w.postDelayed(()->{
+            if(isDestroyed())return;
+            w.evaluateJavascript("!!document.querySelector('#root > *')",result->{
+                if(isDestroyed())return;
+                if("true".equals(result))ota.ready();
+                else {ota.reject();recreate();}
+            });
+        },12000);
+        Ota.start(this);
     }
     void finishCamera(boolean ok){
         if(camera==null)return;

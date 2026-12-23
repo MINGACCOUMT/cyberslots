@@ -56,7 +56,8 @@ const quotas=new Map<number,Quota>();
 export function rotateCodex(id:string){
   const c=read(), current=known.get(id);
   if(!c.auto||!current||current!==c.pins[id])return false;
-  const next=[...slots.slice(current),...slots.slice(0,current-1)].find(n=>{
+  const next=[c.active,...slots.slice(current),...slots.slice(0,current-1)].find(n=>{
+    if(n===current)return false;
     const q=quotas.get(n);
     return ready(n)&&(!q||Date.now()-q.at>300000||(q.short!==0&&q.week!==0));
   });

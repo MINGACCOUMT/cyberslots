@@ -141,6 +141,28 @@ describe('F8 · 移动端队列发送/引导失败恢复守卫', () => {
     return { getApi: () => api };
   }
 
+  it.each([false, true])('4030 workspace trust, approve=%s', async (approve) => {
+    useRemoteStore.setState({ sessions: [{ id: 'trust', engine: 'codex', status: 'idle', cwd: '/w' } as never], queues: {} });
+    const { getApi } = mountQueueHarness('trust');
+    const attempts: unknown[] = [];
+    callMock.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'session.send') {
+        attempts.push(params);
+        if (attempts.length === 1) throw new RpcError(4030, 'workspace_untrusted', { engine: 'codex', cwd: '/w' });
+        return { accepted: true };
+      }
+      return {};
+    });
+    let result!: ReturnType<UseSessionSendAndQueueResult['doSend']>;
+    await act(async () => { result = getApi().doSend('continue'); });
+    expect(getApi().sendTrust?.cwd).toBe('/w');
+    await act(async () => { getApi().sendTrust?.answer(approve); await result; });
+    expect((await result).ok).toBe(approve);
+    expect(attempts.length).toBe(approve ? 2 : 1);
+    if (approve) expect(attempts[1]).toEqual(attempts[0]);
+    expect(callMock.mock.calls.filter(c => c[0] === 'trust.confirm')).toHaveLength(approve ? 1 : 0);
+  });
+
   it('4005 兜底发送期间用户删除本机项或会话被关闭/归档，均不再复活到 queues', async () => {
     useRemoteStore.setState({
       sessions: [{ id: 's-q', engine: 'codex', status: 'running', title: 'Q', cwd: '/w', createdAt: 1, updatedAt: 1 } as never],

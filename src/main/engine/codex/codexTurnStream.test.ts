@@ -302,6 +302,16 @@ describe('CodexTurnStream', () => {
     }
   });
 
+  it('deduplicates quota notification and failed settlement, routing to one retry decision', () => {
+    const q = createFixture({});
+    const error = { message: 'You’ve hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' };
+    q.stream.onNotification('turn/started', { turn: { id: 'codex-t1' } });
+    q.stream.onNotification('error', { turnId: 'codex-t1', willRetry: false, error });
+    q.stream.onNotification('turn/completed', { turn: { id: 'codex-t1', status: 'failed', error } });
+    expect(q.events.filter(e => e.type === 'error')).toHaveLength(1);
+    expect(q.events.find(e => e.type === 'turn.ended')).toMatchObject({ stopReason: 'error' });
+  });
+
   it('aborts blocked retries once for hard quota and 429 never policy and settles turn as error', () => {
     const abortQuota = vi.fn();
     const q = createFixture({ getRateLimitPolicy: () => 'delay', abortBlockedRetry: abortQuota });

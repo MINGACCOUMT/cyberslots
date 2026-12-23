@@ -127,6 +127,24 @@ describe('HomePage 折叠组左侧图标天体星轨动效 (PlanetOrbit)', () =>
     });
   };
 
+  it('分类隔离项目与聊天，工作区显示无会话的目录', async () => {
+    useRemoteStore.setState({ sessions: [
+      makeSession('pr','项目任务','/src/alpha'),
+      makeSession('ch','普通问答','/scratch',{chatMode:'chat'}),
+    ] });
+    await render();
+    const tabs = host.querySelectorAll('.desk-tabs button');
+    await click(tabs[1]);
+    expect(headerByLabel('workspace')).toBeTruthy();
+    expect(headerByLabel('alpha')).toBeFalsy();
+    await click(tabs[2]);
+    expect(headerByLabel('alpha')).toBeTruthy();
+    expect(host.textContent).not.toContain('普通问答');
+    await click(tabs[3]);
+    expect(headerByLabel('alpha')).toBeFalsy();
+    expect(host.textContent).toContain('普通问答');
+  });
+
   it('空闲状态下折叠：左侧图标不挂载星轨动效', async () => {
     useRemoteStore.setState({
       sessions: [makeSession('s1', '任务一', 'D:\\projects\\alpha')],

@@ -118,7 +118,9 @@ export interface UseSessionSendAndQueueParams {
   effort?: string;
 }
 
+type SendTrust = { cwd: string; engine: string; answer: (value: boolean) => void };
 export interface UseSessionSendAndQueueResult {
+  sendTrust: SendTrust | null;
   sending: boolean;
   enqueuing: boolean;
   queueBusy: boolean;
@@ -220,6 +222,9 @@ export function useSessionSendAndQueue({
   const localRetryRef = useRef(new Map<string, { attempts: number; nextAt: number }>());
   /** 用户主动删除的队列项 id：防止已删除项在在途 RPC 失败回包时被 resurrect 回队列。 */
   const deletedQueueIdsRef = useRef(new Set<string>());
+  const [sendTrust, setSendTrust] = useState<SendTrust | null>(null);
+  const trustRef = useRef<SendTrust | null>(null);
+  useEffect(() => () => trustRef.current?.answer(false), [sessionId]);
   const activeSessionIdRef = useRef(sessionId);
   activeSessionIdRef.current = sessionId;
   const setSendingFor = useCallback((sid: string, active: boolean): void => {
@@ -522,7 +527,7 @@ export function useSessionSendAndQueue({
     }
     let expectId: string = localId;
     try {
-      const r = await client.call<{ accepted: true; messageId?: string }>(
+      const deliver = () => client.call<{ accepted: true; messageId?: string }>(
         'session.send',
         {
           sessionId: reqSessionId,
@@ -536,6 +541,31 @@ export function useSessionSendAndQueue({
         },
         sendTimeoutMs(attachments, 15_000, text),
       );
+      const r = await deliver().catch(async (err: unknown) => {
+        if (!(err instanceof RpcError) || err.code !== 4030 || silentError ||
+            activeSessionIdRef.current !== reqSessionId || trustRef.current) throw err;
+        const data = err.data as { cwd?: unknown; engine?: unknown } | undefined;
+        if (typeof data?.cwd !== 'string' || !data.cwd || typeof data.engine !== 'string') throw err;
+        const { cwd, engine } = data;
+        const approved = await new Promise<boolean>((resolve) => {
+          const prompt: SendTrust = { cwd, engine, answer(value) {
+            if (trustRef.current !== prompt) return;
+            trustRef.current = null;
+            setSendTrust(null);
+            resolve(value);
+          } };
+          trustRef.current = prompt;
+          setSendTrust(prompt);
+        });
+        if (!approved || activeSessionIdRef.current !== reqSessionId) throw new RpcError(4030, 'trust_cancelled');
+        try {
+          await client.call('trust.confirm', { engine, cwd }, 30_000);
+        } catch {
+          throw new RpcError(4030, 'trust_failed');
+        }
+        if (activeSessionIdRef.current !== reqSessionId) throw new RpcError(4030, 'trust_cancelled');
+        return deliver();
+      });
       expectId = r.messageId ?? localId;
       if (activeSessionIdRef.current === reqSessionId) {
         if (optimistic && expectId !== localId) noteIdAlias?.(localId, expectId);
@@ -573,7 +603,10 @@ export function useSessionSendAndQueue({
       }
       const code = err instanceof RpcError ? err.code : undefined;
       if (!silentError) {
-        if (code === 4003) showToast(t('sessionClosed'));
+        if (code === 4030 && err instanceof RpcError) {
+          if (err.message === 'trust_failed') showToast(t('trustFailed'));
+          else if (err.message !== 'trust_cancelled') showToast(isZh ? '当前会话无发送权限，请检查目录信任或只读状态' : 'Check workspace trust or read-only status');
+        } else if (code === 4003) showToast(t('sessionClosed'));
         else if (code === -32602 && err instanceof RpcError && err.message.includes('file_attachment')) {
           const bad = (err as { data?: { path?: unknown } }).data?.path;
           const shown = typeof bad === 'string' && bad ? bad : (files?.[0] ?? '');
@@ -1344,6 +1377,7 @@ export function useSessionSendAndQueue({
   };
 
   return {
+    sendTrust,
     sending,
     enqueuing,
     queueBusy,

@@ -760,7 +760,12 @@ export default function HomePage(): JSX.Element {
   );
   // 「仅看待合流」：只留有待合流（merging / ahead>0 / dirty 未提交改动）的
   // worktree 会话；快照缺失（null）/会话无条目一律滤掉（视为无待合流）。
-  const filtered = useMemo(
+  const [category, setCategory] = useState<'all'|'workspace'|'project'|'chat'>('all');
+  const categoryIds = useMemo(() => category === 'all' ? null :
+    new Set(groupSessions(visible,workspaces,sortKey,t('groupChatLabel'),undefined,sortData)
+      .filter(g=>g.kind===category).flatMap(g=>g.sessions.map(s=>s.id))),
+    [category,visible,workspaces,sortKey,sortData,t]);
+  const candidates = useMemo(
     () =>
       pendingOnly
         ? visible.filter((s) => {
@@ -771,6 +776,7 @@ export default function HomePage(): JSX.Element {
     [visible, pendingOnly, pendingMerge],
   );
   // 置顶对话独立成首页顶部区块，不参与项目/聊天分组。
+  const filtered = useMemo(()=>categoryIds ? candidates.filter(s=>categoryIds.has(s.id)) : candidates,[categoryIds,candidates]);
   const pinnedSessions = useMemo(() => filtered.filter((s) => s.pinned), [filtered]);
   const regularSessions = useMemo(() => filtered.filter((s) => !s.pinned), [filtered]);
   const groups = useMemo(
@@ -781,11 +787,11 @@ export default function HomePage(): JSX.Element {
             workspaces,
             sortKey,
             t('groupChatLabel'),
-            hideEmptyGroups ? undefined : treeUniverse,
+            (hideEmptyGroups && category !== "workspace") || pendingOnly ? undefined : treeUniverse,
             sortData,
-          )
+          ).filter(g=>category==="all" || g.kind===category)
         : [],
-    [regularSessions, workspaces, groupByProject, sortKey, isZh, hideEmptyGroups, treeUniverse, sortData],
+    [category, pendingOnly, regularSessions, workspaces, groupByProject, sortKey, isZh, hideEmptyGroups, treeUniverse, sortData],
   );
   // 工作区设置窗的数据源：该工作区下的**全部**会话（含置顶）——不能只看渲染出的
   // 组（`groups` 由非置顶会话构成，置顶成员会被漏掉）。
@@ -877,6 +883,13 @@ export default function HomePage(): JSX.Element {
       }
       // mobile lib 止步 ES2022、无 Promise.withResolvers —— 经典 new Promise 写法，勿升级回去。
       const minSpin = new Promise<void>((resolve) => setTimeout(resolve, 600));
+      // Only an explicit refresh requests a PC handoff. Normal list reads stay local.
+      const pc = await client.call<{ state: string; count: number }>('session.pcHandoff', {}, 14000).catch(() => null);
+      if (pc) {
+        if (pc.state === 'ok') showToast(isZh ? (pc.count ? '已同步电脑对话 · 新增 ' + pc.count + ' 条' : '电脑对话已是最新') : 'PC messages added: ' + pc.count);
+        else if (pc.state === 'busy') showToast(isZh ? '会话正忙，稍后再同步' : 'Session busy, try again later');
+        else showToast(isZh ? '电脑同步暂不可用，已保留上次记录' : 'PC sync unavailable, keeping previous history');
+      }
       const [listRes] = await Promise.allSettled([
         refreshAll('manual'),
         client.pingOnce().catch(() => undefined),
@@ -942,6 +955,12 @@ export default function HomePage(): JSX.Element {
           </button>
         </div>
       </div>
+      <div className="desk-tabs">
+        {(['all','workspace','project','chat'] as const).map((k,i)=><button key={k} aria-pressed={category===k}
+          onClick={()=>{setCategory(k); if(k!=='all')setGroupByProject(true); if(listRef.current)listRef.current.scrollTop=0;}}>
+          {(isZh?['全部','工作区','项目','聊天']:['All','Workspaces','Projects','Chats'])[i]}
+        </button>)}
+      </div>
 {/* 内容区：key=tab 重挂播 view-enter（轻微上浮淡入）；手动切 tab 滚动位置
     随分区重置，但离开首页再回来会恢复离开前的 tab 与滚动位置。
     滚动条：触屏无 hover，全局桌面口径的 4px 滑块会**常驻显形**（契约 357），故显式挂
@@ -968,8 +987,8 @@ export default function HomePage(): JSX.Element {
         {!sessionsLoaded ? (
             /* 连接建立中/列表未同步：等待态或 8s 恢复卡（见 ConnectionRecoveryCard） */
             <HomeConnectState />
-          ) : filtered.length === 0 && approvals.length === 0 && visibleHomeRaces.length === 0 && selectInterruptedCronRuns(cronRuns).length === 0 ? (
-            <Empty text={t('noSessions')} />
+          ) : filtered.length === 0 && groups.length === 0 && approvals.length === 0 && visibleHomeRaces.length === 0 && selectInterruptedCronRuns(cronRuns).length === 0 ? (
+            <Empty text={category==='project' && !pendingOnly ? (isZh?'暂无独立项目。在新建对话中选择单个目录即可添加。':'Choose a folder in New chat to add a project.') : t('noSessions')} />
           ) : (
             <>
               {/* 活跃/待处理赛马专属条：单场直达，多场默认聚合收起、点击原地展开，均支持左滑隐藏，签名机制保障新进展自愈重现。 */}
@@ -1097,7 +1116,7 @@ export default function HomePage(): JSX.Element {
                             ? { kind: 'chat', name: g.label }
                             : null;
                     return (
-                      <PositionGroupHeader
+                      <div className="desk-group"><div className="min-w-0 flex-1"><PositionGroupHeader
                         group={g}
                         collapsed={Boolean(collapsedGroups[g.key])}
                         onToggle={() => {
@@ -1117,7 +1136,8 @@ export default function HomePage(): JSX.Element {
                         onNewChat={actionTarget ? () => openGroupNewChat(actionTarget) : undefined}
                         swipeOpen={activeSwipeId === swipeKey}
                         onSwipeOpenChange={(open) => setActiveSwipeId(open ? swipeKey : null)}
-                      />
+                      /></div>
+                      {actionTarget && <button className="desk-add" title={t('newChat')} aria-label={t('newChat')+' '+g.label} onClick={()=>openGroupNewChat(actionTarget)}>+</button>}</div>
                     );
                   })()}
                   <CollapsibleGroup open={!collapsedGroups[g.key]}>
@@ -1162,7 +1182,7 @@ export default function HomePage(): JSX.Element {
 {/* 首页会话浮动中控坞：搜索 + 筛选 + ✦新建对话，一体式磨砂玻璃胶囊 */}
 {fab.mounted && (
   <div
-    className={`fixed bottom-[84px] right-4 z-30 flex items-center rounded-full p-1 transition-transform duration-150 ${fab.leaving ? 'fab-out' : 'fab-in'}`}
+    className={`desk-dock fixed bottom-[84px] right-4 z-30 flex items-center rounded-full p-1 transition-transform duration-150 ${fab.leaving ? 'fab-out' : 'fab-in'}`}
     style={{
       background: 'color-mix(in srgb, var(--bg-panel) 92%, transparent)',
       backdropFilter: 'blur(12px)',
@@ -1177,7 +1197,7 @@ export default function HomePage(): JSX.Element {
       onClick={toggleSearch}
       aria-label={t('searchSessions')}
       aria-expanded={searchOpen}
-      className="flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90"
+      className="desk-search flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90"
       style={{
         background: searchOpen ? 'var(--accent-soft)' : 'transparent',
         color: searchOpen ? 'var(--accent)' : 'var(--ink-soft)',
@@ -1215,7 +1235,7 @@ export default function HomePage(): JSX.Element {
     <button
       onClick={openCreate}
       aria-label={t('newChat')}
-      className="flex h-9 w-9 items-center justify-center rounded-full text-white transition-transform active:scale-90"
+      className="desk-create flex h-9 w-9 items-center justify-center rounded-full text-white transition-transform active:scale-90"
       style={{
         background: 'var(--accent)',
         boxShadow: '0 2px 8px color-mix(in srgb, var(--accent) 36%, transparent)',

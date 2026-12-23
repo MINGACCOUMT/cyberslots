@@ -352,7 +352,7 @@ export class SessionRetryRouter {
         message: '',
       };
       const quota = event.quotaExhausted === true || err.quotaExhausted === true;
-      if (s.meta.engine==='codex' && event.stopReason==='error' && (quota || /you.ve hit your usage limit|usage_limit_reached|usageLimitExceeded/i.test(err.message))) {
+      if (s.meta.engine==='codex' && event.stopReason==='error' && (quota || err.code === 'usageLimitExceeded' || /you.ve hit your usage limit|usage_limit_reached|usageLimitExceeded/i.test(err.message))) {
         if (!pending && !event.backgroundPending && rotateCodex(sessionId)) {
           this.startTurnRetry(sessionId,event.turnId,{...err,retryMaxAttempts:1,retryDelayMs:1500,retryDisplayText:'额度已用完，切换账号继续一次'});
         } else if(pending) this.retryAttemptFailed(sessionId,err,false);

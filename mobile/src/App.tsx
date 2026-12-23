@@ -1,5 +1,7 @@
 /** App —— hash 路由：#pair / #home / #archive / #session/:id[?archive=1] / #settings（规格 §5.1）。 */
 
+import { WebWelcome, useWideScreen } from './components/WebDesk';
+import './styles/desk.css';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleGauge, Settings } from 'lucide-react';
 
@@ -225,7 +227,19 @@ export default function App(): JSX.Element {
       body = <PairPage />;
   }
 
-  const showBottomNav = route.page === 'home';
+  const wide = useWideScreen();
+  const desk = wide && route.page !== 'pair';
+  const showBottomNav = desk || route.page === 'home';
+  useEffect(() => {
+    if (!desk) return;
+    const key = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k' || document.querySelector('[aria-modal=true]')) return;
+      e.preventDefault();
+      document.querySelector<HTMLButtonElement>('.desk-search')?.click();
+    };
+    window.addEventListener('keydown',key);
+    return () => window.removeEventListener('keydown',key);
+  }, [desk]);
   // 底部导航进/离场状态机：离开 home 先播滑出再卸载（防硬切）
   const navBar = useEnterLeave(showBottomNav, 200);
   // Toast 进/离场状态机：2.5s 定时清空后先播 pop-out 再卸载；离场期用
@@ -238,17 +252,27 @@ export default function App(): JSX.Element {
     // 与 iOS 刘海会把页面铺到状态栏之下，此处只让内容避开状态栏、其下保留主题底色，
     // 与底部导航的 env(safe-area-inset-bottom) 对称；非边到边环境下该值为 0，行为不变。
     <div
-      className="flex h-full flex-col"
+      className={desk ? "web-desk" : "flex h-full flex-col"}
       data-mode={effectiveTheme}
       style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
     >
       {/* 页面级切换：进入更深层页（首页→会话/设置）播 page-push 自右推入；
           回首页保持纯 opacity 的 page-in（首页有固定 FAB，transform 动画期会劫持其定位基准）。
           key=page 换页重挂重播；session→session 不换 key 不重播 */}
-      <div key={route.page} className={`min-h-0 flex-1 h-full ${route.page === 'session' || route.page === 'race' || route.page === 'settings' || route.page === 'archive' ? 'page-push' : 'page-in'}`}>
+      {desk && <div className="desk-side">
+        <HomePage />
+        <div className="desk-grip" role="separator" aria-orientation="vertical"
+          onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={e=>{
+            if(e.currentTarget.hasPointerCapture(e.pointerId))
+              document.documentElement.style.setProperty('--desk-side',Math.max(272,Math.min(420,e.clientX))+'px');
+          }}
+          onDoubleClick={()=>document.documentElement.style.removeProperty('--desk-side')}/>
+      </div>}
+      <div key={route.page} className={`desk-main min-h-0 flex-1 h-full ${route.page === 'session' || route.page === 'race' || route.page === 'settings' || route.page === 'archive' ? 'page-push' : 'page-in'}`}>
         {/* 懒加载 chunk 首次拉取期的面板级等待：品牌动效兜底（见品牌 loading 规范 Lv2） */}
         <Suspense fallback={<div className="flex h-full items-center justify-center"><BrandHero size={48} /></div>}>
-          {body}
+          {desk && route.page === 'home' ? <WebWelcome /> : body}
         </Suspense>
       </div>
 
@@ -264,7 +288,7 @@ export default function App(): JSX.Element {
           纯毛玻璃底栏，不画顶部分隔线（冷启动时会被看成多余横线） */}
       {navBar.mounted && (
         <div
-          className={`flex items-center justify-between px-4 pt-2 ${navBar.leaving ? 'navbar-out' : 'navbar-in'}`}
+          className={`desk-nav flex items-center justify-between px-4 pt-2 ${navBar.leaving ? 'navbar-out' : 'navbar-in'}`}
           style={{
             background: 'color-mix(in srgb, var(--bg) 85%, transparent)',
             backdropFilter: 'blur(20px)',
@@ -289,7 +313,7 @@ export default function App(): JSX.Element {
                 border: '1px solid color-mix(in srgb, var(--line) 30%, transparent)',
               }}
               aria-label={t('tabUsage')}
-              aria-expanded={usageOpen}
+              data-desk-usage="" aria-expanded={usageOpen}
               title={t('tabUsage')}
             >
               <CircleGauge size={15} className="shrink-0" />
