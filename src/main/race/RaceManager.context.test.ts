@@ -10,6 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: () => state.dir }, BrowserWindow: c
 vi.mock('../log/logger', () => ({ log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import { RaceManager } from './RaceManager';
+import { forgeDeliveryGuide, forgeStageGuide } from './forgeDelivery';
 import { RaceNotDeliveredError, shouldRetryTurnError } from './raceChainError';
 import type { SessionCreateRequest } from '@shared/ipc';
 import type { RaceContextSnapshot } from '@shared/raceContext';
@@ -298,5 +299,23 @@ describe('RaceManager · 冻结历史接线', () => {
     expect(msg).not.toContain('仍未通过审计');
     expect(msg).not.toContain('without passing audit');
     expect(msg).toMatch(/赛马已停止|Race stopped/);
+  });
+});
+
+describe('Forge race delivery', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it('keeps standalone hosts unchanged', () => {
+    vi.stubEnv('CYBERSLOTS_FORGE_RACES', '0');
+    expect(forgeStageGuide()).toBe('');
+    expect(forgeDeliveryGuide('abc', 1, 'delivered', true)).toBe('');
+  });
+  it('requests preview and one-time approval only after genuine audit success', () => {
+    vi.stubEnv('CYBERSLOTS_FORGE_RACES', '1');
+    expect(forgeStageGuide()).toContain('APK');
+    for (const outcome of ['aborted', 'undelivered', 'overridden'] as const) {
+      expect(forgeDeliveryGuide('abc', 1, outcome, true)).toBe('');
+    }
+    expect(forgeDeliveryGuide('abc', 1, 'delivered', false)).toBe('');
+    expect(forgeDeliveryGuide('abc', 1, 'delivered', true)).toMatch(/abc.*1[\s\S]+race_changes[\s\S]+race_to_forge/);
   });
 });
