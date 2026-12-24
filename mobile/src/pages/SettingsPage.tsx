@@ -76,6 +76,7 @@ import type { EngineId, EngineInfo, PublicSettings, PublicSettingsPatch, PublicS
 import { useHaptic, haptics } from '../hooks/useHaptic';
 import { copyText } from '../services/clipboard';
 import { ComposerLayoutSettings } from '../components/settings/ComposerLayoutSettings';
+import { Extensions } from '../components/settings/Extensions';
 import { PromptsSettings } from '../components/settings/PromptsSettings';
 import { readMobileComposerLayout } from './session/useSessionComposerLayout';
 
@@ -1486,6 +1487,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
               </SettingGroup>
             </Section>
 
+            <Extensions />
             <PromptsSettings onToast={showToast} />
 
             <XAgentSettings commit={commit} />

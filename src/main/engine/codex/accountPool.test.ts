@@ -56,5 +56,5 @@ it('rejects invalid inputs and protects default and pinned accounts',async()=>{
   await send('select',2,'pinned');
   await expect(send('remove',2)).rejects.toThrow();
   await send('select',1,'pinned');
-  expect((await send('remove',2)).rows[1].ready).toBe(false);
+  expect((await send('remove',2)).rows[1]?.ready).toBe(false);
 });
