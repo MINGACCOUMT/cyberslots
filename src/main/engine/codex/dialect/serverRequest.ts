@@ -17,6 +17,7 @@ export interface CodexDecodedQuestionItem {
 }
 
 export type CodexDecodedServerRequest =
+  | { readonly kind: 'mcp'; readonly title?: string; readonly threadId: string; readonly method: string }
   | {
       readonly kind: 'approval';
       readonly approvalKind: 'commandExecution' | 'fileChange';
@@ -59,6 +60,22 @@ export function decodeCodexServerRequest(
     census,
     emitSafeIgnoreIssue: false,
   });
+
+  if (method === 'mcpServer/elicitation/request') {
+    const meta = asRecord(params._meta);
+    const schema = asRecord(params.requestedSchema);
+    const tool = meta?.tool_name;
+    const args = asRecord(meta?.tool_params);
+    const valid = params.serverName === 'forge' && params.mode === 'form' && schema?.type === 'object'
+      && Object.keys(asRecord(schema.properties) ?? {}).length === 0 && meta?.codex_approval_kind === 'mcp_tool_call'
+      && typeof tool === 'string' && /^(forge_[a-z_]+|race_to_forge)$/.test(tool);
+    const details = ['project', 'alias', 'env', 'id', 'number', 'branch', 'base', 'sha', 'title']
+      .map((key) => args?.[key]).filter((v) => typeof v === 'string' || typeof v === 'number')
+      .map((v) => String(v).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 160));
+    if (Array.isArray(args?.paths)) details.push(String(args.paths.length) + ' files');
+    const title = valid ? ['Forge', tool, ...details].join(' · ') : undefined;
+    return { result: classification.result, request: { kind: 'mcp', title, method, threadId: String(params.threadId ?? '') } };
+  }
 
   if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
     const approvalKind = method.startsWith('item/commandExecution') ? 'commandExecution' : 'fileChange';

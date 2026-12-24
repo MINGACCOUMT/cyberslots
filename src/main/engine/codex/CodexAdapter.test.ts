@@ -412,7 +412,10 @@ describe('CodexAdapter 子代理用量并入与级联中断', () => {
 describe('resolvePolicies（权限档 × plan 开关 → approvalPolicy × sandbox）', () => {
   it('plan 关闭：sandbox 随档位（workspace-write / danger-full-access）', () => {
     expect(resolvePolicies('default', false)).toEqual({ approvalPolicy: 'on-request', sandbox: 'workspace-write' });
-    expect(resolvePolicies('auto', false)).toEqual({ approvalPolicy: 'never', sandbox: 'workspace-write' });
+    expect(resolvePolicies('auto', false)).toEqual({
+      approvalPolicy: { granular: { mcp_elicitations: true, rules: false, sandbox_approval: false, request_permissions: false, skill_approval: false } },
+      sandbox: 'workspace-write',
+    });
     expect(resolvePolicies('yolo', false)).toEqual({ approvalPolicy: 'never', sandbox: 'danger-full-access' });
   });
 

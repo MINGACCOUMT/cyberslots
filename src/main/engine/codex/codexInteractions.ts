@@ -153,6 +153,14 @@ export class CodexInteractions {
   handleDecodedServerRequest(req: CodexDecodedServerRequest, rpcRequestId?: number | string): Promise<unknown> {
     this.host.feedWatchdog();
     const rpcKey = rpcRequestId == null ? '' : String(rpcRequestId);
+    if (req.kind === 'mcp') {
+      if (!req.title || this.host.isReadOnly?.() || this.host.isUnattended()) {
+        return Promise.resolve({ action: 'decline' });
+      }
+      return this.enqueueApproval(randomUUID(), rpcKey, this.host.subagentTagForThread(req.threadId) + req.title,
+        undefined, (resolve) => (decision) => resolve(decision === 'accept'
+          ? { action: 'accept', content: {} } : { action: 'decline' }), true);
+    }
     if (req.kind === 'approval') {
       if (this.host.isReadOnly?.() === true) {
         log.warn('session', 'read-only tool request denied', {
@@ -266,12 +274,14 @@ export class CodexInteractions {
     title: string,
     itemId: unknown,
     wrapResolve: (resolve: (result: unknown) => void) => (decision: string) => void,
+    onceOnly = false,
   ): Promise<unknown> {
     const options: PermissionOptionView[] = [
       { optionId: 'accept', name: L('允许一次', 'Allow once'), kind: 'allow_once' },
       { optionId: 'acceptForSession', name: L('本会话总是允许', 'Always allow in this session'), kind: 'allow_always' },
       { optionId: 'decline', name: L('拒绝', 'Reject'), kind: 'reject_once' },
     ];
+    if (onceOnly) options.splice(1, 1);
     const busyKey = `approval:${requestId}`;
     this.host.busyAdd(busyKey);
     if (rpcKey) this.rpcRequestIds.set(rpcKey, requestId);

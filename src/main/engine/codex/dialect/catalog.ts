@@ -115,6 +115,7 @@ export const CODEX_SERVER_REQUEST_CATALOG = defineDialectCatalog({
   engine: 'codex',
   detailPrefix: 'serverRequest:',
   handled: {
+    'mcpServer/elicitation/request': 'handles single-use Forge tool confirmations',
     'item/commandExecution/requestApproval': 'enqueues command execution approval prompt',
     'item/fileChange/requestApproval': 'enqueues file write approval prompt',
     'item/permissions/requestApproval': 'enqueues additional permissions approval prompt',
