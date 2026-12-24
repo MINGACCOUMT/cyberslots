@@ -4,6 +4,7 @@ import { codexAccounts } from '../engine/codex/accountPool';
  */
 
 import { hostManagement } from './hostManagement';
+import { market } from './market';
 import { extensions } from './extensionManager';
 import { cliAccounts } from '../providers/cliAccounts';
 import type { EngineInfo, RemoteEngineSettingsCatalog } from '@shared/remote';
@@ -55,6 +56,7 @@ export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
     'usage.ompQuota': (params) => queryOmpQuota(params.force === true),
     'codex.accounts': params => codexAccounts(params),
     'engine.management': params => hostManagement(host.deps, params),
+    'engine.market': params => market(host.deps, params),
     'engine.extensions': params => extensions(host.deps, params),
     'engine.cliAccounts': params => cliAccounts(params),
     'antigravity.accounts': accountRpc('antigravity.accounts'),

@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { MCP_ENGINE_IDS, SKILL_TARGET_IDS } from '@shared/extensionRegistry';
 import { SettingGroup, SettingRow, Toggle } from '../SettingRow';
 import { Segmented } from '../Segmented';
+import { Market } from './Market';
 import { readBundle } from './skillBundle';
 import { client } from '../../store/remoteStore';
 
 type Item = {id:string; name:string; description:string; status:string; engines:Record<string,boolean>; tools?:number};
 type Snapshot = {plugins?:{name:string;slot:number;enabled:boolean}[];skills:Item[]; mcp:Item[]; discovered:{name:string;engine:string}[]; skillOn:boolean; mcpOn:boolean};
 const button='cursor-pointer rounded-xl bg-bg-panel px-3 py-2 text-[13px] font-medium text-ink disabled:opacity-50';
-const tabs=[{id:'skills',label:'Skills'},{id:'plugins',label:'插件'},{id:'mcp',label:'MCP'}];
+const tabs=[{id:'skills',label:'Skills'},{id:'plugins',label:'插件'},{id:'mcp',label:'MCP'},{id:'market',label:'市场'}];
 const accounts=[{id:'all',label:'全部'},...[1,2,3].map(slot=>({id:String(slot),label:'账号 '+slot}))];
 const labels:Record<string,string>={generic:'共享目录',dsh:'DeepSeek',codex:'Codex',claude:'Claude',kimi:'Kimi',opencode:'OpenCode',omp:'OMP',pi:'Pi',antigravity:'Antigravity'};
 
@@ -18,6 +19,7 @@ export function Extensions() {
   const [slot,setSlot]=useState('all');
   const skills=tab==='skills';
   const [busy,setBusy]=useState(false);
+  const [installing,setInstalling]=useState(false);
   const [message,setMessage]=useState('');
   const [source,setSource]=useState<{engine:string;names:string[]}>();
   const [engine,setEngine]=useState('codex');
@@ -68,10 +70,11 @@ export function Extensions() {
   const names=[...new Set(plugins.map(p=>p.name))].sort();
   const external=data?.discovered.filter(item=>item.engine===engine&&matches(item.name));
   return <div className="space-y-3">
-    <Segmented value={tab} options={tabs} fullWidth size="md" disabled={busy} onChange={id=>{
+    <Segmented value={tab} options={tabs} fullWidth size="md" disabled={busy||installing} onChange={id=>{
       setTab(id);setEdit(undefined);setJson('');setSource(undefined);setSearch('');setMessage('');
-      if(id!=='plugins'&&(id==='skills'?SKILL_TARGET_IDS:MCP_ENGINE_IDS).every(e=>e!==engine))setEngine('codex');
+      if(id!=='plugins'&&id!=='market'&&(id==='skills'?SKILL_TARGET_IDS:MCP_ENGINE_IDS).every(e=>e!==engine))setEngine('codex');
     }}/>
+    {tab==='market'?<Market initial={engine} onBusy={setInstalling} onChange={()=>void run()}/>:<>
     <div className="flex items-center gap-3">
       <input type="search" className={button+' min-w-0 flex-1'} aria-label="搜索扩展" placeholder={tab==='plugins'?'搜索插件或来源':'搜索名称'} value={search} onChange={e=>setSearch(e.target.value)}/>
       <button className="px-2 py-2 text-[13px] font-medium text-accent disabled:opacity-50" disabled={busy} onClick={()=>void run()}>{busy?'处理中…':'刷新'}</button>
@@ -154,6 +157,7 @@ export function Extensions() {
     {skills&&!!external?.length&&<details className="mt-4 text-sm"><summary>引擎自管 · {external.length}（只读）</summary>
       {external.map(({name,engine},i)=><div className="flex justify-between gap-3 py-2" key={i}><span className="break-all">{name}</span><span>{labels[engine]||engine}</span></div>)}
     </details>}
+    </>}
     </>}
   </div>;
 }

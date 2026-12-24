@@ -15,12 +15,13 @@ import { useT } from '../i18n';
 import { BrandSpinner } from './BrandSpinner';
 interface Props {
   sessionId: string;
+  engine?:string;
   /** 斜线后的查询串（不含 /）；null = 未触发。 */
   query: string | null;
   /** 会话是否 starting（引擎启动中：空结果展示等待态）。 */
   starting: boolean;
   /** 选中候选。 */
-  onPick: (name: string) => void;
+  onPick: (name: string,plugin?:string) => void;
   onDismiss: () => void;
   /** 输入框原地上浮态：浮于卡片内部底栏上方，避免挤占或顶出标题栏下方空间。 */
   inside?: boolean;
@@ -50,7 +51,7 @@ const SCOPE_BORDER: Record<RemoteSlashItem['scope'], string> = {
   project: 'border-accent/40 text-accent',
 };
 
-export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, inside = false }: Props): JSX.Element | null {
+export function SlashSheet({ sessionId, engine, query, starting, onPick, onDismiss, inside = false }: Props): JSX.Element | null {
   const t = useT();
 
   const kindLabels: Record<RemoteSlashItem['kind'], string> = {
@@ -64,6 +65,21 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
     const label = item.scope === 'global' ? t('slashScopeGlobal') : t('slashScopeProject');
     return { label, cls: SCOPE_BORDER[item.scope] };
   };
+  const dollar=query?.startsWith('$')===true;
+  type Candidate=RemoteSlashItem & {plugin?:string};
+  const [plugins,setPlugins]=useState<Candidate[]>([]);
+  const [scanning,setScanning]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    setPlugins([]);
+    setScanning(false);
+    if(!dollar||engine!=='codex')return;
+    setScanning(true);
+    void client.call<{items:Candidate[]}>('engine.market',{op:'references',sessionId,engine},50000)
+      .then(r=>{if(live&&Array.isArray(r?.items))setPlugins(r.items.map(p=>({...p,scope:'global',kind:'skill'})));})
+      .catch(()=>{}).finally(()=>{if(live)setScanning(false);});
+    return ()=>{live=false;};
+  },[sessionId,dollar,engine]);
   const [items, setItems] = useState<RemoteSlashItem[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -72,20 +88,28 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
   useEffect(() => {
     if (query === null) return;
     let live = true;
+    setItems([]);
     setLoading(true);
     void client
       .call<RemoteSlashItem[]>('slash.list', { sessionId }, 10_000)
-      .then((r) => live && setItems(r))
+      .then((r) => live && setItems(Array.isArray(r)?r:[]))
       .catch(() => live && setItems([]))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [sessionId, query !== null, starting]);
+  }, [sessionId, engine, query !== null, starting]);
 
-  const matches = useMemo(() => (query === null ? [] : filterItems(items, query)), [items, query]);
+  const matches = useMemo<Candidate[]>(()=>{
+    if(query===null)return [];
+    if(!dollar)return filterItems(items,query);
+    const skills:Candidate[]=items.filter(it=>it.kind==='skill');
+    const seen=new Set(skills.map(i=>i.name));
+    for(const it of plugins)if(!seen.has(it.name)){seen.add(it.name);skills.push(it);}
+    return filterItems(skills,query.slice(1));
+  },[items,query,dollar,plugins]);
 
   if (query === null) return null;
 
-  const empty = matches.length === 0 && !loading;
+  const empty = matches.length === 0 && !loading && !scanning;
 
   // 分组标题在 kind 边界处插入（父组件保证同 kind 连续）。
   let lastKind: RemoteSlashItem['kind'] | null = null;
@@ -107,10 +131,10 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
               {t('slashNoMatches')}
             </div>
           ))}
-        {loading && matches.length === 0 && !empty && (
+        {(loading||scanning) && (
           <div className="flex items-center gap-2 px-3 py-2.5 text-[13px]" style={{ color: 'var(--ink-faint)' }}>
             <BrandSpinner size={12} color="var(--accent)" />
-            <span>{t('loading')}</span>
+            <span>{scanning&&!loading?'读取 Codex 插件技能…':t('loading')}</span>
           </div>
         )}
         {matches.map((item) => {
@@ -125,12 +149,12 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
                 </div>
               )}
               <button
-                onClick={() => onPick(item.name)}
+                onClick={() => onPick(item.name,item.plugin)}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left active:opacity-70"
                 style={{ background: 'transparent' }}
               >
                 <span className="shrink-0 text-[13px] font-medium" style={{ color: 'var(--ink)' }}>
-                  /{item.name}
+                  {dollar?'$':'/'}{item.name}
                 </span>
                 <span
                   className="min-w-0 flex-1 truncate text-right text-[11.5px]"
@@ -141,7 +165,7 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
                 <span
                   className={`shrink-0 rounded-md border px-1.5 py-px text-[10px] ${badge.cls}`}
                 >
-                  {badge.label}
+                  {item.plugin||badge.label}
                 </span>
               </button>
             </div>
@@ -153,7 +177,7 @@ export function SlashSheet({ sessionId, query, starting, onPick, onDismiss, insi
         className="border-t px-3 py-1 text-[10.5px]"
         style={{ borderColor: 'var(--line)', color: 'var(--ink-faint)' }}
       >
-        {starting && matches.length === 0 ? t('slashBottomHintStarting') : t('slashBottomHint')}
+        {dollar?(engine+' · 选择技能后可继续编辑，发送时生效'):starting && matches.length === 0 ? t('slashBottomHintStarting') : t('slashBottomHint')}
       </div>
     </div>
   );

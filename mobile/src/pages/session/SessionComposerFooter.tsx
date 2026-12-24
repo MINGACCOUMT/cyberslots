@@ -134,7 +134,7 @@ export interface SessionComposerFooterProps {
   isPlan: boolean;
   slashOpen: boolean;
   slashQuery: string | null;
-  onAcceptSlash: (name: string) => void;
+  onAcceptSlash: (name: string, plugin?:string) => void;
   onDismissSlash: () => void;
   atSessionQuery?: string | null;
   onPickAtSession?: (candidate: SessionLinkCandidate, mode: SessionLinkMode) => void;
@@ -618,6 +618,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
               {slashOpen && (
                 <SlashSheet
                   sessionId={sessionId}
+                  engine={session.engine}
                   query={slashQuery}
                   starting={session.status === 'starting'}
                   inside={showExpandedInput}

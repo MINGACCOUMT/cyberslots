@@ -1,3 +1,4 @@
+import { skillMention, insertSkill } from './session/skillMention';
 /** SessionPage — 会话详情（规格 §5.4）。
  *  - 打开即 warmUp + markRead；busy 时发送委托桌面队列（同桌面 outbox），桌面回合结束自动出队；
  *  - 发送 nonce 一次一换；session.send 即时返回（桌面后台投递、状态走事件推送）；
@@ -287,9 +288,10 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [caretPos, setCaretPos] = useState<number | null>(null);
   const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
-  const slashQuery = /^\/[^\s]*$/.test(input) ? input.slice(1) : null;
-  const slashOpen = slashQuery !== null && slashDismissed !== input;
   const atSessionCaret = inputRef.current?.selectionStart ?? caretPos ?? input.length;
+  const skillToken = effectiveArchivedView||goalMode||hostRaceLocked?null:skillMention(input,atSessionCaret);
+  const slashQuery = skillToken ? '$'+skillToken.query : /^\/[^\s]*$/.test(input) ? input.slice(1) : null;
+  const slashOpen = slashQuery !== null && slashDismissed !== input;
   const atSessionMatch =
     !effectiveArchivedView &&
     !slashOpen &&
@@ -826,7 +828,20 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       ? dshPresetLabel(dshPresets.find((p) => p.id === session.agentPreset) ?? { id: session.agentPreset }, locale)
       : '';
 
-  const acceptSlash = (name: string): void => {
+  const acceptSlash = (name: string,plugin?:string): void => {
+    if(skillToken){
+      const next=insertSkill(input,skillToken,name,plugin);
+      setInput(next.text);
+      setSlashDismissed(null);
+      requestAnimationFrame(()=>{
+        const el=inputRef.current;
+        if(!el||el.disabled)return;
+        el.focus();
+        el.setSelectionRange(next.caret,next.caret);
+        rememberInputCaret(el);
+      });
+      return;
+    }
     setInput(`/${name} `);
     setSlashDismissed(null);
     inputRef.current?.focus();
