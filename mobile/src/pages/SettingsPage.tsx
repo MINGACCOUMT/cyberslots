@@ -1145,7 +1145,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
 
         {category === 'engines' && (
           <>
-            <CliTools />
+            <Section title="CLI"><SettingGroup><CliTools /></SettingGroup></Section>
             <Section title={t('engineOrder')}>
               <SettingGroup>
                 {engineOrder.map((id, i) => (
@@ -1489,8 +1489,8 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
               </SettingGroup>
             </Section>
 
-            <Extensions />
-            <TreeTools />
+            <Section title="扩展管理"><Extensions /></Section>
+            <Section title="Worktree"><SettingGroup><TreeTools /></SettingGroup></Section>
             <PromptsSettings onToast={showToast} />
 
             <XAgentSettings commit={commit} />

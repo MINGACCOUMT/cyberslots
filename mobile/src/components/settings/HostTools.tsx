@@ -5,8 +5,8 @@ import { client } from '../../store/remoteStore';
 type Row = {engine:string;current?:string; latest?:string;state:string;locked:boolean;install?:string;busy:string;rollback:string[];result?:string};
 type Trees = WorktreeManageList & {prompts:{commit?:string; conflictResolve?:string}};
 const states:Record<string,string>={current:'已是最新',ahead:'高于发布版',outdated:'可更新',delegated:'官方更新器','not-installed':'未安装',unmanaged:'外部维护',unknown:'未知','check-failed':'检测失败'};
-const button='rounded-xl bg-[var(--bg-active)] px-3 py-2 text-sm disabled:opacity-50';
-const panel='mt-4 space-y-3 rounded-2xl bg-[var(--bg-panel)] p-4';
+const button='rounded-xl bg-bg-canvas px-3 py-2 text-[13px] text-ink disabled:opacity-50';
+const panel='space-y-3 px-4 py-3 text-[13px] text-ink';
 const call=<T,>(args:Record<string,unknown>)=>client.call<T & {error?:string}>('engine.management',args,210000);
 
 export function CliTools(){
@@ -29,7 +29,7 @@ export function CliTools(){
     finally{setBusy(false);}
   }
   return <details className={panel}>
-    <summary className="font-semibold">CLI 安装与版本管理</summary>
+    <summary className="cursor-pointer font-medium">CLI 安装与版本管理</summary>
     <p className="text-xs opacity-75">操作作用于服务器。只读镜像内的引擎由部署端更新。安装后仍需登录对应账号。</p>
     <button disabled={busy} className={button} onClick={()=>void load()}>{busy?'正在处理…':'检查版本和更新'}</button>
     {note&&<p role="status">{note}</p>}
@@ -70,7 +70,7 @@ export function TreeTools(){
     finally{setBusy(false);}
   }
   return <details className={panel} onToggle={e=>{if(e.currentTarget.open&&!trees&&!busy)void load();}}>
-    <summary className="font-semibold">Worktree 隔离工作区</summary>
+    <summary className="cursor-pointer font-medium">Worktree 隔离工作区</summary>
     <button disabled={busy} className={button} onClick={()=>void load()}>{busy?'处理中…':'刷新工作区'}</button>
     {note&&<p role="status">{note}</p>}
     {trees&&<fieldset disabled={busy} className="min-w-0 space-y-3">
