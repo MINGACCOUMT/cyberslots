@@ -304,6 +304,27 @@ describe('RaceManager · 冻结历史接线', () => {
 
 describe('Forge race delivery', () => {
   afterEach(() => vi.unstubAllEnvs());
+  it('dispatches one inspection request to the parent even if race.done is replayed', async () => {
+    vi.stubEnv('CYBERSLOTS_FORGE_RACES', '1');
+    const id = 'forge-test-race';
+    const { manager, promptMock } = setup((dir) => {
+      writeFileSync(join(dir, 'races.json'), JSON.stringify({ schemaVersion: 2, races: [{
+        id, prompt: 'test', cwd: '/work', parentSessionId: 'host', roles, stage: 'done', sessions: {},
+        finalPlan: 'plan', finalPlanVersion: 1, annotations: [], audit: { passed: true, issues: [] },
+        delivered: true, outcome: 'delivered', repairRound: 0, maxRepairRounds: 3, createdAt: 1, updatedAt: 2,
+      }] }));
+    }, false, true);
+    try {
+      manager.emit(id, { type: 'race.done', delivered: true });
+      manager.emit(id, { type: 'race.done', delivered: true });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(promptMock).toHaveBeenCalledTimes(1);
+      expect(promptMock).toHaveBeenCalledWith('host', expect.stringContaining('race_to_forge'),
+        undefined, undefined, expect.any(String), 'auto', expect.objectContaining({ raceResult: expect.objectContaining({ raceId: id }) }));
+    } finally {
+      manager.dispose();
+    }
+  });
   it('keeps standalone hosts unchanged', () => {
     vi.stubEnv('CYBERSLOTS_FORGE_RACES', '0');
     expect(forgeStageGuide()).toBe('');
