@@ -1,3 +1,4 @@
+import { dshHome } from '../engine/dsh/resolveDsh';
 /**
  * skillService — 统一扩展管理 Phase 2 主编排：托管 skill 注册表
  * （settings.skills，SSOT）+ 单点投影器（skillProjector）+ 发现列表
@@ -218,7 +219,7 @@ export class SkillService {
   }
 
   private resolver(): ReturnType<typeof defaultSkillTargetDir> {
-    return defaultSkillTargetDir(homedir(), codexHomeDir(), kimiHomeDir(), claudeConfigDir());
+    return defaultSkillTargetDir(homedir(), codexHomeDir(), kimiHomeDir(), claudeConfigDir(), dshHome());
   }
 
   private entries(): ManagedSkillEntry[] {

@@ -45,6 +45,7 @@ import { TerminalMcpProvider } from './terminal/TerminalMcpProvider';
 import { attachTerminalSessionLifecycle } from './terminal/terminalSessionLifecycle';
 import { BrowserService } from './browser/BrowserService';
 import { ComputerService } from './computer/ComputerService';
+import { provisionSkills } from './extension/skillBootstrap';
 import { getSharedSkillService } from './extension/skillService';
 import { refreshModelPricing, setHolidayCalendar } from './usage/pricing';
 import { holidayCalendar, loadHolidayCalendar, refreshHolidayCalendar } from './usage/holidayCalendar';
@@ -1451,6 +1452,7 @@ function startApp(): void {
     pet = new PetWindow(() => mainWindow, settings, sessions);
     pet.bindRaces(race, domainBus);
     const skillService = getSharedSkillService(settings);
+    await provisionSkills(skillService).catch(() => log.warn('extension', 'Host skill provisioning failed'));
     // browser/computer use 工具服务接线：引擎 MCP 注册面 + 审批应答路由（requestId
     // 前缀 `browser:`/`computer:` 拦截出引擎通道）+ 审批卡外发知悉的会话信息解析。
     sessions.setBrowserTools(browser);

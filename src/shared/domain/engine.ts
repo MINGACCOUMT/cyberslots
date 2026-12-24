@@ -364,7 +364,7 @@ export type McpEngineFlags = Partial<Record<McpEngineId, boolean>>;
 /** skill 投影目标：引擎目录 + generic 跨引擎便捷项（~/.agents/skills，
  *  codex/kimi/opencode 加载、claude 不加载）。omp 聚合引擎无本引擎目录、
  *  generic 通道经 omp 聚合推送待实测 —— 暂不开放（UI 置灰）。 */
-export type SkillTargetId = 'codex' | 'kimi' | 'claude' | 'opencode' | 'generic';
+export type SkillTargetId = 'dsh' | 'codex' | 'kimi' | 'claude' | 'opencode' | 'generic';
 
 export type SkillEngineFlags = Partial<Record<SkillTargetId, boolean>>;
 

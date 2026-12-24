@@ -76,6 +76,7 @@ import type { EngineId, EngineInfo, PublicSettings, PublicSettingsPatch, PublicS
 import { useHaptic, haptics } from '../hooks/useHaptic';
 import { copyText } from '../services/clipboard';
 import { ComposerLayoutSettings } from '../components/settings/ComposerLayoutSettings';
+import { CliTools, TreeTools } from '../components/settings/HostTools';
 import { Extensions } from '../components/settings/Extensions';
 import { PromptsSettings } from '../components/settings/PromptsSettings';
 import { readMobileComposerLayout } from './session/useSessionComposerLayout';
@@ -1144,6 +1145,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
 
         {category === 'engines' && (
           <>
+            <CliTools />
             <Section title={t('engineOrder')}>
               <SettingGroup>
                 {engineOrder.map((id, i) => (
@@ -1488,6 +1490,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
             </Section>
 
             <Extensions />
+            <TreeTools />
             <PromptsSettings onToast={showToast} />
 
             <XAgentSettings commit={commit} />

@@ -28,7 +28,7 @@ import { LEGACY_ENGINE_ID_OMP_RPC } from './types';
 export const MCP_ENGINE_IDS: McpEngineId[] = ['codex', 'kimi', 'opencode', 'omp', 'antigravity', 'claude', 'dsh', 'pi'];
 
 /** skill 投影目标（omp 暂不开放 —— 聚合引擎无本引擎目录，generic 通道待实测）。 */
-export const SKILL_TARGET_IDS: SkillTargetId[] = ['codex', 'kimi', 'claude', 'opencode', 'generic'];
+export const SKILL_TARGET_IDS: SkillTargetId[] = ['codex', 'dsh', 'kimi', 'claude', 'opencode', 'generic'];
 
 /** 内置 MCP server 名单一真源：browser/computer 经 src/main/infra/mcpServerScript.ts
  *  配置与预生成脚本消费，agents/sessions/terminal 由各自 MCP provider 引用。 */

@@ -1,3 +1,4 @@
+import { registerCliManagement } from '../remote/hostManagement';
 /**
  * Engine config/CLI update, catalog, Antigravity account pool, usage, pricing & quota IPC domain registration.
  */
@@ -257,7 +258,7 @@ export function registerEngineIpc({
   // 引擎 CLI 版本检测：current 复用 engineConfigs 快照（10s TTL，选择器高频路径），
   // latest 走 engineCliUpdate 自己的 registry 缓存（10min TTL，force = 显式「检查更新」）。
   // 两条缓存的 TTL 差异是刻意的：版本读数要跟手，registry 查询是外网动作。
-  handle(IPC.engineCliVersionsGet, async (_e, force?: boolean) => {
+  const versionsRemote = async (force?: boolean) => {
     await waitForDarwinLoginShellEnv();
     const s = settings.get();
     const snap = await readEngineConfigsCached(!!force, engineConfigProbeOpts(s));
@@ -276,7 +277,8 @@ export function registerEngineIpc({
       progress: engineCliUpdateProgressSnapshot(),
       terminals: engineCliUpdateTerminals(),
     };
-  });
+  };
+  handle(IPC.engineCliVersionsGet, (_e, force) => versionsRemote(force));
   // 一键升级：忙闸（在跑的引擎**入队等空闲**）+ 停引擎 + 锚定 npm 安装 + 版本校验。
   // 版本探测缓存的作废在 core 的回读校验前完成（契约 336）；这里只负责让
   // engineConfigs 的 10s 快照失效（含在途读取），否则升级结束后的首屏会读到旧值。
@@ -385,7 +387,7 @@ export function registerEngineIpc({
     void reconcileInterruptedUpgrade().catch(() => undefined);
   }, 3_000).unref?.();
 
-  handle(IPC.engineCliUpdate, async (_e, engine: EngineId, options?: { allowUncertified?: boolean }) => {
+  const updateRemote = async (engine: EngineId, options?: { allowUncertified?: boolean }) => {
     // 方案 A：日常引擎升级默认放行（弹窗内提供非阻塞兼容提示 + 运行期诊断 + 一键回退兜底），
     // 不再因上游小版本未进精确认证清单而拦截用户升级。
     const result = await runEngineCliUpdate(engine, settings.get(), cliUpdateDeps, {
@@ -395,18 +397,21 @@ export function registerEngineIpc({
     // 否则升级结束后的首屏仍可能读到替换窗口里的「未安装 / 无法自动升级」或旧版本目录。
     invalidateCliSnapshots();
     return result;
-  });
-  handle(IPC.engineCliRollback, async (_e, engine: EngineId, targetVersion: string) => {
+  };
+  handle(IPC.engineCliUpdate, (_e, engine, options) => updateRemote(engine, options));
+  const rollbackRemote = async (engine: EngineId, targetVersion: string) => {
     if (!ENGINE_IDS.includes(engine) || typeof targetVersion !== 'string') {
       return { ok: false, engine, action: 'rollback' as const, code: 'not-upgradable' as const };
     }
     const result = await runEngineCliRollback(engine, targetVersion, settings.get(), cliUpdateDeps);
     invalidateCliSnapshots();
     return result;
-  });
+  };
+  handle(IPC.engineCliRollback, (_e, engine, targetVersion) => rollbackRemote(engine, targetVersion));
   // 升级进度（阶段 / 字节 / 速度 / ETA）：主进程节流后推，渲染层只做展示。
   setEngineCliUpdateProgressListener((progress) => onEngineCliUpdateProgress?.(progress));
   // 取消：排队项直接撤销；正在跑的直接中止（直连下载保留分片，更新器杀进程）。
+  registerCliManagement({ versions: versionsRemote, update: updateRemote, rollback: rollbackRemote, cancel: cancelEngineCliUpdate, invalidate: invalidateCliSnapshots });
   handle(IPC.engineCliUpdateCancel, (_e, engine: EngineId) => cancelEngineCliUpdate(engine));
   // 引擎兼容性审计快照（设置页诊断卡首次打开时拉取；增量走推送）。
   handle(IPC.compatAuditGet, () => compatAudit.snapshot());

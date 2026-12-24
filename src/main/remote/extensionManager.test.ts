@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { extensions } from './extensionManager';
 import type { RpcDeps } from './rpcShared';
 vi.mock('../extension/mcpTest',()=>({testMcpServer:vi.fn()}));
-vi.mock('../extension/mcpImport',()=>({importEngineMcpConfig:()=>({entries:[]})}));
+vi.mock('../engine/codex/codexHome',()=>({codexHomeDir:()=>'/test-empty-codex-home'}));
 vi.mock('./settingsProjection',()=>({toPublicSettings:()=>({})}));
 function fixture(){
   const config={skillManager:true,mcpManager:true,skills:[{id:'a'}],mcpServers:[
@@ -36,4 +36,27 @@ it('only accepts a skill document with metadata, never a host path',async()=>{
   expect((await call({op:'install',text:'no metadata'})).error).toBeTruthy();
   expect(await call({op:'install',text:'---\nname: web-check\ndescription: Review web\n---\nReview.'})).toEqual({ok:true});
   expect(skillService.install).toHaveBeenCalledTimes(1);
+});
+
+it('keeps skill projection scoped to the selected engine',async()=>{
+  const {call,skillService}=fixture();
+  expect(await call({op:'skill',id:'a',target:'dsh',on:true})).toEqual({ok:true});
+  expect(skillService.setTarget).toHaveBeenCalledWith('a','dsh',true);
+  expect(skillService.setTarget).toHaveBeenCalledTimes(1);
+});
+it('rejects unsafe bundle paths before installing',async()=>{
+  const {call,skillService}=fixture();
+  for(const path of ['../evil','/root','folder/.env','C:/data']){
+    expect((await call({op:'bundle',files:[{path,data:'eA=='}]})).error).toBeTruthy();
+  }
+  expect(skillService.install).not.toHaveBeenCalled();
+});
+it('imports a JSON batch atomically and keeps new engines off',async()=>{
+  const {config,call}=fixture();
+  const text=JSON.stringify({mcpServers:{one:{command:'example'},two:{url:'https://example.com/mcp'}}});
+  expect(await call({op:'json',text})).toEqual({ok:true});
+  expect(config.mcpServers).toHaveLength(3);
+  expect(config.mcpServers[1]?.engines).toEqual({});
+  expect((await call({op:'json',text})).error).toBeTruthy();
+  expect(config.mcpServers).toHaveLength(3);
 });

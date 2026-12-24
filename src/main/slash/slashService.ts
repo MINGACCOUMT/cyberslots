@@ -1,3 +1,4 @@
+import { dshHome } from '../engine/dsh/resolveDsh';
 /**
  * slashService — 斜线命令候选扫描：引擎全局目录 + 会话项目目录。
  *
@@ -206,6 +207,7 @@ function scanRoots(
     { dir: join(ocHomeAlt, 'skills'), engine: 'opencode', scope: 'global' },
     { dir: join(ocHomeAlt, 'skill'), engine: 'opencode', scope: 'global' },
     { dir: join(claudeHome, 'skills'), engine: 'claude', scope: 'global' },
+    { dir: join(dshHome(), 'skills'), engine: 'dsh', scope: 'global' },
     { dir: join(homedir(), '.agents', 'skills'), engine: 'generic', scope: 'global' },
   ];
   const commands: Root[] = [

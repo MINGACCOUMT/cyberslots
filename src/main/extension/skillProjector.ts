@@ -49,6 +49,7 @@ export function defaultSkillTargetDir(
   codexHome: string,
   kimiHome: string,
   claudeHome = join(homeDir, '.claude'),
+  deepseekHome = join(homeDir, '.dsh'),
 ): SkillTargetDirResolver {
   return (target) => {
     switch (target) {
@@ -60,6 +61,8 @@ export function defaultSkillTargetDir(
         return join(claudeHome, 'skills');
       case 'opencode':
         return join(homeDir, '.config', 'opencode', 'skills');
+      case 'dsh':
+        return join(deepseekHome, 'skills');
       case 'generic':
         return join(homeDir, '.agents', 'skills');
     }

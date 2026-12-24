@@ -60,7 +60,7 @@ const MCP_IMPORT_SPECS: Record<ImportSourceEngine, { file: () => string; extract
   },
 };
 
-function toEntry(name: string, spec: unknown, engine: ImportSourceEngine): McpServerEntry | null {
+export function toEntry(name: string, spec: unknown, engine: ImportSourceEngine): McpServerEntry | null {
   if (!isRecord(spec)) return null;
   const transport = stdioTransport(spec) ?? remoteTransport(spec);
   if (!transport) return null;
