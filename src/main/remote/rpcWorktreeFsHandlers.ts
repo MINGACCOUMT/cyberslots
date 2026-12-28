@@ -2,6 +2,7 @@
  * rpcWorktreeFsHandlers — 工作区、Worktree 合流与只读/受限写文件系统远端 RPC。
  */
 import { relative, resolve } from 'node:path';
+import { readDownloadChunk } from './workspaceDownload';
 import { stat } from 'node:fs/promises';
 import type { WorktreeInspectResult, WorktreeMergeApplyResult, WorktreeMergeFinalizeResult } from '@shared/ipc';
 import type { SessionMeta } from '@shared/types';
@@ -266,6 +267,19 @@ export async function fsTree(host: RpcWorktreeFsHost, params: Record<string, unk
       throw remoteFsError(err, 'dir_unavailable');
     }
   }
+
+export async function fsDownload(host: RpcWorktreeFsHost, params: Record<string, unknown>) {
+  const meta = requireRemoteSession(host.deps.sessions, params.sessionId);
+  const raw = str(params.path, 'path', 1024);
+  if (raw.split(/[\\/]/).includes('..')) throw new RemoteError(-32602, 'invalid_path');
+  const { root, target } = await resolveSessionPath(host, meta, raw, true);
+  try {
+    return await readDownloadChunk(root, target, params.offset, params.version);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'file_too_large') throw new RemoteError(-32602, 'file_too_large');
+    throw new RemoteError(-32602, 'file_unavailable');
+  }
+}
 
 /** fs.read：手机端文件预览/编辑读取。预览读由 readFilePreview 统一定口径（≤2MB 整篇、
    *  >2MB 只回前 2MB 并置 truncated）；full=true 读全量

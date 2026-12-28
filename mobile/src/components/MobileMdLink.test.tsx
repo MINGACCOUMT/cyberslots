@@ -148,3 +148,17 @@ describe('MobileMdLink 手机端本地文件链接', () => {
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 });
+
+import { DownloadSession } from './WorkspaceDownload';
+it('shows downloads for workspace archives and patches only', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<DownloadSession.Provider value="s1">
+      <MobileMdLink href="./test.zip">zip</MobileMdLink>
+      <MobileMdLink href="./test.patch">patch</MobileMdLink>
+      <MobileMdLink href="https://example.org/test.zip">web</MobileMdLink>
+    </DownloadSession.Provider>));
+    expect(host.querySelectorAll('button')).toHaveLength(2);
+  } finally { await act(async () => root.unmount()); }
+});

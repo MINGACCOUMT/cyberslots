@@ -42,6 +42,7 @@ import { rpcErrorMessage } from '../../rpc/errors';
 import FileIcon from './fileIcons';
 import HtmlFilePreview from './HtmlFilePreview';
 import { BrandSpinner } from '../BrandSpinner';
+import { WorkspaceDownload } from '../WorkspaceDownload';
 import { MobileMdLink, type OpenLocalFile } from '../MobileMdLink';
 import { MdPreviewImg } from './MdPreviewImg';
 import { CodeViewer } from './CodeViewer';
@@ -483,6 +484,7 @@ export function FilePreviewView({
             {gitBase.status}
           </span>
         ) : null}
+        {!editing && !deleted && <WorkspaceDownload path={path} sessionId={sessionId} />}
         {data?.size !== undefined && (
           <span className="shrink-0 font-mono text-[11px] text-ink-faint">
             {fmtBytes(data.size)}

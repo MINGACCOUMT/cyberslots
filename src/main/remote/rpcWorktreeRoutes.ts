@@ -25,6 +25,7 @@ export function createWorktreeRoutes(worktreeFsHost: () => worktreeFsHandlers.Rp
     'fs.browse': (params) => worktreeFsHandlers.fsBrowse(worktreeFsHost(), params),
     'fs.tree': (params) => worktreeFsHandlers.fsTree(worktreeFsHost(), params),
     'fs.resolve': (params) => worktreeFsHandlers.fsResolve(worktreeFsHost(), params),
+    'fs.download': (params) => worktreeFsHandlers.fsDownload(worktreeFsHost(), params),
     'fs.read': (params) => worktreeFsHandlers.fsRead(worktreeFsHost(), params),
     'fs.exists': (params) => worktreeFsHandlers.fsExists(worktreeFsHost(), params),
     'fs.write': (params) => worktreeFsHandlers.fsWrite(worktreeFsHost(), params),

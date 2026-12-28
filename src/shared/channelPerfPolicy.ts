@@ -48,6 +48,7 @@ export const CHANNEL_PERF_OVERRIDES: readonly ChannelPerfOverride[] = Object.fre
   { channel: 'session.messageBody', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote message bodies are bulk transfers' },
   { channel: 'race.messageBody', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote race message bodies are bulk transfers' },
   { channel: 'session.exportData', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote exports are bulk transfers' },
+  { channel: 'fs.download', transport: 'rpc', profile: 'bulk-transfer', reason: 'bounded workspace file chunks' },
   { channel: 'fs.read', transport: 'rpc', profile: 'bulk-transfer', reason: 'explicit remote file reads are bulk transfers' },
   { channel: 'prompts:list', transport: 'ipc', profile: 'bulk-transfer', reason: 'full saved prompts library may exceed 512KB' },
   { channel: 'prompts:import', transport: 'ipc', profile: 'bulk-transfer', reason: 'prompt import returns the full merged library' },
