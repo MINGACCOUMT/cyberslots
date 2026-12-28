@@ -448,6 +448,7 @@ export function WorkspaceFilesSheet({
       const nameColor = nodeIgnored ? 'var(--ink-faint)' : isActive ? 'var(--ink)' : fileCode ? GIT_COLORS[fileCode] ?? 'var(--ink)' : dirChanged ? 'var(--warn)' : 'var(--ink)';
       return (
         <div key={n.path}>
+          <div className="flex items-center">
           <button
             onClick={() => {
               haptics.impact('light');
@@ -479,6 +480,9 @@ export function WorkspaceFilesSheet({
             )}
             {n.dir && dirChanged && <span className="inline-block h-[7px] w-[7px] shrink-0 rounded-full" style={{ background: 'var(--warn)' }} />}
           </button>
+          {n.dir && onAddToDraft && <button type="button" className="shrink-0 rounded-lg px-2 py-1.5 text-xs text-accent active:bg-bg-hover"
+            onClick={() => { onAddToDraft(JSON.stringify(n.path)); close(); }}>{translate('addToChat')}</button>}
+          </div>
           {n.dir && isExpanded && <div>{renderNode(n.path, depth + 1)}</div>}
         </div>
       );

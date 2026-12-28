@@ -295,7 +295,18 @@ export function useAttachmentDraftPipeline({
         }
         return;
       }
-      addFiles(Array.from(e.dataTransfer.files));
+      const dirs = new Set(Array.from(e.dataTransfer.items ?? []).flatMap(item => {
+        if (!item.webkitGetAsEntry?.()?.isDirectory) return [];
+        const file = item.getAsFile();
+        return file ? [window.cyberslots.getPathForFile(file)] : [];
+      }));
+      const files = Array.from(e.dataTransfer.files);
+      if (!imagesOnly && dirs.size && onNonImageFilesRef.current) {
+        const refs = files.map(file => ({ name: file.name, path: window.cyberslots.getPathForFile(file), dir: true }))
+          .filter(ref => ref.path && dirs.has(ref.path));
+        if (refs.length) onNonImageFilesRef.current(refs);
+        addFiles(files.filter(file => !dirs.has(window.cyberslots.getPathForFile(file))));
+      } else addFiles(files);
     },
     [disabled, imagesOnly, hydrateDroppedTreeImagePreview, appendUniqueAttachments, setAttachments, addFiles],
   );
@@ -304,6 +315,12 @@ export function useAttachmentDraftPipeline({
     (items: DataTransferItemList | DataTransferItem[]): boolean => {
       if (disabled) return true;
       const itemArr = Array.from(items);
+      const localFiles = itemArr.filter(it => it.kind === 'file').map(it => it.getAsFile())
+        .filter((f): f is File => !!f && !!window.cyberslots.getPathForFile?.(f));
+      if (!imagesOnly && localFiles.some(f => !f.type.startsWith('image/'))) {
+        addFiles(localFiles);
+        return true;
+      }
       const hasImageItem = itemArr.some((it) => it.type.startsWith('image/'));
       if (!hasImageItem) return false;
       const files = extractClipboardImageFiles(itemArr);
@@ -329,7 +346,7 @@ export function useAttachmentDraftPipeline({
       });
       return true;
     },
-    [disabled, resolvedPasteLabel, appendUniqueAttachments],
+    [disabled, resolvedPasteLabel, appendUniqueAttachments, imagesOnly, addFiles],
   );
 
   const onPaste = useCallback<AttachmentDraftPipeline['onPaste']>(

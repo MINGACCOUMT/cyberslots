@@ -100,6 +100,15 @@ describe('useAttachmentDraftPipeline', () => {
     });
   });
 
+  it('routes a pasted OS document into desktop file references', () => {
+    const onNonImageFiles = vi.fn();
+    act(() => root.render(<UncontrolledProbe onNonImageFiles={onNonImageFiles} />));
+    const file = makeFakeImageFile('note.txt', 'text/plain', '/tmp/note.txt');
+    const handled = latest!.handleImagePaste([{ kind: 'file', type: 'text/plain', getAsFile: () => file }] as unknown as DataTransferItem[]);
+    expect(handled).toBe(true);
+    expect(onNonImageFiles).toHaveBeenCalledWith([{ name: 'note.txt', path: '/tmp/note.txt' }]);
+  });
+
   it('非受控模式支持 initialPaths 预览回填（不触发 onCommitPaths）、addFiles/remove/clear 与卸载回收', async () => {
     attachmentDataUrlSpy.mockImplementation(async (p: string) =>
       p.endsWith('ok.png') ? 'data:image/png;base64,OK' : null,

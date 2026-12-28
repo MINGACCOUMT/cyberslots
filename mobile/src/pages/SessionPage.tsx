@@ -2235,6 +2235,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
           }}
           moreMenu={moreMenu}
           setShowMore={setShowMore}
+          addDocFiles={addDocFiles}
           pickDocuments={pickDocuments}
           unfinishedRaceId={unfinishedRace?.id ?? null}
           doneRaces={finishedHostRaces}

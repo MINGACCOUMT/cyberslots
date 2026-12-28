@@ -17,6 +17,7 @@ import { ConversationSurfaceReset } from './stream/ConversationColumnShell';
 import {
   CircleAlert,
   Paperclip,
+  FolderPlus,
   Plus,
   Target,
 } from 'lucide-react';
@@ -1087,6 +1088,15 @@ function Composer({
                       >
                         <Paperclip size={13} className="shrink-0" />
                       </button>
+                    </Tip>
+                    <Tip content={t('addFolder')}>
+                      <button disabled={archived} aria-label={t('addFolder')}
+                        className="flex items-center rounded-full px-2 py-1 text-ink-faint hover:bg-bg-hover hover:text-ink disabled:opacity-50"
+                        onClick={async () => {
+                          const editor = chipRef.current;
+                          const path = await window.cyberslots.dialogPickFolder();
+                          if (path && editor && editor === chipRef.current) editor.insertFileChip(path.split(/[\\/]/).pop() || path, path, true);
+                        }}><FolderPlus size={14} /></button>
                     </Tip>
                   </AnimatedBarItem>
                 ),
