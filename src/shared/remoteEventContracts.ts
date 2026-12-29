@@ -44,6 +44,7 @@ export interface RemoteDispatchAbortedEvent {
 }
 
 export interface RemoteEventMap {
+  'codex.accountsUpdated': Record<string,never>;
   'antigravity.accountsUpdated': AntigravityAccountPoolSnapshot;
   'archive.deleteFlow': ArchiveDeleteFlowStatus;
   'antigravity.warmup': AntigravityWarmupStatus;
@@ -157,6 +158,15 @@ export interface RemoteEventContract<M extends RemoteEventMethod = RemoteEventMe
 }
 
 export const REMOTE_EVENT_CONTRACTS: { readonly [M in RemoteEventMethod]: RemoteEventContract<M> } = {
+  'codex.accountsUpdated': {
+    method: 'codex.accountsUpdated',
+    delivery: 'broadcast',
+    payloadKind: 'snapshot',
+    consumer: 'store',
+    backpressure: 'reliable-ordered',
+    maxPayloadTier: 'standard',
+    replay: { kind: 'global-idempotent' },
+  },
   'antigravity.accountsUpdated': {
     method: 'antigravity.accountsUpdated',
     delivery: 'broadcast',

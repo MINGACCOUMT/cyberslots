@@ -1,3 +1,6 @@
+import { requireRemoteSession,assertNotUndoing } from './rpcShared';
+import { officialChatGPT } from '@shared/codexPool';
+import { readCodexConfigAsync } from '../config/engineConfigs';
 import { codexAccounts } from '../engine/codex/accountPool';
 /**
  * Engine discovery, catalog, Antigravity account pool/warmup, usage & quota RPC route definitions.
@@ -54,7 +57,25 @@ export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
     'usage.stats': (params) => deviceHandlers.usageStats(host.deviceHost(), params),
     'usage.providerQuota': (params) => getProviderQuotas(params.force === true),
     'usage.ompQuota': (params) => queryOmpQuota(params.force === true),
-    'codex.accounts': params => codexAccounts(params),
+    'codex.accounts': async params => {
+      const sessions=host.deps.sessions;
+      if(params.session && params.action==='select'){
+        const meta=requireRemoteSession(sessions,params.session);
+        assertNotUndoing(sessions,meta);
+        if(typeof params.slot!=='number')throw new RemoteError(-32602,'invalid slot');
+        await sessions.switchCodexAccount(meta.id,params.slot);
+        return codexAccounts({action:'list'});
+      }
+      if(params.sessionId){
+        const meta=requireRemoteSession(sessions,params.sessionId);
+        const cfg=await readCodexConfigAsync({skipRuntimeProbe:true});
+        if(meta.engine!=='codex'||!officialChatGPT(cfg,meta.codexProviderId))return null;
+        if(!['list','stale','refresh'].includes(String(params.action)))throw new RemoteError(-32602,'invalid action');
+        const {active,auto,pins,rows,refreshing}=await codexAccounts(params);
+        return {active,auto,rows,refreshing,pins:{[meta.id]:pins[meta.id]??active}};
+      }
+      return codexAccounts(params);
+    },
     'engine.management': params => hostManagement(host.deps, params),
     'engine.market': params => market(host.deps, params),
     'engine.extensions': params => extensions(host.deps, params),

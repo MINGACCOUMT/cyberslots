@@ -27,6 +27,12 @@ export function CodexAccounts({request,sessions,shared}:{request:Request;session
   }
   useEffect(()=>{void act('list')},[]);
   useEffect(()=>{
+    if(shared)return;
+    const sync=()=>void request({action:'list'}).then(setPool).catch(()=>undefined);
+    window.addEventListener('codex:accounts-updated',sync);
+    return ()=>window.removeEventListener('codex:accounts-updated',sync);
+  },[shared,request]);
+  useEffect(()=>{
     if(!pool?.login||busy)return;
     const timer=setTimeout(()=>void act('list'),2500);
     return ()=>clearTimeout(timer);

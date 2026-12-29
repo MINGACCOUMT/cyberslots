@@ -641,6 +641,7 @@ function queueOrSendExternalFolder(folder: string, source: ExternalFolderSource 
 }
 
 onPoolChange(()=>{
+  remote?.push('codex.accountsUpdated',{});
   if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send(IPC.codexAccountsUpdated);
 });
 ipcMain.handle(IPC.sessionSwitchCodexAccount,(event,input)=>{

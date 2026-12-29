@@ -368,6 +368,9 @@ export function applyRemoteStoreEvent(
       set({ antigravityWarmupStatus: p as unknown as AntigravityWarmupStatus });
       break;
     }
+    case 'codex.accountsUpdated':
+      window.dispatchEvent(new Event('codex:accounts-updated'));
+      break;
     case 'antigravity.accountsUpdated': {
       if (Array.isArray(p.accounts)) {
         writeAntigravityPoolCache(deps.poolCacheKey ?? deps.call, p as unknown as AntigravityAccountPoolSnapshot);
