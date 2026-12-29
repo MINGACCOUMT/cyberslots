@@ -9,7 +9,7 @@ import { codexAccounts } from '../engine/codex/accountPool';
 import { hostManagement } from './hostManagement';
 import { market } from './market';
 import { extensions } from './extensionManager';
-import { cliAccounts } from '../providers/cliAccounts';
+import { cliAccounts, CliProfileUserError } from '../providers/cliAccounts';
 import type { EngineInfo, RemoteEngineSettingsCatalog } from '@shared/remote';
 import { ENGINE_IDS } from '@shared/engines';
 import type { EngineId } from '@shared/types';
@@ -79,7 +79,21 @@ export function createEngineRoutes(host: RpcEngineRouteHost): RpcRouteTable {
     'engine.management': params => hostManagement(host.deps, params),
     'engine.market': params => market(host.deps, params),
     'engine.extensions': params => extensions(host.deps, params),
-    'engine.cliAccounts': params => cliAccounts(params),
+    'engine.cliAccounts': async params => {
+      if (params.sessionId !== undefined) {
+        const meta = requireRemoteSession(host.deps.sessions, params.sessionId);
+        assertNotUndoing(host.deps.sessions, meta);
+        if (meta.engine !== params.engine || (meta.engine !== 'dsh' && meta.engine !== 'kimi')) {
+          throw new RemoteError(-32602, 'invalid session engine');
+        }
+      }
+      try {
+        return await cliAccounts(params);
+      } catch (err) {
+        if (err instanceof CliProfileUserError) throw new RemoteError(-32000, err.message);
+        throw err;
+      }
+    },
     'antigravity.accounts': accountRpc('antigravity.accounts'),
     'antigravity.accountRefresh': accountRpc('antigravity.accountRefresh'),
     'antigravity.accountAdd': accountRpc('antigravity.accountAdd'),

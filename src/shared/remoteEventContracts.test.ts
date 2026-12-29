@@ -2,7 +2,7 @@
  * 桌面 → 手机推送事件契约表（`src/shared/remoteEventContracts.ts`）单测。
  *
  * 契约表是 RemoteService / 恢复重放 / 手机 RpcClient / 线协议守卫的唯一真源：
- * 37 条事件各自的投递面、payload 语义、消费方、重放策略、dedupe 键与宿主同步车道
+ * 38 条事件各自的投递面、payload 语义、消费方、重放策略、dedupe 键与宿主同步车道
  * 一旦漂移，就会出现「重放重复上屏」「迟到推送覆盖新状态」「手机不知道按哪个 key
  * 对账」这类跨端事故。这里逐项钉住表内容与派生函数的所有出口。
  */
@@ -38,8 +38,14 @@ interface ExpectedContract {
   sync?: { lane: RemoteSyncLane; keyFields: readonly string[]; authoritative?: boolean };
 }
 
-/** 37 条事件的完整期望态：任何一条被误改都会在下面的逐项断言里红。 */
+/** 38 条事件的完整期望态：任何一条被误改都会在下面的逐项断言里红。 */
 const EXPECTED: Record<string, ExpectedContract> = {
+  'cli.accountsUpdated': {
+    delivery: 'broadcast',
+    payloadKind: 'snapshot',
+    consumer: 'store',
+    replayKind: 'global-idempotent',
+  },
   'codex.accountsUpdated': {
     delivery: 'broadcast',
     payloadKind: 'snapshot',
@@ -282,9 +288,9 @@ const ALL_METHODS = Object.keys(EXPECTED);
 
 describe('REMOTE_EVENT_CONTRACTS · 全量契约表', () => {
   it('恰好 36 条事件，方法与期望表一一对应且列表冻结', () => {
-    expect(REMOTE_EVENT_METHODS).toHaveLength(37);
-    expect(ALL_METHODS).toHaveLength(37);
-    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(37);
+    expect(REMOTE_EVENT_METHODS).toHaveLength(38);
+    expect(ALL_METHODS).toHaveLength(38);
+    expect(new Set(REMOTE_EVENT_METHODS).size).toBe(38);
     expect(Object.isFrozen(REMOTE_EVENT_METHODS)).toBe(true);
     expect([...REMOTE_EVENT_METHODS].sort()).toEqual([...ALL_METHODS].sort());
     expect(Object.keys(REMOTE_EVENT_CONTRACTS).sort()).toEqual([...ALL_METHODS].sort());
@@ -415,6 +421,7 @@ describe('extractResumeStreamSessionId', () => {
 describe('dedupeKeyForRemoteEvent', () => {
   it('global-idempotent：方法级全局键（与 params 无关）', () => {
     for (const method of [
+      'cli.accountsUpdated',
       'codex.accountsUpdated',
       'antigravity.accountsUpdated',
       'antigravity.warmup',
@@ -521,6 +528,7 @@ describe('dedupeKeyForRemoteEvent', () => {
 describe('resolveSyncTargetForRemoteEvent', () => {
   it('未登记 sync 的事件返回 null（不参与宿主版本对账）', () => {
     for (const method of [
+      'cli.accountsUpdated',
       'codex.accountsUpdated',
       'antigravity.accountsUpdated',
       'device.metrics',

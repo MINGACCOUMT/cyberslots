@@ -55,6 +55,7 @@ import { ConnIndicator } from '../../components/ConnIndicator';
 import { DeviceOverloadIndicator } from '../../components/DeviceOverloadIndicator';
 import { EngineIcon } from '../../components/EngineIcon';
 import { Lightbox } from '../../components/Lightbox';
+import { MobileCliAccounts } from '../../components/MobileCliAccounts';
 import { MobileCodexAccounts } from '../../components/MobileCodexAccounts';
 import { MobileAntigravitySessionSwitch } from '../../components/MobileAntigravitySessionSwitch';
 import { switchPermissionMode } from '../../components/permissionSwitch';
@@ -1008,6 +1009,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                           );
                         })()}
                         {session.engine==='codex'&&<MobileCodexAccounts key={sessionId} id={sessionId} busy={busy} close={()=>setShowMore(false)}/>}
+                        {(session.engine==='dsh'||session.engine==='kimi')&&<MobileCliAccounts key={sessionId+':'+session.engine} id={sessionId} engine={session.engine} busy={busy} close={()=>setShowMore(false)}/>}
                         <MobileAntigravitySessionSwitch
                           sessionId={sessionId}
                           session={session}

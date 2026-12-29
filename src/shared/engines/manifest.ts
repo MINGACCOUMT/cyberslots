@@ -168,6 +168,7 @@ export interface EngineManifest<Id extends EngineId = EngineId> {
   readonly usesClaudeModelLabels?: boolean;
   readonly codexAccountPool?: boolean;
   readonly antigravityAccountPool?: boolean;
+  readonly cliHotAccountPool?: boolean;
   readonly stripsModelPrefix: boolean;
   readonly canonicalizesModelId: boolean;
   readonly modelVisibilitySpec?: ModelVisibilitySpec;

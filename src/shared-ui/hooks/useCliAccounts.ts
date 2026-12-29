@@ -10,7 +10,15 @@ export function useCliAccounts(name: string, invoke: (req: CliAccountRequest) =>
   const seq = useRef(0);
   useEffect(() => {
     void run('list');
-    return () => { seq.current++; };
+    const sync = () => { void run('list'); };
+    window.addEventListener('cli:accounts-updated', sync);
+    const offIpc = (window as { cyberslots?: { onCliAccountsUpdated?: (fn: () => void) => () => void } })
+      .cyberslots?.onCliAccountsUpdated?.(sync);
+    return () => {
+      seq.current++;
+      window.removeEventListener('cli:accounts-updated', sync);
+      offIpc?.();
+    };
   }, [engine]);
   async function run(action: CliAccountRequest['action'], id?: string) {
     if (!engine) return;

@@ -1,3 +1,4 @@
+import { PlanQuota } from '@shared-ui/components/PlanQuota';
 import { useCliAccounts } from '@shared-ui/hooks/useCliAccounts';
 import { useT } from '../i18n';
 
@@ -23,7 +24,7 @@ export function CliAccounts({ engine }: { engine: string }) {
             {row.id === snapshot.current && <span className="text-accent">{t('cliProfileCurrent')}</span>}
             {row.id !== snapshot.current && row.id === snapshot.selected && <span>{t('cliProfileNext')}</span>}
             <span className="flex-1 text-xs text-ink-muted">{t(`cliProfile${row.status}`)}</span>
-            {row.canCheck && <button className={action} disabled={busy} onClick={() => void run('check', row.id)}>{t('cliProfileCheck')}</button>}
+            {row.canCheck && <button className={action} disabled={busy} onClick={() => void run('check', row.id)}>{t(row.plan ? 'planQuery' : 'cliProfileCheck')}</button>}
             {row.id !== snapshot.selected && <button className={action} disabled={busy} onClick={() => void run('select', row.id)}>{t('cliProfileSwitch')}</button>}
             {row.id !== 'default' && row.id !== snapshot.current && row.id !== snapshot.selected && (
               <button className={action} disabled={busy} onClick={() => void run('remove', row.id)}>{t(armed === row.id ? 'cliProfileConfirm' : 'cliProfileRemove')}</button>
@@ -33,7 +34,8 @@ export function CliAccounts({ engine }: { engine: string }) {
               <p key={index}>{item.name} × {item.count} {item.needsAuth && t('cliProfileNeedsAuth')}</p>
             ))}
             {row.bonus?.length ? <p>{t('cliProfileBonus')} {row.bonus.join(' · ')}</p> : null}
-            {row.check && <p role="status">{t(`cliProfile${row.check}`)} {row.contact} {row.check === 'ok' && (row.balances?.join(' · ') || t('cliProfileNoBalance'))}</p>}
+            <PlanQuota row={row} t={t} />
+            {!row.plan && row.check && <p role="status">{t(`cliProfile${row.check}`)} {row.contact} {row.check === 'ok' && (row.balances?.join(' · ') || t('cliProfileNoBalance'))}</p>}
           <p className="text-xs text-ink-muted">{t('cliProfileCommand')} <code className="select-text break-all">{row.command}</code></p>
         </div>
       ))}

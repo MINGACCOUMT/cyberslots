@@ -25,6 +25,7 @@ export const DSH_MANIFEST = {
   effortControl: 'pill-follow-default',
   defaultEfforts: [],
   usesDshCatalog: true,
+  cliHotAccountPool: true,
   stripsModelPrefix: true,
   canonicalizesModelId: false,
   modelVisibilitySpec: { field: 'dshHiddenModels', deltaField: 'dshHiddenModelsDelta' },

@@ -1,3 +1,4 @@
+import { PlanQuota } from '@shared-ui/components/PlanQuota';
 import { useCliAccounts } from '@shared-ui/hooks/useCliAccounts';
 import type { CliAccountsSnapshot } from '@shared/cliAccounts';
 import { client } from '../../store/remoteStore';
@@ -33,12 +34,13 @@ export function CliAccounts({ engine }: { engine: string }) {
               <p key={index}>{item.name} × {item.count} {item.needsAuth && t('cliProfileNeedsAuth')}</p>
             ))}
             {row.bonus?.length ? <p>{t('cliProfileBonus')} {row.bonus.join(' · ')}</p> : null}
-            {row.check && <div role="status">{t(`cliProfile${row.check}`)} {row.contact}
+            <PlanQuota row={row} t={t} />
+            {!row.plan && row.check && <div role="status">{t(`cliProfile${row.check}`)} {row.contact}
               {row.check === 'ok' && <p>{row.balances?.join(' · ') || t('cliProfileNoBalance')}</p>}
             </div>}
             <div className="text-xs opacity-80">{t('cliProfileCommand')}<code className="block select-text break-all py-1">{row.command}</code></div>
             <div className="flex flex-wrap gap-2">
-              {row.canCheck && <button disabled={busy} className={button} onClick={() => void run('check', row.id)}>{t('cliProfileCheck')}</button>}
+              {row.canCheck && <button disabled={busy} className={button} onClick={() => void run('check', row.id)}>{t(row.plan ? 'planQuery' : 'cliProfileCheck')}</button>}
               {!pending && <button disabled={busy} className={button} onClick={() => void run('select', row.id)}>{t('cliProfileSwitch')}</button>}
               {!pending && !active && row.id !== 'default' && <button disabled={busy} className={button} onClick={() => void run('remove', row.id)}>{t(armed === row.id ? 'cliProfileConfirm' : 'cliProfileRemove')}</button>}
             </div>

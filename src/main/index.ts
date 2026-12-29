@@ -92,7 +92,7 @@ import {
   type AntigravityAccountSlotId,
 } from '@shared/antigravity';
 import { antigravityPoolCatalogSignature } from '@shared/antigravityPoolCache';
-import { bootCliProfiles } from './providers/cliAccounts';
+import { bootCliProfiles, CliProfileUserError, setCliProfileHooks } from './providers/cliAccounts';
 import { defaultAntigravityWarmupSettings } from '@shared/antigravityWarmup';
 import { isBackgroundRunning } from '@shared/boardSessions';
 import { antigravityAccountPool } from './providers/antigravity/accountPool';
@@ -1147,6 +1147,24 @@ function startApp(): void {
     // 直连 API 用量台账（标题生成）—— 单一写入者，先于使用方构造。
     const directUsage = new DirectUsageRecorder(join(app.getPath('userData'), 'usage-direct-ledger.json'));
     sessions = new SessionManager(settings, opencodeHost, opencodeHub, kapHost, dshHost, dshCatalog, directUsage);
+    setCliProfileHooks({
+      hotSwitch: async (engine, _id, label, sessionId) => {
+        if (!sessions) return false;
+        if (sessions.engineCliUpdateBlockers(engine) > 0) {
+          if (sessionId) throw new CliProfileUserError('回复进行中暂不可切换账号');
+          return false;
+        }
+        await sessions.hotSwitchCliEngine(engine, label, sessionId);
+        invalidateEngineConfigsSnapshot();
+        invalidateEngineSettingsCatalog();
+        emitMetadataInvalidated('settings-changed');
+        return true;
+      },
+      onChange: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.cliAccountsUpdated);
+        remote?.push('cli.accountsUpdated', {});
+      },
+    });
     const sharedMcpHintStyle: Record<SharedMcpEngineId, McpHintNamingStyle> = {
       opencode: 'opencode_single_underscore',
       dsh: 'mcp_double_underscore',

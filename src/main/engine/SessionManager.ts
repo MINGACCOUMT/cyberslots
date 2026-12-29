@@ -2152,6 +2152,29 @@ export class SessionManager implements SessionPort {
     return this.subagentCoordinator.reloadSession(sessionId);
   }
 
+  async hotSwitchCliEngine(engine: 'dsh' | 'kimi', label: string, sessionId?: string): Promise<void> {
+    if (this.engineCliUpdateBlockers(engine) > 0) {
+      throw new Error('回复进行中暂不可切换账号');
+    }
+    for (const s of this.sessions.values()) {
+      if (s.meta.engine !== engine || s.meta.status === 'closed') continue;
+      if (s.meta.engineSessionId && this.getMessages(s.meta.id).length > 0) {
+        this.messageStore.flush(s.meta.id);
+        await this.seedHistoryFor(s.meta.id, { replayOriginal: false }).catch(() => undefined);
+      }
+      if (s.meta.engineSessionId || s.meta.towerRetainFromEngineSessionId) {
+        s.meta.engineSessionId = undefined;
+        s.meta.towerRetainFromEngineSessionId = undefined;
+      }
+    }
+    this.persistMetas();
+    await this.stopEngineForCliUpdate(engine);
+    if (sessionId && this.sessions.get(sessionId)?.meta.engine === engine) {
+      const title = engine === 'dsh' ? 'DeepSeek Harness' : 'Kimi Code';
+      await this.appendSystemText(sessionId, `已切换至 ${title}（${label}），下一次发送生效`);
+    }
+  }
+
   async switchCodexAccount(sessionId:string,slot:number):Promise<void>{
     const s=this.sessions.get(sessionId);
     if(!s||s.meta.engine!=='codex'||!Number.isInteger(slot))throw Error('无效的 Codex 会话或槽位');

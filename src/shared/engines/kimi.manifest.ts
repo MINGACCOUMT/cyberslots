@@ -25,6 +25,7 @@ export const KIMI_MANIFEST = {
   effortControl: 'compact-refresh',
   defaultEfforts: [],
   usesCatalogProvider: true,
+  cliHotAccountPool: true,
   stripsModelPrefix: false,
   canonicalizesModelId: false,
   modelVisibilitySpec: { field: 'kimiHiddenModels', deltaField: 'kimiHiddenModelsDelta' },

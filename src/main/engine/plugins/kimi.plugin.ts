@@ -85,6 +85,7 @@ export const DEFAULT_KIMI_FALLBACK_PROFILE: ProtocolProfile = defineProtocolProf
 
 export const KIMI_PLUGIN: MainEnginePlugin<'kimi'> = {
   id: 'kimi',
+  accountPoolProvider: { kind: 'cli', multiAccountSupported: true },
   tier: ENGINE_TIER.kimi,
   capability: ENGINE_CAPABILITIES.kimi,
   certification: ENGINE_CERTIFIED_VERSIONS.kimi,

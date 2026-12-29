@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { CliProfiles } from './cliAccounts';
+import { CliProfiles, CliProfileUserError } from './cliAccounts';
 vi.mock('../log/logger', () => ({ log: { info: vi.fn(), warn: vi.fn() } }));
 let dir: string;
 let pool: CliProfiles;
@@ -101,4 +101,55 @@ it.each(['0', '-0.02095336'])('keeps wallet %s and bonuses when profile returns 
 it('serializes simultaneous mobile and desktop additions', async () => {
   await Promise.all([1,2].map(() => pool.run({ engine:'dsh', action:'add' })));
   expect((await pool.run({engine:'dsh',action:'list'})).rows).toHaveLength(3);
+});
+
+it('queries only the current Kimi slot and keeps the credential private', async () => {
+  pool = new CliProfiles(dir, { KIMI_CODE_HOME: dir });
+  writeFileSync(join(dir, 'config.toml'), '[providers.plan]\nbase_url="https://api.kimi.com/coding/v1"\napi_key="private-value"');
+  const send = vi.fn().mockResolvedValue(Response.json({ usage: { limit: '100', remaining: '45' },
+    limits: [{ window: { duration: 300 }, detail: { limit: '50', remaining: '0', resetTime: '2026-12-28T03:00:00Z' } }] }));
+  vi.stubGlobal('fetch', send);
+  await pool.run({ engine: 'kimi', action: 'add' });
+  const snap = await pool.run({ engine: 'kimi', action: 'list' });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(snap.rows[0]?.plan?.tiers.map(t => t.remaining)).toEqual([0, 45]);
+  expect(snap.rows[1]?.plan).toBeUndefined();
+  expect(JSON.stringify(snap)).not.toContain('private-value');
+});
+it('separates GLM quota windows and reports failed auth without a false zero', async () => {
+  pool = new CliProfiles(dir, { XDG_DATA_HOME: dir });
+  mkdirSync(join(dir, 'opencode'));
+  writeFileSync(join(dir, 'opencode/auth.json'), JSON.stringify({ 'zhipuai-coding-plan': { type: 'api', key: 'private-value' } }));
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ code: 200, data: { limits: [
+    { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 14 }, { type: 'TIME_LIMIT', percentage: 32 },
+  ] } })).mockResolvedValueOnce(new Response(null, { status: 401 })));
+  const req = { ...check, engine: 'opencode' };
+  const snap = await pool.run(req);
+  expect(snap.rows[0]?.plan?.tiers.map(t => [t.kind, t.remaining])).toEqual([['planWindow',86],['planTools',68]]);
+  expect(JSON.stringify(snap)).not.toContain('private-value');
+  expect((await pool.run(req)).rows[0]).toMatchObject({ check: 'expired', plan: { tiers: [] } });
+});
+it('hot-switches DSH and Kimi profiles immediately when idle and blocks busy or unlogged chat switches', async () => {
+  vi.stubEnv('DSH_HOME', dir);
+  const changed: string[] = [];
+  pool.onChange = (e) => changed.push(e);
+  pool.hotSwitch = vi.fn().mockResolvedValue(true);
+  const added = await pool.run({ engine: 'dsh', action: 'add' });
+  const slotId = added.rows[1]!.id;
+  await expect(pool.run({ engine: 'dsh', action: 'select', id: slotId, sessionId: 's-1' })).rejects.toThrow('尚未完成登录');
+  writeFileSync(join(dir, 'dsh', slotId, '.credentials.yaml'), grant);
+  const switched = await pool.run({ engine: 'dsh', action: 'select', id: slotId, sessionId: 's-1' });
+  expect(switched.current).toBe(slotId);
+  expect(switched.selected).toBe(slotId);
+  expect(process.env.DSH_HOME).toBe(join(dir, 'dsh', slotId));
+  expect(changed).toContain('dsh');
+
+  pool.hotSwitch = vi.fn().mockRejectedValue(new CliProfileUserError('回复进行中暂不可切换账号'));
+  await expect(pool.run({ engine: 'dsh', action: 'select', id: 'default', sessionId: 's-1' })).rejects.toThrow('回复进行中');
+  expect(process.env.DSH_HOME).toBe(join(dir, 'dsh', slotId));
+
+  pool.hotSwitch = vi.fn().mockResolvedValue(true);
+  const back = await pool.run({ engine: 'dsh', action: 'select', id: 'default', sessionId: 's-1' });
+  expect(back.current).toBe('default');
+  expect(process.env.DSH_HOME).toBe(dir);
 });

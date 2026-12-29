@@ -39,6 +39,7 @@ export const DEFAULT_DSH_FALLBACK_PROFILE: ProtocolProfile = defineProtocolProfi
 
 export const DSH_PLUGIN: MainEnginePlugin<'dsh'> = {
   id: 'dsh',
+  accountPoolProvider: { kind: 'cli', multiAccountSupported: true },
   tier: ENGINE_TIER.dsh,
   capability: ENGINE_CAPABILITIES.dsh,
   certification: ENGINE_CERTIFIED_VERSIONS.dsh,

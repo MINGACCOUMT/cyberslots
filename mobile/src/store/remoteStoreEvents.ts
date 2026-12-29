@@ -368,6 +368,9 @@ export function applyRemoteStoreEvent(
       set({ antigravityWarmupStatus: p as unknown as AntigravityWarmupStatus });
       break;
     }
+    case 'cli.accountsUpdated':
+      window.dispatchEvent(new Event('cli:accounts-updated'));
+      break;
     case 'codex.accountsUpdated':
       window.dispatchEvent(new Event('codex:accounts-updated'));
       break;
