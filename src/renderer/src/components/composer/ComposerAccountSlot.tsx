@@ -1,3 +1,4 @@
+import {CodexEntry,CodexMenu} from './CodexAccountMenu';
 import type { AntigravityAccountPoolSnapshot } from '@shared/antigravity';
 import { accountPoolKind, type AccountPoolKind } from '@shared/engines';
 import type { SessionMeta } from '@shared/types';
@@ -54,6 +55,7 @@ export function ComposerAccountAddMenuRow({
   pool: AntigravityAccountPoolSnapshot | undefined;
   onOpenAccounts: () => void;
 }): JSX.Element | null {
+  if(poolKind==='codex')return <CodexEntry meta={meta} open={onOpenAccounts}/>;
   if (poolKind !== 'antigravity') return null;
   return (
     <AntigravityAddMenuRow
@@ -83,6 +85,7 @@ export function ComposerAccountSubmenu({
   onBack: () => void;
   onClose: () => void;
 }): JSX.Element | null {
+  if(poolKind==='codex')return <CodexMenu key={sessionId} meta={meta} id={sessionId} back={onBack} close={onClose}/>;
   if (poolKind !== 'antigravity') return null;
   return (
     <AntigravityAccountSubmenu

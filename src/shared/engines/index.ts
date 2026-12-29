@@ -135,9 +135,10 @@ export function catalogHydrationMode(engine: EngineId | string | undefined): Cat
   return 'static';
 }
 
-export type AccountPoolKind = 'antigravity' | 'none';
+export type AccountPoolKind = 'codex' | 'antigravity' | 'none';
 
 export function accountPoolKind(engine: EngineId | string | undefined): AccountPoolKind {
+  if(engineManifest(engine)?.codexAccountPool)return 'codex';
   return engineManifest(engine)?.antigravityAccountPool === true ? 'antigravity' : 'none';
 }
 

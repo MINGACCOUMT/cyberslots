@@ -207,7 +207,7 @@ export interface EngineWarmupPort {
 }
 
 export interface EngineAccountPoolPort {
-  readonly kind: 'antigravity';
+  readonly kind: 'antigravity' | 'codex';
   readonly multiAccountSupported: boolean;
   readonly openPool?: (opts: { rootDir: string; cliPath?: string }) => EngineAccountPoolHandle;
   readonly getWarmupService?: () => EngineWarmupPort | undefined;

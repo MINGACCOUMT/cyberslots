@@ -109,6 +109,7 @@ export interface CodexInboundFrame {
 }
 
 export interface CodexAdapterOptions {
+  accountSession?: string;
   accountHome?: string;
   cwd: string;
   modelId?: string;

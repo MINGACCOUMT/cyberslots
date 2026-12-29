@@ -1,3 +1,4 @@
+import { officialChatGPT } from '@shared/codexPool';
 import { pinCodex } from '../codex/accountPool';
 import { buildCodexSessionProviderScope } from '@shared/codexProvider';
 import { ENGINE_CAPABILITIES, ENGINE_TURN_SETTLE_QUIET_MS } from '@shared/engineCapabilities';
@@ -37,6 +38,7 @@ export const DEFAULT_CODEX_FALLBACK_PROFILE: ProtocolProfile = defineProtocolPro
 
 export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
   id: 'codex',
+  accountPoolProvider: {kind:'codex',multiAccountSupported:true},
   tier: ENGINE_TIER.codex,
   capability: ENGINE_CAPABILITIES.codex,
   certification: ENGINE_CERTIFIED_VERSIONS.codex,
@@ -174,7 +176,8 @@ export const CODEX_PLUGIN: MainEnginePlugin<'codex'> = {
     }
     return new CodexAdapter(
       {
-        accountHome: pinCodex(meta.id, launchPlan.effectiveProviderId),
+        accountSession: officialChatGPT(codexCfg,launchPlan.effectiveProviderId)?meta.id:undefined,
+        accountHome: pinCodex(meta.id, officialChatGPT(codexCfg,launchPlan.effectiveProviderId)?'openai':'custom'),
         ...(runtimeWire ? { createProcess: createRuntimeRecordingProcess(spawn, runtimeWire) } : {}),
         cwd: meta.cwd,
         modelId: configuredModelId,

@@ -3,6 +3,7 @@ import { registerCliManagement } from '../remote/hostManagement';
  * Engine config/CLI update, catalog, Antigravity account pool, usage, pricing & quota IPC domain registration.
  */
 
+import { codexAccounts } from '../engine/codex/accountPool';
 import { cliAccounts } from '../providers/cliAccounts';
 import { app } from 'electron';
 import { join } from 'node:path';
@@ -529,7 +530,15 @@ export function registerEngineIpc({
     }
     return cat;
   });
-  handle(IPC.cliAccounts, (_e, request: unknown) => cliAccounts(request));
+  handle(IPC.cliAccounts, async (_e, request: unknown) => {
+    const req=request as Record<string,unknown>|null;
+    if(req?.engine==='codex'&&req.action==='list'){
+      const snapshot=await codexAccounts({action:'list'});
+      return {...snapshot,current:String(snapshot.active),selected:String(snapshot.active),
+        rows:snapshot.rows.map(r=>({...r,id:String(r.slot),status:r.ready?'grant':'unknown',command:'codex',canCheck:false}))};
+    }
+    return cliAccounts(request);
+  });
   handle(IPC.antigravityAccountsGet, (_e, refresh?: boolean, prioritySlot?: unknown) =>
     accountPool().queryAll(
       !!refresh,

@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
 
-type Pool = {
-  active:number; auto:boolean; pins:Record<string,number>;
-  login:null|{slot:number;code:string};
-  rows:{slot:number;ready:boolean;quota?:{short?:number;week?:number;at:number}}[];
-};
+import type {CodexPool as Pool} from '../../shared/codexPool';
+import {requestPool,usePool} from './codexPoolStore';
 type Request = (params:Record<string,unknown>)=>Promise<Pool>;
 type Session = {id:string;title:string;engine:string;codexProviderId?:string};
 
-export function CodexAccounts({request,sessions}:{request:Request;sessions:Session[]}) {
-  const [pool,setPool]=useState<Pool>();
+export function CodexAccounts({request,sessions,shared}:{request:Request;sessions:Session[];shared?:Pool}) {
+  const [local,setPool]=useState<Pool>();
+  const pool=shared??local;
   const [err,error]=useState('');
   const [busy,lock]=useState(false);
   const [remove,confirmRemove]=useState(0);
@@ -45,8 +43,8 @@ export function CodexAccounts({request,sessions}:{request:Request;sessions:Sessi
         <option value="">新会话的默认账号</option>
         {sessions.filter(s=>s.engine==='codex'&&(!s.codexProviderId||s.codexProviderId==='openai')).map(s=><option key={s.id} value={s.id}>{s.title||s.id} · {s.id.slice(0,8)} · {pool.pins[s.id] ? '账号 '+pool.pins[s.id] : '跟随默认'}</option>)}
       </select>
-      {pool.rows.map(({slot,ready,quota})=><div key={slot} className="flex flex-wrap items-center justify-between gap-2 border-t border-line py-3">
-        <div><strong>账号 {slot}</strong> {selected===slot&&ready&&<span className="text-xs text-accent">已选中</span>}
+      {pool.rows.map(({slot,ready,quota,label,health})=><div key={slot} className="flex flex-wrap items-center justify-between gap-2 border-t border-line py-3">
+        <div><strong>账号 {slot} {ready&&label!=='账号 '+slot?label:null}</strong> {health==='auth_revoked'?'需重登':health==='rate_limited'?'已限额':null} {selected===slot&&ready&&<span className="text-xs text-accent">已选中</span>}
           <div className="mt-1 text-xs text-ink-faint">{!ready?'未登录':quota?
           '剩余 · 5 小时 '+(quota.short==null?'—':quota.short+'%')+' · 每周 '+(quota.week==null?'—':quota.week+'%')+' · '+new Date(quota.at).toLocaleTimeString():'已授权 · 点击刷新查看额度'}</div></div>
         <div className="flex gap-2">
@@ -71,5 +69,6 @@ export function CodexAccounts({request,sessions}:{request:Request;sessions:Sessi
 }
 
 export function DesktopCodexAccounts({sessions}:{sessions:Session[]}){
-  return <CodexAccounts sessions={sessions} request={p=>(window as unknown as {codexAccounts:Request}).codexAccounts(p)}/>;
+  const shared=usePool();
+  return <CodexAccounts sessions={sessions} request={requestPool} shared={shared}/>;
 }

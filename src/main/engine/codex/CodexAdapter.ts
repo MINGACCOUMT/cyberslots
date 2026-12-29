@@ -1,3 +1,4 @@
+import { accountEvent } from './accountPool';
 /**
  * CodexAdapter — drives one `codex app-server` child process (JSON-RPC
  * v2 thread/turn/item surface, verified against codex CLI 0.145.0 docs)
@@ -1143,6 +1144,18 @@ export class CodexAdapter
   }
 
   private onNotification(method: string, params: Json): void {
+    const account=this.opts.accountSession;
+    if(account&&method==='account/rateLimits/updated')accountEvent(account,params.rateLimits);
+    if(account&&method==='turn/completed'){
+      const turn=params.turn as {status?:string;error?:{message?:string}}|undefined;
+      if(turn?.error?.message)accountEvent(account,undefined,turn.error.message);
+      else if(turn?.status==='completed'){
+        const rpc=this.rpc;
+        void rpc?.request('account/rateLimits/read',{}).then(result=>{
+          if(this.rpc===rpc)accountEvent(account,result.rateLimits);
+        }).catch(err=>{if(this.rpc===rpc)accountEvent(account,undefined,String(err))});
+      }
+    }
     if (this.readOnly && method === 'thread/settings/updated') {
       const settings = (params.threadSettings ?? params) as Json | undefined;
       const policy = settings?.sandboxPolicy as Json | undefined;

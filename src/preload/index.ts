@@ -141,6 +141,12 @@ const api: CyberSlotsApi = {
   sessionSetEffort: (sessionId, effort) => ipcRenderer.invoke(IPC.sessionSetEffort, sessionId, effort),
   sessionSetMode: (sessionId, mode) => ipcRenderer.invoke(IPC.sessionSetMode, sessionId, mode),
   sessionSetPlanMode: (sessionId, active) => ipcRenderer.invoke(IPC.sessionSetPlanMode, sessionId, active),
+  sessionSwitchCodexAccount: input=>ipcRenderer.invoke(IPC.sessionSwitchCodexAccount,input),
+  onCodexAccountsUpdated: listener=>{
+    const notify=()=>listener();
+    ipcRenderer.on(IPC.codexAccountsUpdated,notify);
+    return ()=>ipcRenderer.removeListener(IPC.codexAccountsUpdated,notify);
+  },
   sessionSwitchAntigravityAccount: (sessionId, slot) =>
     ipcRenderer.invoke(IPC.sessionSwitchAntigravityAccount, sessionId, slot),
   sessionSwitchProvider: (req) => ipcRenderer.invoke(IPC.sessionSwitchProvider, req),

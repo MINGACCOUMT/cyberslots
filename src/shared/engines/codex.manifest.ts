@@ -30,6 +30,7 @@ export function codexSnapshotAuthed(
 }
 
 export const CODEX_MANIFEST = {
+  codexAccountPool: true,
   id: 'codex',
   label: 'Codex',
   shortLabel: 'Codex',

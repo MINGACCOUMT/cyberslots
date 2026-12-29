@@ -48,6 +48,8 @@ import type {
   TowerInboxView,
 } from '@shared/types';
 import { antigravityAccountPoolSupported, type AntigravityAccountSlotId } from '@shared/antigravity';
+import { selectSession } from './codex/accountPool';
+import { officialChatGPT } from '@shared/codexPool';
 import type { SwitchProviderRequest, SwitchProviderResult } from '@shared/codexProvider';
 import type { SessionFamilyNode } from '@shared/sessionFamily';
 import { sessionPolicyFor, type SessionPolicy } from '@shared/sessionPolicy';
@@ -2148,6 +2150,27 @@ export class SessionManager implements SessionPort {
    *  由调用方决定排队或提示。 */
   async reloadSession(sessionId: string): Promise<void> {
     return this.subagentCoordinator.reloadSession(sessionId);
+  }
+
+  async switchCodexAccount(sessionId:string,slot:number):Promise<void>{
+    const s=this.sessions.get(sessionId);
+    if(!s||s.meta.engine!=='codex'||!Number.isInteger(slot))throw Error('无效的 Codex 会话或槽位');
+    const check=()=>{
+      if(this.sessions.get(sessionId)!==s||this.closingSessions.has(sessionId)||s.starting||
+        this.isSessionBusy(sessionId)||['running','starting','awaiting'].includes(s.meta.status))
+        throw Error('回复进行中暂不可切换账号');
+    };
+    check();
+    const {readCodexConfigAsync}=await import('../config/engineConfigs');
+    const config=await readCodexConfigAsync({skipRuntimeProbe:true});
+    return this.runtimeLifecycle.serializeProviderHandover(sessionId,s,async()=>{
+      check();
+      if(!officialChatGPT(config,s.meta.codexProviderId))throw Error('仅官方 ChatGPT 会话可以切换账号');
+      const label=selectSession(sessionId,slot);
+      const old=s.adapter&&this.detachAdapter(s);
+      if(old)await old.dispose().catch(()=>undefined);
+      await this.appendSystemText(sessionId,'已切换至 Codex 账号 '+slot+'（'+label+'）');
+    });
   }
 
   async switchAntigravityAccount(sessionId: string, slot: AntigravityAccountSlotId): Promise<SessionMeta> {

@@ -144,6 +144,8 @@ export const IPC = {
   sessionSetMode: 'session:set-mode',
   sessionSetPlanMode: 'session:set-plan-mode',
   /** 手动将单条 Antigravity 对话切换到指定账号槽位（不影响全局默认账号）。 */
+  sessionSwitchCodexAccount: 'session:switch-codex-account',
+  codexAccountsUpdated: 'codex:accounts-updated',
   sessionSwitchAntigravityAccount: 'session:switch-antigravity-account',
   /** 会话级切换 Codex `[model_providers.*]`（原子提交目标 Provider + 模型 + 可选重建线程带上下文）。 */
   sessionSwitchProvider: 'session:switch-provider',
@@ -2070,6 +2072,8 @@ export interface CyberSlotsApi {
   /** 计划模式独立开关；返回生效值（与权限档解耦，退 plan 不动权限）。 */
   sessionSetPlanMode(sessionId: string, active: boolean): Promise<boolean>;
   /** 手动将单条 Antigravity 会话切换到指定账号槽位（不改全局默认槽、不中断其余并发会话）。 */
+  sessionSwitchCodexAccount(input:{sessionId:string;slot:number}):Promise<void>;
+  onCodexAccountsUpdated(listener:()=>void):()=>void;
   sessionSwitchAntigravityAccount(sessionId: string, slot: AntigravityAccountSlotId): Promise<SessionMeta>;
   /** 会话级切换 Codex Provider 与目标模型（零回合直切；有历史须显式确认重建线程并带上下文继续）。 */
   sessionSwitchProvider(req: import('./codexProvider').SwitchProviderRequest): Promise<import('./codexProvider').SwitchProviderResult>;

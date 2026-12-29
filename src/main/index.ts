@@ -1,4 +1,4 @@
-import { codexAccounts } from './engine/codex/accountPool';
+import { codexAccounts,onPoolChange } from './engine/codex/accountPool';
 /**
  * CyberSlots (赛博老虎机) — Electron main entry.
  * Window management, single-instance lock, engine lifecycle & cleanup.
@@ -640,8 +640,19 @@ function queueOrSendExternalFolder(folder: string, source: ExternalFolderSource 
   externalFolderWindow.queueOrSend(folder, source);
 }
 
+onPoolChange(()=>{
+  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send(IPC.codexAccountsUpdated);
+});
+ipcMain.handle(IPC.sessionSwitchCodexAccount,(event,input)=>{
+  if(!mainWindow||event.sender!==mainWindow.webContents||event.senderFrame!==event.sender.mainFrame||!sessions)throw Error('Invalid sender');
+  return sessions.switchCodexAccount(input.sessionId,input.slot);
+});
 ipcMain.handle('codex:accounts',(event,req)=>{
   if(!mainWindow || event.sender!==mainWindow.webContents || event.senderFrame!==event.sender.mainFrame)throw Error('Invalid sender');
+  if(req.action==='select'&&req.session){
+    if(!sessions)throw Error('会话服务未就绪');
+    return sessions.switchCodexAccount(req.session,req.slot).then(()=>codexAccounts({action:'list'}));
+  }
   return codexAccounts(req);
 });
 ipcMain.on(IPC.appOpenExternalFolderAck, (event, id: unknown) => {
