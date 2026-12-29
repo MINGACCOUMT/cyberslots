@@ -12,6 +12,18 @@ export function CodexAccounts({request,sessions,shared}:{request:Request;session
   const [busy,lock]=useState(false);
   const [remove,confirmRemove]=useState(0);
   const [session,choose]=useState('');
+  useEffect(()=>{void act('list')},[]);
+  useEffect(()=>{
+    if(shared)return;
+    const sync=()=>void request({action:'list'}).then(setPool).catch(()=>undefined);
+    window.addEventListener('codex:accounts-updated',sync);
+    return ()=>window.removeEventListener('codex:accounts-updated',sync);
+  },[shared,request]);
+  useEffect(()=>{
+    if(!pool?.login||busy)return;
+    const timer=setTimeout(()=>void act('list'),2500);
+    return ()=>clearTimeout(timer);
+  },[pool,busy]);
   async function act(action:string,slot?:number){
     if(busy)return;
     lock(true);error('');
@@ -25,18 +37,6 @@ export function CodexAccounts({request,sessions,shared}:{request:Request;session
     }catch{error(action==='remove'?'请先切换默认账号和已绑定的会话。':'无法更新账号，请检查服务端版本或连接后重试。')}
     finally{lock(false)}
   }
-  useEffect(()=>{void act('list')},[]);
-  useEffect(()=>{
-    if(shared)return;
-    const sync=()=>void request({action:'list'}).then(setPool).catch(()=>undefined);
-    window.addEventListener('codex:accounts-updated',sync);
-    return ()=>window.removeEventListener('codex:accounts-updated',sync);
-  },[shared,request]);
-  useEffect(()=>{
-    if(!pool?.login||busy)return;
-    const timer=setTimeout(()=>void act('list'),2500);
-    return ()=>clearTimeout(timer);
-  },[pool,busy]);
   const selected=session?pool?.pins[session]??pool?.active:pool?.active;
   const button='rounded-lg border border-line px-3 py-2 text-xs font-medium hover:bg-bg-hover disabled:opacity-50';
   return <section className="my-3 rounded-2xl border border-line p-3 text-sm">
