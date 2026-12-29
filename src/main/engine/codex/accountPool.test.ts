@@ -102,7 +102,7 @@ it('refuses a busy handover and retires only the idle adapter before the next tu
   };
   const {SessionManager}=await import('../SessionManager');
   const config=await import('../../config/engineConfigs');
-  const configSpy=vi.spyOn(config,'readCodexConfigAsync').mockResolvedValue({authMode:'chatgpt',providers:[]} as Awaited<ReturnType<typeof config.readCodexConfigAsync>>);
+  const configSpy=vi.spyOn(config,'readCodexConfigAsync').mockResolvedValue({authMode:'chatgpt',providers:[],home:root,configPath:join(root,'config.toml'),exists:true});
   try{
     const change=()=>SessionManager.prototype.switchCodexAccount.call(host as unknown as InstanceType<typeof SessionManager>,'A',2);
     await expect(change()).rejects.toThrow('回复进行中');
