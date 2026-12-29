@@ -75,17 +75,19 @@ export type { CodexAdapterOptions, CodexInboundFrame } from './codexWire';
 type Json = CodexJson;
 
 /** permissionMode（审批轴）× planMode（读写轴）→ codex approvalPolicy + sandbox。
- *  两轴正交：approvalPolicy 只随权限档（default=on-request，其余 never）；
+ *  两轴正交：approvalPolicy 只随权限档（default=on-request，auto 工作模式仅开放 MCP 审批）；
  *  sandbox 由 plan 与档位合成 —— plan 一律 read-only（优先于 yolo），
  *  否则 yolo=danger-full-access、其余 workspace-write。 */
 export function resolvePolicies(
   mode: PermissionMode,
   plan: boolean,
   readOnly = false,
-): { approvalPolicy: string; sandbox: string } {
+){
   if (readOnly) return { approvalPolicy: 'never', sandbox: 'read-only' };
   return {
-    approvalPolicy: mode === 'default' ? 'on-request' : 'never',
+    approvalPolicy: mode === 'default' ? 'on-request' : mode === 'auto' && !plan
+      ? { granular: { mcp_elicitations: true, rules: false, sandbox_approval: false, request_permissions: false, skill_approval: false } }
+      : 'never',
     sandbox: plan ? 'read-only' : mode === 'yolo' ? 'danger-full-access' : 'workspace-write',
   };
 }
@@ -1211,6 +1213,7 @@ export class CodexAdapter
   }
 
   private onServerRequest(method: string, params: Json, rpcRequestId?: number | string): Promise<unknown> {
+    if (method === 'mcpServer/elicitation/request' && this.plan) return Promise.resolve({ action: 'decline' });
     const outcome = decodeCodexServerRequest(method, params, this.turnStream.census);
     this.pipeline.applyDecodeResult(outcome.result);
     return this.interactions.handleDecodedServerRequest(outcome.request, rpcRequestId);

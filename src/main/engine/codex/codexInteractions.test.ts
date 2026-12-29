@@ -61,6 +61,32 @@ const permRequests = (events: EngineEvent[]) =>
   events.filter((e): e is Extract<EngineEvent, { type: 'permission.request' }> => e.type === 'permission.request');
 
 describe('CodexInteractions', () => {
+  const forge = (serverName = 'forge') => decodeCodexServerRequest('mcpServer/elicitation/request', {
+    serverName, mode: 'form', requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'forge_handoff',
+      tool_params: { project: 'demo/app', paths: ['README.md'], body: 'private' } },
+  }).request;
+  it.each(['accept', 'decline', 'acceptForSession', 'cancel'])('Forge one-shot response %s', async (choice) => {
+    const { host, events } = createHost();
+    const interactions = new CodexInteractions(host);
+    const pending = interactions.handleDecodedServerRequest(forge(), 0);
+    const [card] = permRequests(events);
+    if (!card) throw new Error('Expected one-shot approval');
+    expect(card.title).toContain('demo/app');
+    expect(card.title).not.toContain('private');
+    expect(card.options.map((o) => o.optionId)).toEqual(['accept', 'decline']);
+    interactions.answerPermission(card.requestId, choice);
+    await expect(pending).resolves.toEqual(choice === 'accept' ? { action: 'accept', content: {} } : { action: 'decline' });
+    expect(interactions.pendingCancelIds()).toHaveLength(0);
+  });
+  it('declines read-only, unattended and unknown MCP requests', async () => {
+    for (const [server, readOnly, unattended] of [['forge', true, false], ['forge', false, true], ['other', false, false]] as const) {
+      const { host, events } = createHost({ isReadOnly: () => readOnly, isUnattended: () => unattended });
+      await expect(new CodexInteractions(host).handleDecodedServerRequest(forge(server))).resolves.toEqual({ action: 'decline' });
+      expect(permRequests(events)).toHaveLength(0);
+    }
+  });
+
   it('handles approval server request, resolution, and cancellation ids', async () => {
     const { host, events, busyAdd, busyRemove } = createHost();
     const interactions = new CodexInteractions(host);

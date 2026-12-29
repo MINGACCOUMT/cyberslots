@@ -40,6 +40,7 @@ import { viewModelToRemoteRaceGroup } from '@shared/raceSnapshotSync';
 import type { RaceViewEnvelopeHead, RaceViewModel } from '@shared/raceViewModel';
 import type { RemoteRaceGroup } from '@shared/remote';
 import { raceCommandAllowed, type RaceCommand } from '@shared/raceMachine';
+import { forgeDeliveryGuide, forgeStageGuide } from './forgeDelivery';
 import { buildRaceResultReport } from '@shared/raceResultReport';
 import { RaceNotDeliveredError } from './raceChainError';
 import { isRaceRoleBackgroundPending } from '@shared/raceMemberStatus';
@@ -604,6 +605,8 @@ export class RaceManager implements RaceSessionHost {
     if (blocked) throw automatedPromptBlockedError(blocked, sessionId);
     // 编排器直发的 prompt 在会话历史里回显为用户气泡（全文回显；超长由
     // 渲染层消息折叠统一收纳），否则重启后打开角色会话只见独白。
+    const guide = forgeStageGuide();
+    if (guide) text += '\n\n' + guide;
     const echo = text;
     // 同回合重试（中止/报错后重跑）：与上一条用户回显完全相同时，
     // 重复堆大段指令没有阅读价值 → 改发一行重试标记（历史只增不减，
@@ -1123,6 +1126,7 @@ export class RaceManager implements RaceSessionHost {
         } catch (err) {
           log.warn('race', 'patchRaceResultCard failed on done delivery', { raceId, parentSessionId }, err);
         }
+        const guide = delivered && !overridden ? forgeDeliveryGuide(raceId, version, outcome, auditPassed) : '';
         if (patched) {
           const followUpText =
             outcome === 'aborted'
@@ -1138,12 +1142,20 @@ export class RaceManager implements RaceSessionHost {
                   : lang === 'en'
                     ? `Reopened repair finished without passing audit (final plan v${version}).`
                     : `赛马续修结束，仍未通过审计（最终方案 v${version}）。`;
-          await port.appendSystemText?.(parentSessionId, followUpText).catch((err) => {
+          if (guide && port.prompt) {
+            try {
+              const reply = await port.prompt(parentSessionId, followUpText + '\n\n' + guide, undefined, undefined, this.nextId(), 'auto');
+              if (!reply || typeof reply !== 'object' || !('delivered' in reply) || reply.delivered || reply.persisted) return;
+            } catch (err) {
+              log.warn('race', 'Forge follow-up unavailable', { raceId }, err);
+            }
+          }
+          await port.appendSystemText?.(parentSessionId, followUpText + (guide ? ' Forge 送检提示未送达，请在本对话继续。' : '')).catch((err) => {
             log.warn('race', 'append delivery follow-up announcement failed', { raceId, parentSessionId }, err);
           });
           return;
         }
-        const engineText = buildRaceResultReport({ ...delivery, prompt }, lang);
+        const engineText = [buildRaceResultReport({ ...delivery, prompt }, lang), guide].filter(Boolean).join('\n\n');
         const raceResult = { raceId, prompt, ...delivery };
         try {
           const deliveryRes = await port.prompt?.(
