@@ -28,6 +28,8 @@ export type OpenLocalFile = (path: string, target?: LocalLinkTarget) => void;
 type Props = AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & { onOpenFile?: OpenLocalFile };
 
 /** 允许浏览器自己处理的 href（其余一律不导航，见文件头契约）。 */
+import { WorkspaceDownload } from './WorkspaceDownload';
+
 const WEB_HREF_RE = /^(?:https?:|blob:|mailto:|tel:)/i;
 
 export function MobileMdLink({ href, children, onOpenFile, node: _node, ...rest }: Props): JSX.Element {
@@ -41,7 +43,13 @@ export function MobileMdLink({ href, children, onOpenFile, node: _node, ...rest 
       </a>
     );
   }
-  return (
+  const archive = /\.(zip|patch|diff|gz|tar|7z|apk|bundle|bin|xz|rar|bz2|tgz)$/i.test(trimmed)
+    && !/^(?:[a-z][\w+.-]*:|\/\/)/i.test(trimmed);
+  let path = target?.path;
+  if (!path && archive) {
+    try { path = decodeURIComponent(trimmed); } catch { /* malformed link */ }
+  }
+  return (<>
     <a
       {...rest}
       href={href}
@@ -49,9 +57,11 @@ export function MobileMdLink({ href, children, onOpenFile, node: _node, ...rest 
         e.preventDefault();
         // target 为空 = 不认识的本地引用（扩展名白名单外 / 空 href）：只拦不动作。
         if (target) onOpenFile?.(target.path, target);
+        else if (path) onOpenFile?.(path);
       }}
     >
       {children}
     </a>
-  );
+    {path && <WorkspaceDownload path={path} />}
+  </>);
 }

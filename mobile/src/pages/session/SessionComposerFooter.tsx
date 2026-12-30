@@ -1,5 +1,5 @@
 import type { MutableRefObject, ReactNode, RefObject } from 'react';
-import { Fragment, useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   ArchiveRestore,
   Bookmark,
@@ -24,7 +24,9 @@ import type { EffectiveHostRaceLock, RaceCloneSource } from '@shared/raceM3Ui';
 import { normalizeEngineId } from '@shared/domain/engine';
 import { permissionModesFor } from '@shared/permissionModes';
 import { useT } from '../../i18n';
-import { addImageFiles, triggerImagePicker } from '../../services/images';
+import { FolderUp } from 'lucide-react';
+import { readTransfer, uploadFolder, type Entry } from '../../services/chatFolder';
+import { triggerImagePicker } from '../../services/images';
 import { haptics } from '../../services/haptics';
 import type { SessionRuntimeView, SessionSummary } from '../../rpc/protocol';
 import type { RaceArtifactSelection } from '@shared/types';
@@ -157,6 +159,7 @@ export interface SessionComposerFooterProps {
   onOpenEnginePicker: () => void;
   moreMenu: EnterLeaveState;
   setShowMore: (open: boolean) => void;
+  addDocFiles?: (files: File[]) => void;
   pickDocuments: (beforePick?: () => void) => void;
   unfinishedRaceId: string | null;
   doneRaces?: RaceViewModel<string>[];
@@ -407,7 +410,6 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
     toggleExpandedInput,
     isOverThreeLines,
     images,
-    setImages,
     imageLimit,
     previewIndex,
     setPreviewIndex,
@@ -469,6 +471,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
     moreMenu,
     setShowMore,
     pickDocuments,
+    addDocFiles,
     unfinishedRaceId,
     doneRaces,
     lastFinishedRaceId,
@@ -516,7 +519,48 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
   } = props;
 
   const accountSwitchingSlot = useRemoteStore((s) => s.antigravityAccountSwitching?.[sessionId]);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const folderLock = useRef(false);
+  const [progress, setProgress] = useState('');
+  const upload = async (collect: () => Promise<Entry[]>) => {
+    if (folderLock.current) return;
+    folderLock.current = true;
+    setProgress(isZh ? '正在读取目录…' : 'Reading folder…');
+    try {
+      const result = await uploadFolder(sessionId, await collect(), isZh, setProgress);
+      if (!result) return;
+      const store = useRemoteStore.getState();
+      const text = store.drafts[sessionId] ?? '';
+      const ref = (isZh ? '附件目录' : 'Attachment folder') + ' ' + JSON.stringify(result.path);
+      store.setDraft(sessionId, text ? text + '\n' + ref : ref);
+      showToast(isZh ? '已上传 ' + result.sent + ' 个文件，跳过 ' + result.skipped + ' 个' :
+        'Uploaded ' + result.sent + ', skipped ' + result.skipped);
+    } catch (err) {
+      showToast(err instanceof Error && /^(请分批|没有可|文件均|Limit:|No eligible|All files)/.test(err.message)
+        ? err.message : isZh ? '目录上传失败，请检查网络和文件权限' : 'Folder upload failed');
+    } finally { folderLock.current = false; setProgress(''); }
+  };
+  const transfer = (dt: DataTransfer) => {
+    const result = readTransfer(dt);
+    if (result.folder) void upload(result.folder);
+    else if (result.files?.length && addDocFiles) addDocFiles(result.files);
+    else return false;
+    return true;
+  };
   const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
+    const drop = (e: DragEvent) => {
+      if (!e.dataTransfer || !transfer(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    card.addEventListener('dragover', over);
+    card.addEventListener('drop', drop);
+    return () => { card.removeEventListener('dragover', over); card.removeEventListener('drop', drop); };
+  });
   const composerLayout = useSessionComposerLayout({
     cardRef,
     engine: session.engine,
@@ -644,6 +688,13 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
             </div>
           }
         >
+          <input ref={folderRef} type="file" multiple hidden {...{ webkitdirectory: '' }}
+            onChange={e => {
+              const picked = Array.from(e.currentTarget.files ?? [], file => ({ file, path: file.webkitRelativePath || file.name }));
+              e.currentTarget.value = '';
+              if (picked.length) void upload(async () => picked);
+            }} />
+          {progress && <div role="status" className="px-3 py-1 text-xs text-ink-soft">{progress}</div>}
           <MobileComposerCornerCollapse expanded={showExpandedInput} onCollapse={collapseExpandedInput} />
           <ImageDraftRow
             images={images}
@@ -704,15 +755,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
             onClick={(e) => trackCaret(e.currentTarget)}
             onKeyUp={(e) => trackCaret(e.currentTarget)}
             onFocus={(e) => recordSelection(e.currentTarget)}
-            onPaste={(e) => {
-              const items = Array.from(e.clipboardData?.items ?? []);
-              const imageItems = items.filter((it) => it.type.startsWith('image/'));
-              if (imageItems.length > 0) {
-                e.preventDefault();
-                const files = imageItems.map((it) => it.getAsFile()).filter((f): f is File => !!f);
-                addImageFiles(files, images, setImages, showToast, { limit: imageLimit });
-              }
-            }}
+            onPaste={e => { if (transfer(e.clipboardData)) e.preventDefault(); }}
             onKeyDown={(e) =>
               handleMobileComposerKeyDown(e, {
                 touch: TOUCH,
@@ -838,7 +881,11 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                                 </span>
                               </button>
                             ),
-                            files: <AddFileMenuItem onPick={() => pickDocuments(() => setShowMore(false))} />,
+                            files: <><AddFileMenuItem onPick={() => pickDocuments(() => setShowMore(false))} />
+                              <button type="button" className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] text-ink active:bg-bg-hover"
+                                onClick={() => { folderRef.current?.click(); setShowMore(false); }}>
+                                <FolderUp size={16} />{isZh ? '上传文件夹' : 'Upload folder'}
+                              </button></>,
                             expand: (
                               <MobileMoreMenuExpandItem
                                 expanded={showExpandedInput}
@@ -1119,7 +1166,7 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                       <RaceHorse size={15} strokeWidth={1.5} />
                     </button>
                   ) : null,
-                  files: !hide.files ? (
+                  files: !hide.files ? (<>
                     <button
                       type="button"
                       onPointerDown={(e) => e.preventDefault()}
@@ -1129,6 +1176,9 @@ export function SessionComposerFooter(props: SessionComposerFooterProps): JSX.El
                     >
                       <Paperclip size={14.5} />
                     </button>
+                    <button type="button" aria-label={isZh ? '上传文件夹' : 'Upload folder'}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-soft active:bg-bg-hover"
+                      onClick={() => folderRef.current?.click()}><FolderUp size={15} /></button></>
                   ) : null,
                   photos: !hide.photos ? (
                     <button

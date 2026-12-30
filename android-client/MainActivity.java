@@ -11,17 +11,47 @@ import java.io.*;
 public class MainActivity extends Activity {
     static final String LOCAL="https://appassets.androidplatform.net/";
     WebView w;
+    Ota ota;
+    long notified;
+    AlertDialog prompt;
+    protected void onResume(){
+        super.onResume();
+        Ota.foreground=new java.lang.ref.WeakReference<>(this);
+        showUpdate(false,false);
+    }
+    protected void onPause(){
+        if(Ota.foreground.get()==this)Ota.foreground.clear();
+        super.onPause();
+    }
+    void toast(String message){
+        android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_SHORT).show();
+    }
+    void showUpdate(boolean manual,boolean failed){
+        if(isDestroyed()||isFinishing()||prompt!=null)return;
+        long next=ota.prefs.getLong("active",0);
+        if(next>ota.active && (manual||next!=notified)){
+            notified=next;
+            prompt=new AlertDialog.Builder(this).setTitle("更新已就绪")
+                .setMessage("版本 "+next+" 已下载并通过签名验证。重启将重新加载当前页面，请先保存未发送的内容。")
+                .setPositiveButton("立即重启",(dialog,id)->recreate())
+                .setNegativeButton("稍后",null)
+                .setOnDismissListener(dialog->prompt=null).show();
+        }else if(manual){
+            toast(failed?"检查失败，请检查网络后重试":ota.prefs.getLong("highest",0)>ota.active?"已回滚到可用版本，等待下一次更新":"已是最新版本");
+        }
+    }
 
     PermissionRequest camera;
     ValueCallback<Uri[]> files;
     public void onCreate(Bundle state){
         super.onCreate(state);
-        Ota ota=new Ota(this);
+        ota=new Ota(this);
         w=new WebView(this);
         w.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         setContentView(w);
 
         WebSettings s=w.getSettings();
+        s.setUserAgentString(s.getUserAgentString()+" CyberSlotsApp/1.4.0 OTA/"+ota.active);
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
@@ -34,6 +64,13 @@ public class MainActivity extends Activity {
         w.setWebViewClient(new WebViewClient(){
             public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){
                 String url=req.getUrl().toString();
+                if(url.equals(LOCAL+"native/check-update")){
+                    if(req.isForMainFrame() && req.hasGesture() && v.getUrl()!=null && v.getUrl().startsWith(LOCAL)){
+                        if(ota.prefs.getLong("active",0)>ota.active)showUpdate(true,false);
+                        else {toast("正在检查更新…");Ota.request(MainActivity.this,true);}
+                    }
+                    return true;
+                }
                 if(url.startsWith(LOCAL))return false;
                 if(req.isForMainFrame() && req.hasGesture() && url.startsWith("https://")){
                     try{startActivity(new Intent(Intent.ACTION_VIEW,req.getUrl()));}catch(ActivityNotFoundException ignored){}
@@ -91,5 +128,8 @@ public class MainActivity extends Activity {
         if(code==13&&files!=null){files.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));files=null;}
     }
     public void onBackPressed(){if(w.canGoBack())w.goBack();else super.onBackPressed();}
-    protected void onDestroy(){w.destroy();super.onDestroy();}
+    protected void onDestroy(){if(prompt!=null)prompt.dismiss();
+        w.destroy();
+        try{if(ota.archive!=null)ota.archive.close();}catch(IOException ignored){}
+        super.onDestroy();}
 }

@@ -37,6 +37,7 @@ vi.mock('@xterm/xterm', () => ({
     constructor() {
       xt.instances.push(this as FakeTerm);
     }
+    attachCustomKeyEventHandler(): void {}
     loadAddon(): void {}
     open(): void {}
     write(data: string): void {

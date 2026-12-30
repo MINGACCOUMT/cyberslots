@@ -12,7 +12,7 @@
  * 关覆盖层 = terminal.dispose 自己的远程 PTY（同桌面关 tab 语义）+ detach 桌面
  * 附着；会话删除时服务端对账自动回收 PTY 与附着。
  *
- * 触摸滚动：.xterm-screen 已 pointer-events:none（index.css `.mobile-term-host`），
+ * 触摸滚动：在触屏设备上，.xterm-screen 使用 pointer-events:none（index.css `.mobile-term-host`），
  * 触摸直达屏下原生滚动容器 .xterm-viewport，由浏览器手势滚动接管（1:1 跟踪 +
  * 惯性 fling，scroll 事件驱动 xterm 渲染）——xterm 自带 touchmove 兜底在移动端
  * 会被浏览器手势认领饿死（每段滑动只收到首个事件，又卡又滚不回去）。点按聚焦
@@ -26,6 +26,7 @@ import { MOBILE_Z_CLASS } from '../layers/zIndex';
 import { createPortal } from 'react-dom';
 import { Info, Monitor, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
+import { enableTerminalInteractions } from './terminalInteractions';
 import { FitAddon } from '@xterm/addon-fit';
 
 import '@xterm/xterm/css/xterm.css';
@@ -153,6 +154,7 @@ function TermView({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    enableTerminalInteractions(term);
     try {
       fit.fit();
     } catch {
@@ -300,7 +302,7 @@ function TermView({
       ref={hostRef}
       className="mobile-term-host min-h-0 flex-1 px-1.5 py-1"
       style={{ background: 'var(--bg-input)' }}
-      // screen 已 pointer-events:none（见 index.css），点按落到原生滚动容器上；
+      // 触屏模式 screen 已 pointer-events:none（见 index.css），点按落到原生滚动容器上；
       // 在此补偿点按聚焦唤起键盘（只读视图不聚——输入结构性不可达）。
       onClick={() => {
         if (!readOnly) termRef.current?.focus();

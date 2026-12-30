@@ -222,6 +222,30 @@ describe('SessionPage 文档附件发送', () => {
     } as never);
   }
 
+  it.each(['paste', 'drop'])('adds an OS file to the chat draft via %s', async method => {
+    seedDocsState();
+    const root = createRoot(host);
+    try {
+      await act(async () => { root.render(<SessionPage sessionId={SID} />); });
+      const input = host.querySelector('textarea')!;
+      const event = new Event(method, { bubbles: true, cancelable: true });
+      const file = new File(['hi'], 'paste.txt', { type: 'text/plain' });
+      Object.defineProperty(event, method === 'paste' ? 'clipboardData' : 'dataTransfer', {
+        value: { files: [file], items: [{ kind: 'file', getAsFile: () => file }] },
+      });
+      await act(async () => {
+        input.dispatchEvent(event);
+        await new Promise(r => setTimeout(r, 80));
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(useRemoteStore.getState().draftDocs[SID]?.[0]?.name).toBe('paste.txt');
+      const textOnly = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(textOnly, 'clipboardData', { value: { items: [{ kind: 'string' }] } });
+      input.dispatchEvent(textOnly);
+      expect(textOnly.defaultPrevented).toBe(false);
+    } finally { act(() => root.unmount()); }
+  });
+
   it('文档草稿随发送上送 attachments，成功后清空草稿', async () => {
     seedDocsState({
       draftDocs: {

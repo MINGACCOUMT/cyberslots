@@ -355,3 +355,21 @@ describe('fs.* 只读入口共用同一条解析（接线守卫）', () => {
     expect(tokenErr.message).toBe('path_outside_workspace');
   });
 });
+
+it('downloads binary workspace chunks and rejects stale versions and outside paths', async () => {
+  const rpc = makeRpc(meta());
+  const get = (path: string, offset = 0, version = '') =>
+    rpc.handle('fs.download', { sessionId: 's1', path, offset, version }, {} as never) as Promise<{data:string; version:string}>;
+  const bytes = Buffer.alloc(400000, 255);
+  bytes[0] = 0;
+  writeFileSync(join(ROOT, 'test.zip'), bytes);
+  const first = await get('./test.zip');
+  const buf = Buffer.from(first.data, 'base64');
+  const last = await get('test.zip', buf.length, first.version);
+  expect(Buffer.concat([buf, Buffer.from(last.data, 'base64')]).equals(bytes)).toBe(true);
+  await expect(get('test.zip', buf.length, 'stale')).rejects.toThrow();
+  await expect(get(join(OUTSIDE, 'report.html'))).rejects.toThrow();
+  await expect(get('../test.zip')).rejects.toThrow();
+  writeFileSync(join(ROOT, '.env'), 'dummy');
+  await expect(get(join(ROOT, '.env'))).rejects.toThrow();
+});

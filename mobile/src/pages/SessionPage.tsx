@@ -147,6 +147,8 @@ import { deliverOrQueueMobilePrompt } from './session/mobilePromptDelivery';
 import { useWorktreeIsolateAction } from './session/useWorktreeIsolateAction';
 import { useSessionActivity } from '../hooks/useSessionActivity';
 
+import { DownloadSession } from '../components/WorkspaceDownload';
+
 export default function SessionPage({ sessionId, archivedView = false }: { sessionId: string; archivedView?: boolean }): JSX.Element {
   const t = useT();
   const wide = useWideScreen();
@@ -1947,7 +1949,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
   const usedReactKeys = new Set<string>();
 
   return (
-    <><div className="desk-chat flex h-full flex-col">
+    <DownloadSession.Provider value={sessionId}><div className="desk-chat flex h-full flex-col">
       <SessionHeader
         session={session}
         dshModeLabel={dshModeLabel}
@@ -2235,6 +2237,7 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
           }}
           moreMenu={moreMenu}
           setShowMore={setShowMore}
+          addDocFiles={addDocFiles}
           pickDocuments={pickDocuments}
           unfinishedRaceId={unfinishedRace?.id ?? null}
           doneRaces={finishedHostRaces}
@@ -2557,6 +2560,6 @@ export default function SessionPage({ sessionId, archivedView = false }: { sessi
       folder={session.chatMode==='work'?session.cwd || '':''} model={session.modelId || session.engine}
       state={session.status} changes={changes} files={()=>void openFilesSheet()} diff={()=>void openChangesSheet()}
       terminal={()=>setShowTerm(true)} usage={()=>document.querySelector<HTMLButtonElement>('[data-desk-usage]')?.click()}/>}
-    </>
+    </DownloadSession.Provider>
   );
 }

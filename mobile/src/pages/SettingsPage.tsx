@@ -632,6 +632,8 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
   const updateSettings = useRemoteStore((s) => s.updateSettings);
   const [copying, setCopying] = useState(false);
   const [confirmUnpair, setConfirmUnpair] = useState(false);
+  const androidShell = location.origin === 'https://appassets.androidplatform.net';
+  const shellVersion = navigator.userAgent.match(/CyberSlotsApp\/([\d.]+) OTA\/(\d+)/);
   const { checking, checkNow } = useAutoUpdate();
   const [pushRefreshKey, setPushRefreshKey] = useState(0);
   // 初值吃模块级记忆：返回设置页回到离开前停留的分类（soft keep-alive，见模块顶部注释）。
@@ -1643,6 +1645,29 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
 
         {category === 'info' && (
           <>
+            {androidShell && (
+              <Section title="版本管理">
+                <SettingGroup>
+                  <div className="px-4 py-3 text-[13px] text-ink">
+                    <div className="flex items-center justify-between gap-3">
+                      <strong>CyberSlots · {shellVersion?.[1] ?? '旧版客户端'}</strong>
+                      <a className="rounded-xl bg-bg-hover px-3 py-3 font-medium text-accent"
+                        href={shellVersion ? '/native/check-update' : 'https://forge.koramkoin.com/cyberslots/CyberSlots-1.4.0.apk'}>
+                        {shellVersion ? '检查更新' : '下载新版 APK'}
+                      </a>
+                    </div>
+                    <p className="mt-1 text-xs text-ink-soft">{shellVersion
+                      ? (shellVersion[2] === '0' ? '内置版本' : '当前 OTA · ' + shellVersion[2])
+                      : '请覆盖安装一次新版，保留配对信息并启用更新提醒。'}</p>
+                    <details className="mt-3">
+                      <summary className="cursor-pointer">更新日志</summary>
+                      <p className="mt-2 text-ink-soft">1.4.0 · 启动自动检查，下载后可立即重启或稍后生效。支持手动检查和启动失败回滚。</p>
+                      <p className="mt-2 text-ink-soft">1.3.1 · 在对话中切换账号并查看剩余额度。</p>
+                    </details>
+                  </div>
+                </SettingGroup>
+              </Section>
+            )}
             <Section title={t('deviceInfo')}>
               <SettingGroup>
                 {rows.map(([k, v]) => (
@@ -1655,7 +1680,7 @@ export default function SettingsPage({ focusEngine }: { focusEngine?: string } =
                       <span className="truncate font-mono text-[11.5px] text-ink" title={v}>
                         {v}
                       </span>
-                      {k === t('buildTime') && (
+                      {!androidShell && k === t('buildTime') && (
                         <button
                           type="button"
                           onClick={async () => {

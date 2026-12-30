@@ -34,6 +34,7 @@ import { log } from '../log/logger';
 import { mainLang } from '../i18n';
 import { UntrustedWorkspaceError } from '../trust/trustService';
 import { hydrateAntigravityAccountCatalog } from './antigravityAccounts';
+import { chatFolder } from './chatFolder';
 import { sessionAttachmentLimits } from './attachmentStore';
 import { RemoteError } from './deviceRegistry';
 import { defineRpcRoutes, type RpcRouteTable } from './rpcRoutes';
@@ -51,6 +52,7 @@ import {
   ingestXAgentDispatch,
   modelLabelsFrom,
   msgLang,
+  attachmentRoot,
   requireRemoteSession,
   requireRemoteSessionOrSidechat,
   str,
@@ -701,6 +703,11 @@ export function createSessionRoutes(getHost: () => RpcSessionRouteHost): RpcRout
   };
 
   return defineRpcRoutes({
+    'session.chatFolder': async params => {
+      const { deps } = getHost();
+      const meta = requireRemoteSession(deps.sessions, params.sessionId);
+      return chatFolder(attachmentRoot(deps), meta.id, params);
+    },
     'session.pcHandoff': async () => {
       const adapter = '/runtime/resources/app/handoff.mjs';
       if (process.platform !== 'linux' || !existsSync(adapter)) return null;

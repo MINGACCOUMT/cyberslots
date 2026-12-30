@@ -71,16 +71,41 @@ final class Ota {
             read(connection.getInputStream(),out,limit);
         }finally{connection.disconnect();}
     }
-    static synchronized void start(Context c){
-        if(scheduled)return;
-        scheduled=true;
-        Context app=c.getApplicationContext();
+    static java.lang.ref.WeakReference<MainActivity> foreground = new java.lang.ref.WeakReference<>(null);
+    static boolean busy, report;
+    static void start(MainActivity activity){
+        foreground = new java.lang.ref.WeakReference<>(activity);
+        if(!scheduled){
+            scheduled=true;
+            timer.schedule(new TimerTask(){
+                public void run(){ request(app,false); }
+            },1800000,1800000);
+        }
+        request(activity.getApplicationContext(),false);
+    }
+    static Context app;
+    static synchronized void request(Context context,boolean manual){
+        app=context.getApplicationContext();
+        report |= manual;
+        if(busy)return;
+        busy=true;
         timer.schedule(new TimerTask(){
             public void run(){
-                try{ new Ota(app).check(); }
-                catch(Exception e){ Log.w(TAG,"Update deferred",e); }
+                Ota check=new Ota(app);
+                boolean failed=false;
+                try{ check.check(); }
+                catch(Exception e){ failed=true; Log.w(TAG,"Update deferred",e); }
+                final boolean error=failed;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(()->complete(error));
             }
-        },0,1800000);
+        },0);
+    }
+    static synchronized void complete(boolean failed){
+        busy=false;
+        MainActivity current=foreground.get();
+        boolean manual=report;
+        report=false;
+        if(current!=null)current.showUpdate(manual,failed);
     }
     void check()throws Exception{
         if(archive!=null)archive.close();
@@ -113,7 +138,7 @@ final class Ota {
             if(z.getEntry("index.html")==null)throw new IOException("Missing entry point");
         }
         if(!tmp.renameTo(file(build)))throw new IOException("Could not stage");
-        prefs.edit().putLong("highest",build).putLong("active",build).commit();
+        if(!prefs.edit().putLong("highest",build).putLong("active",build).commit())throw new IOException("Update storage");
         Log.i(TAG,"Staged "+build);
         File[] files=dir.listFiles();
         if(files!=null)for(File f:files)
